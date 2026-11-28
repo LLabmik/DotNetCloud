@@ -601,6 +601,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             }
 
             startInfo.Environment["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId;
+            // The contract's lifecycle service reports this in its health response, and the base
+            // class reads it from the environment because a module host has no other channel for
+            // its own version.
+            startInfo.Environment["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version;
             startInfo.Environment[ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken;
             // Public half only: a module can verify a user assertion but cannot mint one.
             startInfo.Environment["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64;
