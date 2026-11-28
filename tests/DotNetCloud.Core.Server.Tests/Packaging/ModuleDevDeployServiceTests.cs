@@ -260,6 +260,43 @@ public class ModuleDevDeployServiceTests
             ModuleDevDeployService.MigrationFingerprint(published));
     }
 
+    [TestMethod]
+    public async Task Deploy_PromotesEveryPublishedFileNotJustTheAssemblies()
+    {
+        await InstallLiveAsync("old");
+        var published = PublishTree("new");
+
+        var result = await _service.DeployAsync(Request(published));
+
+        Assert.IsTrue(result.Success, result.Error);
+        CollectionAssert.AreEquivalent(
+            RelativeFiles(published),
+            RelativeFiles(Path.Combine(_root, ModuleId)),
+            "the deployed tree must be the published tree; a host missing its runtimeconfig.json "
+            + "dies with \"hostpolicy.dll was not found\" and never listens");
+    }
+
+    [TestMethod]
+    public async Task Deploy_FailedHealth_LeavesTheCompletePreviousTree()
+    {
+        await InstallLiveAsync("old");
+        var live = Path.Combine(_root, ModuleId);
+        File.WriteAllText(Path.Combine(live, "test.module.runtimeconfig.json"), "old-runtime");
+        File.WriteAllText(Path.Combine(live, "manifest.json"), Manifest);
+        var expected = RelativeFiles(live);
+
+        _control.UnhealthyReason = "the host never listened";
+
+        var result = await _service.DeployAsync(Request(PublishTree("new")));
+
+        Assert.IsFalse(result.Success);
+        CollectionAssert.AreEquivalent(
+            expected,
+            RelativeFiles(live),
+            "rolling back must restore the whole previous tree, not a subset of it");
+        Assert.AreEqual("old", ReadLive());
+    }
+
     private ModuleDevDeployService CreateService(CoreDbContext db, IModuleDevProcessControl control) =>
         new(
             db,
@@ -314,6 +351,29 @@ public class ModuleDevDeployServiceTests
 
     private string ReadLive() =>
         File.ReadAllText(Path.Combine(_root, ModuleId, "test.module.dll"));
+
+    /// <summary>
+    /// Publishes the shape a real <c>dotnet publish</c> produces: the assembly, its runtime config
+    /// and deps file, the manifest, and a static asset in a subdirectory.
+    /// </summary>
+    private string PublishTree(string content)
+    {
+        var directory = Publish(content, withManifest: true);
+        File.WriteAllText(Path.Combine(directory, "test.module.runtimeconfig.json"), "{}");
+        File.WriteAllText(Path.Combine(directory, "test.module.deps.json"), "{}");
+
+        var wwwroot = Path.Combine(directory, "wwwroot");
+        Directory.CreateDirectory(wwwroot);
+        File.WriteAllText(Path.Combine(wwwroot, "index.html"), "<html></html>");
+
+        return directory;
+    }
+
+    private static List<string> RelativeFiles(string root) =>
+        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToList();
 
     private async Task<InstalledModule> ReadRecordAsync()
     {

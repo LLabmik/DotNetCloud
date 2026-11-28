@@ -220,6 +220,12 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
 
         // 1. Stage the build outside the live directory.
         var staged = CopyToStaging(publishedDirectory, layout.CreateDevStagingRoot(request.ModuleId));
+        _logger.LogInformation(
+            "Dev deploy of {ModuleId}: {PublishedCount} files published, {StagedCount} files staged from {Directory}",
+            request.ModuleId,
+            CountFiles(publishedDirectory),
+            CountFiles(staged),
+            publishedDirectory);
 
         // 2. Stop the module through the database, and wait for the process to release its files.
         string? previousDirectory = null;
@@ -243,6 +249,11 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
             {
                 previousDirectory = layout.MoveLiveToDevPrevious(request.ModuleId);
                 layout.Promote(staged, request.ModuleId);
+                _logger.LogInformation(
+                    "Dev deploy of {ModuleId}: {LiveCount} files now live in {Directory}",
+                    request.ModuleId,
+                    CountFiles(layout.GetModuleDirectory(request.ModuleId)),
+                    layout.GetModuleDirectory(request.ModuleId));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -622,8 +633,12 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
         }
     }
 
-    private static string CopyToStaging(string source, string staging)
-    {
+    private static int CountFiles(string directory) =>
+        Directory.Exists(directory)
+            ? Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count()
+            : 0;
+
+    private static string CopyToStaging(string source, string staging)    {
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
             var relative = Path.GetRelativePath(source, file);
