@@ -2,11 +2,6 @@ using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Grpc.Lifecycle;
 using DotNetCloud.Core.Modules;
 using Grpc.Core;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using HealthCheckService = Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService;
-using HealthReport = Microsoft.Extensions.Diagnostics.HealthChecks.HealthReport;
-using HostHealthStatus = Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus;
 
 namespace DotNetCloud.Modules.Example.Host.Services;
 
@@ -82,83 +77,18 @@ public sealed class ExampleLifecycleService : TrackedModuleLifecycleBase
         }
     }
 
-    /// <inheritdoc />
-    public override async Task<StopResponse> Stop(
-        StopRequest request, ServerCallContext context)
-    {
-        try
-        {
-            await _module.StopAsync(context.CancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to stop example module");
-            return new StopResponse
-            {
-                Success = false,
-                ErrorMessage = ex.Message
-            };
-        }
-
-        // Acknowledging the stop is not enough: the supervisor waits for this process to exit and
-        // force-kills it once GracefulShutdownTimeout expires. Ending the host once the response has
-        // been written turns a 10 s force kill into a clean millisecond exit.
-        var lifetime = GetServiceProvider(context).GetRequiredService<IHostApplicationLifetime>();
-        context.GetHttpContext().Response.OnCompleted(() =>
-        {
-            lifetime.StopApplication();
-            return Task.CompletedTask;
-        });
-
-        return new StopResponse { Success = true };
-    }
-
-    /// <inheritdoc />
-    public override async Task<HealthCheckResponse> HealthCheck(
-        HealthCheckRequest request, ServerCallContext context)
-    {
-        // Report what this host's own health checks say. Answering a constant "healthy" made the
-        // supervisor's aggregate blind: /health/ready said all healthy while the module's database
-        // was unreachable.
-        var healthChecks = GetServiceProvider(context).GetRequiredService<HealthCheckService>();
-        var report = await healthChecks.CheckHealthAsync(context.CancellationToken).ConfigureAwait(false);
-
-        return ToHealthCheckResponse(report, _module.Manifest.Id, _module.Manifest.Version, "Example module");
-    }
+    /// <summary>
+    /// The module this host runs, so a stop reaches <see cref="ExampleModule.StopAsync"/>.
+    /// </summary>
+    protected override IModuleLifecycle? Module => _module;
 
     /// <summary>
-    /// Maps the host's health report onto the lifecycle contract.
+    /// The host's container, for the health checks the base runs on this host's behalf.
     /// </summary>
-    /// <param name="report">The report from the host's registered health checks.</param>
-    /// <param name="moduleId">The module id reported in the metadata.</param>
-    /// <param name="moduleVersion">The module version reported in the metadata.</param>
-    /// <param name="moduleName">The module name used in the description.</param>
-    /// <returns>The response the supervisor and <c>module dev</c> act on.</returns>
-    public static HealthCheckResponse ToHealthCheckResponse(
-        HealthReport report, string moduleId, string moduleVersion, string moduleName)
-    {
-        var failing = report.Entries
-            .Where(entry => entry.Value.Status != HostHealthStatus.Healthy)
-            .Select(entry => $"{entry.Key}: {entry.Value.Description ?? entry.Value.Status.ToString()}")
-            .ToList();
-
-        var response = new HealthCheckResponse
-        {
-            Status = report.Status switch
-            {
-                HostHealthStatus.Unhealthy => HealthStatus.Unhealthy,
-                HostHealthStatus.Degraded => HealthStatus.Degraded,
-                _ => HealthStatus.Healthy,
-            },
-            Description = failing.Count == 0
-                ? $"{moduleName} is healthy ({report.Entries.Count} check(s))"
-                : string.Join("; ", failing),
-        };
-        response.Metadata.Add("module_id", moduleId);
-        response.Metadata.Add("version", moduleVersion);
-
-        return response;
-    }
+    /// <param name="context">The call context.</param>
+    /// <returns>The services of this call.</returns>
+    protected override IServiceProvider? ResolveServices(ServerCallContext context) =>
+        GetServiceProvider(context);
 
     /// <inheritdoc />
     public override Task<GetManifestResponse> GetManifest(

@@ -1,5 +1,5 @@
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Grpc.Lifecycle;
-using DotNetCloud.Modules.Example.Host.Services;
 using HealthReport = Microsoft.Extensions.Diagnostics.HealthChecks.HealthReport;
 using HealthReportEntry = Microsoft.Extensions.Diagnostics.HealthChecks.HealthReportEntry;
 using HostHealthStatus = Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus;
@@ -19,49 +19,36 @@ namespace DotNetCloud.Modules.Example.Tests;
 public class ExampleLifecycleHealthTests
 {
     [TestMethod]
-    public void ToHealthCheckResponse_HealthyReport_ReportsHealthyWithTheCheckCount()
+    public void MapHealthStatus_HealthyReport_ReportsHealthy()
     {
-        var response = ExampleLifecycleService.ToHealthCheckResponse(
-            Report(("example_module", HostHealthStatus.Healthy, "Example module is running")),
-            "dotnetcloud.example",
-            "1.1.0",
-            "Example module");
+        var report = Report(("example_module", HostHealthStatus.Healthy, "Example module is running"));
 
-        Assert.AreEqual(HealthStatus.Healthy, response.Status);
-        StringAssert.Contains(response.Description, "1 check(s)");
-        Assert.AreEqual("dotnetcloud.example", response.Metadata["module_id"]);
-        Assert.AreEqual("1.1.0", response.Metadata["version"]);
+        Assert.AreEqual(HealthStatus.Healthy, TrackedModuleLifecycleBase.MapHealthStatus(report));
+        StringAssert.Contains(TrackedModuleLifecycleBase.DescribeHealth(report, "dotnetcloud.example"), "1 check(s)");
     }
 
     [TestMethod]
-    public void ToHealthCheckResponse_UnhealthyCheck_ReportsUnhealthyAndNamesIt()
+    public void DescribeHealth_UnhealthyCheck_NamesItAndNotTheHealthyOnes()
     {
-        var response = ExampleLifecycleService.ToHealthCheckResponse(
-            Report(
-                ("example_module", HostHealthStatus.Unhealthy, "Example module database is unreachable."),
-                ("other", HostHealthStatus.Healthy, "fine")),
-            "dotnetcloud.example",
-            "1.1.0",
-            "Example module");
+        var report = Report(
+            ("example_module", HostHealthStatus.Unhealthy, "Example module database is unreachable."),
+            ("other", HostHealthStatus.Healthy, "fine"));
 
-        Assert.AreEqual(HealthStatus.Unhealthy, response.Status);
-        StringAssert.Contains(response.Description, "example_module");
-        StringAssert.Contains(response.Description, "unreachable");
+        Assert.AreEqual(HealthStatus.Unhealthy, TrackedModuleLifecycleBase.MapHealthStatus(report));
+        var description = TrackedModuleLifecycleBase.DescribeHealth(report, "dotnetcloud.example");
+        StringAssert.Contains(description, "example_module");
+        StringAssert.Contains(description, "unreachable");
         Assert.IsFalse(
-            response.Description.Contains("other", StringComparison.Ordinal),
+            description.Contains("other", StringComparison.Ordinal),
             "a healthy check must not be reported as the reason");
     }
 
     [TestMethod]
-    public void ToHealthCheckResponse_DegradedCheck_ReportsDegraded()
+    public void MapHealthStatus_DegradedCheck_ReportsDegraded()
     {
-        var response = ExampleLifecycleService.ToHealthCheckResponse(
-            Report(("example_module", HostHealthStatus.Degraded, "slow")),
-            "dotnetcloud.example",
-            "1.1.0",
-            "Example module");
+        var report = Report(("example_module", HostHealthStatus.Degraded, "slow"));
 
-        Assert.AreEqual(HealthStatus.Degraded, response.Status);
+        Assert.AreEqual(HealthStatus.Degraded, TrackedModuleLifecycleBase.MapHealthStatus(report));
     }
 
     private static HealthReport Report(params (string Name, HostHealthStatus Status, string? Description)[] entries)
