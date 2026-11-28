@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DotNetCloud.Core.Capabilities;
@@ -678,12 +680,22 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
     }
 
     /// <summary>
-    /// Hashes the migration assemblies of a published module tree.
+    /// Fingerprints the migration assemblies of a published module tree.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The modules put their migrations in <c>DotNetCloud.Modules.&lt;Name&gt;.Data*</c>, so a change in
-    /// that set is the only signal available without compiling the build. A model change without a new
+    /// that set is the signal that a deploy would change the schema. The fingerprint is the set of
+    /// migration type names, not the assembly bytes: the SDK
+    /// stamps <c>AssemblyInformationalVersion</c> with the git commit hash, so the bytes of an
+    /// untouched data assembly change on every commit and a byte hash refused any deploy made after
+    /// one — which is exactly what the <c>--watch</c> loop does. A model change without a new
     /// migration is invisible here by design; the documented backup step covers that case.
+    /// </para>
+    /// <para>
+    /// An assembly that cannot be read as a PE image falls back to hashing its bytes, so the guard
+    /// stays conservative rather than silently treating an unreadable file as unchanged.
+    /// </para>
     /// </remarks>
     /// <param name="directory">The published tree.</param>
     /// <returns>Lower-case hex SHA-256, or an empty marker when the module has no data assembly.</returns>
@@ -705,9 +717,65 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
         foreach (var (name, path) in assemblies)
         {
             aggregate.AppendData(System.Text.Encoding.UTF8.GetBytes(name));
-            aggregate.AppendData(File.ReadAllBytes(path));
+            aggregate.AppendData([0]);
+
+            if (TryReadMigrationTypeNames(path, out var migrations))
+            {
+                aggregate.AppendData("migrations"u8);
+                foreach (var migration in migrations)
+                {
+                    aggregate.AppendData(System.Text.Encoding.UTF8.GetBytes(migration));
+                    aggregate.AppendData([0]);
+                }
+            }
+            else
+            {
+                aggregate.AppendData("bytes"u8);
+                aggregate.AppendData(File.ReadAllBytes(path));
+            }
         }
 
         return Convert.ToHexStringLower(aggregate.GetHashAndReset());
+    }
+
+    /// <summary>
+    /// Reads the migration type names out of an assembly without loading it.
+    /// </summary>
+    /// <param name="path">The assembly.</param>
+    /// <param name="migrations">The sorted type names in a <c>.Migrations</c> namespace.</param>
+    /// <returns><see langword="false"/> when the file is not an assembly with metadata.</returns>
+    internal static bool TryReadMigrationTypeNames(string path, out List<string> migrations)
+    {
+        migrations = [];
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var reader = new PEReader(stream);
+            if (!reader.HasMetadata)
+            {
+                return false;
+            }
+
+            var metadata = reader.GetMetadataReader();
+            foreach (var handle in metadata.TypeDefinitions)
+            {
+                var type = metadata.GetTypeDefinition(handle);
+                var typeNamespace = metadata.GetString(type.Namespace);
+                if (!typeNamespace.EndsWith(".Migrations", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                migrations.Add(metadata.GetString(type.Name));
+            }
+
+            migrations.Sort(StringComparer.Ordinal);
+            return true;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
     }
 }

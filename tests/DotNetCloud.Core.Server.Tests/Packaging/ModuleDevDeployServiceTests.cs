@@ -261,6 +261,54 @@ public class ModuleDevDeployServiceTests
     }
 
     [TestMethod]
+    public void MigrationFingerprint_IgnoresBytesThatAreNotMigrationMetadata()
+    {
+        // The SDK stamps AssemblyInformationalVersion with the git commit hash, so an untouched data
+        // assembly has different bytes after every commit. Hashing those bytes refused every deploy
+        // made after a commit — which is what the --watch loop does — so only the migration
+        // identities may move the fingerprint.
+        var withOneCommit = PublishWithRealDataAssembly("v1");
+        var withAnotherCommit = PublishWithRealDataAssembly("v2");
+        File.AppendAllText(
+            Path.Combine(withAnotherCommit, "DotNetCloud.Modules.Test.Data.dll"),
+            "bytes that belong to no migration");
+
+        Assert.AreEqual(
+            ModuleDevDeployService.MigrationFingerprint(withOneCommit),
+            ModuleDevDeployService.MigrationFingerprint(withAnotherCommit),
+            "a rebuild must not look like a schema change");
+    }
+
+    [TestMethod]
+    public void MigrationFingerprint_FallsBackToTheBytesOfAFileThatIsNotAnAssembly()
+    {
+        Assert.AreNotEqual(
+            ModuleDevDeployService.MigrationFingerprint(Publish("v1", dataAssembly: "migrations-1")),
+            ModuleDevDeployService.MigrationFingerprint(Publish("v1", dataAssembly: "migrations-2")),
+            "an unreadable data assembly must stay conservative, not silently match");
+    }
+
+    [TestMethod]
+    public void TryReadMigrationTypeNames_ReadsTheMigrationsOfARealAssembly()
+    {
+        Assert.IsTrue(ModuleDevDeployService.TryReadMigrationTypeNames(RealDataAssembly(), out var names));
+
+        CollectionAssert.Contains(
+            names,
+            "AddModuleCapabilityDecisions_SqlServer",
+            "the migration types are the fingerprint, so they must come out of the metadata");
+    }
+
+    [TestMethod]
+    public void TryReadMigrationTypeNames_ReportsAFileThatIsNotAnAssembly()
+    {
+        var notAnAssembly = Path.Combine(_root, "not-an-assembly.dll");
+        File.WriteAllText(notAnAssembly, "migrations-1");
+
+        Assert.IsFalse(ModuleDevDeployService.TryReadMigrationTypeNames(notAnAssembly, out _));
+    }
+
+    [TestMethod]
     public async Task Deploy_PromotesEveryPublishedFileNotJustTheAssemblies()
     {
         await InstallLiveAsync("old");
@@ -347,6 +395,29 @@ public class ModuleDevDeployServiceTests
         }
 
         return directory;
+    }
+
+    /// <summary>
+    /// Publishes a tree whose data assembly is a real compiled assembly with migrations in it.
+    /// </summary>
+    /// <param name="content">The content marker of the module assembly.</param>
+    /// <returns>The published directory.</returns>
+    private string PublishWithRealDataAssembly(string content)
+    {
+        var directory = Publish(content);
+        File.Copy(RealDataAssembly(), Path.Combine(directory, "DotNetCloud.Modules.Test.Data.dll"));
+        return directory;
+    }
+
+    /// <summary>
+    /// A real data assembly with a <c>.Migrations</c> namespace, taken from the test output.
+    /// </summary>
+    /// <returns>The path to the assembly.</returns>
+    private static string RealDataAssembly()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "DotNetCloud.Core.Data.SqlServer.dll");
+        Assert.IsTrue(File.Exists(path), $"the test output must carry the data assembly: {path}");
+        return path;
     }
 
     private string ReadLive() =>
