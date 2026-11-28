@@ -463,8 +463,40 @@ public sealed class ModuleDevDeployService : IModuleDevDeployService
             await SetStatusAsync(record, ModuleInstallStatus.Enabled, cancellationToken);
         }
 
-        await AuditAsync(request.ModuleId, request.PerformedByUserId, auditDescription, cancellationToken);
+        await AuditAsync(
+            request.ModuleId,
+            request.PerformedByUserId,
+            DescribeFailure(auditDescription, error),
+            cancellationToken);
         return new ModuleDevDeployResult(false, Deployed: false, Error: error);
+    }
+
+    /// <summary>
+    /// Builds an audit description that keeps the failure label and carries the reason.
+    /// </summary>
+    /// <remarks>
+    /// The label alone told an operator that a deploy failed but not why: the reason only ever reached
+    /// the CLI's output, which is gone by the time anyone reads the audit trail. The label stays first
+    /// so the existing queries and `dev-deploy-failed:` prefixes keep matching.
+    /// </remarks>
+    /// <param name="label">The stable failure label.</param>
+    /// <param name="reason">The failure reason, possibly multi-line.</param>
+    /// <returns>One line, bounded, starting with the label.</returns>
+    internal static string DescribeFailure(string label, string reason)
+    {
+        var collapsed = string.Join(' ', reason.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (collapsed.Length == 0)
+        {
+            return label;
+        }
+
+        const int MaxReasonLength = 200;
+        if (collapsed.Length > MaxReasonLength)
+        {
+            collapsed = collapsed[..MaxReasonLength].TrimEnd() + "...";
+        }
+
+        return $"{label}: {collapsed}";
     }
 
     /// <summary>

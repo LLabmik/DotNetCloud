@@ -345,13 +345,69 @@ public class ModuleDevDeployServiceTests
         Assert.AreEqual("old", ReadLive());
     }
 
-    private ModuleDevDeployService CreateService(CoreDbContext db, IModuleDevProcessControl control) =>
+    [TestMethod]
+    public void DescribeFailure_CollapsesTheReasonOntoOneLineAfterTheLabel()
+    {
+        var description = ModuleDevDeployService.DescribeFailure(
+            "dev-deploy:stop-timeout",
+            "The supervisor waited 30s.\n\r\n    Raise the reconcile interval.  ");
+
+        Assert.AreEqual(
+            "dev-deploy:stop-timeout: The supervisor waited 30s. Raise the reconcile interval.",
+            description,
+            "the audit trail must say why, on one line, with the label first so queries keep matching");
+    }
+
+    [TestMethod]
+    public void DescribeFailure_BoundsALongReason()
+    {
+        var description = ModuleDevDeployService.DescribeFailure("dev-deploy:swap-failed", new string('x', 500));
+
+        Assert.IsTrue(description.Length < 260, $"an unbounded message would bloat the audit row ({description.Length} chars)");
+        StringAssert.StartsWith(description, "dev-deploy:swap-failed: ");
+        StringAssert.EndsWith(description, "...");
+    }
+
+    [TestMethod]
+    public void DescribeFailure_WithNoReason_KeepsTheLabelAlone()
+    {
+        Assert.AreEqual(
+            "dev-deploy:stop-timeout",
+            ModuleDevDeployService.DescribeFailure("dev-deploy:stop-timeout", "   "));
+    }
+
+    [TestMethod]
+    public async Task Deploy_StopTimeout_AuditsTheLabelAndTheReason()
+    {
+        await InstallLiveAsync("old");
+        _control.StopTimesOut = true;
+        var audited = new List<Core.Capabilities.AuditEntry>();
+        var audit = new Mock<Core.Capabilities.IAuditLogger>();
+        audit
+            .Setup(logger => logger.LogAsync(It.IsAny<Core.Capabilities.AuditEntry>(), It.IsAny<CancellationToken>()))
+            .Callback<Core.Capabilities.AuditEntry, CancellationToken>((entry, _) => audited.Add(entry))
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService(_db, _control, audit.Object);
+        var result = await service.DeployAsync(Request(Publish("new")));
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual(1, audited.Count, "a failed deploy must leave exactly one audit row");
+        StringAssert.StartsWith(audited[0].Description, "dev-deploy:stop-timeout");
+        StringAssert.Contains(audited[0].Description, "did not stop", "the reason must reach the audit trail, not only the terminal");
+    }
+
+    private ModuleDevDeployService CreateService(
+        CoreDbContext db,
+        IModuleDevProcessControl control,
+        Core.Capabilities.IAuditLogger? audit = null) =>
         new(
             db,
             control,
             _dataStores.Object,
             Options.Create(new ProcessSupervisorOptions { ModulesDirectory = _root }),
-            NullLogger<ModuleDevDeployService>.Instance);
+            NullLogger<ModuleDevDeployService>.Instance,
+            audit);
 
     private static ModuleDevDeployRequest Request(string published) => new()
     {
