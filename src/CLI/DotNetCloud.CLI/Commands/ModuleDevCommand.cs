@@ -438,10 +438,22 @@ internal static class ModuleDevCommand
         return new ResolvedModule(moduleId, hostProject, Path.GetDirectoryName(manifestPath)!);
     }
 
-    private static string ResolveModuleDirectory(ResolvedModule module) =>
-        File.Exists(module.HostProject)
-            ? Directory.GetParent(module.HostProject)?.FullName ?? module.ModuleDirectory
-            : module.ModuleDirectory;
+    /// <summary>
+    /// The directory whose changes should trigger another cycle.
+    /// </summary>
+    /// <remarks>
+    /// This is the module directory — the manifest's folder — not the host project's folder. In a
+    /// multi-project module the host is one project among several (the module itself, its data
+    /// access, its UI), and every one of them is source the author edits; watching only the host
+    /// made a save in the module project itself do nothing. When the manifest sits next to the host
+    /// project the two roots are the same directory.
+    /// </remarks>
+    /// <param name="module">The resolved module.</param>
+    /// <returns>The directory to watch.</returns>
+    internal static string ResolveModuleDirectory(ResolvedModule module) =>
+        Directory.Exists(module.ModuleDirectory)
+            ? module.ModuleDirectory
+            : Directory.GetParent(module.HostProject)?.FullName ?? module.ModuleDirectory;
 
     private static async Task<bool> PublishAsync(
         ResolvedModule module, string publishDirectory, string buildConfiguration, bool noPublish)
@@ -496,5 +508,5 @@ internal static class ModuleDevCommand
         return true;
     }
 
-    private sealed record ResolvedModule(string ModuleId, string HostProject, string ModuleDirectory);
+    internal sealed record ResolvedModule(string ModuleId, string HostProject, string ModuleDirectory);
 }

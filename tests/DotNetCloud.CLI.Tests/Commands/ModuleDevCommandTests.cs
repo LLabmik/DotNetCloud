@@ -83,6 +83,50 @@ public class ModuleDevCommandTests
         Assert.AreEqual(1, exitCode);
     }
 
+    [TestMethod]
+    public void ResolveModuleDirectory_WatchesTheWholeModuleNotOnlyTheHostProject()
+    {
+        // A multi-project module: the host is one project, the module, its data access and its UI are
+        // siblings. Watching only the host project's folder made a save in the module project itself
+        // do nothing, which is the one edit every author makes.
+        var root = Path.Combine(Path.GetTempPath(), "dnc-dev-watch-" + Guid.CreateVersion7().ToString("N"));
+        var hostProject = Path.Combine(root, "TestModule.Host", "TestModule.Host.csproj");
+        Directory.CreateDirectory(Path.GetDirectoryName(hostProject)!);
+        File.WriteAllText(hostProject, "<Project />");
+
+        try
+        {
+            var module = new ModuleDevCommand.ResolvedModule("test.module", hostProject, root);
+
+            Assert.AreEqual(root, ModuleDevCommand.ResolveModuleDirectory(module));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ResolveModuleDirectory_WithTheManifestNextToTheHost_WatchesThatFolder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dnc-dev-watch-" + Guid.CreateVersion7().ToString("N"));
+        var hostDirectory = Path.Combine(root, "TestModule.Host");
+        var hostProject = Path.Combine(hostDirectory, "TestModule.Host.csproj");
+        Directory.CreateDirectory(hostDirectory);
+        File.WriteAllText(hostProject, "<Project />");
+
+        try
+        {
+            var module = new ModuleDevCommand.ResolvedModule("test.module", hostProject, hostDirectory);
+
+            Assert.AreEqual(hostDirectory, ModuleDevCommand.ResolveModuleDirectory(module));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static int Run(params string[] args)
     {
         var root = new RootCommand("test root");
