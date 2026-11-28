@@ -935,13 +935,16 @@ Things that matter in that loop:
   project, the module project itself, its data access — starts a new cycle, after a 500 ms debounce.
   `bin`, `obj`, `.git` and `.vs` are ignored, so the build the loop itself runs does not retrigger it.
 - **A deploy takes as long as the module takes to stop.** The supervisor stops a module over gRPC and
-  force-kills it after `GracefulShutdownTimeout` (10 s by default); a module host that acknowledges
-  the stop but never exits always costs that full window, on every deploy and every `module stop`.
-  The fix belongs in the module: end the host process when the lifecycle service is asked to stop.
-- **The health gate is the lifecycle gRPC call.** `module dev` waits on
-  `ModuleLifecycle/HealthCheck`, which is also what the supervisor and `/health/ready` report. An
-  ASP.NET `IHealthCheck` in the module does not feed it unless the lifecycle service reads it, so a
-  module can look healthy to the platform while its own health endpoint is red.
+  force-kills it after `GracefulShutdownTimeout` (10 s by default). A host that acknowledges the stop
+  but never ends its process therefore adds that whole window to every deploy and every
+  `module stop`. The shipped hosts end the process once the stop response has been written, so a stop
+  takes milliseconds; a third-party host should do the same — see `MyModuleLifecycleService` in the
+  template.
+- **The health gate runs the host's own checks.** `ModuleLifecycle/HealthCheck` executes everything
+  registered with `AddHealthChecks()`, maps the result to the lifecycle contract, and names the
+  failing checks in its description; the supervisor and `/health/ready` report exactly that, and
+  `module dev` refuses a build that cannot go healthy. Register the checks that matter — a database
+  probe, a dependency ping — because a check you do not register cannot fail a deploy.
 - **Under the supervisor.** The supervisor runs `dotnet <modules>/<id>/<id>.dll`. Attach the debugger
   to that `dotnet` process by its command line. A rebuild with `--watch` swaps the binaries and
   detaches the debugger by design; use `--no-publish` when you want the running build held still.
