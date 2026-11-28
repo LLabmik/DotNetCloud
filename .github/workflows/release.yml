@@ -77,7 +77,24 @@ jobs:
         run: dotnet build DotNetCloud.CI.slnf --configuration Release
 
       - name: Test
-        run: dotnet test DotNetCloud.CI.slnf --no-build --configuration Release --verbosity normal --settings .runsettings
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet test DotNetCloud.CI.slnf --no-build --configuration Release --verbosity normal --settings .runsettings 2>&1 | tee test.log
+
+      # Logs need authentication to read, annotations do not: when the suite fails, surface the
+      # failing test names and the tail of the output as annotations so a failure is diagnosable
+      # without a token.
+      - name: Report test failures
+        if: failure()
+        shell: bash
+        run: |
+          for f in $(find . -name '*.trx' -type f); do
+            grep -o 'outcome="Failed" testName="[^"]*"' "$f" 2>/dev/null \
+              | sed -e 's|outcome="Failed" testName="\(.*\)"|::error::failed test: \1|' || true
+          done | sort -u | head -n 25
+          echo '::error::--- last lines of test output ---'
+          tail -n 60 test.log 2>/dev/null | sed -e 's|^|::error::|' || true
 
       # The optional modules are built and tested separately: they consume the sealed
       # contracts as packages, which the CI filter deliberately leaves out. They resolve those
