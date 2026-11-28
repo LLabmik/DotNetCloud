@@ -773,6 +773,14 @@ public class Program
         // Runs silently on non-Linux platforms.
         var linuxDataDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR")
             ?? builder.Environment.ContentRootPath;
+        builder.Services.AddSingleton(sp =>
+            new ModulesAggregateHealthCheck(
+                sp.GetRequiredService<IProcessSupervisor>(),
+                sp.GetRequiredService<Supervisor.GrpcChannelManager>(),
+                sp.GetRequiredService<DatabaseConnectivityState>(),
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>()));
+
         builder.Services.AddHealthChecks()
             .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
                 "linux-resources",
@@ -781,14 +789,12 @@ public class Program
                     sp.GetRequiredService<ILogger<LinuxResourceHealthCheck>>()),
                 failureStatus: null,
                 tags: ["ready"]))
+            // Registered as a singleton below: the health check service calls a registration factory
+            // for every evaluation, and the module-health cache inside this check only works if the
+            // same instance answers consecutive polls.
             .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
                 "modules-aggregate",
-                sp => new ModulesAggregateHealthCheck(
-                    sp.GetRequiredService<IProcessSupervisor>(),
-                    sp.GetRequiredService<Supervisor.GrpcChannelManager>(),
-                    sp.GetRequiredService<DatabaseConnectivityState>(),
-                    sp.GetRequiredService<IServiceScopeFactory>(),
-                    sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>()),
+                sp => sp.GetRequiredService<ModulesAggregateHealthCheck>(),
                 failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
                 tags: ["module"]));
         builder.Services.AddSingleton(sp =>

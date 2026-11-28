@@ -82,19 +82,21 @@ internal sealed partial class ResourceLimiter : IDisposable
             return false;
         }
 
-        if (!memoryLimitBytes.HasValue && !cpuPercent.HasValue && !pidsLimit.HasValue)
-        {
-            _logger.LogDebug("No resource limits configured for module {ModuleId}", SanitizeForLog(moduleId));
-            return true;
-        }
-
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
+            if (!memoryLimitBytes.HasValue && !cpuPercent.HasValue && !pidsLimit.HasValue)
+            {
+                _logger.LogDebug("No resource limits configured for module {ModuleId}", SanitizeForLog(moduleId));
+                return true;
+            }
+
             return ApplyLinuxCgroupLimits(moduleId, process, memoryLimitBytes, cpuPercent, pidsLimit);
         }
 
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
+            // The job object is created even when no quota is configured: the job is what keeps the
+            // module from outliving the platform, and containment is not the same thing as a limit.
             return ApplyWindowsJobObjectLimits(moduleId, process, memoryLimitBytes, cpuPercent, pidsLimit);
         }
 
@@ -315,6 +317,13 @@ internal sealed partial class ResourceLimiter : IDisposable
             // Configure limits
             var extendedLimit = new NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
 
+            // A module must not outlive the platform that supervises it. Without this flag an abrupt
+            // death of the server — a kill, a crash, a stopped debug session — leaves the module
+            // running with its DLLs locked, and the next build or deploy fails with "used by another
+            // process". The handle is only closed from RemoveLimits, which runs after the process is
+            // gone, and from Dispose, so the kill only ever fires when the platform dies first.
+            extendedLimit.BasicLimitInformation.LimitFlags |= NativeMethods.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
             if (pidsLimit is > 0)
             {
                 // Active-process limit is the Windows equivalent of cgroup pids.max.
@@ -495,6 +504,7 @@ internal sealed partial class ResourceLimiter : IDisposable
     {
         public const uint JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100;
         public const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
+        public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
         public const uint JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1;
         public const uint JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4;
 

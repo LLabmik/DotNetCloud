@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Grpc.Lifecycle;
 using DotNetCloud.Core.Modules.Supervisor;
@@ -27,11 +28,24 @@ namespace DotNetCloud.Core.Server.HealthChecks;
 /// </remarks>
 internal sealed class ModulesAggregateHealthCheck : IHealthCheck
 {
+    /// <summary>
+    /// How long a module's answer may be reused.
+    /// </summary>
+    /// <remarks>
+    /// <c>/health/ready</c> is polled twice a second by <c>module dev</c>, and every module health
+    /// check runs the module's own registered checks — a database round trip, typically. Without a
+    /// cache a poll becomes load on every module; two seconds keeps a deploy's feedback loop sharp
+    /// while making repeated polls nearly free. An answer is never reused across a process-state
+    /// change, so "the module just stopped" is still immediate.
+    /// </remarks>
+    private static readonly TimeSpan HealthCacheDuration = TimeSpan.FromSeconds(2);
+
     private readonly IProcessSupervisor _supervisor;
     private readonly GrpcChannelManager _channelManager;
     private readonly DatabaseConnectivityState _dbState;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ModulesAggregateHealthCheck> _logger;
+    private readonly ConcurrentDictionary<string, CachedModuleHealth> _cache = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ModulesAggregateHealthCheck"/> class.
@@ -67,8 +81,9 @@ internal sealed class ModulesAggregateHealthCheck : IHealthCheck
             return HealthCheckResult.Healthy("No modules discovered or supervised yet.");
         }
 
-        // Query each module's gRPC health endpoint in parallel.
-        var tasks = modules.Select(m => CheckModuleHealthAsync(m, cancellationToken));
+        // Query each module's gRPC health endpoint in parallel, reusing an answer that is recent
+        // enough and was taken while the module was in the state it is in now.
+        var tasks = modules.Select(m => GetModuleHealthAsync(m, cancellationToken));
         var results = await Task.WhenAll(tasks);
 
         var entries = new Dictionary<string, object>();
@@ -114,6 +129,33 @@ internal sealed class ModulesAggregateHealthCheck : IHealthCheck
 
         return new HealthCheckResult(overallStatus, overallDescription, data: entries);
     }
+
+    private async Task<ModuleHealthEntry> GetModuleHealthAsync(
+        ModuleProcessInfo moduleInfo,
+        CancellationToken cancellationToken)
+    {
+        var now = Environment.TickCount64;
+
+        if (_cache.TryGetValue(moduleInfo.ModuleId, out var cached)
+            && cached.ProcessStatus == moduleInfo.Status
+            && now - cached.TakenAtMilliseconds < HealthCacheDuration.TotalMilliseconds)
+        {
+            return cached.Entry;
+        }
+
+        var entry = await CheckModuleHealthAsync(moduleInfo, cancellationToken).ConfigureAwait(false);
+        _cache[moduleInfo.ModuleId] = new CachedModuleHealth(entry, moduleInfo.Status, now);
+        return entry;
+    }
+
+    /// <summary>A module health answer and when it was taken, for <see cref="HealthCacheDuration"/>.</summary>
+    /// <param name="Entry">The answer.</param>
+    /// <param name="ProcessStatus">The process state the answer was taken in.</param>
+    /// <param name="TakenAtMilliseconds">Monotonic timestamp from <see cref="Environment.TickCount64"/>.</param>
+    private sealed record CachedModuleHealth(
+        ModuleHealthEntry Entry,
+        ModuleProcessStatus ProcessStatus,
+        long TakenAtMilliseconds);
 
     private async Task<ModuleHealthEntry> CheckModuleHealthAsync(
         ModuleProcessInfo moduleInfo,

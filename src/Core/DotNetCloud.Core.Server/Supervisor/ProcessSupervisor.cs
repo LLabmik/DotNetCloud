@@ -433,15 +433,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         handle.SetProcess(process);
         _modules[moduleId] = handle;
 
-        if (_options.EnableResourceLimits)
+        // Always apply the containment: on Windows the job object is what kills the module with the
+        // platform. The quotas inside it are only handed over when resource limits are enabled.
+        var limitBytes = _options.EnableResourceLimits && memoryLimitMb > 0
+            ? (long)memoryLimitMb * 1024 * 1024
+            : (long?)null;
+        var applied = _resourceLimiter.ApplyLimits(
+            moduleId,
+            process,
+            limitBytes,
+            _options.EnableResourceLimits ? quota.CpuPercent : null,
+            _options.EnableResourceLimits ? quota.PidsLimit : null);
+        if (!applied)
         {
-            var limitBytes = memoryLimitMb > 0 ? (long)memoryLimitMb * 1024 * 1024 : (long?)null;
-            var applied = _resourceLimiter.ApplyLimits(
-                moduleId, process, limitBytes, quota.CpuPercent, quota.PidsLimit);
-            if (!applied)
-            {
-                _logger.LogWarning("Could not apply resource limits for module {ModuleId}", SanitizeForLog(moduleId));
-            }
+            _logger.LogWarning("Could not apply resource limits for module {ModuleId}", SanitizeForLog(moduleId));
         }
 
         var healthy = await WaitForModuleHealthyAsync(moduleId, grpcEndpoint, cancellationToken);
