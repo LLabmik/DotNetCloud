@@ -106,17 +106,15 @@ internal sealed class ReadinessModuleDevProcessControl : IModuleDevProcessContro
 
             if (state is not null)
             {
-                if (string.Equals(state.Status, "Healthy", StringComparison.Ordinal))
+                switch (Observe(state.Status, state.ProcessStatus))
                 {
-                    return null;
-                }
+                    case ModuleObservation.Healthy:
+                        return null;
 
-                // A build that failed or exited will not recover by waiting; report it now.
-                if (state.ProcessStatus is "Failed" or "Crashed" or "Stopped")
-                {
-                    return $"Module '{moduleId}' is {state.ProcessStatus}"
-                           + (state.Description is { Length: > 0 } ? $": {state.Description}" : ".")
-                           + " The server log has its output.";
+                    case ModuleObservation.Failed:
+                        return $"Module '{moduleId}' is {state.ProcessStatus}"
+                               + (state.Description is { Length: > 0 } ? $": {state.Description}" : ".")
+                               + " The server log has its output.";
                 }
             }
 
@@ -125,6 +123,43 @@ internal sealed class ReadinessModuleDevProcessControl : IModuleDevProcessContro
 
         return $"Module '{moduleId}' did not report Healthy within {_startTimeout.TotalSeconds:0}s "
                + $"(last state: {await DescribeAsync(moduleId, cancellationToken)}).";
+    }
+
+    /// <summary>What a single readiness observation means for the deploy.</summary>
+    internal enum ModuleObservation
+    {
+        /// <summary>The module is healthy; the deploy succeeded.</summary>
+        Healthy,
+
+        /// <summary>The module failed in a way waiting cannot repair.</summary>
+        Failed,
+
+        /// <summary>Nothing conclusive yet; keep polling until the start timeout.</summary>
+        KeepWaiting,
+    }
+
+    /// <summary>
+    /// Classifies one readiness observation.
+    /// </summary>
+    /// <remarks>
+    /// <c>Stopped</c> and <c>Starting</c> are normal right after the deploy writes <c>Enabled</c>:
+    /// the supervisor reconciles the lifecycle table asynchronously, so the first observation of a
+    /// just-enabled module is routinely <c>Stopped</c>. Treating that as final made every deploy
+    /// that actually changed the build fail — the module came up healthy a moment later.
+    /// </remarks>
+    /// <param name="status">The aggregate health status reported for the module.</param>
+    /// <param name="processStatus">The supervisor's process status for the module.</param>
+    /// <returns>The decision for this observation.</returns>
+    internal static ModuleObservation Observe(string? status, string? processStatus)
+    {
+        if (string.Equals(status, "Healthy", StringComparison.Ordinal))
+        {
+            return ModuleObservation.Healthy;
+        }
+
+        return processStatus is "Failed" or "Crashed"
+            ? ModuleObservation.Failed
+            : ModuleObservation.KeepWaiting;
     }
 
     private async Task<string> DescribeAsync(string moduleId, CancellationToken cancellationToken)
