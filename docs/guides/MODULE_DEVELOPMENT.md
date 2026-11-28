@@ -920,8 +920,10 @@ Things that matter in that loop:
 - **Required modules are refused.** Their code runs in the core, so there is no process to stop and
   nothing to swap.
 - **Migrations are guarded.** A build that carries a *new* migration is refused without
-  `--allow-schema-change`. An edit to an existing migration, or a model change with no migration, is
-  not caught, so the backup step is not optional.
+  `--allow-schema-change`. The guard compares the migration types in the module's `*.Data` assemblies,
+  so a plain rebuild — a new commit hash, a changed log line — is not a schema change and is not
+  refused. An edit to an existing migration, or a model change with no migration, is not caught, so
+  the backup step is not optional.
 - **`--restore`** promotes the previous dev build and exits; **`--no-publish`** redeploys the existing
   build output.
 - **`module rollback` never sees a dev build.** Dev builds live under `<modules>/.dev/<id>/previous/`;
