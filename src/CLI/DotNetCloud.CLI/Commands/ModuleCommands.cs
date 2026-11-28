@@ -47,6 +47,7 @@ internal static class ModuleCommands
         command.Subcommands.Add(ModuleKeygenCommand.Create());
         command.Subcommands.Add(ModuleFeedCommand.Create());
         command.Subcommands.Add(ModuleDevCommand.Create());
+        command.Subcommands.Add(ModuleLogCommand.Create());
         return command;
     }
 

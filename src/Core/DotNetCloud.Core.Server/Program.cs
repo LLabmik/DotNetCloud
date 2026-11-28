@@ -781,6 +781,10 @@ public class Program
                 sp.GetRequiredService<IServiceScopeFactory>(),
                 sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>()));
 
+        // The supervisor resolves this optionally and the development log endpoint resolves it too:
+        // one ring, so what `module log` prints is what the supervisor buffered.
+        builder.Services.AddSingleton<Supervisor.ModuleOutputTail>();
+
         builder.Services.AddHealthChecks()
             .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
                 "linux-resources",
@@ -1125,6 +1129,30 @@ public class Program
 
             return Results.File(rootCaPath, "application/x-x509-ca-cert", "dotnetcloud-root-ca.crt");
         });
+
+        // The tail of a module's own stdout/stderr. `module dev` has no channel to the server's log
+        // sink, so a failed deploy could only say "the server log has its output". Development only,
+        // and unauthenticated for the same reason /health/ready is: it exists for the local dev loop.
+        if (app.Environment.IsDevelopment())
+        {
+            app.MapGet("/dev/modules/{moduleId}/log", (
+                string moduleId,
+                Supervisor.ModuleOutputTail tail,
+                int? lines) =>
+            {
+                var take = Math.Clamp(lines ?? 50, 1, Supervisor.ModuleOutputTail.LinesPerModule);
+                var entries = tail.Read(moduleId)
+                    .TakeLast(take)
+                    .Select(entry => new
+                    {
+                        at = entry.At,
+                        stream = entry.IsError ? "stderr" : "stdout",
+                        text = entry.Text,
+                    });
+
+                return Results.Ok(new { moduleId, lines = entries });
+            });
+        }
     }
 
     /// <summary>

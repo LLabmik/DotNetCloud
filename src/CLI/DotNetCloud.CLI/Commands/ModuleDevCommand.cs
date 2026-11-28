@@ -117,7 +117,7 @@ internal static class ModuleDevCommand
             return 1;
         }
 
-        var baseUrl = ResolveServerBaseUrl();
+        var baseUrl = ServerEndpoint.ResolveBaseUrl();
         var provider = ServiceProviderFactory.CreateForModuleDev(baseUrl);
         if (provider is null)
         {
@@ -185,7 +185,68 @@ internal static class ModuleDevCommand
             AllowSchemaChange = allowSchemaChange,
         });
 
+        return await ReportAsync(result, module.ModuleId);
+    }
+
+    private static async Task<int> ReportAsync(ModuleDevDeployResult result, string moduleId)
+    {
+        if (!result.Success)
+        {
+            var tail = await FetchLogTailAsync(moduleId, lines: 20);
+            if (tail.Count > 0)
+            {
+                ConsoleOutput.WriteInfo($"Last {tail.Count} line(s) the module wrote:");
+                foreach (var line in tail)
+                {
+                    Console.WriteLine($"    {line}");
+                }
+            }
+            else
+            {
+                ConsoleOutput.WriteInfo("The module wrote nothing before it failed to become healthy.");
+            }
+        }
+
         return Report(result);
+    }
+
+    /// <summary>
+    /// Reads the tail of the module's own output from the server's development endpoint.
+    /// </summary>
+    /// <remarks>
+    /// Best effort by design: the point is to explain a failed deploy, so a server that is down, or one
+    /// too old to have the endpoint, must not turn into a second error.
+    /// </remarks>
+    /// <param name="moduleId">The module.</param>
+    /// <param name="lines">How many trailing lines to ask for.</param>
+    /// <returns>The lines, or an empty list when they cannot be read.</returns>
+    private static async Task<IReadOnlyList<string>> FetchLogTailAsync(string moduleId, int lines)
+    {
+        try
+        {
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
+            {
+                BaseAddress = new Uri(ServerEndpoint.ResolveBaseUrl()),
+                Timeout = TimeSpan.FromSeconds(5),
+            };
+            using var response = await client.GetAsync(
+                $"/dev/modules/{Uri.EscapeDataString(moduleId)}/log?lines={lines}");
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return [];
+            }
+
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return document.RootElement.GetProperty("lines")
+                .EnumerateArray()
+                .Select(entry => entry.GetProperty("text").GetString() ?? string.Empty)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            return [];
+        }
     }
 
     private static int Report(ModuleDevDeployResult result)
@@ -294,7 +355,7 @@ internal static class ModuleDevCommand
                     AllowSchemaChange = allowSchemaChange,
                 });
 
-                Report(result);
+                await ReportAsync(result, module.ModuleId);
             }
 
             return 0;
@@ -342,22 +403,6 @@ internal static class ModuleDevCommand
         // A relative path means "relative to the server's install directory", which the CLI cannot
         // know; guessing AppContext.BaseDirectory would silently use the CLI's own folder.
         return Path.IsPathRooted(configured) ? Path.GetFullPath(configured) : null;
-    }
-
-    private static string ResolveServerBaseUrl()
-    {
-        var configuration = ServiceProviderFactory.BuildCliConfiguration();
-        var configured = configuration["Server:BaseUrl"] ?? configuration["Store:PublicBaseUrl"];
-
-        if (!string.IsNullOrWhiteSpace(configured))
-        {
-            return configured;
-        }
-
-        var port = ServiceProviderFactory.BuildCliConfiguration()["HttpPort"];
-        return int.TryParse(port, out var parsed) && parsed > 0
-            ? $"http://localhost:{parsed}"
-            : "http://localhost:5080";
     }
 
     private static ResolvedModule? ResolveModule(string path, out string? error)

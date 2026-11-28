@@ -100,12 +100,14 @@ public class CommandStructureTests
         CollectionAssert.Contains(subNames, "info");
         CollectionAssert.Contains(subNames, "rollback");
         CollectionAssert.Contains(subNames, "uninstall");
+        CollectionAssert.Contains(subNames, "log");
         CollectionAssert.Contains(subNames, "pack");
         CollectionAssert.Contains(subNames, "inspect");
         CollectionAssert.Contains(subNames, "keygen");
         CollectionAssert.Contains(subNames, "feed");
         CollectionAssert.Contains(subNames, "dev");
-        Assert.AreEqual(14, command.Subcommands.Count);
+        CollectionAssert.Contains(subNames, "log");
+        Assert.AreEqual(15, command.Subcommands.Count);
     }
 
     [TestMethod]

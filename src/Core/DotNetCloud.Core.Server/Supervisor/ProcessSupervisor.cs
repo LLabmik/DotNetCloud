@@ -42,6 +42,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly CoreDatabaseOptions _database;
     private readonly Quotas.ModuleQuotaResolver _quotas;
     private readonly ModuleEndpointAllocator _endpoints;
+    private readonly ModuleOutputTail _outputTail;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
 
@@ -66,7 +67,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         IModuleDataStoreProvisioningService dataStoreProvisioning,
         CoreDatabaseOptions database,
         Quotas.ModuleQuotaResolver quotas,
-        ModuleEndpointAllocator endpoints)
+        ModuleEndpointAllocator endpoints,
+        ModuleOutputTail? outputTail = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -75,6 +77,9 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         _manifestRegistry = manifestRegistry;
         _channelManager = channelManager;
         _resourceLimiter = resourceLimiter;
+        // Optional so the existing tests that build a supervisor by hand keep working; the host
+        // registers a singleton, so the development log endpoint sees the same ring.
+        _outputTail = outputTail ?? new ModuleOutputTail();
         _scopeFactory = scopeFactory;
         _moduleSchemaService = moduleSchemaService;
         _credentials = credentials;
@@ -650,6 +655,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             startInfo.WorkingDirectory = fullModuleDir;
 
+            // A restart starts a new tail: what matters is what the running process said, not the
+            // output of the one it replaced.
+            _outputTail.Clear(discovered.ModuleId);
+
             var process = Process.Start(startInfo);
             if (process is null)
             {
@@ -661,12 +670,18 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             process.OutputDataReceived += (_, args) =>
             {
                 if (args.Data is not null)
+                {
+                    _outputTail.Add(discovered.ModuleId, args.Data, isError: false);
                     _logger.LogInformation("[{ModuleId}] {Line}", SanitizeForLog(discovered.ModuleId), SanitizeForLog(args.Data));
+                }
             };
             process.ErrorDataReceived += (_, args) =>
             {
                 if (args.Data is not null)
+                {
+                    _outputTail.Add(discovered.ModuleId, args.Data, isError: true);
                     _logger.LogError("[{ModuleId}] STDERR: {Line}", SanitizeForLog(discovered.ModuleId), SanitizeForLog(args.Data));
+                }
             };
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
