@@ -931,6 +931,17 @@ Things that matter in that loop:
 
 ### Debugging a module
 
+- **`--watch` covers the whole module root.** A save anywhere under the module directory — the host
+  project, the module project itself, its data access — starts a new cycle, after a 500 ms debounce.
+  `bin`, `obj`, `.git` and `.vs` are ignored, so the build the loop itself runs does not retrigger it.
+- **A deploy takes as long as the module takes to stop.** The supervisor stops a module over gRPC and
+  force-kills it after `GracefulShutdownTimeout` (10 s by default); a module host that acknowledges
+  the stop but never exits always costs that full window, on every deploy and every `module stop`.
+  The fix belongs in the module: end the host process when the lifecycle service is asked to stop.
+- **The health gate is the lifecycle gRPC call.** `module dev` waits on
+  `ModuleLifecycle/HealthCheck`, which is also what the supervisor and `/health/ready` report. An
+  ASP.NET `IHealthCheck` in the module does not feed it unless the lifecycle service reads it, so a
+  module can look healthy to the platform while its own health endpoint is red.
 - **Under the supervisor.** The supervisor runs `dotnet <modules>/<id>/<id>.dll`. Attach the debugger
   to that `dotnet` process by its command line. A rebuild with `--watch` swaps the binaries and
   detaches the debugger by design; use `--no-publish` when you want the running build held still.
