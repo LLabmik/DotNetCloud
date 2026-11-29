@@ -10,6 +10,7 @@
 #   sudo ./scripts/deploy.sh --skip-build        # Skip build step (publish existing build output)
 #   sudo ./scripts/deploy.sh --dry-run           # Show what would happen
 #   sudo ./scripts/deploy.sh --verify            # Hash-check assemblies after deploy
+#   sudo ./scripts/deploy.sh --update-store-modules   # Also update installed store modules
 #   sudo ./scripts/deploy.sh --help              # This help
 #
 # Legacy: positional arg is config:
@@ -99,6 +100,7 @@ SKIP_STOP=false
 SKIP_BUILD=false
 DRY_RUN=false
 VERIFY=false
+UPDATE_STORE_MODULES=false
 
 # ============================================================================
 # Parse arguments
@@ -115,6 +117,7 @@ while [ $# -gt 0 ]; do
         --skip-build)  SKIP_BUILD=true; shift ;;
         --dry-run)     DRY_RUN=true; shift ;;
         --verify)      VERIFY=true; shift ;;
+        --update-store-modules) UPDATE_STORE_MODULES=true; shift ;;
         --help|-h)     head -30 "$0" | grep '^#' | sed 's/^# \?//'; exit 0 ;;
         --*)           echo "Error: Unknown option '$1'"; exit 1 ;;
         *)             POSITIONAL_ARGS+=("$1"); shift ;;
@@ -267,6 +270,56 @@ report_store_modules() {
         fi
         echo "    • dotnetcloud.$module_lower: $status"
     done
+}
+
+# ----------------------------------------------------------------------------
+# Store module versions: compare what is installed with what the catalogue offers.
+#
+# This deliberately only *reports* by default. An install runs the module's own
+# schema migrations and is applied by the running supervisor, so it belongs after
+# the service is healthy and behind an explicit flag, never inside a server deploy.
+# ----------------------------------------------------------------------------
+
+# The catalogue URL the platform itself uses (set in /etc/dotnetcloud/config.json;
+# a systemd Environment= name containing a hyphen never reaches the process, which
+# is why the trust keys and this URL live in JSON).
+store_index_url() {
+    local config="/etc/dotnetcloud/config.json"
+    [ -r "$config" ] || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    jq -r '.modules.store.indexUrl // empty' "$config" 2>/dev/null
+}
+
+# "id version" per module, newest version first in the index.
+catalogue_latest_versions() {
+    local url="$1"
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --max-time 20 "$url" 2>/dev/null |
+        jq -r '.packages[] | "\(.id) \((.versions[0].version) // "")"' 2>/dev/null
+}
+
+# The version an installed module reports in its own manifest.
+installed_module_version() {
+    local id="$1"
+    local manifest="$MODULES_DIR/$id/manifest.json"
+    [ -r "$manifest" ] || { echo ""; return 0; }
+    command -v jq >/dev/null 2>&1 || { echo ""; return 0; }
+    jq -r '.version // empty' "$manifest" 2>/dev/null || true
+}
+
+# Wait for the local server to report healthy; module installs need it running.
+wait_for_healthy() {
+    local timeout="${1:-120}"
+    local deadline=$((SECONDS + timeout))
+    command -v curl >/dev/null 2>&1 || return 0
+    while [ $SECONDS -lt $deadline ]; do
+        if curl -fsS --max-time 5 http://127.0.0.1:5080/health/ready 2>/dev/null |
+            grep -Eq '"status"[[:space:]]*:[[:space:]]*"Healthy"'; then
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
 }
 
 # Resolve a module host's build output directory (bin/$CONFIG/net10.0).
@@ -827,7 +880,7 @@ fi
 
 # build, stop, module layout, core publish, module hosts, permissions,
 # template seeding, migrations, start = 9 (plus CLI publish and verify when enabled).
-TOTAL_STEPS=9
+TOTAL_STEPS=10
 if $CLI_NEEDS_PUBLISH; then ((TOTAL_STEPS++)); fi
 if $VERIFY; then ((TOTAL_STEPS++)); fi
 
@@ -1243,6 +1296,76 @@ else
 fi
 
 # ============================================================================
+# Phase 8b: Store modules (version report, optional update)
+# ============================================================================
+STORE_MODULE_FAILURES=0
+step "Checking store modules against the catalogue..."
+if [ "${#STORE_MODULES[@]}" -eq 0 ]; then
+    log "  No store modules configured."
+else
+    store_index=$(store_index_url || true)
+    catalogue=""
+    if [ -n "$store_index" ]; then
+        catalogue=$(catalogue_latest_versions "$store_index" || true)
+    fi
+
+    if [ -z "$catalogue" ]; then
+        log "  ⚠ Could not read the module catalogue; installed store modules were not compared."
+        log "    Check modules.store.indexUrl in /etc/dotnetcloud/config.json and that curl/jq are installed."
+    else
+        store_updates_available=0
+        for module in "${STORE_MODULES[@]}"; do
+            module_id="dotnetcloud.$(echo "$module" | tr '[:upper:]' '[:lower:]')"
+            installed=$(installed_module_version "$module_id")
+            latest=$(echo "$catalogue" | awk -v id="$module_id" '$1 == id { print $2 }')
+
+            if [ -z "$installed" ]; then
+                log "  • $module_id: not installed (catalogue ${latest:-unknown}) — install with: dotnetcloud module install $module_id --from-store"
+            elif [ -z "$latest" ]; then
+                log "  • $module_id: installed $installed (not in the catalogue)"
+            elif [ "$installed" = "$latest" ]; then
+                log "  ✓ $module_id: $installed (catalogue $latest)"
+            else
+                store_updates_available=$((store_updates_available + 1))
+                log "  ↑ $module_id: installed $installed, catalogue $latest"
+            fi
+        done
+
+        if [ "$store_updates_available" -gt 0 ] && ! $UPDATE_STORE_MODULES; then
+            log "    $store_updates_available update(s) available. Re-run with --update-store-modules to install them."
+        fi
+
+        if $UPDATE_STORE_MODULES; then
+            if ! wait_for_healthy 120; then
+                log "  ⚠ Service did not report healthy within 120s; refusing to install store modules."
+                STORE_MODULE_FAILURES=1
+            else
+                for module in "${STORE_MODULES[@]}"; do
+                    module_id="dotnetcloud.$(echo "$module" | tr '[:upper:]' '[:lower:]')"
+                    installed=$(installed_module_version "$module_id")
+                    latest=$(echo "$catalogue" | awk -v id="$module_id" '$1 == id { print $2 }')
+
+                    # Only update what is already installed: installing a module that is
+                    # deliberately absent is an operator decision, not a deploy side effect.
+                    if [ -z "$installed" ] || [ -z "$latest" ] || [ "$installed" = "$latest" ]; then
+                        continue
+                    fi
+
+                    log "  Installing $module_id $installed -> $latest ..."
+                    if "$CLI_INSTALL_ROOT/dotnetcloud" module install "$module_id" --from-store; then
+                        log "    ✓ $module_id is now $(installed_module_version "$module_id"); rollback with: sudo dotnetcloud module rollback $module_id"
+                    else
+                        log "    ✗ $module_id failed to install; stopping here. Rollback: sudo dotnetcloud module rollback $module_id"
+                        STORE_MODULE_FAILURES=1
+                        break
+                    fi
+                done
+            fi
+        fi
+    fi
+fi
+
+# ============================================================================
 # Phase 9: Save deploy state (optional)
 # ============================================================================
 if [ -n "$CURRENT_HEAD" ] && [ "$CURRENT_HEAD" != "unknown" ]; then
@@ -1285,7 +1408,7 @@ END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
 
 PUBLISH_COUNT=${#PUBLISHED_MODULES[@]}
-TOTAL_FAILURES=${publish_failures:-0}
+TOTAL_FAILURES=$(( ${publish_failures:-0} + ${STORE_MODULE_FAILURES:-0} ))
 
 echo ""
 print_summary "$ELAPSED" "$TOTAL_FAILURES" "$((PUBLISH_COUNT + 1))"

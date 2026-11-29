@@ -83,7 +83,17 @@ What it does, in order (so you can tell where it stopped if it fails):
 7. fixes ownership on what it wrote
 8. seeds the default user-content template
 9. `systemctl restart dotnetcloud`
-10. reports the **store-hosted** modules — it deliberately does not build or touch them
+10. reports the **store-hosted** modules — it deliberately does not build or touch them — and compares each installed version with the catalogue, printing `installed 1.2.0, catalogue 1.2.1`
+
+### Updating the store modules
+
+`deploy.sh` will not update them unless you ask. Reported-but-not-updated is the default; to apply the updates in the same run:
+
+```bash
+sudo ./scripts/deploy.sh --verify --update-store-modules
+```
+
+That flag waits for `/health/ready` to report `Healthy` first, then installs one module at a time with `module install <id> --from-store`, stops at the first failure, and prints the rollback command for each module it touched. It only updates modules that are already installed — installing one that is deliberately absent stays an operator decision. Use it after this release: it is how the store-hosted modules pick up the 0.7.4 lifecycle fix.
 
 ## 5. What to look for once it is up
 
@@ -97,10 +107,11 @@ What it does, in order (so you can tell where it stopped if it fails):
 | Module versions | `sudo dotnetcloud module list` | nine in-repo modules; store modules at whatever is installed |
 | Stop is fast | `sudo dotnetcloud module restart dotnetcloud.notes`, time it | sub-second stop for an **in-repo** module; 10 s means the old host binaries are still live |
 | Store trust | `sudo dotnetcloud module install dotnetcloud.example --from-store` | installs `1.1.0`, shows tier **Official** |
+| Store report | the deploy's step 10 output | `installed <x>, catalogue <y>` per store module; `✓` where they match |
 
 ### Things that will look like faults and are not
 
-- **Store-hosted modules still stop slowly.** `deploy.sh` never rebuilds `Tracks`, `Photos`, `Bookmarks`, `Email`, `AI` or `Example` — they are installed from the store and their binaries keep the lifecycle code they were built with. Expect the old 10 s force-kill behaviour on those until they are reinstalled from the store at the new versions (`ai 2.0.2`, `bookmarks 1.2.1`, `email 1.2.1`, `example 1.1.0`, `photos 2.0.1`, `tracks 2.0.1`). `module list` keeps showing the installed versions and does not flag newer ones, so compare against the list above by hand.
+- **Store-hosted modules still stop slowly.** `deploy.sh` never rebuilds `Tracks`, `Photos`, `Bookmarks`, `Email`, `AI` or `Example` — they are installed from the store and their binaries keep the lifecycle code they were built with. Expect the old 10 s force-kill behaviour on those until they are reinstalled from the store at the new versions (`ai 2.0.2`, `bookmarks 1.2.1`, `email 1.2.1`, `example 1.1.0`, `photos 2.0.1`, `tracks 2.0.1`). The deploy prints `installed <x>, catalogue <y>` for each one, and `--update-store-modules` applies them; `module list` itself does not flag newer versions.
 - **One `INF` line per enabled-but-not-installed module.** The reconcile loop used to warn every second (688 lines in 86 s on a dev box). It now reports once, at information level, unless a module that a store package installed has lost its directory — that case warns. Absence of warnings is the healthy state.
 - **`dotnetcloud module log <id>` may 404.** The endpoint it reads (`GET /dev/modules/{id}/log`) is mapped only when the server runs in the `Development` environment. On this host that is expected; the module log tail exists for the dev loop, not production.
 - **`module restart` now actually restarts.** Previously it updated nothing. If a restart takes a while for a *store* module, that is the lifecycle point above, not a hang.
