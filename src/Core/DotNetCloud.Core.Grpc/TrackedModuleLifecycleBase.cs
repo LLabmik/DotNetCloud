@@ -56,6 +56,27 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
     }
 
     /// <summary>
+    /// Gets the module this host runs.
+    /// </summary>
+    /// <remarks>
+    /// Hosts that cannot pass it to the constructor override this instead; a null module means the
+    /// stop only ends the process.
+    /// </remarks>
+    protected virtual IModuleLifecycle? Module => _module;
+
+    /// <summary>
+    /// Gets the host's container for one call.
+    /// </summary>
+    /// <remarks>
+    /// Overriding this is what a host does instead of threading a provider through its constructor:
+    /// <c>context.GetHttpContext().RequestServices</c>. Null means the host passed neither, and health
+    /// then reports unhealthy rather than pretending.
+    /// </remarks>
+    /// <param name="context">The call context.</param>
+    /// <returns>The services, or null.</returns>
+    protected virtual IServiceProvider? ResolveServices(ServerCallContext context) => _services;
+
+    /// <summary>
     /// Stops the module and ends the host process, so the supervisor does not have to kill it.
     /// </summary>
     /// <remarks>
@@ -76,9 +97,10 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
     {
         try
         {
-            if (_module is not null)
+            var module = Module;
+            if (module is not null)
             {
-                await _module.StopAsync(context.CancellationToken).ConfigureAwait(false);
+                await module.StopAsync(context.CancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -86,7 +108,10 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
             return new StopResponse { Success = false, ErrorMessage = ex.Message };
         }
 
-        RequestProcessExit(_services);
+        // Synchronous by design: the host begins graceful shutdown, which drains this in-flight call
+        // before the process exits, so the supervisor still sees an acknowledged stop and never has to
+        // force-kill the module.
+        ResolveServices(context)?.GetService<IHostApplicationLifetime>()?.StopApplication();
         return new StopResponse { Success = true };
     }
 
@@ -110,14 +135,15 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
 
         try
         {
-            if (_services is null)
+            var services = ResolveServices(context);
+            if (services is null)
             {
                 response.Status = HealthStatus.Unhealthy;
                 response.Description = "The host did not pass its service provider to the lifecycle base.";
             }
             else
             {
-                var healthChecks = _services.GetService<HealthCheckService>();
+                var healthChecks = services.GetService<HealthCheckService>();
                 if (healthChecks is null)
                 {
                     response.Status = HealthStatus.Unhealthy;
@@ -173,24 +199,6 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
         return failing.Count == 0
             ? $"{moduleId} is healthy ({report.Entries.Count} check(s))"
             : string.Join("; ", failing);
-    }
-
-    private static void RequestProcessExit(IServiceProvider? services)
-    {
-        var lifetime = services?.GetService<IHostApplicationLifetime>();
-        if (lifetime is null)
-        {
-            return;
-        }
-
-        // Ending the host inside the call would race the response back to the supervisor. ASP.NET
-        // Core's graceful shutdown waits for in-flight requests, but a short delay is what keeps the
-        // acknowledgement visible in practice; the process is gone either way, which is the point.
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
-            lifetime.StopApplication();
-        });
     }
     /// <summary>
     /// Gets the background service tracker for this host, or <c>null</c> when the host
