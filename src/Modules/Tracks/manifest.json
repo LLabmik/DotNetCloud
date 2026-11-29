@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dotnetcloud.tracks",
   "name": "Tracks",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Project management with products, work items, sprints, and team collaboration.",
   "publisher": {
     "id": "dotnetcloud",
