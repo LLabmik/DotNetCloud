@@ -587,7 +587,11 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 return null;
             }
 
-            if (!PathContainment.TryResolveWithin(modulesDir, discovered.ModuleDirectory, out var fullModuleDir))
+            // Containment is checked on the discovered directory, then the value actually launched is
+            // read back from the modules root's own listing below. The check decides whether to go on;
+            // the listing supplies the strings, so nothing handed to ProcessStartInfo is a path this
+            // method assembled from an identifier.
+            if (!PathContainment.TryResolveWithin(modulesDir, discovered.ModuleDirectory, out _))
             {
                 _logger.LogError(
                     "Module {ModuleId} directory {Path} is outside the modules directory",
@@ -604,10 +608,33 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 return null;
             }
 
-            var isDll = fullExePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            // Read the launch paths back from disk instead of reusing the derived ones. The module's
+            // directory is one of the modules root's children, and the executable is one of that
+            // directory's files - so the values that reach ProcessStartInfo are the entry names that
+            // exist inside the contained root, and a module id can at most select among them. It also
+            // keeps the process independent of any path a caller could have reshaped.
+            var moduleDirectory = Directory.GetDirectories(modulesDir)
+                .FirstOrDefault(directory => string.Equals(
+                    Path.GetFileName(directory), discovered.ModuleId, StringComparison.OrdinalIgnoreCase));
+
+            var executablePath = moduleDirectory is null
+                ? null
+                : Directory.GetFiles(moduleDirectory)
+                    .FirstOrDefault(file => string.Equals(
+                        Path.GetFileName(file), Path.GetFileName(fullExePath), StringComparison.OrdinalIgnoreCase));
+
+            if (moduleDirectory is null || executablePath is null)
+            {
+                _logger.LogError(
+                    "Module {ModuleId} could not be resolved to a directory and executable inside the modules directory",
+                    SanitizeForLog(discovered.ModuleId));
+                return null;
+            }
+
+            var isDll = executablePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
             var startInfo = new ProcessStartInfo
             {
-                FileName = isDll ? "dotnet" : fullExePath,
+                FileName = isDll ? "dotnet" : executablePath,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -616,7 +643,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             if (isDll)
             {
-                startInfo.ArgumentList.Add(fullExePath);
+                startInfo.ArgumentList.Add(executablePath);
             }
 
             startInfo.Environment["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId;
@@ -676,7 +703,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                     SanitizeForLog(discovered.ModuleId));
             }
 
-            startInfo.WorkingDirectory = fullModuleDir;
+            startInfo.WorkingDirectory = moduleDirectory;
 
             // A restart starts a new tail: what matters is what the running process said, not the
             // output of the one it replaced.
