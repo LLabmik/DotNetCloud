@@ -52,6 +52,10 @@ public class InstalledModuleConfiguration : IEntityTypeConfiguration<InstalledMo
             .IsRequired()
             .HasMaxLength(20)
             .HasConversion<string>()
+            // The CLR default for this enum is Required, not Bundled, so EF warned that the database
+            // default would silently win for any insert that left the property alone. Naming Bundled
+            // as the sentinel makes "unset" mean exactly that and still lets Required be written.
+            .HasSentinel(ModuleTrustTier.Bundled)
             .HasDefaultValue(ModuleTrustTier.Bundled);
 
         builder.Property(m => m.PublisherId)

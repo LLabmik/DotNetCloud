@@ -396,21 +396,11 @@ internal static class ModuleCommands
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-        var module = await db.InstalledModules
-            // CoreDbContext defaults to NoTracking, so an untracked load would make the status write
-            // below a silent no-op: the command would report success and change nothing.
-            .AsTracking()
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
-
-        if (module is null)
+        if (!await TrySetLifecycleStatusAsync(db, moduleId, newStatus))
         {
             ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
             return 1;
         }
-
-        module.Status = newStatus;
-        module.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
 
         ConsoleOutput.WriteSuccess($"Module '{moduleId}' {verb}.");
         ConsoleOutput.WriteInfo(
@@ -429,27 +419,54 @@ internal static class ModuleCommands
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-        var module = await db.InstalledModules
-            .AsTracking()
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
-
-        if (module is null)
+        // The supervisor reconciles this flag: it restarts the process (minting a fresh launch
+        // credential) and resets the row to Enabled.
+        if (!await TrySetLifecycleStatusAsync(db, moduleId, ModuleInstallStatus.RestartPending))
         {
             ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
             return 1;
         }
-
-        // The supervisor reconciles this flag: it restarts the process (minting a fresh launch
-        // credential) and resets the row to Enabled.
-        module.Status = ModuleInstallStatus.RestartPending;
-        module.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
 
         ConsoleOutput.WriteSuccess($"Restart of module '{moduleId}' requested.");
         ConsoleOutput.WriteInfo(
             $"A running server applies this within {DescribeReconcileLatency()}. " +
             "If it is not running, start it with 'dotnetcloud serve'.");
         return 0;
+    }
+
+    /// <summary>
+    /// Writes a module's persisted lifecycle status.
+    /// </summary>
+    /// <remarks>
+    /// The tracking call is not an optimisation. <see cref="CoreDbContext"/> sets
+    /// <c>QueryTrackingBehavior.NoTracking</c> globally, so an ordinary load returns a detached entity:
+    /// mutating it and saving changes nothing, without an exception and without a non-zero row count.
+    /// <c>module start|stop|restart</c> all reported success this way while the database kept its old
+    /// value. <c>ModuleLifecycleStatusTests</c> pins this path against a no-tracking context.
+    /// </remarks>
+    /// <param name="db">The context to write through.</param>
+    /// <param name="moduleId">The module whose status changes.</param>
+    /// <param name="status">The status to persist.</param>
+    /// <returns><see langword="true"/> when a row was found and the new status was written.</returns>
+    internal static async Task<bool> TrySetLifecycleStatusAsync(
+        CoreDbContext db, string moduleId, string status)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+
+        var module = await db.InstalledModules
+            .AsTracking()
+            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
+
+        if (module is null)
+        {
+            return false;
+        }
+
+        module.Status = status;
+        module.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return true;
     }
 
     /// <summary>
