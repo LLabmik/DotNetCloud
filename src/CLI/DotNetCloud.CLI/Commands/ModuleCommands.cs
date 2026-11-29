@@ -397,6 +397,9 @@ internal static class ModuleCommands
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
         var module = await db.InstalledModules
+            // CoreDbContext defaults to NoTracking, so an untracked load would make the status write
+            // below a silent no-op: the command would report success and change nothing.
+            .AsTracking()
             .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
 
         if (module is null)
@@ -427,6 +430,7 @@ internal static class ModuleCommands
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
         var module = await db.InstalledModules
+            .AsTracking()
             .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
 
         if (module is null)
@@ -1144,6 +1148,7 @@ internal static class ModuleCommands
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
         var existing = await db.InstalledModules
+            .AsTracking()
             .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
 
         var isRequired = RequiredModules.IsRequired(moduleId);
@@ -1230,6 +1235,7 @@ internal static class ModuleCommands
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
         var module = await db.InstalledModules
+            .AsTracking()
             .Include(m => m.CapabilityGrants)
             .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
 
