@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.Data.Services;
 using DotNetCloud.Core.Modules;
@@ -9,6 +10,7 @@ using DotNetCloud.Core.Server.Quotas;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Supervisor;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -111,6 +113,80 @@ public class ProcessSupervisorLoopTests
             $"Expected at least 3 status queries within the wait, saw {scopes.Count}.");
     }
 
+    [TestMethod]
+    public async Task ReconcileReportsAModuleThatWasNeverInstalledAsInformation()
+    {
+        // The catalogue seeds a row for every known module. A host that never installed this one has
+        // nothing to start and nothing wrong with it, so the report must not claim a fault.
+        var log = new SupervisorLogCapture();
+        var scopes = new CountingScopeFactory(CreateScopeFactory());
+        SeedInstalledModule(scopes, "probe.neverinstalled", publisherId: null);
+        var supervisor = CreateSupervisor(log, scopes);
+
+        try
+        {
+            await supervisor.StartAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => log.CountContaining("is enabled but is not installed on this host") == 1,
+                "a never-installed module to be reported once");
+        }
+        finally
+        {
+            using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await supervisor.StopAsync(stopTimeout.Token);
+            supervisor.Dispose();
+        }
+
+        Assert.AreEqual(
+            0,
+            log.CountContaining("was installed from a store package"),
+            "a module with no install record must not be reported as a lost installation");
+    }
+
+    [TestMethod]
+    public async Task ReconcileWarnsWhenAStoreInstalledModuleLosesItsBinaries()
+    {
+        // Only the package installer records a publisher, so a publisher on the row means the module
+        // really was installed here: a missing directory is a fault nothing will recover from.
+        var log = new SupervisorLogCapture();
+        var scopes = new CountingScopeFactory(CreateScopeFactory());
+        SeedInstalledModule(scopes, "probe.storeinstalled", publisherId: "acme-modules");
+        var supervisor = CreateSupervisor(log, scopes);
+
+        try
+        {
+            await supervisor.StartAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => log.CountContaining("was installed from a store package") == 1,
+                "a lost installation to be reported once");
+        }
+        finally
+        {
+            using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await supervisor.StopAsync(stopTimeout.Token);
+            supervisor.Dispose();
+        }
+
+        Assert.AreEqual(
+            0,
+            log.CountContaining("is enabled but is not installed on this host"),
+            "an installed module must not be reported as never installed");
+    }
+
+    private static void SeedInstalledModule(
+        CountingScopeFactory scopes, string moduleId, string? publisherId)
+    {
+        using var scope = scopes.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+        dbContext.InstalledModules.Add(new InstalledModule
+        {
+            ModuleId = moduleId,
+            Status = "Enabled",
+            PublisherId = publisherId,
+        });
+        dbContext.SaveChanges();
+    }
+
     private ProcessSupervisor CreateSupervisor(SupervisorLogCapture log, CountingScopeFactory scopes)
     {
         var options = new ProcessSupervisorOptions
@@ -153,8 +229,14 @@ public class ProcessSupervisorLoopTests
     private IServiceScopeFactory CreateScopeFactory()
     {
         var services = new ServiceCollection();
+
+        // One name and one explicit root, defined outside the options callback: AddDbContext runs that
+        // callback again for every context it creates, so a Guid inside it gives each scope its own
+        // empty database and a seeded row would never be visible to the supervisor.
+        var databaseName = $"ProcessSupervisorLoopTests_{Guid.NewGuid():N}";
+        var root = new InMemoryDatabaseRoot();
         services.AddDbContext<CoreDbContext>(options =>
-            options.UseInMemoryDatabase($"ProcessSupervisorLoopTests_{Guid.NewGuid():N}"));
+            options.UseInMemoryDatabase(databaseName, root));
         services.AddSingleton<ITableNamingStrategy>(new PostgreSqlNamingStrategy());
 
         var provider = services.BuildServiceProvider();
