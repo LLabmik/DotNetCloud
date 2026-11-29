@@ -381,6 +381,31 @@ Implement the base the SDK ships (`TrackedModuleLifecycleBase` in `DotNetCloud.C
 `lifecycle.proto` surface, idempotency and the failure reporting the supervisor expects are handled
 for you; override `Initialize`/`Start`/`Stop` rather than hand-rolling the gRPC service.
 
+### What the base class does for you
+
+`Stop` and `HealthCheck` are implemented once in `TrackedModuleLifecycleBase`, so every
+first-party host behaves identically and a new module cannot copy a stale version of them. Your
+host overrides two hooks and nothing else:
+
+```csharp
+protected override IModuleLifecycle? Module => _module;
+
+protected override IServiceProvider? ResolveServices(ServerCallContext context) =>
+    context.GetHttpContext().RequestServices;
+```
+
+- **`Stop` stops your module, then ends the host process.** `Module.StopAsync` runs first, then the
+  base calls `StopApplication()` synchronously, so the process exits in milliseconds. Returning a
+  successful response is not enough on its own: the supervisor waits out `GracefulShutdownTimeout`
+  (10 s) and force-kills whatever is left, which turns a clean shutdown into a delayed one.
+- **`HealthCheck` reports your registered checks.** Whatever you add with
+  `builder.Services.AddHealthChecks().AddCheck<T>("name")` is evaluated per call and mapped to the
+  supervisor's status: any `Unhealthy` entry fails the check and fails a `module dev` deploy's
+  health gate, `Degraded` maps to `Degraded`. A host with no checks reports healthy. The description
+  is `"<moduleId> is healthy (n check(s))"`, or the failing entries joined with `; `.
+- **Metadata comes from the environment.** `DOTNETCLOUD_MODULE_ID` and `DOTNETCLOUD_MODULE_VERSION`
+  are set by the supervisor; the base returns them on every response.
+
 ### Lifecycle guarantees
 
 | Phase             | Called                                    | Purpose                                              |
@@ -937,9 +962,10 @@ Things that matter in that loop:
 - **A deploy takes as long as the module takes to stop.** The supervisor stops a module over gRPC and
   force-kills it after `GracefulShutdownTimeout` (10 s by default). A host that acknowledges the stop
   but never ends its process therefore adds that whole window to every deploy and every
-  `module stop`. The shipped hosts end the process once the stop response has been written, so a stop
-  takes milliseconds; a third-party host should do the same — see `MyModuleLifecycleService` in the
-  template.
+  `module stop`. `TrackedModuleLifecycleBase` ends the process synchronously once your module's
+  `StopAsync` returns, so a stop takes milliseconds — inherit it instead of hand-rolling `Stop`.
+  Observed on the shipped Example host: stop acknowledged, process gone 0.3 s later, new process
+  spawned 29 ms after that.
 - **The health gate runs the host's own checks.** `ModuleLifecycle/HealthCheck` executes everything
   registered with `AddHealthChecks()`, maps the result to the lifecycle contract, and names the
   failing checks in its description; the supervisor and `/health/ready` report exactly that, and
@@ -951,8 +977,10 @@ Things that matter in that loop:
 - **Without the supervisor.** `dotnet run --project DotNetCloud.Modules.MyModule.Host` starts the
   host with `InMemoryDncModuleApi`, so module code can be stepped through with no platform running
   and with canned answers from the core API.
-- **Logs.** Module stdout and stderr go to the server's log sink, not to the CLI. A failed health
-  check names the server log instead of printing a tail.
+- **Logs.** Module stdout and stderr go to the server's log sink, and the supervisor keeps the last
+  200 lines of each module in memory. Read them with `dotnetcloud module log <module-id> --lines N`;
+  a dev deploy that fails its health gate prints the tail itself, so the reason is usually in the
+  CLI output already.
 
 ---
 
