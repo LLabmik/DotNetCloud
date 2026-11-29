@@ -362,7 +362,7 @@ public sealed class ModuleManifestLoader
         }
         catch (JsonException ex)
         {
-            _logger.LogError(ex, "Failed to parse manifest.json at {Path}", manifestPath);
+            _logger.LogError(ex, "Failed to parse manifest.json at {Path}", LogSanitizer.Sanitize(manifestPath));
             return ManifestValidationResult.Failure($"Invalid JSON in manifest: {ex.Message}");
         }
 
@@ -451,8 +451,8 @@ public sealed class ModuleManifestLoader
         {
             _logger.LogWarning(
                 "Manifest validation failed for {ModuleId}: {Errors}",
-                manifest.Id ?? expectedModuleId,
-                string.Join("; ", errors));
+                LogSanitizer.Sanitize(manifest.Id ?? expectedModuleId),
+                LogSanitizer.Sanitize(string.Join("; ", errors)));
 
             return ManifestValidationResult.Failure([.. errors]);
         }
@@ -753,7 +753,7 @@ public sealed class ModuleManifestLoader
     {
         _logger.LogWarning(
             "No manifest.json for module {ModuleId}, using default manifest",
-            moduleId);
+            LogSanitizer.Sanitize(moduleId));
 
         return new ModuleManifestData
         {
