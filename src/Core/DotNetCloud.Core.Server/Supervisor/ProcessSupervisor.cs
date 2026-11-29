@@ -892,14 +892,65 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 }
                 else if (_missingModuleDirectories.TryAdd(moduleId, 0))
                 {
-                    // Enabled with no binaries on this host is a normal state - the module was never
-                    // installed here - so it is worth saying once, not on every reconcile pass.
-                    _logger.LogWarning(
-                        "Module {ModuleId} is Enabled but has no binaries in the modules directory, so it " +
-                        "will not start until it is installed. Reported once, not on every pass.",
-                        SanitizeForLog(moduleId));
+                    await ReportMissingModuleDirectoryAsync(moduleId, cancellationToken);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Reports a module that is Enabled with no binaries under the modules directory.
+    /// </summary>
+    /// <remarks>
+    /// Two very different situations end up here, and they deserve different levels. A module the
+    /// catalogue seeded but that was never installed on this host has nothing to start and nothing is
+    /// wrong with it: information, not a warning. A module that <em>was</em> installed here and whose
+    /// directory has since gone is a real fault, because nothing will ever start it again, so that one
+    /// warns. The discriminator is the publisher the package installer records - catalogue seeding
+    /// records none - and it is a database round trip only on the first pass that finds the module
+    /// missing, because the caller remembers the answer.
+    /// </remarks>
+    /// <param name="moduleId">The module that has no directory.</param>
+    /// <param name="cancellationToken">The token that abandons the report.</param>
+    private async Task ReportMissingModuleDirectoryAsync(string moduleId, CancellationToken cancellationToken)
+    {
+        if (await HasStoreInstallRecordAsync(moduleId, cancellationToken))
+        {
+            _logger.LogWarning(
+                "Module {ModuleId} was installed from a store package, but its binaries are no longer in the " +
+                "modules directory. Reinstall it, or disable it.",
+                SanitizeForLog(moduleId));
+            return;
+        }
+
+        _logger.LogInformation(
+            "Module {ModuleId} is enabled but is not installed on this host, so there is nothing to start.",
+            SanitizeForLog(moduleId));
+    }
+
+    /// <summary>
+    /// Determines whether a module was installed from a store package on this host.
+    /// </summary>
+    /// <param name="moduleId">The module to look up.</param>
+    /// <param name="cancellationToken">The token that abandons the lookup.</param>
+    /// <returns>True when the row carries a publisher, which only the package installer writes.</returns>
+    private async Task<bool> HasStoreInstallRecordAsync(string moduleId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+
+            return await dbContext.InstalledModules
+                .AsNoTracking()
+                .AnyAsync(m => m.ModuleId == moduleId && m.PublisherId != null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Unknown provenance is not a reason to cry wolf: fall back to the information level.
+            _logger.LogDebug(
+                ex, "Could not read the install record for module {ModuleId}", SanitizeForLog(moduleId));
+            return false;
         }
     }
 
