@@ -125,7 +125,11 @@ internal sealed class ModuleDiscoveryService
 
         if (!Directory.Exists(moduleDir))
         {
-            _logger.LogWarning(
+            // An absent directory is a fact, not a fault: a module can be Enabled in the database and
+            // simply not installed on this host, which is the normal state of a partial install. It is
+            // logged at debug so the per-second status reconcile pass cannot fill the log with it; the
+            // callers that care (explicit start, restart, the reconcile loop) report it in context.
+            _logger.LogDebug(
                 "Module directory not found for {ModuleId} at {Path}",
                 LogSanitizer.Sanitize(moduleId), LogSanitizer.Sanitize(moduleDir));
             return null;

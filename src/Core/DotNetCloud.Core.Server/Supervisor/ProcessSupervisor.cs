@@ -52,6 +52,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     /// <summary>1 while a status reconcile pass is in flight; the re-entrancy guard.</summary>
     private int _statusReconcileRunning;
 
+    /// <summary>
+    /// Module ids already reported as Enabled with no binaries on this host, so the reconcile loop
+    /// says it once per module rather than once per pass. An entry is dropped when the binaries show up.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _missingModuleDirectories =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public ProcessSupervisor(
         ILogger<ProcessSupervisor> logger,
         IOptions<ProcessSupervisorOptions> options,
@@ -184,6 +191,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
+        // The binaries are here, so stop treating the absence as current: the reconcile loop will
+        // probe this module again from now on.
+        _missingModuleDirectories.TryRemove(moduleId, out _);
+
         await StartModuleCoreAsync(discovered, cancellationToken);
     }
 
@@ -205,7 +216,15 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         var discovered = _discoveryService.DiscoverModule(moduleId);
         if (discovered is not null)
         {
+            _missingModuleDirectories.TryRemove(moduleId, out _);
             await StartModuleCoreAsync(discovered, cancellationToken);
+        }
+        else
+        {
+            // Discovery reports absence only at debug now, so a restart that cannot find the binaries
+            // has to say so itself or it would look like a silent no-op.
+            _logger.LogWarning(
+                "Cannot restart module {ModuleId}: not found on filesystem", SanitizeForLog(moduleId));
         }
     }
 
@@ -855,13 +874,30 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 && (!_modules.TryGetValue(moduleId, out var existing)
                     || existing.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping))
             {
+                // Already known to have no binaries here: it was reported once, and probing it on every
+                // pass only fills the log. Starting it (an install, a dev deploy) clears the marker.
+                if (_missingModuleDirectories.ContainsKey(moduleId))
+                {
+                    continue;
+                }
+
                 var discovered = _discoveryService.DiscoverModule(moduleId);
                 if (discovered is not null)
                 {
+                    _missingModuleDirectories.TryRemove(moduleId, out _);
                     _logger.LogInformation(
                         "Starting module {ModuleId} because its database status is Enabled",
                         SanitizeForLog(moduleId));
                     await StartModuleCoreAsync(discovered, cancellationToken);
+                }
+                else if (_missingModuleDirectories.TryAdd(moduleId, 0))
+                {
+                    // Enabled with no binaries on this host is a normal state - the module was never
+                    // installed here - so it is worth saying once, not on every reconcile pass.
+                    _logger.LogWarning(
+                        "Module {ModuleId} is Enabled but has no binaries in the modules directory, so it " +
+                        "will not start until it is installed. Reported once, not on every pass.",
+                        SanitizeForLog(moduleId));
                 }
             }
         }
