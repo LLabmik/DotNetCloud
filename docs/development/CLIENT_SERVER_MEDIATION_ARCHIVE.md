@@ -1,3 +1,74 @@
+## Archived: Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)
+
+**Status:** installed ✅ · verified ✅ · packaging only (no core deploy, no source change) · docs updated, commit pending operator approval
+**Branch:** `chore/slimmer-module-packages` · **From:** the handoff written by the client agent on `monolith` · **Target:** production (`https://cloud.dotnetcloud.net/`) · **Client impact:** none
+
+### Why
+
+Six recycled store versions re-cut from the same sources, with the package no longer carrying (a) the
+pre-compressed `.br`/`.gz` copies of the framed Blazor WASM bundle (the module host serves `wwwroot`
+with `UseStaticFiles`, which never requests them) or (b) the platform's server-only dependencies in the
+browser restore graph (EF Core and providers, ASP.NET Identity, OpenIddict, BouncyCastle, PKCS; 77
+assemblies). Behaviour unchanged — an upgrade, not a fix. The brief asked for six modules;
+`dotnetcloud.example` was excluded by the moderator ("do not want example installed on prod"), and it
+was not present on prod anyway.
+
+### Pre-flight (read-only)
+
+| Check | Result |
+| --- | --- |
+| install layout | source deploy — `.last-deploy-commit` `4f0dbe9e`, `VERSION` `sdk-v0.7.5` |
+| module inventory | 15 modules; `ai` 2.0.3 (Store), `bookmarks` 1.2.0 (Bundled), `email` 1.2.0 (Bundled), `photos` 2.1.0 (Store), `tracks` 2.0.0 (Bundled); **no `dotnetcloud.example` binary dir** |
+| store | `indexUrl` = `https://modules.dotnetcloud.net/index/v1/index.json`; live catalogue offered `ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2, `photos` 2.1.1, `tracks` 2.0.2 |
+| health baseline | `Healthy — 14 module(s) — all healthy` |
+| binary sizes | `ai` 84M, `bookmarks` 147M, `email` 157M, `photos` 87M, `tracks` 164M |
+
+Note: the brief's “Installed” column read 1.2.1 / 1.2.1 / 2.0.1 for bookmarks / email / tracks; prod
+actually ran 1.2.0 / 1.2.0 / 2.0.0. Rollback pins were adjusted to what was really installed.
+
+### What was done
+
+1. **DB backup (manual).** `dotnetcloud backup` still cannot dump (its `sqlcmd` call omits `-C` →
+   self-signed cert rejected). `sqlcmd -C "BACKUP DATABASE [DotNetCloud] TO DISK='DotNetCloud-pre-module-repack-20261130.bak'
+   WITH FORMAT, INIT, COMPRESSION"` → 111 769 pages, 11.1 s, recorded in `msdb` as 875 MB.
+2. **Cache drop + pinned installs.** `rm -rf /var/lib/dotnetcloud/store-cache/index`, then
+   `module install <id> --from-store --version <pin> -y` for `ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2,
+   `photos` 2.1.1, `tracks` 2.0.2. All five: `Trust tier: Official`, `Signature: store-2027 (trusted)`,
+   isolated data store provisioned, exit 0. The script aborted on any non-zero exit — none occurred.
+
+### Verification
+
+- `module list`: `dotnetcloud.ai 2.0.4`, `bookmarks 1.2.2`, `email 1.2.2`, `photos 2.1.1`,
+  `tracks 2.0.2` — each `● Enabled  Store  Active`; total still **15** modules, `dotnetcloud.example` absent.
+- Journal: `AI module initialized successfully` (17:24:49), `Bookmarks …` (17:25:28), `Email …` (17:25:48),
+  `Photos …` (17:25:58), `Tracks module initialized successfully with real-time, cross-module, Chat
+  integration, webhook, and automation event handlers` (17:26:23). **Zero** `did not complete
+  initialization` / `no service for type`.
+- Tracks schema: `Module dotnetcloud.tracks: created 0, skipped 138, still failing 0` +
+  `Tracks database schema is up to date`.
+- `/health/ready`: `Healthy — 14 module(s) — all healthy` (same count as baseline).
+- `/modules/dotnetcloud.{ai,bookmarks,email,photos,tracks}` → `302` each.
+- Binary dirs after: `ai` 74M, `bookmarks` 74M, `email` 83M, `photos` 77M, `tracks` 81M (≈250 MB freed).
+  `photos` moved least — 2.1.0 was already a slimmer store build.
+
+### Deliberate non-changes
+
+- **`dotnetcloud.example` was not installed** (moderator instruction; it was not on prod).
+- No core deploy, no source change, no `deploy.sh` run, no service restart beyond the supervisor's own
+  per-module restart.
+- Rollback pins are the *actually installed* versions: `ai` 2.0.3, `bookmarks` 1.2.0, `email` 1.2.0,
+  `photos` 2.1.0, `tracks` 2.0.0 — all still served by the catalogue (nothing yanked).
+
+### Gotchas worth keeping
+
+- Installs flip `Bundled` → `Store` trust for `bookmarks` / `email` / `tracks`; expected, and the module
+  dirs become `root`-owned like the other store installs.
+- `photos` and `tracks` are restarted last and report `RestartPending`, then `Stopping`, then the usual
+  transient `Unavailable … Cannot assign requested address (localhost:80)` / `… is not initialized` for
+  ~30–90 s. Health clears by itself — do not intervene.
+
+---
+
 ## Archived: Server agent (`cloud.kimball.home`) — production deploy of the module lifecycle handshake + store install of `dotnetcloud.ai` 2.0.3 / `dotnetcloud.example` 1.1.1 (2026-11-30)
 
 **Status:** deployed ✅ · installed ✅ · verified ✅ · no source change (deploy from `main`) · docs updated, commit pending operator approval
