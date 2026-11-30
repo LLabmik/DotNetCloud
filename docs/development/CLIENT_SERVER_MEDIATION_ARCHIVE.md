@@ -1,3 +1,38 @@
+## Archived: Server agent (`mint22`) — store install of `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1, lifecycle handshake confirmed (2026-11-29)
+
+**Status:** installed ✅ · verified ✅ · dev builds removed ✅ · no code change, nothing to commit
+**From:** the handoff written by the client agent on `monolith` · **Target:** `mint22` · **Client impact:** none
+
+### Why
+
+`mint22` was running **unsigned dev builds** of both hosts, standing in for the event-bus fix. The signed store packages existed (`2.0.3` / `1.1.1`, built and published the same day), so the stand-ins had to be replaced by the supported install — otherwise the fix was never delivered through the mechanism customers use, and the next upgrade would silently revert to the broken hosts.
+
+### What was done
+
+1. **Core precondition checked.** `/opt/dotnetcloud/DotNetCloud.Core.Server.dll` (built after PR #221 `b97ad10e`) contains `ModuleLifecycleHandshake`. Without that the hosts cannot be fixed by a package swap at all.
+2. **Catalogue cache dropped** — `sudo rm -rf /var/lib/dotnetcloud/store-cache/index`. It was stale (21:28, `ai` 2.0.2 / `example` 1.1.0); afterwards the resolver offered the new versions.
+3. **Installed from the store** — `sudo dotnetcloud module install dotnetcloud.ai --from-store -y` then `… dotnetcloud.example --from-store -y`. Both reported *trust tier Official*, *signature `store-2027` (trusted)*, *data store Isolated*, and provisioned an isolated data store. Installed SHA-256 matched the published catalogue exactly (`33f5c8be…555d19` / `02134caa…370d5e`).
+4. **Dev-deploy state removed — but not with `--restore`** (see gotcha). `.dev/dotnetcloud.ai` and `.dev/dotnetcloud.example` were deleted, leaving `/opt/dotnetcloud/modules/.dev` empty.
+
+### Evidence
+
+- `module list`: `dotnetcloud.ai` **2.0.3**, `dotnetcloud.example` **1.1.1** — both `Enabled`, `Trust: Store`, sandbox `Active`; all 15 modules `Active`.
+- Module processes running from `/opt/dotnetcloud/server/modules/<id>/` (PIDs spawned by the supervisor after the install).
+- Journal: `Initializing AI module via gRPC: dotnetcloud.ai` → `AI module initialized successfully`, and `Example module initialized successfully`; **no** `did not complete initialization` / `No service for type 'DotNetCloud.Core.Events.IEventBus'`.
+- `/health/ready`: `Healthy — 15 module(s), all healthy`; no `Unhealthy`/`Degraded` entries, no errors in the log since the install.
+- `/modules/dotnetcloud.ai` and `/modules/dotnetcloud.example` answer `302` (auth redirect) — the module routes serve rather than `502`/`503`.
+- The known cgroup warning (`Cannot apply cgroup limits …`) appeared as usual; it is environmental and pre-existing.
+
+### Gotcha worth keeping — `module dev --restore` reverts a store upgrade
+
+`ModuleDevDeployService.RestoreAsync` moves the **live** module directory to `.dev/<id>/staging/displaced` and promotes `.dev/<id>/previous` into place. It is a rollback to the pre-dev-deploy build, *not* a "clear the dev state" command. On `mint22` that slot held the broken `2.0.2` / `1.1.0`, so running the handoff's step 4 as written would have undone the install it had just performed. Deleting `.dev/<id>` is the safe equivalent: it removes the dev-deploy state **and** the stale payloads. Trade-off: the dev-slot rollback path disappears — use `module install <id> --from-store --version <old>` instead.
+
+### Follow-on
+
+None. The next store upgrade replaces 2.0.3 / 1.1.1 through the normal catalogue flow.
+
+---
+
 ## Archived: Client agent (`monolith`) — repack `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 with the event-bus fix (2026-11-29)
 
 **Status:** packed ✅ · signed ✅ · published ✅ · verified ✅ · committed + pushed ✅
