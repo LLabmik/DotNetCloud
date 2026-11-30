@@ -1,3 +1,53 @@
+## Archived: Client agent (`monolith`) — repack `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 with the event-bus fix (2026-11-29)
+
+**Status:** packed ✅ · signed ✅ · published ✅ · verified ✅ · committed + pushed ✅
+**Branch:** `release/ai-example-event-bus` (cut from `origin/main` @ `467d9c5c`) · **From:** `monolith` · **Target:** the module store + `mint22` · **Client impact:** none
+
+### Why
+
+`AiModule.InitializeAsync` / `ExampleModule.InitializeAsync` resolve `IEventBus`, which their hosts never registered. Before 0.7.4 this was invisible because hosts answered a constant `Healthy`; once the core drove `Initialize → Start` it became the only reason those two modules were not fully initialised:
+
+```
+Module dotnetcloud.ai did not complete initialization: No service for type
+'DotNetCloud.Core.Events.IEventBus' has been registered.
+```
+
+The code fix was already written on `fix/module-lifecycle-initialize` (`b2360874`); what was missing was the *distribution* of it — the packages had to be rebuilt, signed with `store-2027` (the publisher key every client pins) and published, and that key lives on `monolith`.
+
+### What was done
+
+1. **Branch from `main`, not the tag.** Cherry-picked `b2360874` onto `origin/main` (`467d9c5c`) as `b8fcc30d`. Building from `v0.7.4` would have packed the wrong version numbers: the 2.0.2 / 1.1.0 bumps exist only on `main`.
+2. **Version bump** (`9aa1636a`): `src/Modules/AI/manifest.json` 2.0.2 → **2.0.3**, `src/Modules/Example/manifest.json` 1.1.0 → **1.1.1**. The C# `*ModuleManifest` values were deliberately left alone (the packed version comes from `manifest.json`).
+3. **Packed and signed** with the platform CLI (`dotnetcloud module pack --rid linux-x64 --rid win-x64 --sign-key <store-2027>`):
+
+   | Package | Entries | Size | SHA-256 |
+   | --- | --- | --- | --- |
+   | `dotnetcloud.ai-2.0.3.dncpkg` | 732 | 60,726,398 | `33f5c8be1fd44869b037a40299e4756b43d1c4152d5f22ded8a361c2e5555d19` |
+   | `dotnetcloud.example-1.1.1.dncpkg` | 706 | 60,219,444 | `02134caa1105000865397f9ad0fe69efd40a7519fb50e2eb2a497176d5370d5e` |
+
+4. **Published.** Catalogue rebuilt and re-signed (`index/v1/index.json` + `.sig`, **6 modules / 17 versions**); packages placed in the store's package root; new release staged, `current` swapped, app pool recycled.
+
+### Evidence
+
+- **Pre-flight parity:** the live catalogue was a strict subset of the rebuild — same 15 versions, **identical `sha256` per version**, plus the two new ones. Nothing was rolled back by publishing.
+- **Fix inside the artefact, not just the tree:** both `.dncpkg` archives are zips; `files/linux-x64/<host>.dll` was extracted and checked for `AddInProcessEventBus`.
+- **Post-deploy:** `/health/ready` 200; `/index/v1/index.json` 200 with 17 versions and both new versions advertised; both `.dncpkg` URLs 200 `application/octet-stream`; the served `index.json` and `.sig` are **byte-identical** (`615DD4BA…6B9F` / `E60D4C7C…1B7A`) to the locally signed pair; a package downloaded over HTTPS re-verified as *valid and signed by a trusted key*.
+- **Store repo:** `validate` → OK (17 packages), `verify-index` → verifies. Committed `94b6da2` (6 files) and pushed.
+
+### Gotchas worth keeping
+
+- `module pack --output` takes a **package file path**, not a directory — `--output artifacts/packages` writes a file named `packages`.
+- A re-packed **same-version** nupkg is invisible to the local NuGet cache (`.nuget/packages`, set by `NuGet.config`): delete `dotnetcloud.*/<version>` before rebuilding, or the old nupkg silently wins.
+- `module verify` **binds the filename** — a renamed `.dncpkg` fails with `SIGNATURE_INVALID` / `MANIFEST_MISMATCH`. That is the guard working, not a broken package.
+- The modules site is the `DotNetCloud.ModuleStore.Web` **app**, not the static site; deploy with `scripts/deploy-app.ps1`, and package bytes are not part of a release (they live in the store's `data\packages`).
+- `store-cache` (the catalogue cache) belongs to the **core**, not to the store host.
+
+### Follow-on
+
+`mint22` must replace its unsigned dev builds with these packages — that is the active handoff in `CLIENT_SERVER_MEDIATION_HANDOFF.md`.
+
+---
+
 ## Archived: Server agent (`mint22`) — security audit remediation, batch 2: HLS regression test + background-work refactors — deployed, not committed (2026-10-25)
 
 **Status:** implemented ✅ · tested ✅ · deployed + live-verified ✅ · **not committed** (awaiting operator approval)
