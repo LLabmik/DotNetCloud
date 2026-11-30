@@ -1,3 +1,52 @@
+## Archived: Server agent (`cloud.kimball.home`) — production deploy of the module lifecycle handshake + store install of `dotnetcloud.ai` 2.0.3 / `dotnetcloud.example` 1.1.1 (2026-11-30)
+
+**Status:** deployed ✅ · installed ✅ · verified ✅ · no source change (deploy from `main`) · docs updated, commit pending operator approval
+**From:** the handoff written by the client agent on `monolith` · **Target:** production (`https://cloud.dotnetcloud.net/`) · **Client impact:** none
+
+### Why
+
+Production was still running a core built before PR #221 (`b97ad10e`): `rg -a -c 'ModuleLifecycleHandshake' …/DotNetCloud.Core.Server.dll` returned `0`, so neither module could finish `Initialize` (`No service for type 'DotNetCloud.Core.Events.IEventBus'`). The packages were already published and signed; only the core and the installs were missing.
+
+### Pre-flight (read-only)
+
+| Check | Result |
+| --- | --- |
+| install layout | source deploy — `.last-deploy-commit` present (`fc6da3e7`, 2026-11-25), `VERSION` 0.7.1 |
+| handshake in deployed core | **0** → §1 deploy required |
+| modules before | `dotnetcloud.ai` 2.0.1 (Bundled), `dotnetcloud.example` 1.0.2 (Store); no init failures in the previous 7 days |
+| store | `indexUrl` = `https://modules.dotnetcloud.net/index/v1/index.json`; catalogue offered `ai` 2.0.3 / `example` 1.1.1 |
+| health baseline | `Healthy — 15 module(s)` |
+
+### What was done
+
+1. **DB backup.** `dotnetcloud backup` could not dump (its `sqlcmd` invocation omits `-C`, so the self-signed SQL cert is rejected; `--yes` is also not a valid flag in this CLI build). Took the dump manually with `sqlcmd -C`: `BACKUP DATABASE [DotNetCloud] TO DISK = N'DotNetCloud-pre-deploy-20261130.bak' WITH COPY_ONLY, COMPRESSION, INIT` → 121 546 pages, 11.3 s, success. The storage zip backup was skipped deliberately: 94 GB storage vs 63 GB free, and module installs do not touch blobs.
+2. **Deployed the core.** `sudo ./scripts/deploy.sh --force --verify` from `main` @ `2cac6601` (contains `b97ad10e`). Full build 255 s, deploy 479 s, **All 10 targets succeeded**, assemblies hash-verified, service restarted. `.last-deploy-commit` = `2cac6601f8ef`, `VERSION` = `0.7.4` (git-describe mismatch vs post-0.7.4 code — expected, left alone).
+3. **Verified the handshake landed.** `rg -a -c 'ModuleLifecycleHandshake' DotNetCloud.Core.Server.dll` → **2**.
+4. **Installed both packages pinned.** Dropped `/var/lib/dotnetcloud/store-cache/index` (did not exist yet), then `module install … --from-store --version <pin> -y` for both. Trust tier Official, signature `store-2027` (trusted), isolated data store provisioned, SHA-256 matched the catalogue. The supervisor restarted both hosts on its own (`Restarting module dotnetcloud.ai` 23:56:36, `…example` 23:56:47) and the `RestartPending` flag cleared to `● Enabled`.
+
+### Evidence
+
+- `module list`: `dotnetcloud.ai 2.0.3 ● Enabled Store Active 2` / `dotnetcloud.example 1.1.1 ● Enabled Store Active 2`.
+- Journal: `Initializing AI module via gRPC: dotnetcloud.ai` → `AI module initialized successfully` (23:56:46); `Example module initialized successfully` (23:56:53) → `Example module started`. Zero matches for `did not complete initialization` / `IEventBus` since the deploy.
+- Schema: `Module dotnetcloud.ai: created 0, skipped 7, still failing 0` + `AI database schema is up to date`.
+- `/health/ready`: `Healthy — 15 module(s), all healthy` (baseline 15 — neither module was newly installed).
+- `/modules/dotnetcloud.ai` and `/modules/dotnetcloud.example` → `302`.
+- Transient during convergence: `/health/ready` briefly reported `Unhealthy` with `photos … Cannot assign requested address (localhost:80)` while that module was being restarted; it cleared on its own, and photos answered health checks over its unix socket throughout.
+
+### Gotchas worth keeping
+
+- `sudo dotnetcloud backup --yes` → **`--yes` is not a valid flag** on this CLI build (only `--db-dump` / `--no-db-dump` / `-s` / `-o` / …).
+- The CLI's DB dump shells out to `sqlcmd` **without** `-C`, so a self-signed SQL Server cert fails with `certificate verify failed` even though the app's connection string has `TrustServerCertificate=True`.
+- `sudo dotnetcloud backup -s https://localhost:5443` fails TLS (the certificate is for the public name); `-s https://cloud.dotnetcloud.net` needs auth (`401`). Use the manual `sqlcmd -C` dump.
+- `/health/ready` on `127.0.0.1:5080` returns `400` without a `Host: cloud.dotnetcloud.net` header, and `307` to HTTPS with one — read it as `curl -sSk -H 'Host: cloud.dotnetcloud.net' https://127.0.0.1:5443/health/ready`.
+- `deploy.sh` lists the **other** store modules as upgradable (`tracks` 2.0.0→2.0.1, `photos` 2.0.0→2.0.1, `bookmarks` 1.2.0→1.2.1, `email` 1.2.0→1.2.1). Left alone on purpose — this handoff pins `ai` and `example` only.
+
+### Follow-on
+
+None for this item. Four other store modules have catalogue updates available (see the deploy gotcha); installing them is a separate, operator-approved batch.
+
+---
+
 ## Archived: Server agent (`mint22`) — store install of `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1, lifecycle handshake confirmed (2026-11-29)
 
 **Status:** installed ✅ · verified ✅ · dev builds removed ✅ · no code change, nothing to commit
