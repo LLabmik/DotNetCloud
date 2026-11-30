@@ -151,7 +151,7 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
       "HealthCheckTimeout": "00:00:30",
       "KeepPreviousVersion": true,
       "TrustedKeys": {
-        "store-2026": "<base64 32-byte Ed25519 public key>"
+        "store-2027": "<base64 32-byte Ed25519 public key>"
       },
       "RevokedKeyIds": []
     }
@@ -199,10 +199,12 @@ Pin the **current and previous** index key ids while the store rotates:
 
 ```json
 "TrustedKeys": {
-  "store-2027": "<base64 current>",
-  "store-2026": "<base64 previous>"
+  "store-2027": "<base64 current>"
 }
 ```
+
+The 2026 keys were retired on 2026-11-30 once every live version was signed with `store-2027`; only
+the current id is pinned.
 
 An index signed by either verifies, so servers do not have to move in lock-step with the store.
 `RevokedKeyIds` wins over `TrustedKeys`, so a compromised key can be disabled without deleting its

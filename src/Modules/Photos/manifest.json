@@ -10,7 +10,7 @@
     "url": "https://dotnetcloud.net"
   },
   "moduleApiVersion": 1,
-  "minCoreVersion": "0.8.0",
+  "minCoreVersion": "0.7.5",
   "dataStore": "isolated",
   "handlesUserErasure": true,
   "capabilities": [

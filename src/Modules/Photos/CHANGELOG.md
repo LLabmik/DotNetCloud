@@ -15,7 +15,7 @@ Library Settings returns to the module UI after the WebAssembly conversion.
   `IMediaLibrary` capability (`Get`/`SetMediaLibrarySources`, folder browsing, scan start/status/
   cancel, count/prune). The Photos host never talks to the Files module or the core's stores.
 - **Manifest.** Requests `IMediaLibrary` (restricted; also needs the user's existing `files:read`
-  consent), requires DotNetCloud **0.8.0** or later, and bumps to `2.1.0`.
+  consent), requires DotNetCloud **0.7.5** or later, and bumps to `2.1.0`.
 
 ## 2.0.0
 

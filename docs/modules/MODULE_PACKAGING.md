@@ -130,7 +130,7 @@ Rejected by design:
 ```json
 {
   "schemaVersion": 1,
-  "keyId": "store-2026",
+  "keyId": "store-2027",
   "algorithm": "ed25519",
   "file": "org.example.receipt-scanner-1.2.3.dncpkg",
   "sha256": "9f2c…",

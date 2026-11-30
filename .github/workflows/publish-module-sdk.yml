@@ -37,10 +37,13 @@ jobs:
       - name: Test
         run: dotnet test tests/DotNetCloud.Modules.Sdk.Tests/DotNetCloud.Modules.Sdk.Tests.csproj -c Release
 
-      - name: Pack
-        run: >
-          dotnet pack src/SDK/DotNetCloud.Modules.Sdk/DotNetCloud.Modules.Sdk.csproj
-          -c Release --no-build -o artifacts/sdk
+      - name: Pack contract packages
+        shell: pwsh
+        # The contract set, not just DotNetCloud.Modules.Sdk: the SDK package declares dependencies
+        # on DotNetCloud.Core and DotNetCloud.Core.Grpc at this version, and module UI projects also
+        # consume Sdk.Web and UI.Shared. The script passes -p:DocumentationFile= so pack does not try
+        # to add the (empty-assembly-name) .xml file and fail with NU5119.
+        run: ./scripts/pack-module-sdk.ps1 -Output artifacts/sdk
 
       - name: Publish to GitHub Packages
         run: >

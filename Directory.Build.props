@@ -46,8 +46,8 @@
   <!-- Versioning -->
   <PropertyGroup>
     <MajorVersion>0</MajorVersion>
-    <MinorVersion>8</MinorVersion>
-    <PatchVersion>0</PatchVersion>
+    <MinorVersion>7</MinorVersion>
+    <PatchVersion>5</PatchVersion>
     <PreReleaseVersion></PreReleaseVersion>
     <Version>$(MajorVersion).$(MinorVersion).$(PatchVersion)</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
