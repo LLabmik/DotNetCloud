@@ -58,6 +58,10 @@ public static partial class Program
         // Register the Example module as a singleton for lifecycle management
         builder.Services.AddSingleton<ExampleModule>();
 
+        // In-process event bus: ExampleModule.InitializeAsync resolves IEventBus to subscribe its
+        // handlers. Without this registration initialization fails and the module never reports Healthy.
+        builder.Services.AddInProcessEventBus();
+
         // The notes logic behind the module's own web UI (scoped: it uses the request-scoped DbContext).
         builder.Services.AddScoped<ExampleNotesService>();
 
