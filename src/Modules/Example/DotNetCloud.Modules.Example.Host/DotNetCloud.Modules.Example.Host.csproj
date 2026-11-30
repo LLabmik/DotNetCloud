@@ -7,6 +7,9 @@
     <RootNamespace>DotNetCloud.Modules.Example.Host</RootNamespace>
     <AssemblyName>dotnetcloud.example</AssemblyName>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The packaged module UI is served with UseStaticFiles, which never asks for the gzip/brotli
+         variants; leaving them out keeps them out of wwwroot and out of the .dncpkg. -->
+    <EnableDefaultCompressionFormats>false</EnableDefaultCompressionFormats>
   </PropertyGroup>
 
   <ItemGroup>

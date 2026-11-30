@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dotnetcloud.email",
   "name": "Email",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Email client with IMAP/POP3 sync, sending, rules, and Gmail OAuth support.",
   "publisher": {
     "id": "dotnetcloud",

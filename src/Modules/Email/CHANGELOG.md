@@ -2,6 +2,19 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.2
+
+Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 69.8 MB to 51.2 MB.
+
+- **No pre-compressed copies.** The Blazor WebAssembly bundle no longer carries the `.br`/`.gz`
+  variants of every `_framework` file. The host serves `wwwroot` with `UseStaticFiles`, which asks
+  for the originals, so the copies were never requested — and the host re-compressed everything it
+  published.
+- **No server-only dependencies in a browser build.** The module SDK no longer declares EF Core and
+  its providers, ASP.NET Identity, OpenIddict, BouncyCastle and the PKCS package as package
+  dependencies: a NuGet dependency group is per target framework, so a WebAssembly consumer restored
+  them too. The host and data projects reference what they need themselves.
+
 ## 1.2.0
 
 Track C: the module leaves the core and runs as a sandboxed host with its own UI.

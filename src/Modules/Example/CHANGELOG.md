@@ -2,6 +2,19 @@
 
 All notable changes to the Example module are documented here.
 
+## 1.1.2
+
+Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 60.2 MB to 41.6 MB.
+
+- **No pre-compressed copies.** The Blazor WebAssembly bundle no longer carries the `.br`/`.gz`
+  variants of every `_framework` file. The host serves `wwwroot` with `UseStaticFiles`, which asks
+  for the originals, so the copies were never requested — and the host re-compressed everything it
+  published.
+- **No server-only dependencies in a browser build.** The module SDK no longer declares EF Core and
+  its providers, ASP.NET Identity, OpenIddict, BouncyCastle and the PKCS package as package
+  dependencies: a NuGet dependency group is per target framework, so a WebAssembly consumer restored
+  them too. The host and data projects reference what they need themselves.
+
 ## 1.0.2
 
 - Fix: the sandboxed host could not self-migrate. The model and the migration named a schema

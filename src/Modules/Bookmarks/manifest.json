@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dotnetcloud.bookmarks",
   "name": "Bookmarks",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Bookmark management with folders, previews, import/export, and full-text search.",
   "publisher": {
     "id": "dotnetcloud",

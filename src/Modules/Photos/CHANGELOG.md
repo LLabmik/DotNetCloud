@@ -2,6 +2,19 @@
 
 All notable changes to the Photos module are documented here.
 
+## 2.1.1
+
+Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 115.6 MB to 44.6 MB.
+
+- **No pre-compressed copies.** The Blazor WebAssembly bundle no longer carries the `.br`/`.gz`
+  variants of every `_framework` file. The host serves `wwwroot` with `UseStaticFiles`, which asks
+  for the originals, so the copies were never requested — and the host re-compressed everything it
+  published.
+- **No server-only dependencies in a browser build.** The module SDK no longer declares EF Core and
+  its providers, ASP.NET Identity, OpenIddict, BouncyCastle and the PKCS package as package
+  dependencies: a NuGet dependency group is per target framework, so a WebAssembly consumer restored
+  them too. The host and data projects reference what they need themselves.
+
 ## 2.1.0
 
 Library Settings returns to the module UI after the WebAssembly conversion.

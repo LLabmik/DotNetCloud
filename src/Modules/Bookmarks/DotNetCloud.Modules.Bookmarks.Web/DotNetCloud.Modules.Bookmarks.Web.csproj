@@ -7,6 +7,10 @@
     <NoDefaultLaunchSettingsFile>true</NoDefaultLaunchSettingsFile>
     <BlazorWebAssemblyLoadAllGlobalizationData>false</BlazorWebAssemblyLoadAllGlobalizationData>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The module host serves wwwroot with UseStaticFiles and no compression provider, so the
+         pre-compressed .br/.gz variants are never requested. Leaving them out removes ~46 MB from
+         the .dncpkg; response compression, if wanted, belongs at the gateway. -->
+    <EnableDefaultCompressionFormats>false</EnableDefaultCompressionFormats>
   </PropertyGroup>
 
   <ItemGroup>
