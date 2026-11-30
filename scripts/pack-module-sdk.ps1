@@ -253,6 +253,7 @@ try {
   <Default Extension="targets" ContentType="application/octet" />
   <Default Extension="css" ContentType="text/css" />
   <Default Extension="js" ContentType="text/javascript" />
+  <Default Extension="md" ContentType="text/markdown" />
   <Default Extension="json" ContentType="application/json" />
 </Types>
 '@

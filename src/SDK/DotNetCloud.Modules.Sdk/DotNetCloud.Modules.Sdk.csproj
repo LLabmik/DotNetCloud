@@ -11,13 +11,20 @@
     <IsPackable>true</IsPackable>
     <PackageId>DotNetCloud.Modules.Sdk</PackageId>
     <Title>DotNetCloud Module SDK</Title>
-    <Description>Build process-isolated DotNetCloud modules: manifest v2 model, credential-authenticated core API clients (gRPC and REST), lifecycle base and an in-memory test harness.</Description>
-    <PackageTags>dotnetcloud;module;plugin;sdk;grpc</PackageTags>
+    <Description>The whole DotNetCloud module contract in one package: manifest v2 model and loader, capability tiers, credential-authenticated core API clients (gRPC and REST), module host lifecycle base, EF Core base context, .dncpkg packaging, the browser-side SDK and the shared Blazor components.</Description>
+    <PackageTags>dotnetcloud;module;plugin;sdk;grpc;blazor</PackageTags>
+    <!-- GitHub Packages and nuget.org show this readme on the package page; without it they fall
+         back to the repository README, which is written for platform users, not module authors. -->
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Core\DotNetCloud.Core\DotNetCloud.Core.csproj" />
     <ProjectReference Include="..\..\Core\DotNetCloud.Core.Grpc\DotNetCloud.Core.Grpc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>
