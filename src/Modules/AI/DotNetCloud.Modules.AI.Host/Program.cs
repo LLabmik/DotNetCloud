@@ -60,6 +60,10 @@ builder.Services.AddAuditLogger();
 // Register the module as singleton
 builder.Services.AddSingleton<AiModule>();
 
+// In-process event bus: AiModule.InitializeAsync resolves IEventBus to subscribe its handlers.
+// Without this registration initialization fails and the module never reports Healthy.
+builder.Services.AddInProcessEventBus();
+
 // Register EF Core with SQL Server or PostgreSQL based on configuration. A sandboxed module is
 // handed a scoped connection string (its own principal, its own schema, search_path pinned); only a
 // legacy launch falls back to the shared config.json.

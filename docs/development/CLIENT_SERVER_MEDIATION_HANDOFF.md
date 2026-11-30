@@ -4,6 +4,150 @@ Last updated: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on bran
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
 
+## ACTIVE HANDOFF — `monolith`: repack `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 with the event-bus fix (written 2026-11-29)
+
+**Audience:** the agent on `monolith` (the machine that holds the `store-2027` signing key).
+**Why you:** the ai/example hosts are missing a DI registration, so their `Initialize` fails on every host. The fix is written and verified on `mint22`, but the packages have to be rebuilt, signed with `store-2027` and published — and that key is not on `mint22`.
+
+### What is wrong
+
+`AiModule.InitializeAsync` and `ExampleModule.InitializeAsync` do `context.Services.GetRequiredService<IEventBus>()`.
+Their hosts never register `IEventBus`, so the supervisor's lifecycle handshake returns failure:
+
+```
+Module dotnetcloud.ai did not complete initialization: No service for type
+'DotNetCloud.Core.Events.IEventBus' has been registered.
+```
+
+Until 0.7.4 this was invisible (hosts answered a constant `Healthy`). Now that the core drives
+`Initialize → Start`, it is the only reason those two modules are not fully initialised.
+
+### The fix (already written)
+
+Commit **`b2360874`** on branch `fix/module-lifecycle-initialize` (cut from tag `v0.7.4`). It is the
+supervisor handshake plus the two host registrations. **Do not branch from the tag** — the packed
+version comes from `src/Modules/*/manifest.json`, and the 2.0.2/1.1.0 bumps only exist on `main`
+(`9c065e20`).
+
+```bash
+git fetch origin
+git switch -c release/ai-example-event-bus origin/main      # 467d9c5c
+git cherry-pick b2360874                                    # applies cleanly; keeps the tests
+```
+
+If the cherry-pick is unavailable, apply only the five module-host files by hand:
+`src/Modules/AI/DotNetCloud.Modules.AI.Host/{Program.cs, Services/HostServiceCollectionExtensions.cs}` and
+`src/Modules/Example/DotNetCloud.Modules.Example.Host/{Program.cs, Services/HostServiceCollectionExtensions.cs, Services/InProcessEventBus.cs}`
+— i.e. `builder.Services.AddInProcessEventBus();` right after the `AddSingleton<XxxModule>()` line.
+
+### Bump the package versions
+
+The store is append-only: **never** re-publish an existing version with different bytes.
+
+- `src/Modules/AI/manifest.json` → `"version": "2.0.2"` becomes `"2.0.3"`
+- `src/Modules/Example/manifest.json` → `"version": "1.1.0"` becomes `"1.1.1"`
+
+(Leave `AiModuleManifest.cs` / `ExampleModuleManifest.cs` alone — the packed version is read from
+`manifest.json`, and the C# values are already out of step on `main`.)
+
+### Build prerequisites
+
+The optional module hosts consume the platform contracts as **packages**, not project references.
+Nothing builds until the local SDK feed exists:
+
+```powershell
+./scripts/pack-module-sdk.ps1 -Output .sdk-feed
+```
+
+Build servers: if `dotnet` stalls with no output, kill it and re-run with `-nodeReuse:false
+-p:UseSharedCompilation=false`. Stale MSBuild nodes are the usual cause; it is not a NuGet problem.
+
+### Pack and sign
+
+Since `8f0484b0` the packer is the platform CLI (`dotnetcloud module pack`), **not**
+`src/Tools/DotNetCloud.ModulePackaging`.
+
+```powershell
+dotnet publish src/CLI/DotNetCloud.CLI/DotNetCloud.CLI.csproj -c Release -o artifacts/cli-pack
+
+./artifacts/cli-pack/dotnetcloud module pack `
+  --project src/Modules/AI/DotNetCloud.Modules.AI.Host `
+  --rid linux-x64 --rid win-x64 `
+  --sign-key <path-to-store-2027.key.json> `
+  --output artifacts/packages
+
+./artifacts/cli-pack/dotnetcloud module pack `
+  --project src/Modules/Example/DotNetCloud.Modules.Example.Host `
+  --rid linux-x64 --rid win-x64 `
+  --sign-key <path-to-store-2027.key.json> `
+  --output artifacts/packages
+```
+
+`--sign-key` must be **`store-2027`**: it is the publisher key in `publishers.json`, and every
+client pins it. A package signed with `store-2026` verifies on `mint22` only and is rejected
+everywhere else.
+
+Then prove the artefacts before publishing:
+
+```powershell
+./artifacts/cli-pack/dotnetcloud module verify artifacts/packages/dotnetcloud.ai-2.0.3.dncpkg      --key-file <store-2027 key>
+./artifacts/cli-pack/dotnetcloud module verify artifacts/packages/dotnetcloud.example-1.1.1.dncpkg --key-file <store-2027 key>
+./artifacts/cli-pack/dotnetcloud module inspect artifacts/packages/dotnetcloud.ai-2.0.3.dncpkg
+```
+
+`verify` rejects a renamed file (`PACKAGE_FILENAME_INVALID` + `SIGNATURE_INVALID`) — the signature
+binds the file name, so check the artefacts before copying them anywhere.
+
+### Publish the catalogue
+
+In the `DotNetCloud.ModuleStore` checkout: add `packages/<id>/<version>/` (package + `.sig` +
+`store.json`), rebuild the signed index with the `store-2027` key, `validate`, `verify-index`, then
+copy to the modules site — **package first, then `yanked.json`, then the package doc, then
+`index.json` + `.sig` last**. IIS serves `…\DotNetCloud-Modules\current\…`, not the site root.
+Afterwards clear the cached catalogue on each host: `rm -rf /var/lib/dotnetcloud/store-cache/index`.
+
+### Verify (on `mint22`)
+
+`mint22` currently runs **unsigned dev builds** of both hosts, standing in for the fix. Remove them
+after the store install so the signed packages win:
+
+```bash
+# as the dotnetcloud admin, after the store installs:
+# 1. install the new signed versions
+sudo dotnetcloud module install dotnetcloud.ai --from-store
+sudo dotnetcloud module install dotnetcloud.example --from-store
+# 2. the dev-deploy state must be cleared so it cannot re-apply the unsigned build
+sudo env ASPNETCORE_ENVIRONMENT=Development DOTNETCLOUD_MODULES_DIR=/opt/dotnetcloud/modules \
+  /opt/dotnetcloud/dotnetcloud module dev <host csproj> --restore     # for ai, then example
+```
+
+Expected, for both modules, in `journalctl -u dotnetcloud`:
+
+```
+[dotnetcloud.ai]      Initializing AI module via gRPC: dotnetcloud.ai
+[dotnetcloud.ai]      AI module initialized successfully
+[dotnetcloud.example] Example module initialized successfully
+```
+
+and `curl -sk https://localhost:5443/health/ready` → `Healthy`, `15 module(s) — all healthy`.
+`dotnetcloud module list` must show `ai 2.0.3` and `example 1.1.1`, both `Trust: Store`.
+
+### Rollback
+
+Packages are append-only, so rollback is `module install <id> --from-store --version <old>`.
+`mint22` also keeps the pre-change state under `/opt/dotnetcloud/modules/.dev/<id>/state.json`
+(restore with `module dev <csproj> --restore`) and a full pre-deploy snapshot of
+`/opt/dotnetcloud` + `/var/lib/dotnetcloud` + the database.
+
+### Do not
+
+- Do not re-publish 2.0.2 / 1.1.0 with new bytes, or sign with `store-2026`.
+- Do not build these packages from the `v0.7.4` tag (it predates the manifest version bumps and the
+  2.0.1+ AI UI work).
+- Do not "fix" this by editing the store index by hand.
+
+---
+
 Archived context:
 
 - Historical completed updates are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
