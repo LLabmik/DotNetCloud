@@ -19,6 +19,9 @@ Photos are imported by scanning folders in your Files library.
 3. Choose one or more folders from your Files library (admin-shared folders mounted under `_DotNetCloud` are also supported)
 4. Click **Scan Now**
 
+The first time the picker or a scan reads your files, DotNetCloud asks you to approve the `files:read`
+permission. Approve the request shown above the gallery, then try the action again.
+
 ### Supported Formats
 
 JPEG, PNG, WebP, BMP, TIFF, SVG, and HEIC/HEIF.

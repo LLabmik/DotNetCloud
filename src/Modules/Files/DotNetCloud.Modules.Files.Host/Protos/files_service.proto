@@ -16,6 +16,14 @@ service FilesService {
   // Gets a file or folder by ID.
   rpc GetNode (GetNodeRequest) returns (GetNodeResponse);
 
+  // Lists one folder of a user's tree for the media-library source picker. Unlike ListNodes this
+  // resolves the virtual _DotNetCloud root and the admin shared mounts beneath it, so the picker can
+  // offer the same folders the in-core module settings used to.
+  rpc ListMediaFolders (ListMediaFoldersRequest) returns (ListMediaFoldersResponse);
+
+  // Gets one folder node (owned or virtual) by id for the media-library source picker.
+  rpc GetMediaFolder (GetMediaFolderRequest) returns (GetMediaFolderResponse);
+
   // Renames a file or folder.
   rpc RenameNode (RenameNodeRequest) returns (RenameNodeResponse);
 
@@ -191,6 +199,44 @@ message GetNodeRequest {
 message GetNodeResponse {
   bool found = 1;
   FileNodeMessage node = 2;
+}
+
+// --- Media folder browsing (media-library source picker) ---
+
+message ListMediaFoldersRequest {
+  string user_id = 1;
+  // Folder to list; empty = the root of the user's files (which includes the virtual _DotNetCloud root).
+  string parent_id = 2;
+}
+
+message ListMediaFoldersResponse {
+  bool success = 1;
+  string error_message = 2;
+  repeated MediaFolderMessage folders = 3;
+}
+
+message GetMediaFolderRequest {
+  string user_id = 1;
+  string folder_id = 2;
+}
+
+message GetMediaFolderResponse {
+  bool found = 1;
+  string error_message = 2;
+  MediaFolderMessage folder = 3;
+}
+
+message MediaFolderMessage {
+  string id = 1;
+  string name = 2;
+  // "Folder" for entries the picker can list or select.
+  string node_type = 3;
+  string parent_id = 4;
+  bool is_virtual = 5;
+  string virtual_source_kind = 6;
+  string virtual_source_id = 7;
+  string virtual_relative_path = 8;
+  string icon_name = 9;
 }
 
 // --- RenameNode ---

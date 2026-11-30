@@ -47,6 +47,27 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     /// <summary>Gets the uploads the module performed, as (parent, name, content) tuples.</summary>
     public List<(string? ParentId, string FileName, byte[] Content)> UploadedFiles { get; } = [];
 
+    /// <summary>Gets the media-library sources the module persisted.</summary>
+    public List<Api.DncMediaLibrarySource> MediaSources { get; } = [];
+
+    /// <summary>Gets the folders the source picker can list, keyed by node id.</summary>
+    public Dictionary<string, Api.DncMediaLibraryFolder> MediaFolders { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets the status returned for the last started scan.</summary>
+    public Api.DncMediaScanStatus? MediaScanStatus { get; set; }
+
+    /// <summary>Gets or sets the count returned by the not-in-sources query.</summary>
+    public int MediaItemsNotInSources { get; set; }
+
+    /// <summary>Gets or sets the number of items the prune call reports as removed.</summary>
+    public int MediaItemsPruned { get; set; }
+
+    /// <summary>Gets the scan ids the module started.</summary>
+    public List<string> StartedScans { get; } = [];
+
+    /// <summary>Gets the scan ids the module cancelled.</summary>
+    public List<string> CancelledScans { get; } = [];
+
     /// <inheritdoc />
     public Task<Api.DncCurrentUser> GetCurrentUserAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncCurrentUser(
@@ -197,9 +218,95 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         Files[node.Id] = node;
         FileContents[node.Id] = bytes;
         UploadedFiles.Add((parentId, fileName, bytes));
-
         return node;
     }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<Api.DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<Api.DncMediaLibrarySource>>(MediaSources.ToArray());
+
+    /// <inheritdoc />
+    public Task<bool> SetMediaLibrarySourcesAsync(
+        IReadOnlyList<Api.DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        MediaSources.Clear();
+        MediaSources.AddRange(sources);
+        return Task.FromResult(true);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<Api.DncMediaLibraryFolder>> ListMediaLibraryFoldersAsync(
+        string? parentId = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<Api.DncMediaLibraryFolder>>(
+            MediaFolders.Values.OrderBy(folder => folder.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+
+    /// <inheritdoc />
+    public Task<Api.DncMediaLibraryFolder?> GetMediaLibraryFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(MediaFolders.TryGetValue(folderId, out var folder) ? folder : null);
+
+    /// <inheritdoc />
+    public Task<Api.DncMediaScanStartResult> StartMediaLibraryScanAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (MediaSources.Count == 0)
+        {
+            return Task.FromResult(new Api.DncMediaScanStartResult(
+                false, null, "No library sources are configured."));
+        }
+
+        var scanId = Guid.CreateVersion7().ToString();
+        StartedScans.Add(scanId);
+
+        MediaScanStatus ??= new Api.DncMediaScanStatus(
+            scanId, Running: false, Canceled: false, Failed: false, ErrorMessage: null,
+            Phase: "Complete", CurrentFile: null, FilesDiscovered: 0, FilesProcessed: 0,
+            TotalFiles: 0, Imported: 0, FailedCount: 0, Removed: 0, TotalFound: 0,
+            Skipped: 0, PercentComplete: 100);
+
+        return Task.FromResult(new Api.DncMediaScanStartResult(true, scanId, null));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncMediaScanStatus?> GetMediaLibraryScanStatusAsync(
+        string scanId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(MediaScanStatus is { } status && string.Equals(status.ScanId, scanId, StringComparison.Ordinal)
+            ? status
+            : null);
+
+    /// <inheritdoc />
+    public Task<bool> CancelMediaLibraryScanAsync(
+        string scanId,
+        CancellationToken cancellationToken = default)
+    {
+        CancelledScans.Add(scanId);
+
+        if (MediaScanStatus is { } status && string.Equals(status.ScanId, scanId, StringComparison.Ordinal))
+        {
+            MediaScanStatus = status with { Running = false, Canceled = true, Phase = "Cancelled" };
+        }
+
+        return Task.FromResult(true);
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncMediaLibraryOperationResult> CountMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<Api.DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new Api.DncMediaLibraryOperationResult(true, MediaItemsNotInSources, null));
+
+    /// <inheritdoc />
+    public Task<Api.DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<Api.DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new Api.DncMediaLibraryOperationResult(true, MediaItemsPruned, null));
 }
 
 /// <summary>

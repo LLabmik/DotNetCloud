@@ -37,6 +37,15 @@ public class ModuleApiContractTests
         "ListFiles",
         "DownloadFile",
         "UploadFile",
+        "GetMediaLibrarySources",
+        "SetMediaLibrarySources",
+        "ListMediaLibraryFolders",
+        "GetMediaLibraryFolder",
+        "StartMediaLibraryScan",
+        "GetMediaLibraryScanStatus",
+        "CancelMediaLibraryScan",
+        "CountMediaLibraryItemsNotInSources",
+        "PruneMediaLibraryItemsNotInSources",
     ];
 
     [TestMethod]

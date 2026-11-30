@@ -25,7 +25,7 @@ public class ShippedModuleManifestTests
     [DataRow("Bookmarks", "dotnetcloud.bookmarks", "IAuditLogger")]
     [DataRow("Email", "dotnetcloud.email", "IAuditLogger|ISearchProvider|IFileDirectory|IFileWriter")]
     [DataRow("Example", "dotnetcloud.example", "INotificationService|IAuditLogger")]
-    [DataRow("Photos", "dotnetcloud.photos", "IAuditLogger|ISearchProvider|ITeamDirectory|IFileDirectory|INotificationService")]
+    [DataRow("Photos", "dotnetcloud.photos", "IAuditLogger|ISearchProvider|ITeamDirectory|IFileDirectory|IMediaLibrary|INotificationService")]
     [DataRow("Tracks", "dotnetcloud.tracks", "IAuditLogger|IUserDirectory|INotificationService|IOrganizationDirectory|IRealtimeBroadcaster")]
     public void ShippedManifest_IsAnIsolatedOptionalModule(string folder, string moduleId, string capabilities)
     {

@@ -222,6 +222,7 @@ public static class ModuleCapabilityScopes
             ["IStorageProvider"] = [ModuleScopes.FilesRead],
             ["IFileDirectory"] = [ModuleScopes.FilesRead],
             ["IFileWriter"] = [ModuleScopes.FilesWrite],
+            ["IMediaLibrary"] = [ModuleScopes.FilesRead],
             ["INotificationService"] = [ModuleScopes.NotificationsSend],
         };
 

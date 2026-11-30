@@ -122,4 +122,42 @@ internal static class ModuleRestContracts
         /// <returns>The canonical request.</returns>
         public Api.SetSettingRequest ToProto() => new() { Value = Value ?? string.Empty };
     }
+
+    /// <summary>Body of <c>PUT /media-library/sources</c> and the two not-in-sources queries.</summary>
+    /// <param name="Sources">The full source list.</param>
+    public sealed record MediaSourcesRequest(IReadOnlyList<MediaSourceRequest>? Sources)
+    {
+        /// <summary>Maps the request onto a canonical source list.</summary>
+        /// <returns>The sources.</returns>
+        public IReadOnlyList<Api.ModuleMediaLibrarySource> ToProto() =>
+            (Sources ?? [])
+                .Select(source => new Api.ModuleMediaLibrarySource
+                {
+                    SourceKind = source.SourceKind ?? string.Empty,
+                    FolderId = source.FolderId ?? string.Empty,
+                    SharedFolderId = source.SharedFolderId ?? string.Empty,
+                    RelativePath = source.RelativePath ?? string.Empty,
+                    DisplayPath = source.DisplayPath ?? string.Empty,
+                    DisplayName = source.DisplayName ?? string.Empty,
+                    Enabled = source.Enabled,
+                })
+                .ToArray();
+    }
+
+    /// <summary>One source inside <see cref="MediaSourcesRequest"/>.</summary>
+    /// <param name="SourceKind"><c>OwnedFileNode</c> or <c>SharedMount</c>.</param>
+    /// <param name="FolderId">Owned folder id; empty for the user's root or a shared mount.</param>
+    /// <param name="SharedFolderId">Admin shared-folder id for a shared mount.</param>
+    /// <param name="RelativePath">Path inside an admin shared folder; empty at its root.</param>
+    /// <param name="DisplayPath">User-facing path.</param>
+    /// <param name="DisplayName">User-facing name.</param>
+    /// <param name="Enabled">Whether the source participates in scans.</param>
+    public sealed record MediaSourceRequest(
+        string? SourceKind,
+        string? FolderId,
+        string? SharedFolderId,
+        string? RelativePath,
+        string? DisplayPath,
+        string? DisplayName,
+        bool Enabled);
 }

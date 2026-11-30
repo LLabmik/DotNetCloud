@@ -212,6 +212,11 @@ internal static class SupervisorServiceExtensions
         // the REST facade call it.
         services.AddSingleton<Services.ModuleFileAccessService>();
 
+        // IMediaLibrary: per-user source settings plus core-side scans, so a sandboxed media module
+        // can keep its Library Settings page without touching Files or the settings store directly.
+        services.AddSingleton<Services.MediaLibraryScanCoordinator>();
+        services.AddSingleton<Services.ModuleMediaLibraryService>();
+
         // Internal JSON facade for module backends without a gRPC client. It reuses the same
         // interceptors (credential, caller context, rate limit, capability) as the gRPC listener.
         services.AddSingleton<Rest.ModuleRestApiService>();

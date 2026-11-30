@@ -119,6 +119,43 @@ service ModuleApi {
   // Stores content in the acting user's files (new file, or a new version of the same name).
   // Requires `files:write` consent. The first message must be the metadata message.
   rpc UploadFile (stream UploadFileRequest) returns (UploadFileResponse);
+
+  // --- Media library (IMediaLibrary) ----------------------------------------------------------
+  //
+  // Per-user scan sources for the module's own media type (photos / music / video), plus the
+  // scan itself. The media type is derived from the authenticated module identity, never from the
+  // request, so one media module can never read or rewrite another's sources. Every call also
+  // requires the acting user's `files:read` consent: browsing the picker reads their file tree and
+  // a scan indexes it.
+
+  // Gets the acting user's persisted scan sources for this module's media type.
+  rpc GetMediaLibrarySources (GetMediaLibrarySourcesRequest) returns (GetMediaLibrarySourcesResponse);
+
+  // Replaces the acting user's persisted scan sources for this module's media type.
+  rpc SetMediaLibrarySources (SetMediaLibrarySourcesRequest) returns (SetMediaLibrarySourcesResponse);
+
+  // Lists one folder of the acting user's file tree for the source picker, including the virtual
+  // _DotNetCloud root and its admin shared mounts. Empty parent = the user's root.
+  rpc ListMediaLibraryFolders (ListMediaLibraryFoldersRequest) returns (ListMediaLibraryFoldersResponse);
+
+  // Gets one folder node (owned or virtual) so the picker can turn a selection into a source.
+  rpc GetMediaLibraryFolder (GetMediaLibraryFolderRequest) returns (GetMediaLibraryFolderResponse);
+
+  // Starts a library scan over the persisted sources and returns a handle for polling.
+  rpc StartMediaLibraryScan (StartMediaLibraryScanRequest) returns (StartMediaLibraryScanResponse);
+
+  // Polls one scan started by this module for the acting user.
+  rpc GetMediaLibraryScanStatus (GetMediaLibraryScanStatusRequest) returns (GetMediaLibraryScanStatusResponse);
+
+  // Requests cancellation of one running scan.
+  rpc CancelMediaLibraryScan (CancelMediaLibraryScanRequest) returns (CancelMediaLibraryScanResponse);
+
+  // Counts indexed items that would become unreachable if the library were limited to the given
+  // sources. Read-only — used for the source-removal confirmation.
+  rpc CountMediaLibraryItemsNotInSources (CountMediaLibraryItemsNotInSourcesRequest) returns (CountMediaLibraryItemsNotInSourcesResponse);
+
+  // Removes indexed items that are reachable only through sources no longer configured.
+  rpc PruneMediaLibraryItemsNotInSources (PruneMediaLibraryItemsNotInSourcesRequest) returns (PruneMediaLibraryItemsNotInSourcesResponse);
 }
 
 // --- Lifecycle --------------------------------------------------------------------------------
@@ -501,4 +538,160 @@ message ModuleFileUploadMetadata {
 
 message UploadFileResponse {
   ModuleFileNode node = 1;
+}
+
+// --- Media library ----------------------------------------------------------------------------
+
+// One persisted scan source. Owned folders use folder_id; admin shared mounts use
+// shared_folder_id + relative_path. An empty folder_id in an owned source means the user's root.
+message ModuleMediaLibrarySource {
+  // "OwnedFileNode" or "SharedMount".
+  string source_kind = 1;
+  string folder_id = 2;
+  string shared_folder_id = 3;
+  string relative_path = 4;
+  string display_path = 5;
+  string display_name = 6;
+  bool enabled = 7;
+}
+
+message GetMediaLibrarySourcesRequest {
+  reserved 1;
+  reserved "caller";
+}
+
+message GetMediaLibrarySourcesResponse {
+  repeated ModuleMediaLibrarySource sources = 1;
+}
+
+message SetMediaLibrarySourcesRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Full replacement of this module's sources for the acting user.
+  repeated ModuleMediaLibrarySource sources = 2;
+}
+
+message SetMediaLibrarySourcesResponse {
+  bool success = 1;
+}
+
+// One folder in the source picker. Virtual nodes (the _DotNetCloud root and admin shared mounts)
+// carry virtual_source_kind/virtual_source_id/virtual_relative_path so the module can build a
+// SharedMount source without ever naming a filesystem path.
+message ModuleMediaLibraryFolder {
+  string id = 1;
+  string name = 2;
+  // "Folder" for listable entries; the picker only accepts folders.
+  string node_type = 3;
+  bool is_virtual = 4;
+  string virtual_source_kind = 5;
+  string virtual_source_id = 6;
+  string virtual_relative_path = 7;
+  string icon_name = 8;
+}
+
+message ListMediaLibraryFoldersRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Folder to list; empty = the root of the acting user's files.
+  string parent_id = 2;
+}
+
+message ListMediaLibraryFoldersResponse {
+  bool success = 1;
+  string error_message = 2;
+  repeated ModuleMediaLibraryFolder folders = 3;
+}
+
+message GetMediaLibraryFolderRequest {
+  reserved 1;
+  reserved "caller";
+
+  string folder_id = 2;
+}
+
+message GetMediaLibraryFolderResponse {
+  bool found = 1;
+  ModuleMediaLibraryFolder folder = 2;
+}
+
+message StartMediaLibraryScanRequest {
+  reserved 1;
+  reserved "caller";
+}
+
+message StartMediaLibraryScanResponse {
+  bool success = 1;
+  // Handle for GetMediaLibraryScanStatus / CancelMediaLibraryScan.
+  string scan_id = 2;
+  string error_message = 3;
+}
+
+message GetMediaLibraryScanStatusRequest {
+  reserved 1;
+  reserved "caller";
+
+  string scan_id = 2;
+}
+
+message GetMediaLibraryScanStatusResponse {
+  bool found = 1;
+  bool running = 2;
+  bool canceled = 3;
+  bool failed = 4;
+  string error_message = 5;
+
+  // Live progress (also populated on the final snapshot).
+  string phase = 6;
+  string current_file = 7;
+  int32 files_discovered = 8;
+  int32 files_processed = 9;
+  int32 total_files = 10;
+  int32 imported = 11;
+  int32 failed_count = 12;
+  int32 percent_complete = 13;
+
+  // Final scan result, valid once running is false.
+  int32 total_found = 14;
+  int32 skipped = 15;
+  int32 removed = 16;
+}
+
+message CancelMediaLibraryScanRequest {
+  reserved 1;
+  reserved "caller";
+
+  string scan_id = 2;
+}
+
+message CancelMediaLibraryScanResponse {
+  bool success = 1;
+}
+
+message CountMediaLibraryItemsNotInSourcesRequest {
+  reserved 1;
+  reserved "caller";
+
+  repeated ModuleMediaLibrarySource sources = 2;
+}
+
+message CountMediaLibraryItemsNotInSourcesResponse {
+  bool success = 1;
+  int32 count = 2;
+  string error_message = 3;
+}
+
+message PruneMediaLibraryItemsNotInSourcesRequest {
+  reserved 1;
+  reserved "caller";
+
+  repeated ModuleMediaLibrarySource sources = 2;
+}
+
+message PruneMediaLibraryItemsNotInSourcesResponse {
+  bool success = 1;
+  int32 removed = 2;
+  string error_message = 3;
 }

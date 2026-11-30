@@ -105,6 +105,98 @@ public class PhotosApiTests
         Assert.AreEqual($"api/v1/photos/{id}/download", PhotosApi.DownloadUrl(id));
     }
 
+    [TestMethod]
+    public async Task GetLibrarySourcesAsync_UnwrapsTheSourceList()
+    {
+        var handler = StubHttpMessageHandler.Json(
+            """
+            { "success": true, "data": [ { "sourceKind": "SharedMount", "sharedFolderId": "8a1f0b5f-6c33-4a1f-9c4e-3c7db7f2a8b1", "relativePath": "Photos", "displayPath": "/_DotNetCloud/Team/Photos", "displayName": "Photos", "enabled": true } ] }
+            """);
+
+        var sources = await CreateApi(handler).GetLibrarySourcesAsync();
+
+        Assert.AreEqual(1, sources.Count);
+        Assert.IsTrue(sources[0].IsShared);
+        Assert.AreEqual("shared:8a1f0b5f-6c33-4a1f-9c4e-3c7db7f2a8b1:Photos", sources[0].Key);
+        Assert.AreEqual("/api/v1/library/sources", handler.Requests[0]);
+    }
+
+    [TestMethod]
+    public async Task SaveLibrarySourcesAsync_PutsTheFullList()
+    {
+        string? body = null;
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            body = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "success": true, "data": { "saved": true } }"""),
+            };
+        });
+
+        await CreateApi(handler).SaveLibrarySourcesAsync(
+        [
+            new LibrarySourceDto("OwnedFileNode", null, null, null, "/", "Home", Enabled: true),
+        ]);
+
+        Assert.AreEqual("/api/v1/library/sources", handler.Requests[0]);
+        StringAssert.Contains(body, "\"sourceKind\":\"OwnedFileNode\"");
+        StringAssert.Contains(body, "\"displayName\":\"Home\"");
+    }
+
+    [TestMethod]
+    public async Task StartLibraryScanAsync_ReadsTheScanHandle()
+    {
+        var handler = StubHttpMessageHandler.Json(
+            """{ "success": true, "data": { "scanId": "11111111-2222-3333-4444-555555555555" } }""");
+
+        var started = await CreateApi(handler).StartLibraryScanAsync();
+
+        Assert.AreEqual("11111111-2222-3333-4444-555555555555", started!.ScanId);
+        Assert.AreEqual("/api/v1/library/scan", handler.Requests[0]);
+    }
+
+    [TestMethod]
+    public async Task GetLibraryScanStatusAsync_UnwrapsLiveProgress()
+    {
+        var handler = StubHttpMessageHandler.Json(
+            """
+            { "success": true, "data": { "scanId": "11111111-2222-3333-4444-555555555555", "running": true, "phase": "Indexing media", "currentFile": "a.jpg", "filesDiscovered": 10, "filesProcessed": 4, "totalFiles": 10, "imported": 3, "failedCount": 1, "removed": 0, "totalFound": 10, "skipped": 6, "percentComplete": 40 } }
+            """);
+
+        var status = await CreateApi(handler).GetLibraryScanStatusAsync("11111111-2222-3333-4444-555555555555");
+
+        Assert.IsTrue(status!.Running);
+        Assert.AreEqual(40, status.PercentComplete);
+        Assert.AreEqual("+3 added in 4 of 10", $"+{status.Imported} added in {status.FilesProcessed} of {status.TotalFiles}");
+        Assert.AreEqual(
+            "/api/v1/library/scan/11111111-2222-3333-4444-555555555555",
+            handler.Requests[0]);
+    }
+
+    [TestMethod]
+    public async Task CountLibraryItemsNotInSourcesAsync_SendsTheRemainingSources()
+    {
+        string? body = null;
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            body = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "success": true, "data": { "count": 7 } }"""),
+            };
+        });
+
+        var count = await CreateApi(handler).CountLibraryItemsNotInSourcesAsync(
+        [
+            new LibrarySourceDto("OwnedFileNode", "8a1f0b5f-6c33-4a1f-9c4e-3c7db7f2a8b1", null, null, "/Photos", "Photos", Enabled: true),
+        ]);
+
+        Assert.AreEqual(7, count);
+        Assert.AreEqual("/api/v1/library/count-not-in-sources", handler.Requests[0]);
+        StringAssert.Contains(body, "\"folderId\":\"8a1f0b5f-6c33-4a1f-9c4e-3c7db7f2a8b1\"");
+    }
+
     private static PhotosApi CreateApi(StubHttpMessageHandler handler) =>
         new(new ModuleApiClient(new HttpClient(handler) { BaseAddress = new Uri("http://module.local/") }));
 }

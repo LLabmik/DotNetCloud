@@ -32,6 +32,10 @@
             <MaterialIcon Icon="group" Size="MaterialIconSize.Sm" />
             <span class="nav-text">Shared with me</span>
         </button>
+        <button type="button" class="nav-item @(IsNavActive("nav-settings") ? "is-active" : null)" @onclick="ShowSettingsAsync">
+            <MaterialIcon Icon="settings" Size="MaterialIconSize.Sm" />
+            <span class="nav-text">Library Settings</span>
+        </button>
     </div>
 
     <div class="sidebar-section">
@@ -192,6 +196,15 @@
                 <h3>Albums</h3>
                 <p>Create an album in the sidebar, open it, then add photos from the viewer's <em>Album</em> row.</p>
 
+                <h3>Library Settings</h3>
+                <p>
+                    <strong>Library Settings</strong> (in the sidebar's Tools section) picks the Files folders the
+                    photo library scans. Owned folders and admin shared folders mounted under <code>_DotNetCloud</code>
+                    are both supported, overlapping folders are de-duplicated, and either editor offers <em>Scan Now</em>
+                    with live progress and a <em>Stop Scan</em> button. Resetting the collection deletes indexed metadata
+                    only; your image files are never touched.
+                </p>
+
                 <h3>Editing</h3>
                 <p>
                     Edits are non-destructive: the module records rotate, flip and colour adjustments as a
@@ -208,6 +221,120 @@
             </article>
         </section>
     }
+    else if (_view is PhotoView.Settings)
+    {
+        <section class="panel settings-panel">
+            <div class="settings-card">
+                <h2>Photos Library</h2>
+                <p class="hint">
+                    Select one or more Files folders for your photo library. Owned folders and admin shared
+                    folders mounted under _DotNetCloud are both supported, and overlapping folders are
+                    deduplicated during scans.
+                </p>
+
+                <h3>Selected Sources</h3>
+                <div class="source-list">
+                    @if (_libraryLoading)
+                    {
+                        <p class="hint">Loading sources…</p>
+                    }
+                    else if (_librarySources.Count == 0)
+                    {
+                        <p class="hint">
+                            No sources selected yet. Add folders from your library or from _DotNetCloud shared
+                            mounts.
+                        </p>
+                    }
+                    else
+                    {
+                        @foreach (var source in _librarySources)
+                        {
+                            <div class="source-item" @key="source.Key">
+                                <div class="source-main">
+                                    <div class="source-title">
+                                        <span class="source-kind">@SourceKindLabel(source)</span>
+                                        <strong>@source.DisplayName</strong>
+                                    </div>
+                                    <span class="hint source-path">@source.DisplayPath</span>
+                                </div>
+                                <button type="button" class="btn btn-secondary"
+                                        disabled="@_removingSource"
+                                        @onclick="() => RequestRemoveSourceAsync(source)">Remove</button>
+                            </div>
+                        }
+                    }
+                </div>
+
+                <div class="settings-actions">
+                    <button type="button" class="btn btn-secondary" @onclick="OpenSourcePickerAsync">Add Source…</button>
+                    <button type="button" class="btn btn-primary" disabled="@_librarySaving"
+                            @onclick="() => SaveLibrarySourcesAsync(showNotice: true)">
+                        @(_librarySaving ? "Saving…" : "Save Sources")
+                    </button>
+                    <button type="button" class="btn btn-secondary"
+                            disabled="@(_activeScanId is not null || _librarySources.Count == 0)"
+                            @onclick="StartScanAsync">
+                        @(_activeScanId is not null ? "Scanning…" : "Scan Now")
+                    </button>
+                    @if (_activeScanId is not null)
+                    {
+                        <button type="button" class="btn btn-danger" @onclick="StopScanAsync">Stop Scan</button>
+                    }
+                </div>
+
+                @if (_activeScanId is not null || _scanStatus is not null)
+                {
+                    var scan = _scanStatus;
+                    <div class="scan-progress" role="status" aria-live="polite">
+                        <div class="scan-progress-header">
+                            <span>@(scan?.Phase ?? "Starting")</span>
+                            <span>@(scan?.PercentComplete ?? 0)%</span>
+                        </div>
+                        <div class="scan-progress-bar">
+                            <div class='scan-progress-fill @(scan is null || scan.TotalFiles == 0 ? "is-indeterminate" : null)'
+                                 style="width: @(scan?.PercentComplete ?? 0)%"></div>
+                        </div>
+                        @if (!string.IsNullOrEmpty(scan?.CurrentFile))
+                        {
+                            <p class="scan-current">@Shorten(scan!.CurrentFile, 60)</p>
+                        }
+                        @if (scan is not null)
+                        {
+                            <div class="scan-counts">
+                                <span>+@scan.Imported added</span>
+                                <span>@scan.Skipped skipped</span>
+                                @if (scan.FailedCount > 0)
+                                {
+                                    <span class="is-error">@scan.FailedCount failed</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_libraryError))
+                {
+                    <div class="alert alert-danger" role="alert">@_libraryError</div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_libraryNotice))
+                {
+                    <div class="alert alert-success" role="status">@_libraryNotice</div>
+                }
+
+                <div class="settings-danger-zone">
+                    <h3>Reset Collection</h3>
+                    <p class="hint">
+                        Deletes all indexed photo metadata (photos, albums, metadata, tags, shares and edit
+                        records). Your actual image files are not affected. After resetting, click Scan Now to
+                        rebuild from scratch.
+                    </p>
+                    <button type="button" class="btn btn-danger" @onclick="() => _showResetConfirm = true">
+                        Reset Collection
+                    </button>
+                </div>
+            </div>
+        </section>
+    }
     else
     {
         <section class="panel">
@@ -216,6 +343,9 @@
                 <p class="empty">
                     No photos yet. Photos appear here once the media library scan indexes images from your
                     files, or once an administrator imports a media folder.
+                </p>
+                <p class="empty">
+                    <button type="button" class="btn btn-secondary" @onclick="ShowSettingsAsync">Open Library Settings</button>
                 </p>
             }
             else if (_listView)
@@ -470,6 +600,119 @@
                     <button type="submit" class="btn btn-primary" disabled="@_creatingAlbum">Create</button>
                 </div>
             </form>
+        </section>
+    </div>
+}
+
+@if (_sourceRemovePending is { } pendingSource)
+{
+    <div class="overlay-backdrop">
+        <section class="dialog" aria-label="Remove library source">
+            <h2>Remove Library Source</h2>
+            <p>Remove <strong>@pendingSource.DisplayName</strong> as a photo library source?</p>
+            @if (_sourceRemoveCount > 0)
+            {
+                <p class="dialog-warning">
+                    <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                    This will remove <strong>@_sourceRemoveCount</strong> item(s) from your library that exist only in
+                    this folder. Your actual image files are not affected.
+                </p>
+            }
+            else
+            {
+                <p class="dialog-warning">
+                    <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                    Content that exists only in this folder will be removed from your library. Your actual image
+                    files are not affected.
+                </p>
+            }
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-secondary" disabled="@_removingSource"
+                        @onclick="CancelRemoveSource">Cancel</button>
+                <button type="button" class="btn btn-danger" disabled="@_removingSource"
+                        @onclick="ConfirmRemoveSourceAsync">
+                    @(_removingSource ? "Removing…" : "Remove Source")
+                </button>
+            </div>
+        </section>
+    </div>
+}
+
+@if (_showResetConfirm)
+{
+    <div class="overlay-backdrop">
+        <section class="dialog" aria-label="Reset photo collection">
+            <h2>Reset Photo Collection</h2>
+            <p>Are you sure you want to <strong>reset</strong> the photo collection?</p>
+            <p class="dialog-warning">
+                This deletes all indexed photo metadata (photos, albums, metadata, tags, shares and edit
+                records). Your actual image files are not affected.
+            </p>
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-secondary" disabled="@_resettingLibrary"
+                        @onclick="() => _showResetConfirm = false">Cancel</button>
+                <button type="button" class="btn btn-danger" disabled="@_resettingLibrary"
+                        @onclick="ResetCollectionAsync">
+                    @(_resettingLibrary ? "Resetting…" : "Yes, Reset")
+                </button>
+            </div>
+        </section>
+    </div>
+}
+
+@if (_pickerOpen)
+{
+    <div class="overlay-backdrop">
+        <section class="dialog folder-picker" aria-label="Select folder">
+            <h2>Select Folder</h2>
+            <nav class="folder-picker-crumbs" aria-label="Folder path">
+                <button type="button" class="crumb" @onclick="PickerNavigateToRootAsync">Home</button>
+                @for (var index = 0; index < _pickerBreadcrumb.Count; index++)
+                {
+                    var crumbIndex = index;
+                    <span class="crumb-separator">/</span>
+                    <button type="button" class="crumb" @onclick="() => PickerNavigateToCrumbAsync(crumbIndex)">
+                        @_pickerBreadcrumb[crumbIndex].Name
+                    </button>
+                }
+            </nav>
+
+            <div class="folder-picker-list">
+                @if (_pickerLoading)
+                {
+                    <p class="hint">Loading folders…</p>
+                }
+                else if (_pickerFolders.Count == 0)
+                {
+                    <p class="hint">No sub-folders here. You can select this folder.</p>
+                }
+                else
+                {
+                    @foreach (var folder in _pickerFolders)
+                    {
+                        <button type="button" class="folder-item" @key="folder.Id" @onclick="() => PickerNavigateAsync(folder)">
+                            <MaterialIcon Icon="@(folder.IconName ?? "folder")" Size="MaterialIconSize.Sm" />
+                            <span>@folder.Name</span>
+                        </button>
+                    }
+                }
+            </div>
+
+            <p class="hint">Selected: <strong>@PickerPath</strong></p>
+
+            @if (!string.IsNullOrWhiteSpace(_pickerError))
+            {
+                <div class="alert alert-danger" role="alert">@_pickerError</div>
+            }
+
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-secondary" disabled="@(_pickerBreadcrumb.Count == 0)"
+                        @onclick="PickerGoUpAsync">Up</button>
+                <button type="button" class="btn btn-secondary" @onclick="CloseSourcePicker">Cancel</button>
+                <button type="button" class="btn btn-primary" disabled="@_pickerLoading" @onclick="ConfirmPickerAsync">
+                    Use This Folder
+                </button>
+            </div>
         </section>
     </div>
 }
