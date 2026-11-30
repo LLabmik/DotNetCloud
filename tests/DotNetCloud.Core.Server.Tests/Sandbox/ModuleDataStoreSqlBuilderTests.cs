@@ -216,6 +216,29 @@ public class ModuleDataStoreSqlBuilderTests
     }
 
     [TestMethod]
+    public void DropStatements_SqlServer_DropsSchemaObjectsBeforeTheSchema()
+    {
+        // SQL Server has no DROP SCHEMA ... CASCADE. Dropping the schema first failed with
+        // "Cannot drop schema ... because it is being referenced by object '__EFMigrationsHistory'",
+        // so the batch must empty the schema (views, tables, procedures) before dropping it.
+        ModuleDataStoreNaming.TryCreate("dotnetcloud.example", out var schema, out var principal, out _);
+
+        var sqlServer = string.Join("\n", ModuleDataStoreSqlBuilder
+            .Create(DatabaseProvider.SqlServer, SqlConnectionString, schema, principal)
+            .DropStatements());
+
+        StringAssert.Contains(sqlServer, "sys.foreign_keys");
+        StringAssert.Contains(sqlServer, "DROP VIEW ");
+        StringAssert.Contains(sqlServer, "DROP TABLE ");
+        StringAssert.Contains(sqlServer, "DROP PROCEDURE ");
+        StringAssert.Contains(sqlServer, "EXEC sp_executesql");
+
+        var dropTable = sqlServer.IndexOf("DROP TABLE ", StringComparison.Ordinal);
+        var dropSchema = sqlServer.IndexOf("EXEC('DROP SCHEMA", StringComparison.Ordinal);
+        Assert.IsTrue(dropTable >= 0 && dropSchema > dropTable, "objects must be dropped before the schema");
+    }
+
+    [TestMethod]
     public void QuoteHelpers_EscapeEmbeddedDelimiters()
     {
         Assert.AreEqual("\"a\"\"b\"", ModuleDataStoreNaming.QuotePostgreSql("a\"b"));

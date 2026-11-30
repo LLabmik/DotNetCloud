@@ -7685,8 +7685,8 @@ Remaining: a signed-in browser click-through per module against a deployed host,
 
 ### Status
 
-**completed** — builds clean, tests green; browser click-through against a deployed host and the `.dncpkg`
-repack are still pending.
+**completed** — builds clean, tests green, and the flow was clicked through against a deployed host on
+2026-11-30; the `.dncpkg` repack (2.1.1) that carries the host-side follow-up fixes is still pending.
 
 ### Problem
 
@@ -7724,6 +7724,28 @@ capability instead of duplicating scanning in the module or moving settings into
 
 Photos **230**, SDK **52**, Core.Server **1786 passed / 2 skipped**, `DotNetCloud.CI.slnf` 0 warnings /
 0 errors.
+
+### Follow-up fixes (`fix/photos-media-library-consent`, 2026-11-30)
+
+Found while clicking the flow through on production (core half deployed and verified; the Photos-host half
+needs the 2.1.1 repack):
+
+- ✓ Store-tier capability grants — the administrator grants `IMediaLibrary` (store modules are never
+  auto-granted), and `ModuleGrantSeeder` now writes the decision rows at install/upgrade as well as during the
+  startup reconciliation, so a newly declared capability is approvable immediately instead of only after the
+  next core restart.
+- ✓ `PhotoLibraryController` only maps `MODULE_CONSENT_REQUIRED` to a consent prompt; another denial keeps its
+  real code instead of offering an approval that can never succeed.
+- ✓ `PhotosExceptionFilter` / `PhotosControllerBase` emit `consent-scopes: files:read` (the controller base
+  previously turned it into a 500 through its catch-all).
+- ✓ Core module-app proxy exposes `error-code` and `consent-scopes` (`Access-Control-Expose-Headers`); the frame's
+  opaque origin hid them, so the SDK fell back to the undeclared `profile` scope.
+- ✓ `ModuleAppHost` resets the frame-pushed title when the framed module changes (toasts no longer name the
+  previous module).
+- ✓ Core REST facade returns `error-code`/`consent-scopes` headers, matching the gRPC trailer contract.
+- ✓ SQL Server `ModuleDataStoreSqlBuilder.DropStatements()` empties the schema (FKs, views, tables, procedures)
+  before `DROP SCHEMA`, so `module uninstall --destroy-data` works.
+- ☐ Repack `dotnetcloud.photos` → 2.1.1 with the host-side fixes and install it from the store.
 
 ---
 

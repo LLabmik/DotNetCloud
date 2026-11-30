@@ -589,6 +589,17 @@ internal static class ModuleAppResponsePolicy
     /// <summary>How long a browser may cache the preflight answer.</summary>
     internal const string PreflightMaxAgeSeconds = "600";
 
+    /// <summary>Response headers the frame's JavaScript is allowed to read.</summary>
+    /// <remarks>
+    /// The frame's origin is opaque, so every call it makes is cross-origin and the browser exposes
+    /// only the CORS-safelisted response headers unless the rest are named here. The module SDK reads
+    /// the missing consent scopes from <c>consent-scopes</c> (and the stable failure code from
+    /// <c>error-code</c>); without the exposure <c>headers.get()</c> returned null, the SDK fell back to
+    /// <c>profile</c> — a scope the module had not declared — and the shell answered "Could not record
+    /// the permission" to a consent request the user had already approved.
+    /// </remarks>
+    internal const string ExposedResponseHeaders = "error-code, consent-scopes";
+
     /// <summary>The <c>Referrer-Policy</c> applied to every module UI response.</summary>
     internal const string ReferrerPolicy = "no-referrer";
 
@@ -661,8 +672,10 @@ internal static class ModuleAppResponsePolicy
 
         headers.Remove("Access-Control-Allow-Origin");
         headers.Remove("Access-Control-Allow-Credentials");
+        headers.Remove("Access-Control-Expose-Headers");
         headers.TryAddWithoutValidation("Access-Control-Allow-Origin", CrossOriginFrameOrigin);
         headers.TryAddWithoutValidation("Access-Control-Allow-Credentials", "true");
+        headers.TryAddWithoutValidation("Access-Control-Expose-Headers", ExposedResponseHeaders);
     }
 
     /// <summary>

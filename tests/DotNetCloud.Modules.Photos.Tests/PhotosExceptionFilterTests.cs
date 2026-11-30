@@ -85,6 +85,12 @@ public class PhotosExceptionFilterTests
 
         var json = System.Text.Json.JsonSerializer.Serialize(result.Value);
         StringAssert.Contains(json, "FILES_CONSENT_REQUIRED");
+
+        // Without the scope in the header the UI client falls back to `profile`, which this module
+        // does not declare, so the shell refuses the approval the user just clicked.
+        Assert.AreEqual(
+            DotNetCloud.Core.Modules.ModuleScopes.FilesRead,
+            context.HttpContext.Response.Headers["consent-scopes"].ToString());
     }
 
     private static PhotosExceptionFilter CreateFilter() =>

@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Errors;
+using DotNetCloud.Core.Modules;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -43,7 +44,10 @@ public sealed class PhotosExceptionFilter : IExceptionFilter
         {
             case Data.Services.FilesConsentRequiredException ex:
                 // Not a failure: the user has not granted `files:read` yet, and the UI answers this code
-                // by asking the shell to show its consent prompt.
+                // by asking the shell to show its consent prompt. The scope has to travel in the
+                // `consent-scopes` header: without it the UI client falls back to `profile`, which
+                // this module does not declare, so the shell refuses to record the approval.
+                context.HttpContext.Response.Headers["consent-scopes"] = ModuleScopes.FilesRead;
                 context.Result = Envelope(StatusCodes.Status403Forbidden, ex.ErrorCode, ex.Message);
                 context.ExceptionHandled = true;
                 break;

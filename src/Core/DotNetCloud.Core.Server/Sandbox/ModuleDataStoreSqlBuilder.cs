@@ -321,10 +321,44 @@ internal sealed class ModuleDataStoreSqlBuilder
         {
             var user = ModuleDataStoreNaming.QuoteSqlServer(_principal);
             var schema = ModuleDataStoreNaming.QuoteSqlServer(_schema);
+            var schemaLiteral = ModuleDataStoreNaming.EscapeLiteral(_schema);
 
             return
             [
-                $"IF SCHEMA_ID({ModuleDataStoreNaming.EscapeLiteral(_schema)}) IS NOT NULL EXEC('DROP SCHEMA {schema}');",
+                // SQL Server has no DROP SCHEMA ... CASCADE: it refuses while the schema still owns
+                // objects, and a module that ever migrated owns at least its __EFMigrationsHistory
+                // table. Drop foreign keys, then views, tables and procedures, then the emptied schema.
+                $$"""
+                  IF SCHEMA_ID({{schemaLiteral}}) IS NOT NULL
+                  BEGIN
+                      DECLARE @dncDrop nvarchar(max) = N'';
+
+                      SELECT @dncDrop = @dncDrop + N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id))
+                                     + N'.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id))
+                                     + N' DROP CONSTRAINT ' + QUOTENAME(fk.name) + N';'
+                        FROM sys.foreign_keys AS fk
+                       WHERE OBJECT_SCHEMA_NAME(fk.parent_object_id) = {{schemaLiteral}};
+
+                      SELECT @dncDrop = @dncDrop + N'DROP VIEW ' + QUOTENAME(OBJECT_SCHEMA_NAME(o.object_id))
+                                     + N'.' + QUOTENAME(o.name) + N';'
+                        FROM sys.objects AS o
+                       WHERE o.schema_id = SCHEMA_ID({{schemaLiteral}}) AND o.type = N'V';
+
+                      SELECT @dncDrop = @dncDrop + N'DROP TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(o.object_id))
+                                     + N'.' + QUOTENAME(o.name) + N';'
+                        FROM sys.objects AS o
+                       WHERE o.schema_id = SCHEMA_ID({{schemaLiteral}}) AND o.type = N'U';
+
+                      SELECT @dncDrop = @dncDrop + N'DROP PROCEDURE ' + QUOTENAME(OBJECT_SCHEMA_NAME(o.object_id))
+                                     + N'.' + QUOTENAME(o.name) + N';'
+                        FROM sys.objects AS o
+                       WHERE o.schema_id = SCHEMA_ID({{schemaLiteral}}) AND o.type = N'P';
+
+                      IF @dncDrop <> N'' EXEC sp_executesql @dncDrop;
+
+                      EXEC('DROP SCHEMA {{schema}}');
+                  END
+                  """,
                 $"IF USER_ID({ModuleDataStoreNaming.EscapeLiteral(_principal)}) IS NOT NULL DROP USER {user};",
             ];
         }

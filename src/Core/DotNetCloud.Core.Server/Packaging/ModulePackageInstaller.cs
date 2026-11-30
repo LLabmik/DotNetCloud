@@ -487,6 +487,29 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
                 ex, "Failed to seed default settings for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
         }
 
+        // 4c. Record the capability decisions the manifest asks for before the module starts. Every
+        //     package install is store-tier, so a newly declared restricted capability lands as a
+        //     Pending request an administrator can approve immediately — it used to appear only after
+        //     the next core restart, which made an upgraded module look broken (every call needing the
+        //     capability was denied with CAP_NOT_GRANTED while nothing was waiting to be approved).
+        try
+        {
+            await ModuleGrantSeeder.SeedFromModuleDirectoryAsync(
+                _dbContext,
+                moduleId,
+                layout.GetModuleDirectory(moduleId),
+                isStoreTier: true,
+                _logger,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A grant row that cannot be written must not fail an otherwise valid install; the
+            // startup reconciliation retries it.
+            _logger.LogWarning(
+                ex, "Failed to seed manifest capability grants for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+        }
+
         // 5. Start and health-check. A module that never comes up is rolled back.
         var started = false;
         var startReason = default(string);

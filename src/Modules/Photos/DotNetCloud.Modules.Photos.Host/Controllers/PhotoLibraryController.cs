@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.Photos.Services;
 using DotNetCloud.Modules.Sdk.Api;
 using Grpc.Core;
@@ -213,6 +214,25 @@ public class PhotoLibraryController : PhotosControllerBase
         }
         catch (RpcException ex) when (ex.StatusCode == GrpcStatus.PermissionDenied)
         {
+            // A permission denial is only a missing-consent answer when the core says so. The core
+            // also answers PermissionDenied when the module itself was never granted the capability
+            // (CAP_NOT_GRANTED); reporting that as a consent request offered the user an approval
+            // prompt that could never succeed, and the shell then failed to record it.
+            var code = ex.Trailers.GetValue("error-code");
+
+            if (!string.Equals(code, ErrorCodes.ModuleConsentRequired, StringComparison.Ordinal))
+            {
+                var deniedCode = string.IsNullOrWhiteSpace(code)
+                    ? ErrorCodes.CapabilityNotGranted
+                    : code;
+
+                Response.Headers["error-code"] = deniedCode;
+                return StatusCode(403, ErrorEnvelope(
+                    deniedCode,
+                    "This server has not granted Photos access to the media library. " +
+                    "An administrator must approve the module's IMediaLibrary capability request."));
+            }
+
             // Surface the scopes the user still has to approve, exactly as the shell's consent
             // prompt expects. The detail itself is not echoed: it names the user and scopes.
             var scopes = ex.Trailers.GetValue("consent-scopes");
@@ -221,9 +241,9 @@ public class PhotoLibraryController : PhotosControllerBase
                 Response.Headers["consent-scopes"] = scopes;
             }
 
-            Response.Headers["error-code"] = "MODULE_CONSENT_REQUIRED";
+            Response.Headers["error-code"] = ErrorCodes.ModuleConsentRequired;
             return StatusCode(403, ErrorEnvelope(
-                "MODULE_CONSENT_REQUIRED",
+                ErrorCodes.ModuleConsentRequired,
                 "Permission is needed to read your files. Approve the request, then try again."));
         }
         catch (RpcException ex) when (ex.StatusCode is GrpcStatus.Unauthenticated)
