@@ -473,6 +473,38 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             _logger.LogWarning("Could not apply resource limits for module {ModuleId}", SanitizeForLog(moduleId));
         }
 
+        // A module host answers health probes as soon as Kestrel is listening — before it has been
+        // initialized. Wait for that (any status), then drive the contract's Initialize → Start so
+        // the module reports Healthy instead of "not initialized".
+        var responsive = await WaitForModuleResponsiveAsync(moduleId, grpcEndpoint, cancellationToken);
+        if (!responsive)
+        {
+            _logger.LogWarning(
+                "Module {ModuleId} did not respond to a health probe within startup timeout",
+                SanitizeForLog(moduleId));
+            handle.SetStatus(ModuleProcessStatus.Degraded, "Startup health check timed out");
+            return;
+        }
+
+        // The socket is created by Kestrel with the process umask, so restrict it to the
+        // service account once the listener exists. Defence in depth only — the module
+        // credential, not the file mode, is the API identity control.
+        if (endpoint.IsSocketTransport)
+        {
+            ModuleRuntimeArtifacts.RestrictSocket(endpoint);
+        }
+
+        var handshake = await InitializeAndStartModuleAsync(
+            moduleId, manifest, discovered, grpcEndpoint, cancellationToken);
+        if (!handshake.Success)
+        {
+            _logger.LogWarning(
+                "Module {ModuleId} did not complete initialization: {Reason}",
+                SanitizeForLog(moduleId), SanitizeForLog(handshake.Error ?? "unknown error"));
+            handle.SetStatus(ModuleProcessStatus.Degraded, $"Initialization failed: {handshake.Error}");
+            return;
+        }
+
         var healthy = await WaitForModuleHealthyAsync(moduleId, grpcEndpoint, cancellationToken);
         if (!healthy)
         {
@@ -482,14 +514,6 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         else
         {
             handle.RecordHealthCheck();
-
-            // The socket is created by Kestrel with the process umask, so restrict it to the
-            // service account once the listener exists. Defence in depth only — the module
-            // credential, not the file mode, is the API identity control.
-            if (endpoint.IsSocketTransport)
-            {
-                ModuleRuntimeArtifacts.RestrictSocket(endpoint);
-            }
 
             _logger.LogInformation(
                 "Module {ModuleId} is running (PID {Pid}, endpoint {Endpoint})",
@@ -1089,6 +1113,123 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Waits until the module host answers a health probe at all, regardless of the reported status.
+    /// </summary>
+    /// <remarks>
+    /// A freshly spawned host reports <c>Degraded</c> ("module is not initialized") until
+    /// <c>Initialize</c> has run, so <see cref="WaitForModuleHealthyAsync"/> cannot be used as the
+    /// readiness gate before the lifecycle handshake.
+    /// </remarks>
+    private async Task<bool> WaitForModuleResponsiveAsync(
+        string moduleId, string endpoint, CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_options.StartupTimeout);
+
+        var delay = TimeSpan.FromSeconds(1);
+        while (!timeoutCts.Token.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(delay, timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (await ProbeResponsiveAsync(moduleId, endpoint, timeoutCts.Token))
+                return true;
+
+            delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 1.5, 5000));
+        }
+
+        return false;
+    }
+
+    private async Task<bool> ProbeResponsiveAsync(
+        string moduleId, string endpoint, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var channel = _channelManager.GetOrCreateChannel(moduleId, endpoint);
+            var client = new ModuleLifecycle.ModuleLifecycleClient(channel);
+            var callOptions = _channelManager.GetCallOptions(_options.HealthCheckTimeout, cancellationToken);
+
+            await client.HealthCheckAsync(new HealthCheckRequest(), callOptions);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Module {ModuleId} is not yet responding to health probes", SanitizeForLog(moduleId));
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sends the contract's Initialize → Start calls to a spawned module host.
+    /// </summary>
+    private async Task<ModuleLifecycleHandshakeResult> InitializeAndStartModuleAsync(
+        string moduleId,
+        ModuleManifestData manifest,
+        DiscoveredModule discovered,
+        string endpoint,
+        CancellationToken cancellationToken)
+    {
+        var moduleDirectory = Path.GetDirectoryName(discovered.ExecutablePath);
+        var configuration = await LoadModuleConfigurationAsync(moduleId, moduleDirectory, cancellationToken);
+
+        try
+        {
+            var channel = _channelManager.GetOrCreateChannel(moduleId, endpoint);
+            var client = new ModuleLifecycle.ModuleLifecycleClient(channel);
+            var callOptions = _channelManager.GetCallOptions(_options.StartupTimeout, cancellationToken);
+
+            return await ModuleLifecycleHandshake.InitializeAndStartAsync(
+                client,
+                moduleId,
+                configuration,
+                manifest.EffectiveCapabilities,
+                ForceHttpForInternalGrpc(BuildCoreEndpoint()),
+                callOptions,
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            return ModuleLifecycleHandshakeResult.Failed(ex.Message);
+        }
+    }
+
+    private async Task<IReadOnlyDictionary<string, string>> LoadModuleConfigurationAsync(
+        string moduleId, string? moduleDirectory, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(moduleDirectory))
+        {
+            return new Dictionary<string, string>();
+        }
+
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var loader = scope.ServiceProvider.GetService<ModuleConfigurationLoader>();
+            if (loader is null)
+            {
+                return new Dictionary<string, string>();
+            }
+
+            return await loader.LoadConfigurationAsync(moduleId, moduleDirectory, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Could not load configuration for module {ModuleId}; initializing with an empty configuration",
+                SanitizeForLog(moduleId));
+            return new Dictionary<string, string>();
+        }
     }
 
     // ---- Restart Handling ----
