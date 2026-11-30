@@ -391,6 +391,12 @@ dotnet new dotnetcloud-module -n MyCustomModule --sdkFeed <install>/sdk-feed
 
 See the [Module Development Guide](docs/guides/MODULE_DEVELOPMENT.md) for the full walkthrough, including the [Example Module](src/Modules/Example/) as a working reference.
 
+The contract is one package, `DotNetCloud.Modules.Sdk` — manifest model, capability tiers, gRPC/REST
+clients, host lifecycle, data base and the browser-side SDK together. Its
+[README](src/SDK/DotNetCloud.Modules.Sdk/README.md) covers the feed, version pinning and which half
+of the package a server or browser project gets; the same package is published to GitHub Packages
+for authors building outside this repository.
+
 The optional modules in `src/Modules/{AI,Bookmarks,Email,Example,Photos,Tracks}` build against the
 platform's **contract packages**, exactly as a third-party module does — so they need the local SDK
 feed, and they live outside the ordinary `DotNetCloud.CI.slnf` build:
