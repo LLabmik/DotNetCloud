@@ -1,12 +1,172 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-11-29 (**✅ COMPLETE — `mint22` now runs `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 installed from the store (Trust: Store, sandbox Active), the lifecycle handshake is confirmed in the journal, `/health/ready` is 15/15 Healthy, and the unsigned dev builds are gone. No active handoff. Earlier the same day — HANDED OFF — the module store carried `dotnetcloud.ai` 2.0.3 and `dotnetcloud.example` 1.1.1, rebuilt with the missing `IEventBus` registration, signed with `store-2027`, verified, and live on `modules.dotnetcloud.net` (6 modules / 17 versions; the served `index.json` + `.sig` are byte-identical to the signed catalogue and a downloaded package re-verifies). Catalogue committed and pushed. **Handed off to `mint22`:** install both from the store, drop the unsigned dev builds, confirm the lifecycle handshake. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on branch `fix/security-followups` (cut from `fix/security-p0` @ `9319c808`), not yet committed: the video HLS controller regression test (7 cases, mutation-checked — the last unproven P0 finding is now proven), the two background-work refactors (notify-class jobs now delivered by the core via a real `PublishEvent`; email sync now core-driven with a core-signed user assertion), and the manual email sync ownership check. Build clean, 22/22 test assemblies green, deployed 15/15 targets, `/health/ready` 14/14, live-verified. Open: operator TMDB key rotation, and an "email only" reminder still raises in-app. Batch 1 (P0 workstreams 1–3) is archived.** Earlier: 2026-10-25 (**✅ BATCH 1 IMPLEMENTED — security audit remediation, P0 workstreams 1–3, on branch `fix/security-p0`, not yet committed.** Still open: the video HLS controller regression test (code landed, unproven) and the operator's rotation of the exposed TMDB key. Full per-fingerprint result, deviations and deploy implications are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-11 (**✅ COMPLETE — the client agent (`monolith`) finished the final on-device verification of the five WOPI findings on `R5CWC356B2K` against `cloud.dotnetcloud.net` (v0.6.13): item 4 ✅ — `_DotNetCloud → Shared With Me` now lists the direct shares (`ShareTest.docx`, `Test.docx`) and opens `ShareTest.docx` view-only (Collabora's Read-only badge, token `CanWrite:false`); item 5 ✅ — a byte-identical `PutFile` left the counter at `23_…` with only the ticks advancing, while a real edit still went `22` → `23`. No open items on either side.** Server (2026-10-11, `cloud.kimball.home`): the WOPI host's leftover `Console.Error` debug spam removed; `Size` vs `contents` explained as a read-race across a concurrent save; the global `(file,user)` session cap documented + 503-tested; the `_DotNetCloud → Shared With Me` folder now lists **direct user shares**; and a byte-identical `PutFile` no longer creates a `FileVersion` — all live-verified on `cloud.dotnetcloud.net` (deploy 15/15). Earlier: 2026-09-28 (**Android chat composer enforces the admin-configured message length — ✅ COMPLETE on both sides (2026-09-28).** The server exposes `GET /api/v1/chat/limits` (deployed on mint22 dev; re-probed from `monolith`: the real route answers `401` vs a bogus route's `404`), and the Android composer half was implemented and **on-device verified** on R5CWC356B2K by `monolith` — typing or pasting past `maxMessageLength` is impossible (60 characters typed into a limit of 50 stopped at exactly 50 with the counter reading `50 / 50`), a message at exactly the limit sends, the `used / max` counter renders above the composer bar, and a 404 falls back to the built-in `10000 / 10 / 10` (`GetChatLimitsAsync HTTP 404 … using built-in defaults`). Android tests 466 pass / 1 skip; arm64 Debug build 0 warnings. **No open items** — recorded in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. Earlier (2026-09-27): **✅ Calendar reminder dispatch** — the server half is deployed and verified on `cloud.kimball.home` (long-lead scan window proven live on a 6.7-day-out event) and a pre-existing defect was fixed in the same pass (the Calendar host never sent the `module-id` gRPC header, so **no calendar reminder had ever reached the bell**); the **Android reminder duplicate-alert fix** passed its on-device E2E on R5CWC356B2K (one alert per reminder at its trigger time, the real time remaining in the body, no repeats after a resync / boot / SignalR reconnect, and deleting an event cancels its armed alarm). Earlier (2026-09-19): **Android chat alerts** — the app's own conditional poll of `GET /api/v1/chat/alerts` is the whole transport (no companion app, no third-party push service, no Google, no foreground service), deployed and verified end-to-end including the phone-side `304` and the core-proxy `If-None-Match` fix; plus the Notes folder picker and SyncTray `0.6.7`. Full records: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
+Last updated: 2026-11-29 (**🔄 ACTIVE HANDOFF — production, `cloud.kimball.home`: deploy a core that contains the module lifecycle handshake (the fix is in no tag — `main` @ `7d5b8217` or newer) and then install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store. The brief carries every lesson from the `mint22` run: pin `--version`, always pass `-y`, drop `store-cache/index` first, and never use `module dev --restore` to clear dev state.** Earlier — **✅ COMPLETE — `mint22` now runs `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 installed from the store (Trust: Store, sandbox Active), the lifecycle handshake is confirmed in the journal, `/health/ready` is 15/15 Healthy, and the unsigned dev builds are gone. Earlier the same day — HANDED OFF — the module store carried `dotnetcloud.ai` 2.0.3 and `dotnetcloud.example` 1.1.1, rebuilt with the missing `IEventBus` registration, signed with `store-2027`, verified, and live on `modules.dotnetcloud.net` (6 modules / 17 versions; the served `index.json` + `.sig` are byte-identical to the signed catalogue and a downloaded package re-verifies). Catalogue committed and pushed. **Handed off to `mint22`:** install both from the store, drop the unsigned dev builds, confirm the lifecycle handshake. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on branch `fix/security-followups` (cut from `fix/security-p0` @ `9319c808`), not yet committed: the video HLS controller regression test (7 cases, mutation-checked — the last unproven P0 finding is now proven), the two background-work refactors (notify-class jobs now delivered by the core via a real `PublishEvent`; email sync now core-driven with a core-signed user assertion), and the manual email sync ownership check. Build clean, 22/22 test assemblies green, deployed 15/15 targets, `/health/ready` 14/14, live-verified. Open: operator TMDB key rotation, and an "email only" reminder still raises in-app. Batch 1 (P0 workstreams 1–3) is archived.** Earlier: 2026-10-25 (**✅ BATCH 1 IMPLEMENTED — security audit remediation, P0 workstreams 1–3, on branch `fix/security-p0`, not yet committed.** Still open: the video HLS controller regression test (code landed, unproven) and the operator's rotation of the exposed TMDB key. Full per-fingerprint result, deviations and deploy implications are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-11 (**✅ COMPLETE — the client agent (`monolith`) finished the final on-device verification of the five WOPI findings on `R5CWC356B2K` against `cloud.dotnetcloud.net` (v0.6.13): item 4 ✅ — `_DotNetCloud → Shared With Me` now lists the direct shares (`ShareTest.docx`, `Test.docx`) and opens `ShareTest.docx` view-only (Collabora's Read-only badge, token `CanWrite:false`); item 5 ✅ — a byte-identical `PutFile` left the counter at `23_…` with only the ticks advancing, while a real edit still went `22` → `23`. No open items on either side.** Server (2026-10-11, `cloud.kimball.home`): the WOPI host's leftover `Console.Error` debug spam removed; `Size` vs `contents` explained as a read-race across a concurrent save; the global `(file,user)` session cap documented + 503-tested; the `_DotNetCloud → Shared With Me` folder now lists **direct user shares**; and a byte-identical `PutFile` no longer creates a `FileVersion` — all live-verified on `cloud.dotnetcloud.net` (deploy 15/15). Earlier: 2026-09-28 (**Android chat composer enforces the admin-configured message length — ✅ COMPLETE on both sides (2026-09-28).** The server exposes `GET /api/v1/chat/limits` (deployed on mint22 dev; re-probed from `monolith`: the real route answers `401` vs a bogus route's `404`), and the Android composer half was implemented and **on-device verified** on R5CWC356B2K by `monolith` — typing or pasting past `maxMessageLength` is impossible (60 characters typed into a limit of 50 stopped at exactly 50 with the counter reading `50 / 50`), a message at exactly the limit sends, the `used / max` counter renders above the composer bar, and a 404 falls back to the built-in `10000 / 10 / 10` (`GetChatLimitsAsync HTTP 404 … using built-in defaults`). Android tests 466 pass / 1 skip; arm64 Debug build 0 warnings. **No open items** — recorded in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. Earlier (2026-09-27): **✅ Calendar reminder dispatch** — the server half is deployed and verified on `cloud.kimball.home` (long-lead scan window proven live on a 6.7-day-out event) and a pre-existing defect was fixed in the same pass (the Calendar host never sent the `module-id` gRPC header, so **no calendar reminder had ever reached the bell**); the **Android reminder duplicate-alert fix** passed its on-device E2E on R5CWC356B2K (one alert per reminder at its trigger time, the real time remaining in the body, no repeats after a resync / boot / SignalR reconnect, and deleting an event cancels its armed alarm). Earlier (2026-09-19): **Android chat alerts** — the app's own conditional poll of `GET /api/v1/chat/alerts` is the whole transport (no companion app, no third-party push service, no Google, no foreground service), deployed and verified end-to-end including the phone-side `304` and the core-proxy `If-None-Match` fix; plus the Notes folder picker and SyncTray `0.6.7`. Full records: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
 
+## ACTIVE HANDOFF — `cloud.kimball.home` (production): deploy the module lifecycle handshake from `main`, then install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store (written 2026-11-29)
+
+**Audience:** the server agent on `cloud.kimball.home` (production, `https://cloud.dotnetcloud.net/`).
+**Why you:** the same fix that just landed on `mint22` (completed handoff below) is still missing in production. Production runs a core **without** the lifecycle handshake, so `dotnetcloud.ai` and `dotnetcloud.example` cannot finish `Initialize` there — the same `No service for type 'DotNetCloud.Core.Events.IEventBus'` failure. The packages are already published: nothing has to be built or packed for this handoff.
+
+> **The one thing that differs from `mint22`:** `mint22` could be fixed by dev-deploying the source tree. Production must be fixed by **(a) deploying a core that contains the handshake** and **(b) installing the signed packages** — in that order. Installing the packages on a core without the handshake changes nothing, because a core without it never drives `Initialize`.
+
+### TL;DR
+
+```bash
+# 0. read-only pre-flight (decides the path)
+rg -a -c 'ModuleLifecycleHandshake' /opt/dotnetcloud/server/DotNetCloud.Core.Server.dll   # 0 => step 1 needed
+# 1. only if that printed 0: get a core with PR #221 onto the box, then deploy it
+# 2. install the two packages
+sudo rm -rf /var/lib/dotnetcloud/store-cache/index
+sudo dotnetcloud module install dotnetcloud.ai      --from-store --version 2.0.3 -y
+sudo dotnetcloud module install dotnetcloud.example --from-store --version 1.1.1 -y
+# 3. verify (module list / journal / /health/ready / 302 on the proxy route)
+```
+
+### 0. Pre-flight — read-only, about two minutes, decides everything
+
+Run on the prod host and **keep the output for the report**:
+
+```bash
+# a) install layout + claimed version. `.last-deploy-commit` only exists on a source deploy.
+ls -l /opt/dotnetcloud/VERSION /opt/dotnetcloud/server/.last-deploy-commit 2>&1
+cat /opt/dotnetcloud/VERSION 2>/dev/null
+
+# b) does the deployed core contain the lifecycle handshake? `0` = it does not.
+rg -a -c 'ModuleLifecycleHandshake' /opt/dotnetcloud/server/DotNetCloud.Core.Server.dll
+
+# c) what the two modules are doing today
+sudo dotnetcloud module list | rg 'dotnetcloud\.(ai|example)' || echo 'neither installed'
+sudo journalctl -u dotnetcloud --since '7 days ago' --no-pager | rg -i 'did not complete initialization|IEventBus' | tail -5
+
+# d) store configuration + live catalogue (the catalogue is fetched live; the core cache may be stale)
+jq -r '.modules.store.indexUrl // "NOT CONFIGURED"' /etc/dotnetcloud/config.json
+curl -fsS "$(jq -r '.modules.store.indexUrl' /etc/dotnetcloud/config.json)" \
+  | jq -r '.packages[] | select(.id | test("ai|example")) | "\(.id) \(.versions[0].version)"'
+```
+
+Record the baseline health too — the module count must be **unchanged** afterwards:
+
+```bash
+curl -fsS http://127.0.0.1:5080/health/ready | jq -r '.status, .entries["modules-aggregate"].description'
+```
+
+Then branch on (b):
+
+| (b) | meaning | next |
+| --- | --- | --- |
+| `≥ 1` | prod core already has the handshake | skip to **§2** |
+| `0` | prod core predates PR #221 `b97ad10e` | **§1** first, then §2 |
+
+### 1. Get the handshake onto production (only if (b) printed `0`)
+
+**No release tag contains the fix.** `v0.7.4` is the newest tag and does **not** contain `b97ad10e` (`git tag --contains b97ad10e` prints nothing), so "install the latest release" cannot fix this. Pick one:
+
+**1a — Source deploy (fastest; what `mint22` runs).** Valid when pre-flight (a) shows `/opt/dotnetcloud/server/.last-deploy-commit` — that file is written by `scripts/deploy.sh`, i.e. the box is a source-deploy install. This is the expected path: every previous production batch (presence 4-state, calendar reminders, the core-proxy `304` fix) went out with `deploy.sh --force --verify` and reported 15/15 targets.
+
+```bash
+cd <the checkout deploy.sh deployed from>
+git fetch origin && git switch main && git pull --ff-only
+git log --oneline -1                                   # must be 7d5b8217 or newer
+git merge-base --is-ancestor b97ad10e HEAD && echo 'handshake is in this source tree'
+
+sudo ./scripts/deploy.sh --force --verify
+```
+
+Expected: `All 15 targets succeeded`, then the service comes back healthy. Notes:
+
+- `--force` is required whenever the checkout is not on a clean committed tip: incremental mode diffs `last_deploy..HEAD` (committed only) and can report "no changes" for working-tree edits.
+- ⚠️ `deploy.sh` derives `/opt/dotnetcloud/VERSION` from `git describe --tags`, so a `main` build **reports 0.7.4 while containing post-0.7.4 code**. Write that in the report; do not "fix" the file by hand.
+- `--verify` hash-checks the published assemblies but ends with `verify_assemblies || true` — read its output, do not trust the exit code.
+
+**1b — Cut a release (cleaner, needs the moderator).** Version bump on `main` → annotated tag `v0.7.5` → prod installs that release. Use this when pre-flight (a) shows **no** `.last-deploy-commit` (release-tarball install), or when you want a real rollback target. The assistant does not create tags or push `main` outside the release flow — ask the moderator.
+
+### 2. Install the two packages from the store
+
+```bash
+# recommended on a production box before touching module state
+sudo dotnetcloud backup --yes
+
+# 1) drop the catalogue cache so the resolver offers the new versions
+sudo rm -rf /var/lib/dotnetcloud/store-cache/index        # override: <Modules:Store:CachePath>/index
+
+# 2) install, pinned and non-interactive
+sudo dotnetcloud module install dotnetcloud.ai      --from-store --version 2.0.3 -y
+sudo dotnetcloud module install dotnetcloud.example --from-store --version 1.1.1 -y
+```
+
+Expected per install (this is exactly what `mint22` printed):
+
+```
+Trust tier: Official
+Signature: store-2027 (trusted)
+Data store: Isolated
+✓ Installed dotnetcloud.ai 2.0.3 (replacing 2.0.2)
+ℹ Provisioned the module's isolated data store.
+ℹ A running server starts (or restarts) the module within 30 seconds.
+```
+
+Traps, all hit or verified during the `mint22` run:
+
+- **`-y` is not optional.** Without it the CLI asks `Install … (replacing …)? [y/N]`; on EOF it takes the default (`N`), prints `Install cancelled.` and **exits 0**.
+- **Pin with `--version`.** `deploy.sh --update-store-modules` would upgrade *every* installed store module that has a newer catalogue version (Tracks, Photos, Bookmarks, Email as well), and it invokes `module install --from-store` **without `-y`** — so in a non-interactive run every one of those installs silently cancels while the script still logs `✓ … is now <old version>`. If you do use it, answer `y` at each prompt and then verify with `module list` (§3); never trust the script's ✓.
+- If the review says `UNTRUSTED` instead of `store-2027 (trusted)`, **stop** — the catalogue's `publishers.json` did not load. Do not reach for `--allow-unverified`.
+- The install provisions a **DB schema + role** for the isolated data store. It needs the same DB privileges the migrations use; a provisioning failure is a permission problem, not a package problem.
+- If pre-flight (c) said *neither installed* and prod genuinely does not use these modules, installing them is an operator/policy decision, not a deploy side effect (`deploy.sh` deliberately never installs an absent module). Confirm with the moderator first.
+- Never hand-copy a `.dncpkg` into the modules directory and never edit the store index.
+
+### 3. Verify — the evidence that closed `mint22`
+
+```bash
+sudo dotnetcloud module list | rg 'dotnetcloud\.(ai|example)'
+# dotnetcloud.ai       2.0.3  ● Enabled  Store  Active  2
+# dotnetcloud.example  1.1.1  ● Enabled  Store  Active  2
+
+sudo journalctl -u dotnetcloud --since '10 min ago' --no-pager \
+  | rg -i 'Initializing AI module|AI module initialized|Example module initialized|did not complete initialization'
+# expect: Initializing AI module via gRPC: dotnetcloud.ai
+#         AI module initialized successfully
+#         Example module initialized successfully
+# and NO 'did not complete initialization' / 'No service for type DotNetCloud.Core.Events.IEventBus'
+
+sudo journalctl -u dotnetcloud --since '10 min ago' --no-pager | rg -i 'created .*skipped|schema is up to date'
+# expect: Module dotnetcloud.ai: created 0, skipped 1, still failing 0  /  AI database schema is up to date
+
+curl -fsS http://127.0.0.1:5080/health/ready | jq -r '.status, .entries["modules-aggregate"].description'
+# Healthy / "N module(s) — all healthy."   (N = the pre-flight count, +1 for each module this handoff newly installs)
+
+curl -sk -o /dev/null -w '/modules/dotnetcloud.ai -> %{http_code}\n' https://localhost:5443/modules/dotnetcloud.ai
+# 302 = proxy route alive (auth redirect). 502/503 = module down.
+```
+
+**Normal on this stack — do not chase:**
+- `Cannot apply cgroup limits for module …` — environmental (cgroup delegation); limits simply are not enforced. Seen on every host, including `mint22`.
+- `dotnetcloud.tracks` unhealthy for ~1 minute after a restart, then self-recovers.
+- `/health/ready` counts converge slowly: modules register one by one, up to ~2 minutes.
+
+### Rollback
+
+- **Modules:** `sudo dotnetcloud module rollback dotnetcloud.ai` (and `… dotnetcloud.example`) restores the version the last install replaced. Equivalent: `module install <id> --from-store --version <old>`.
+- **Core:** `git switch` the previous commit in the prod checkout and re-run `deploy.sh --force --verify`, or reinstall the previous release. Take the pre-install `dotnetcloud backup` first.
+- ⚠️ `module dev <csproj> --restore` is **not** a "clear the dev state" command — it promotes `.dev/<id>/previous` over the live tree, i.e. it *reverts* a store upgrade (exactly how it would have undone the `mint22` install; its `previous` slot held the broken 2.0.2 / 1.1.0). If a dev build was ever used on prod, delete `/opt/dotnetcloud/modules/.dev/<id>` instead.
+- Layout reminder for diagnosis: module content root `/opt/dotnetcloud/modules/<id>`, process launched from `/opt/dotnetcloud/server/modules/<id>/` (symlink the server scans).
+
+### Do not
+
+- Do not dev-deploy on production to "get it working" — that is how `mint22` ended up on unsigned builds that the next upgrade would have silently reverted.
+- Do not re-publish 2.0.2 / 1.1.0, re-sign with `store-2026`, or hand-edit the catalogue.
+- Do not move other store modules as part of this handoff; pin the two versions above.
+
+### Report back
+
+For each module: installed version, the two init lines, the `/health/ready` module count (before → after), `Trust:` and `Status` from `module list`, and whether the `IEventBus` line is absent. Plus the pre-flight (b) value and — if §1 ran — the deployed commit and the `VERSION` mismatch note. Then the moderator relays it and this item can be archived.
+
+---
+
 ## ✅ Completed Handoff — Server agent (`mint22`): install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store and confirm the lifecycle handshake (2026-11-29)
 
-**Status:** ✅ complete — both packages installed from the store, handshake confirmed, no active handoff. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`mint22`) — store install of `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 (2026-11-29)*. The original brief is kept below as historical context — **do not execute it again**.
+**Status:** ✅ complete — both packages installed from the store, handshake confirmed, nothing open on `mint22`. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`mint22`) — store install of `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 (2026-11-29)*. The original brief is kept below as historical context — **do not execute it again**.
 
 **Result:** `module list` → `dotnetcloud.ai` **2.0.3** and `dotnetcloud.example` **1.1.1**, both **Trust: Store**, Enabled, sandbox `Active`, all 15 modules `Active`; the journal carries `Initializing AI module via gRPC: dotnetcloud.ai` → `AI module initialized successfully` and `Example module initialized successfully`, with no `No service for type 'DotNetCloud.Core.Events.IEventBus'` line; `/health/ready` **Healthy — 15 module(s), all healthy**; `/modules/<id>` answers `302` (serving, not `502/503`); the installed SHA-256 values match the published catalogue.
 
