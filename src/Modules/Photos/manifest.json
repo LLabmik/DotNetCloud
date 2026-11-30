@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dotnetcloud.photos",
   "name": "Photos",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Photo library management with albums, editing, geo-clustering, and slideshows.",
   "publisher": {
     "id": "dotnetcloud",

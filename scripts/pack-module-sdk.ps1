@@ -86,6 +86,10 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # else is server-only and goes to sdk/host/, wired in by buildTransitive/DotNetCloud.Modules.Sdk.props
 # for every consumer that is not a browser build.
 $browserAssemblies = @('DotNetCloud.Core', 'DotNetCloud.Modules.Sdk.Web', 'DotNetCloud.UI.Shared')
+
+# Host dependencies that stay in the dependency group: the module API client is part of the contract
+# every host calls, so a host cannot work without them, and they are a few hundred kilobytes.
+$hostDependenciesInGroup = @('Grpc.Net.Client', 'Google.Protobuf')
 $packagingProps = Join-Path $repoRoot 'src/SDK/DotNetCloud.Modules.Sdk/packaging/DotNetCloud.Modules.Sdk.props'
 
 function Get-EntryBytes {
@@ -149,6 +153,7 @@ try {
     # path -> bytes, in first-seen order, so the archive is deterministic for the same inputs.
     $entries = [ordered]@{}
     $dependencies = [ordered]@{}
+    $hostOnlyDependencies = [ordered]@{}
     $contentFiles = [ordered]@{}
 
     foreach ($package in $staged) {
@@ -162,6 +167,19 @@ try {
             $id = $dependency.GetAttribute('id')
             # The member packages are folded into this one, so their inter-package edges disappear.
             if ($id.StartsWith('DotNetCloud.', [StringComparison]::Ordinal)) { continue }
+
+            # Only the browser-safe members' dependencies belong in the merged group, plus the gRPC
+            # client the module API contract is built on. NuGet groups are per target framework, so
+            # the host payload cannot have its own: whatever is listed here is also restored by a
+            # Blazor WebAssembly consumer. The host members' database, identity and crypto
+            # dependencies would otherwise ship inside every module's browser bundle - 77 assemblies
+            # and ~52 MB on the Photos module. A host declares those itself, as every first-party
+            # host already does.
+            if ($isHostPayload -and -not ($hostDependenciesInGroup -contains $id)) {
+                if (-not $hostOnlyDependencies.Contains($id)) { $hostOnlyDependencies[$id] = $true }
+                continue
+            }
+
             if (-not $dependencies.Contains($id)) {
                 $dependencies[$id] = @{
                     version = $dependency.GetAttribute('version')
@@ -197,6 +215,12 @@ try {
             }
         }
         finally { $archive.Dispose() }
+    }
+
+    # Whatever the host payload needed and the browser payload does not is now the host's business.
+    $excluded = @($hostOnlyDependencies.Keys | Where-Object { -not $dependencies.Contains($_) })
+    if ($excluded.Count -gt 0) {
+        Write-Host ('Host-only dependencies left out of the package group: ' + ($excluded -join ', '))
     }
 
     # The host payload's own wiring plus the imported UI.Shared static-web-asset props.

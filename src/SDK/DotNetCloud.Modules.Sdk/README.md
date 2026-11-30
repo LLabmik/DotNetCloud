@@ -68,8 +68,32 @@ the server payload follows it into the browser bundle:
 </PropertyGroup>
 ```
 
-Third-party dependencies (EF Core, gRPC, BouncyCastle, …) are ordinary NuGet dependencies of this
-package; no third-party code is bundled inside it.
+Third-party dependencies follow the same split, because a NuGet dependency group cannot:
+
+- The **browser-safe** ones (`Microsoft.AspNetCore.Components.*`, `Microsoft.JSInterop`, `Markdig`,
+  `AngleSharp`, `HtmlSanitizer`, the `Microsoft.Extensions.*` abstractions) are ordinary NuGet
+  dependencies of this package, so a browser build restores only what it can use.
+- The **server-only** ones are not declared here: `Microsoft.EntityFrameworkCore` and its SQL Server
+  and PostgreSQL providers, `Microsoft.AspNetCore.Identity.EntityFrameworkCore`,
+  `OpenIddict.EntityFrameworkCore`, `BouncyCastle.Cryptography` and
+  `System.Security.Cryptography.Pkcs`. NuGet groups are per target framework, so declaring them
+  would make a WebAssembly consumer restore them too — on the Photos module that was 77 extra
+  assemblies and ~52 MB inside the browser bundle. Your host declares what it needs, which is what
+  every first-party module does (EF Core and the provider by the data project, gRPC by the host).
+- `Grpc.Net.Client` and `Google.Protobuf` stay, because the module API client in `sdk/host/` is built
+  on them and every host calls it.
+
+No third-party code is bundled inside the package.
+
+### Turning the pre-compressed copies off
+
+The host serves the framed UI with `UseStaticFiles`, which asks for the originals, so the
+`.br`/`.gz` copies Blazor publishes are dead weight — 46 MB of the Photos package. Set this in both
+the browser project and the host, or the host re-compresses everything it publishes:
+
+```xml
+<EnableDefaultCompressionFormats>false</EnableDefaultCompressionFormats>
+```
 
 ## What you build
 
