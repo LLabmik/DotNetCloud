@@ -1,6 +1,7 @@
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Grpc;
+using DotNetCloud.Core.Modules;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DotNetCloud.Modules.Photos.Host.Controllers;
@@ -73,6 +74,13 @@ public abstract class PhotosControllerBase : ControllerBase
         catch (NotFoundException ex)
         {
             return NotFound(ErrorEnvelope(ex.ErrorCode, ex.Message));
+        }
+        catch (Data.Services.FilesConsentRequiredException ex)
+        {
+            // A missing `files:read` grant is the user's to approve, and the UI client needs the
+            // scope in the `consent-scopes` header to ask the shell for the right thing.
+            Response.Headers["consent-scopes"] = ModuleScopes.FilesRead;
+            return StatusCode(403, ErrorEnvelope(ex.ErrorCode, ex.Message));
         }
         catch (ForbiddenException ex)
         {

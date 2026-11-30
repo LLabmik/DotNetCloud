@@ -1774,14 +1774,6 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             .Select(m => new { m.ModuleId, m.TrustTier })
             .ToDictionaryAsync(m => m.ModuleId, m => m.TrustTier, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
-        var existingGrants = await dbContext.ModuleCapabilityGrants
-            .Select(g => new { g.ModuleId, g.CapabilityName })
-            .ToListAsync(cancellationToken);
-
-        var existingGrantKeys = existingGrants
-            .Select(g => $"{g.ModuleId}\u0000{g.CapabilityName}")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         var addedGrants = 0;
         var addedRequests = 0;
 
@@ -1792,55 +1784,22 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             var isStoreTier = trustTiers.TryGetValue(module.ModuleId, out var trustTier)
                 && trustTier == ModuleTrustTier.Store;
 
-            var manifest = LoadManifest(module);
+            // The installer writes the same rows on install/upgrade; this pass covers modules that
+            // were already on disk before the grant table existed, or added without the installer.
+            var seeded = await Sandbox.ModuleGrantSeeder.EnsureGrantsAsync(
+                dbContext,
+                module.ModuleId,
+                LoadManifest(module).EffectiveCapabilities,
+                isStoreTier,
+                _logger,
+                cancellationToken);
 
-            foreach (var capability in manifest.EffectiveCapabilities)
-            {
-                if (!CapabilityCatalog.RequiresGrant(capability))
-                {
-                    continue;
-                }
-
-                var key = $"{module.ModuleId}\u0000{capability}";
-                if (!existingGrantKeys.Add(key))
-                {
-                    continue;
-                }
-
-                var isStore = isStoreTier;
-                var tier = CapabilityCatalog.GetCapabilityTier(capability);
-
-                dbContext.ModuleCapabilityGrants.Add(new ModuleCapabilityGrant
-                {
-                    ModuleId = module.ModuleId,
-                    CapabilityName = capability,
-                    GrantedAt = DateTime.UtcNow,
-                    Status = isStore
-                        ? ModuleCapabilityGrantStatus.Pending
-                        : ModuleCapabilityGrantStatus.Granted,
-                });
-
-                if (isStore)
-                {
-                    addedRequests++;
-                    _logger.LogInformation(
-                        "Module {ModuleId} requests {Tier} capability {Capability}; awaiting an administrator's decision",
-                        module.ModuleId, tier, capability);
-                }
-                else
-                {
-                    addedGrants++;
-                    _logger.LogInformation(
-                        "Granted manifest-declared {Tier} capability {Capability} to product-shipped module {ModuleId}",
-                        tier, capability, module.ModuleId);
-                }
-            }
+            addedGrants += seeded.Granted;
+            addedRequests += seeded.Pending;
         }
 
         if (addedGrants > 0 || addedRequests > 0)
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
-
             _logger.LogInformation(
                 "Provisioned {Granted} manifest capability grant(s) and {Pending} pending request(s)",
                 addedGrants, addedRequests);

@@ -57,6 +57,13 @@ public partial class ModuleAppHost : ComponentBase, IAsyncDisposable
     /// <summary>The module the cached frame ticket was minted for, so a changed id re-mints.</summary>
     private string? _ticketModuleId;
 
+    /// <summary>
+    /// The module <see cref="_title"/> belongs to. Blazor reuses this component when the shell
+    /// navigates from one module page to another, so a title a frame pushed for the previous module
+    /// must not leak into the next one's toasts.
+    /// </summary>
+    private string? _titleModuleId;
+
     /// <summary>Gets or sets the module id whose UI is framed.</summary>
     [Parameter, EditorRequired]
     public string ModuleId { get; set; } = string.Empty;
@@ -181,6 +188,14 @@ public partial class ModuleAppHost : ComponentBase, IAsyncDisposable
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
+        if (!string.Equals(_titleModuleId, ModuleId, StringComparison.Ordinal))
+        {
+            // A different module is framed now: drop any title its predecessor's frame pushed.
+            _titleModuleId = ModuleId;
+            _title = Title;
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_title))
         {
             _title = Title;

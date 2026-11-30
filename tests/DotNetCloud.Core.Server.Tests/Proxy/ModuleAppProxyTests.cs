@@ -217,6 +217,21 @@ public class ModuleAppProxyTests
     }
 
     [TestMethod]
+    public void Apply_ExposesTheConsentHeadersToTheFrame()
+    {
+        // The frame's origin is opaque, so its JS can read only the CORS-safelisted headers unless the
+        // rest are exposed. The module SDK needs `consent-scopes` to ask the shell for the right
+        // scope; without it, it fell back to `profile` and the shell refused the approval.
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
+
+        ModuleAppResponsePolicy.Apply(response.Headers);
+
+        var exposed = response.Headers.GetValues("Access-Control-Expose-Headers").Single();
+        StringAssert.Contains(exposed, "consent-scopes");
+        StringAssert.Contains(exposed, "error-code");
+    }
+
+    [TestMethod]
     public void Apply_ReplacesAModulesOwnCorsHeaders()
     {
         var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK);

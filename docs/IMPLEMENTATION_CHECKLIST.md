@@ -9152,7 +9152,19 @@ inside the framed Photos UI without moving source storage or scanning out of the
 - ✓ **Tests** — Photos **230**, SDK **52**, Core.Server **1786 passed / 2 skipped** (new
   `MediaLibraryScanCoordinatorTests`, media RPC capability-mapping rows and Photos API-client cases);
   `DotNetCloud.CI.slnf` builds with 0 warnings / 0 errors.
-- ☐ **Next** — click through the settings flow against a deployed host and repack the Photos `.dncpkg`.
+- ✓ **Live verification (2026-11-30)** — Library Settings works against a deployed host: the administrator
+  granted the store-tier `dotnetcloud.photos` its `IMediaLibrary` capability, the shell recorded `files:read`
+  consent, and a scan starts from the sidebar.
+- ✓ **Follow-up fixes (`fix/photos-media-library-consent`)** — a capability denial is no longer reported as a
+  consent request (`CAP_NOT_GRANTED` keeps its code); the Photos exception filter and controller base send
+  `consent-scopes: files:read`; the module-app proxy exposes `error-code`/`consent-scopes` to the
+  opaque-origin frame (its absence is why every approval asked for the undeclared `profile` scope); the frame
+  title no longer leaks between modules; and SQL Server `DROP SCHEMA` now empties the schema first so
+  `dotnetcloud module uninstall --destroy-data` works.
+- ✓ **Capability requests seeded at install** — `ModuleGrantSeeder` (shared by `ModulePackageInstaller` and the
+  supervisor's startup reconciliation) writes the `Pending`/`Granted` decision rows, so an upgrade that declares
+  a new restricted capability is approvable immediately rather than after the next core restart.
+- ☐ **Next** — repack the Photos `.dncpkg` (2.1.1) so the Photos-host half of those fixes ships.
 
 #### Documentation — Third-Party Module Sandbox Track D (2026-11-12)
 

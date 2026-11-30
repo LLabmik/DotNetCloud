@@ -710,7 +710,7 @@ internal sealed class ModuleRestApiService
         }
     }
 
-    private static IResult FromRpcException(HttpContext http, RpcException exception)
+    internal static IResult FromRpcException(HttpContext http, RpcException exception)
     {
         var status = exception.StatusCode switch
         {
@@ -743,10 +743,14 @@ internal sealed class ModuleRestApiService
         };
 
         // Consent denials carry the scopes the user still has to approve, so a REST caller can
-        // launch the consent flow without guessing what is missing.
+        // launch the consent flow without guessing what is missing. They travel as a response
+        // header as well as in the body: the module SDK reads `consent-scopes` from the header, the
+        // same contract the gRPC trailer uses, and falls back to `profile` when it is absent.
         var consentScopes = exception.Trailers.GetValue(ModuleConsentPolicy.MissingScopesTrailer);
+        http.Response.Headers["error-code"] = code;
         if (!string.IsNullOrWhiteSpace(consentScopes))
         {
+            http.Response.Headers[ModuleConsentPolicy.MissingScopesTrailer] = consentScopes;
             error.Details = new
             {
                 consentScopes = consentScopes.Split(' ', StringSplitOptions.RemoveEmptyEntries),

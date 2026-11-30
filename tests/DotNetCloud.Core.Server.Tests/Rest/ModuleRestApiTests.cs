@@ -233,6 +233,33 @@ public class ModuleRestApiTests
     }
 
     [TestMethod]
+    public async Task FromRpcException_ConsentDenied_ExposesConsentScopesHeader()
+    {
+        // The module SDK reads the missing scopes from the `consent-scopes` response header, the
+        // same contract the gRPC trailer uses. A facade that only put them in the body made the
+        // Photos UI fall back to `profile`, which the shell then refused to record.
+        var http = CreateHttp();
+        var denied = new global::Grpc.Core.RpcException(
+            new global::Grpc.Core.Status(
+                global::Grpc.Core.StatusCode.PermissionDenied,
+                "The user has not consented."),
+            new global::Grpc.Core.Metadata
+            {
+                { "error-code", global::DotNetCloud.Core.Errors.ErrorCodes.ModuleConsentRequired },
+                { "consent-scopes", "files:read" },
+            });
+
+        var (status, body) = await ExecuteAsync(ModuleRestApiService.FromRpcException(http, denied), http);
+
+        Assert.AreEqual(StatusCodes.Status403Forbidden, status);
+        Assert.AreEqual("files:read", http.Response.Headers["consent-scopes"].ToString());
+        Assert.AreEqual(
+            global::DotNetCloud.Core.Errors.ErrorCodes.ModuleConsentRequired,
+            http.Response.Headers["error-code"].ToString());
+        StringAssert.Contains(body, "files:read");
+    }
+
+    [TestMethod]
     public async Task ConsentEndpoints_WithoutConsent_ReturnEmptyScopeSet()
     {
         var harness = CreateHarness();
