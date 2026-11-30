@@ -9,8 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotNetCloud.Core" />
-    <PackageReference Include="DotNetCloud.Core.Grpc" />
     <PackageReference Include="DotNetCloud.Modules.Sdk" />
     <PackageReference Include="Grpc.AspNetCore" />
   </ItemGroup>

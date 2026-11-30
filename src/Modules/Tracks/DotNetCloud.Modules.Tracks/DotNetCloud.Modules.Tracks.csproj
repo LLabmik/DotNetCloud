@@ -22,7 +22,7 @@
     <ProjectReference Include="..\DotNetCloud.Modules.Tracks.Shared\DotNetCloud.Modules.Tracks.Shared.csproj" />
     <!-- The chat/file event contracts Tracks reacts to live in DotNetCloud.Core.Events, so this module
          needs nothing from the required Files/Chat modules to compile. -->
-    <PackageReference Include="DotNetCloud.Core" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
   </ItemGroup>
 
 </Project>

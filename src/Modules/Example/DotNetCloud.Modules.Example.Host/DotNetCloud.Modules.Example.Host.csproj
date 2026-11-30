@@ -40,9 +40,8 @@
     <ProjectReference Include="..\DotNetCloud.Modules.Example\DotNetCloud.Modules.Example.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Example.Data\DotNetCloud.Modules.Example.Data.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Example.Data.SqlServer\DotNetCloud.Modules.Example.Data.SqlServer.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Grpc" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" ExcludeAssets="contentFiles" />
     <!-- The Example module is the reference implementation of a sandboxed third-party module. -->
-    <PackageReference Include="DotNetCloud.Modules.Sdk" />
     <!-- The module UI. This is the standard hosted-Blazor-WebAssembly shape: referencing the
          WebAssembly project contributes its published files as this host's static web assets, so
          the frame the core loads at /apps/dotnetcloud.example/ is served by the module process

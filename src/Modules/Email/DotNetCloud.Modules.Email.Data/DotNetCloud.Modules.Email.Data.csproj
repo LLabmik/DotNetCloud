@@ -37,7 +37,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DotNetCloud.Modules.Email\DotNetCloud.Modules.Email.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Data" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
   </ItemGroup>
 
 </Project>

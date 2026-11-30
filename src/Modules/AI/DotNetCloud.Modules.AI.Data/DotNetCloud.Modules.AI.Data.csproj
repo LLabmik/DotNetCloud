@@ -28,7 +28,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DotNetCloud.Modules.AI\DotNetCloud.Modules.AI.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Data" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
   </ItemGroup>
 
 </Project>

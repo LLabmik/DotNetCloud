@@ -27,7 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DotNetCloud.Modules.Bookmarks\DotNetCloud.Modules.Bookmarks.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Data" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,55 @@
+<Project>
+
+  <!--
+    The module SDK ships as a single package. Its assemblies fall into two payloads:
+
+      lib/net10.0/            browser-safe: DotNetCloud.Core, .Modules.Sdk.Web, .UI.Shared
+                              (auto-referenced by NuGet, so a Blazor WebAssembly module keeps the
+                              lean set it had when these were three packages)
+      sdk/host/               server-only: Core.Data, Core.Grpc, Core.Packaging, Modules.Sdk,
+                              wired by this file for server projects. It is outside lib/ because
+                              NuGet references everything under lib/<tfm>, which would put the EF
+                              Core base context back into a WebAssembly build.
+
+    The host payload is referenced only when the consumer is a server build. A browser build is
+    detected from the Blazor WebAssembly SDK (a class library never sets that flag, so a
+    browser-consumed class library - a module's .Web.Services project - opts out explicitly with
+    <DotNetCloudSdkBrowserOnly>true</DotNetCloudSdkBrowserOnly>). The flag matters: a Blazor
+    WebAssembly project that references an assembly which itself references MVC gets a generated
+    `MvcApplicationPartsAssemblyInfo` that cannot compile, because ASP.NET Core MVC is not part of a
+    browser build.
+
+    Why references and not package dependencies: a dependency is package-scoped, so declaring
+    Core.Data/Grpc/Packaging as dependencies would hand the EF Core graph to every browser consumer
+    regardless of this condition.
+  -->
+
+  <!--
+    DotNetCloud.UI.Shared is a Razor class library: its scoped-CSS bundle and shared-components.css
+    reach a consumer through static-web-asset items that the Razor SDK generates at pack time. The
+    merged package carries those files verbatim (staticwebassets/ and build/), so the same props file
+    is imported here - NuGet only auto-imports the file named after the package id.
+  -->
+  <Import Project="$(MSBuildThisFileDirectory)..\build\DotNetCloud.UI.Shared.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\build\DotNetCloud.UI.Shared.props')" />
+
+  <ItemGroup Condition="'$(DotNetCloudSdkBrowserOnly)' != 'true' and '$(UsingMicrosoftNETSdkBlazorWebAssembly)' != 'true' and '$(UsingMicrosoftNETSdkBrowser)' != 'true'">
+    <Reference Include="DotNetCloud.Core.Data">
+      <HintPath>$(MSBuildThisFileDirectory)..\sdk\host\DotNetCloud.Core.Data.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="DotNetCloud.Core.Grpc">
+      <HintPath>$(MSBuildThisFileDirectory)..\sdk\host\DotNetCloud.Core.Grpc.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="DotNetCloud.Core.Packaging">
+      <HintPath>$(MSBuildThisFileDirectory)..\sdk\host\DotNetCloud.Core.Packaging.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="DotNetCloud.Modules.Sdk">
+      <HintPath>$(MSBuildThisFileDirectory)..\sdk\host\DotNetCloud.Modules.Sdk.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

@@ -28,7 +28,7 @@
     <ProjectReference Include="../../src/Modules/Bookmarks/DotNetCloud.Modules.Bookmarks.Host/DotNetCloud.Modules.Bookmarks.Host.csproj" />
     <!-- The browser-side API client is a plain library so these tests can drive it with a stub handler. -->
     <ProjectReference Include="../../src/Modules/Bookmarks/DotNetCloud.Modules.Bookmarks.Web.Services/DotNetCloud.Modules.Bookmarks.Web.Services.csproj" />
-    <PackageReference Include="DotNetCloud.Modules.Sdk.Web" GeneratePathProperty="true" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
@@ -43,9 +43,9 @@
     <None Include="..\..\src\Modules\Bookmarks\DotNetCloud.Modules.Bookmarks.Host\wwwroot\widget\widget.js" Link="ui\widget\widget.js" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\src\Modules\Bookmarks\DotNetCloud.Modules.Bookmarks.Host\wwwroot\widget\widget.css" Link="ui\widget\widget.css" CopyToOutputDirectory="PreserveNewest" />
     <!-- The bridge and the frame bootstrap are the SDK's single copies; each module links them in at build time. -->
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBridge.js" Link="ui\js\dncModuleBridge.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleFrame.js" Link="ui\js\dncModuleFrame.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBoot.js" Link="ui\js\dncModuleBoot.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBridge.js" Link="ui\js\dncModuleBridge.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleFrame.js" Link="ui\js\dncModuleFrame.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBoot.js" Link="ui\js\dncModuleBoot.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

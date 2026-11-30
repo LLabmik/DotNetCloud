@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- Compiled into a Blazor WebAssembly app (see DotNetCloud.Modules.Sdk.props): keeps the SDK's
+         server payload - EF Core, gRPC, packaging - out of the browser bundle. -->
+    <DotNetCloudSdkBrowserOnly>true</DotNetCloudSdkBrowserOnly>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -25,7 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotNetCloud.Core" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
     <ProjectReference Include="..\DotNetCloud.Modules.Tracks.Shared\DotNetCloud.Modules.Tracks.Shared.csproj" />
   </ItemGroup>
 

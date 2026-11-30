@@ -10,8 +10,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageVersion Include="DotNetCloud.Core" Version="$(DotNetCloudSdkVersion)" />
-    <PackageVersion Include="DotNetCloud.Core.Grpc" Version="$(DotNetCloudSdkVersion)" />
     <PackageVersion Include="DotNetCloud.Modules.Sdk" Version="$(DotNetCloudSdkVersion)" />
   </ItemGroup>
 

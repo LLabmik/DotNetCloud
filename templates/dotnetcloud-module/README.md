@@ -19,10 +19,9 @@ an isolated data store, a framed UI and the account-erasure contract.
 dotnet build
 ```
 
-The module contracts (`DotNetCloud.Core`, `DotNetCloud.Core.Grpc`, `DotNetCloud.Modules.Sdk`) come
-from the `sdk-feed` folder of the DotNetCloud release you installed. `NuGet.config` already maps
-`DotNetCloud.*` to that folder; if you moved the feed, change the `dotnetcloud-sdk` source or
-regenerate with `--sdkFeed`.
+The module contract (one package, `DotNetCloud.Modules.Sdk`) comes from the `sdk-feed` folder of the
+DotNetCloud release you installed. `NuGet.config` already maps `DotNetCloud.*` to that folder; if
+you moved the feed, change the `dotnetcloud-sdk` source or regenerate with `--sdkFeed`.
 
 ## Run it
 

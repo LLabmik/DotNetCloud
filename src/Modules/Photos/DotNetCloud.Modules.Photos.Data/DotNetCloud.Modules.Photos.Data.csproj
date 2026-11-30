@@ -29,7 +29,6 @@
   <ItemGroup>
     <ProjectReference Include="..\DotNetCloud.Modules.Photos\DotNetCloud.Modules.Photos.csproj" />
     <PackageReference Include="DotNetCloud.Modules.Sdk" />
-    <PackageReference Include="DotNetCloud.Core.Data" />
   </ItemGroup>
 
 </Project>

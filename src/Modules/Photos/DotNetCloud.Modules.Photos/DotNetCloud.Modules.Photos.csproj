@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotNetCloud.Core" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" />
   </ItemGroup>
 
   <!-- The domain library needs logging + DI abstractions only; not the ASP.NET Core framework. -->

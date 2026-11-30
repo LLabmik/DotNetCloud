@@ -42,7 +42,7 @@
     <ProjectReference Include="..\DotNetCloud.Modules.Bookmarks\DotNetCloud.Modules.Bookmarks.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Bookmarks.Data\DotNetCloud.Modules.Bookmarks.Data.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Bookmarks.Data.SqlServer\DotNetCloud.Modules.Bookmarks.Data.SqlServer.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Grpc" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" ExcludeAssets="contentFiles" />
     <!-- The module UI. This is the standard hosted-Blazor-WebAssembly shape: referencing the
          WebAssembly project contributes its published files as this host's static web assets, so
          the frame the core loads at /apps/dotnetcloud.bookmarks/ is served by the module process

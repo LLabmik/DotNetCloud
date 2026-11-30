@@ -32,9 +32,8 @@
     <ProjectReference Include="..\DotNetCloud.Modules.AI\DotNetCloud.Modules.AI.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.AI.Data\DotNetCloud.Modules.AI.Data.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.AI.Data.SqlServer\DotNetCloud.Modules.AI.Data.SqlServer.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Grpc" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" ExcludeAssets="contentFiles" />
     <!-- Canonical module API client (audit, settings plane) and the in-memory test harness. -->
-    <PackageReference Include="DotNetCloud.Modules.Sdk" />
     <!-- The module UI. This is the standard hosted-Blazor-WebAssembly shape: referencing the
          WebAssembly project contributes its published files as this host's static web assets, so
          the frame the core loads at /apps/dotnetcloud.ai/ is served by the module process itself. -->

@@ -34,17 +34,30 @@ keeps co-location from eroding the public contract, and it is how a third party 
 same surface:
 
 ```powershell
-# from a DotNetCloud checkout — writes DotNetCloud.Core, .Core.Data, .Core.Grpc, .Core.Packaging,
-# .Modules.Sdk, .Modules.Sdk.Web and .UI.Shared into .sdk-feed/
+# from a DotNetCloud checkout — writes the single contract package, DotNetCloud.Modules.Sdk, into
+# .sdk-feed/. It carries DotNetCloud.Core, .Core.Data, .Core.Grpc, .Core.Packaging, .Modules.Sdk,
+# .Modules.Sdk.Web and .UI.Shared as one package with two payloads: browser-safe assemblies under
+# lib/net10.0/ and server-only assemblies under sdk/host/, which the package's buildTransitive props
+# reference for every consumer that is not a browser build.
 ./scripts/pack-module-sdk.ps1 -Output .sdk-feed
 ```
 
 The feed is gitignored and empty in a clean checkout, so `DotNetCloud.CI.slnf` (the ordinary build)
 never needs it, while `DotNetCloud.Modules.slnf` (the six optional modules and their tests) does. The
 version is this repository's version, pinned as `DotNetCloudSdkVersion` in
-`Directory.Packages.props`. The `Publish Module SDK` workflow pushes the same packages on an `sdk-v*`
-tag, and `release.yml` puts them in `<tarball>/sdk-feed/` so an author builds against the platform
+`Directory.Packages.props`. The `Publish Module SDK` workflow pushes the same package on an `sdk-v*`
+tag, and `release.yml` puts it in `<tarball>/sdk-feed/` so an author builds against the platform
 they installed.
+
+A module — server project or browser project — references `DotNetCloud.Modules.Sdk` and nothing
+else. A module's browser-side project must keep the server payload out; Blazor WebAssembly projects
+are detected automatically, and a browser-consumed class library opts out explicitly:
+
+```xml
+<PropertyGroup>
+  <DotNetCloudSdkBrowserOnly>true</DotNetCloudSdkBrowserOnly>
+</PropertyGroup>
+```
 
 The **packer** is a verb of the platform CLI:
 

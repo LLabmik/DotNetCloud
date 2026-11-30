@@ -31,8 +31,7 @@
     <ProjectReference Include="..\DotNetCloud.Modules.Photos\DotNetCloud.Modules.Photos.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Photos.Data\DotNetCloud.Modules.Photos.Data.csproj" />
     <ProjectReference Include="..\DotNetCloud.Modules.Photos.Data.SqlServer\DotNetCloud.Modules.Photos.Data.SqlServer.csproj" />
-    <PackageReference Include="DotNetCloud.Core.Grpc" />
-    <PackageReference Include="DotNetCloud.Modules.Sdk" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" ExcludeAssets="contentFiles" />
     <!-- No cross-module reference: the user's files are read through the core (IFileDirectory). -->
   </ItemGroup>
 

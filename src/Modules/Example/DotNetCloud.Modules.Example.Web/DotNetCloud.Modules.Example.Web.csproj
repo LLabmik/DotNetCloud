@@ -19,13 +19,13 @@
     <!-- The frame bridge and its Blazor bootstrap are the SDK's files, not copies: one
          implementation, no npm. The bridge patches window.fetch so every request carries the frame
          ticket and the module assertion. -->
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBridge.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBridge.js"
              Link="wwwroot\js\dncModuleBridge.js"
              CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleFrame.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleFrame.js"
              Link="wwwroot\js\dncModuleFrame.js"
              CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBoot.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBoot.js"
              Link="wwwroot\js\dncModuleBoot.js"
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
@@ -33,11 +33,10 @@
   <ItemGroup>
     <!-- Browser-safe by design: DotNetCloud.Core only references Microsoft.AspNetCore.Http.Abstractions,
          and UI.Shared is the same Razor Class Library the server-side Blazor app uses (MaterialIcon). -->
-    <PackageReference Include="DotNetCloud.Core" />
-    <PackageReference Include="DotNetCloud.UI.Shared" />
-    <!-- The bridge scripts are linked into wwwroot below, so NuGet's automatic contentFiles copies
-         (which would land outside wwwroot) are excluded to avoid duplicate Content items. -->
-    <PackageReference Include="DotNetCloud.Modules.Sdk.Web" GeneratePathProperty="true" ExcludeAssets="contentFiles" />
+    <!-- One package for the whole module contract. The bridge scripts are linked into wwwroot below,
+         so NuGet's automatic contentFiles copies (which would land outside wwwroot) are excluded to
+         avoid duplicate Content items. -->
+    <PackageReference Include="DotNetCloud.Modules.Sdk" GeneratePathProperty="true" ExcludeAssets="contentFiles" />
     <!-- The browser-side services (API client) live in a plain library so they can be unit tested;
          this project only adds the Razor components. -->
     <ProjectReference Include="..\DotNetCloud.Modules.Example.Web.Services\DotNetCloud.Modules.Example.Web.Services.csproj" />

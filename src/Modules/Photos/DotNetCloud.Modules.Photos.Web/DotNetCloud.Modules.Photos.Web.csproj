@@ -17,23 +17,22 @@
     <!-- The frame bridge and its Blazor bootstrap are the SDK's files, not copies: one
          implementation, no npm. The bridge patches window.fetch so every request carries the frame
          ticket, and appends the ticket to media URLs the browser loads itself. -->
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBridge.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBridge.js"
              Link="wwwroot\js\dncModuleBridge.js"
              CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleFrame.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleFrame.js"
              Link="wwwroot\js\dncModuleFrame.js"
              CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBoot.js"
+    <Content Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBoot.js"
              Link="wwwroot\js\dncModuleBoot.js"
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotNetCloud.Core" />
-    <PackageReference Include="DotNetCloud.UI.Shared" />
-    <!-- The bridge scripts are linked into wwwroot below, so NuGet's automatic contentFiles copies
-         (which would land outside wwwroot) are excluded to avoid duplicate Content items. -->
-    <PackageReference Include="DotNetCloud.Modules.Sdk.Web" GeneratePathProperty="true" ExcludeAssets="contentFiles" />
+    <!-- One package for the whole module contract. The bridge scripts are linked into wwwroot below,
+         so NuGet's automatic contentFiles copies (which would land outside wwwroot) are excluded to
+         avoid duplicate Content items. -->
+    <PackageReference Include="DotNetCloud.Modules.Sdk" GeneratePathProperty="true" ExcludeAssets="contentFiles" />
     <ProjectReference Include="..\DotNetCloud.Modules.Photos.Web.Services\DotNetCloud.Modules.Photos.Web.Services.csproj" />
   </ItemGroup>
 

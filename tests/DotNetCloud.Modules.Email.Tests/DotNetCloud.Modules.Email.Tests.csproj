@@ -28,7 +28,7 @@
     <ProjectReference Include="../../src/Modules/Email/DotNetCloud.Modules.Email.Host/DotNetCloud.Modules.Email.Host.csproj" />
     <!-- The browser-side services are a plain library so these tests can drive them directly. -->
     <ProjectReference Include="../../src/Modules/Email/DotNetCloud.Modules.Email.Web.Services/DotNetCloud.Modules.Email.Web.Services.csproj" />
-    <PackageReference Include="DotNetCloud.Modules.Sdk.Web" GeneratePathProperty="true" />
+    <PackageReference Include="DotNetCloud.Modules.Sdk" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
@@ -48,9 +48,9 @@
          browser, which no other test would catch. -->
     <None Include="..\..\src\Modules\Email\DotNetCloud.Modules.Email.Web\Program.cs" Link="ui\Program.cs" CopyToOutputDirectory="PreserveNewest" />
         <!-- The bridge is the SDK's single copy of the UI protocol; the host copies it at build time. -->
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBridge.js" Link="ui\js\dncModuleBridge.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleFrame.js" Link="ui\js\dncModuleFrame.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(PkgDotNetCloud_Modules_Sdk_Web)\contentFiles\any\any\wwwroot\dncModuleBoot.js" Link="ui\js\dncModuleBoot.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBridge.js" Link="ui\js\dncModuleBridge.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleFrame.js" Link="ui\js\dncModuleFrame.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgDotNetCloud_Modules_Sdk)\contentFiles\any\any\wwwroot\dncModuleBoot.js" Link="ui\js\dncModuleBoot.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
