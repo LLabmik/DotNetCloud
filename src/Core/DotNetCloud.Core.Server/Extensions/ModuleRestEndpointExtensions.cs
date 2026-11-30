@@ -81,6 +81,29 @@ internal static class ModuleRestEndpointExtensions
         group.MapPost("/files", (HttpContext http, ModuleRestApiService api, string? parentId, string fileName, string? contentType) =>
             api.UploadFileAsync(http, parentId, fileName, contentType));
 
+        // Media library (IMediaLibrary): per-module sources, folder picker and core-side scans.
+        group.MapGet("/media-library/sources", (HttpContext http, ModuleRestApiService api) =>
+            api.GetMediaLibrarySourcesAsync(http));
+        group.MapPut("/media-library/sources",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.MediaSourcesRequest request) =>
+                api.SetMediaLibrarySourcesAsync(http, request));
+        group.MapGet("/media-library/folders", (HttpContext http, ModuleRestApiService api, string? parentId) =>
+            api.ListMediaLibraryFoldersAsync(http, parentId));
+        group.MapGet("/media-library/folders/{folderId}", (HttpContext http, ModuleRestApiService api, string folderId) =>
+            api.GetMediaLibraryFolderAsync(http, folderId));
+        group.MapPost("/media-library/scans", (HttpContext http, ModuleRestApiService api) =>
+            api.StartMediaLibraryScanAsync(http));
+        group.MapGet("/media-library/scans/{scanId}", (HttpContext http, ModuleRestApiService api, string scanId) =>
+            api.GetMediaLibraryScanStatusAsync(http, scanId));
+        group.MapPost("/media-library/scans/{scanId}/cancel", (HttpContext http, ModuleRestApiService api, string scanId) =>
+            api.CancelMediaLibraryScanAsync(http, scanId));
+        group.MapPost("/media-library/count-not-in-sources",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.MediaSourcesRequest request) =>
+                api.CountMediaLibraryItemsNotInSourcesAsync(http, request));
+        group.MapPost("/media-library/prune-not-in-sources",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.MediaSourcesRequest request) =>
+                api.PruneMediaLibraryItemsNotInSourcesAsync(http, request));
+
         return app;
     }
 }

@@ -60,6 +60,89 @@ public sealed record DncFileNode(
     string ParentId,
     string UpdatedAt);
 
+/// <summary>One persisted media-library scan source.</summary>
+/// <param name="SourceKind"><c>OwnedFileNode</c> or <c>SharedMount</c>.</param>
+/// <param name="FolderId">Owned folder id; empty for the user's root or a shared mount.</param>
+/// <param name="SharedFolderId">Admin shared-folder id for a shared mount.</param>
+/// <param name="RelativePath">Path inside an admin shared folder; empty at its root.</param>
+/// <param name="DisplayPath">User-facing path captured when the source was picked.</param>
+/// <param name="DisplayName">User-facing name.</param>
+/// <param name="Enabled">Whether the source participates in scans.</param>
+public sealed record DncMediaLibrarySource(
+    string SourceKind,
+    string? FolderId,
+    string? SharedFolderId,
+    string? RelativePath,
+    string DisplayPath,
+    string DisplayName,
+    bool Enabled);
+
+/// <summary>One folder offered by the media-library source picker.</summary>
+/// <param name="Id">The folder node id (synthetic for a virtual node).</param>
+/// <param name="Name">Display name.</param>
+/// <param name="NodeType"><c>Folder</c> for entries the picker can list or select.</param>
+/// <param name="IsVirtual">Whether the node is synthetic.</param>
+/// <param name="VirtualSourceKind">Virtual source discriminator, for example <c>AdminSharedFolder</c>.</param>
+/// <param name="VirtualSourceId">Stable source id of a virtual node.</param>
+/// <param name="VirtualRelativePath">Path inside a virtual source.</param>
+/// <param name="IconName">Material icon name suggested by the Files module.</param>
+public sealed record DncMediaLibraryFolder(
+    string Id,
+    string Name,
+    string NodeType,
+    bool IsVirtual,
+    string? VirtualSourceKind,
+    string? VirtualSourceId,
+    string? VirtualRelativePath,
+    string? IconName);
+
+/// <summary>The outcome of starting a media-library scan.</summary>
+/// <param name="Success">Whether a scan was started (or already running).</param>
+/// <param name="ScanId">The poll handle when <paramref name="Success"/> is set.</param>
+/// <param name="ErrorMessage">A caller-safe reason when <paramref name="Success"/> is not set.</param>
+public sealed record DncMediaScanStartResult(bool Success, string? ScanId, string? ErrorMessage);
+
+/// <summary>Live and final state of one media-library scan.</summary>
+/// <param name="ScanId">The poll handle.</param>
+/// <param name="Running">Whether the scan is still working.</param>
+/// <param name="Canceled">Whether it stopped because cancellation was requested.</param>
+/// <param name="Failed">Whether it ended in an error.</param>
+/// <param name="ErrorMessage">A caller-safe reason when <paramref name="Failed"/> is set.</param>
+/// <param name="Phase">The current phase label.</param>
+/// <param name="CurrentFile">The file currently being indexed, when known.</param>
+/// <param name="FilesDiscovered">Files found during discovery.</param>
+/// <param name="FilesProcessed">Files processed so far.</param>
+/// <param name="TotalFiles">Files scheduled for indexing.</param>
+/// <param name="Imported">Files imported.</param>
+/// <param name="FailedCount">Files that failed.</param>
+/// <param name="Removed">Items removed because their files are gone.</param>
+/// <param name="TotalFound">Total candidates found.</param>
+/// <param name="Skipped">Candidates already indexed.</param>
+/// <param name="PercentComplete">Progress percentage, 0–100.</param>
+public sealed record DncMediaScanStatus(
+    string ScanId,
+    bool Running,
+    bool Canceled,
+    bool Failed,
+    string? ErrorMessage,
+    string Phase,
+    string? CurrentFile,
+    int FilesDiscovered,
+    int FilesProcessed,
+    int TotalFiles,
+    int Imported,
+    int FailedCount,
+    int Removed,
+    int TotalFound,
+    int Skipped,
+    int PercentComplete);
+
+/// <summary>The outcome of counting or pruning media-library items.</summary>
+/// <param name="Success">Whether the core completed the call.</param>
+/// <param name="Count">The counted or removed item count.</param>
+/// <param name="ErrorMessage">A caller-safe reason when <paramref name="Success"/> is not set.</param>
+public sealed record DncMediaLibraryOperationResult(bool Success, int Count, string? ErrorMessage);
+
 /// <summary>
 /// The core API surface a module uses, independent of transport.
 /// </summary>
@@ -187,5 +270,73 @@ public interface IDncModuleApi
         string contentType,
         Stream content,
         long totalSize = 0,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Gets the acting user's persisted scan sources for this module's media type.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The sources.</returns>
+    Task<IReadOnlyList<DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces the acting user's scan sources for this module's media type.</summary>
+    /// <param name="sources">The new source list.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><see langword="true"/> when the core stored the list.</returns>
+    Task<bool> SetMediaLibrarySourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Lists one folder of the acting user's tree for the source picker.</summary>
+    /// <param name="parentId">Folder to list; null lists the user's root.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folders; empty when the folder is empty or unreadable.</returns>
+    Task<IReadOnlyList<DncMediaLibraryFolder>> ListMediaLibraryFoldersAsync(
+        string? parentId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Resolves one folder (owned or virtual) for the source picker.</summary>
+    /// <param name="folderId">The folder node id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folder, or <see langword="null"/> when it is gone.</returns>
+    Task<DncMediaLibraryFolder?> GetMediaLibraryFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Starts a scan over the persisted sources.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The handle to poll, or why no scan could start.</returns>
+    Task<DncMediaScanStartResult> StartMediaLibraryScanAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Polls one scan started by this module for the acting user.</summary>
+    /// <param name="scanId">The handle returned by <see cref="StartMediaLibraryScanAsync"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The status, or <see langword="null"/> when the handle is unknown.</returns>
+    Task<DncMediaScanStatus?> GetMediaLibraryScanStatusAsync(
+        string scanId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Requests cancellation of one running scan.</summary>
+    /// <param name="scanId">The scan handle.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><see langword="true"/> when the handle matched a scan.</returns>
+    Task<bool> CancelMediaLibraryScanAsync(
+        string scanId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Counts indexed items that would be unreachable under the supplied sources.</summary>
+    /// <param name="sources">The sources that would remain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The count, or a caller-safe error.</returns>
+    Task<DncMediaLibraryOperationResult> CountMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Removes indexed items reachable only through sources no longer configured.</summary>
+    /// <param name="sources">The sources that remain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The removed count, or a caller-safe error.</returns>
+    Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
         CancellationToken cancellationToken = default);
 }

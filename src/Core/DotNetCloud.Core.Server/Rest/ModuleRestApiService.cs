@@ -73,6 +73,33 @@ internal static class ModuleRestMethods
     /// <summary><c>POST /files</c>.</summary>
     public const string UploadFile = Service + "UploadFile";
 
+    /// <summary><c>GET /media-library/sources</c>.</summary>
+    public const string GetMediaLibrarySources = Service + "GetMediaLibrarySources";
+
+    /// <summary><c>PUT /media-library/sources</c>.</summary>
+    public const string SetMediaLibrarySources = Service + "SetMediaLibrarySources";
+
+    /// <summary><c>GET /media-library/folders</c>.</summary>
+    public const string ListMediaLibraryFolders = Service + "ListMediaLibraryFolders";
+
+    /// <summary><c>GET /media-library/folders/{folderId}</c>.</summary>
+    public const string GetMediaLibraryFolder = Service + "GetMediaLibraryFolder";
+
+    /// <summary><c>POST /media-library/scans</c>.</summary>
+    public const string StartMediaLibraryScan = Service + "StartMediaLibraryScan";
+
+    /// <summary><c>GET /media-library/scans/{scanId}</c>.</summary>
+    public const string GetMediaLibraryScanStatus = Service + "GetMediaLibraryScanStatus";
+
+    /// <summary><c>POST /media-library/scans/{scanId}/cancel</c>.</summary>
+    public const string CancelMediaLibraryScan = Service + "CancelMediaLibraryScan";
+
+    /// <summary><c>POST /media-library/count-not-in-sources</c>.</summary>
+    public const string CountMediaLibraryItemsNotInSources = Service + "CountMediaLibraryItemsNotInSources";
+
+    /// <summary><c>POST /media-library/prune-not-in-sources</c>.</summary>
+    public const string PruneMediaLibraryItemsNotInSources = Service + "PruneMediaLibraryItemsNotInSources";
+
     /// <summary><c>POST /health</c>.</summary>
     public const string ReportHealth = Service + "ReportHealth";
 }
@@ -470,6 +497,168 @@ internal sealed class ModuleRestApiService
             return Json(new { node = ToFileNode(saved.Node!) });
         });
 
+    // --- Media library (IMediaLibrary) ----------------------------------------------------------
+
+    /// <summary>Handles <c>GET /media-library/sources</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <returns>The module's persisted sources for the acting user.</returns>
+    public Task<IResult> GetMediaLibrarySourcesAsync(HttpContext http) =>
+        ExecuteAsync(http, ModuleRestMethods.GetMediaLibrarySources, async context =>
+        {
+            var response = await _api.GetMediaLibrarySources(new Api.GetMediaLibrarySourcesRequest(), context);
+            return Json(new { sources = response.Sources.Select(ToMediaSource).ToArray() });
+        });
+
+    /// <summary>Handles <c>PUT /media-library/sources</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The replacement source list.</param>
+    /// <returns>Whether the list was stored.</returns>
+    public Task<IResult> SetMediaLibrarySourcesAsync(HttpContext http, ModuleRestContracts.MediaSourcesRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.SetMediaLibrarySources, async context =>
+        {
+            var proto = new Api.SetMediaLibrarySourcesRequest();
+            proto.Sources.AddRange(request.ToProto());
+
+            var response = await _api.SetMediaLibrarySources(proto, context);
+            return Json(new { success = response.Success });
+        });
+
+    /// <summary>Handles <c>GET /media-library/folders?parentId=</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="parentId">Folder to list; empty lists the user's root.</param>
+    /// <returns>The folder listing.</returns>
+    public Task<IResult> ListMediaLibraryFoldersAsync(HttpContext http, string? parentId) =>
+        ExecuteAsync(http, ModuleRestMethods.ListMediaLibraryFolders, async context =>
+        {
+            var response = await _api.ListMediaLibraryFolders(
+                new Api.ListMediaLibraryFoldersRequest { ParentId = parentId ?? string.Empty }, context);
+
+            return Json(new
+            {
+                success = response.Success,
+                errorMessage = response.ErrorMessage,
+                folders = response.Folders.Select(ToMediaFolder).ToArray(),
+            });
+        });
+
+    /// <summary>Handles <c>GET /media-library/folders/{folderId}</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="folderId">The folder node.</param>
+    /// <returns>The folder.</returns>
+    public Task<IResult> GetMediaLibraryFolderAsync(HttpContext http, string folderId) =>
+        ExecuteAsync(http, ModuleRestMethods.GetMediaLibraryFolder, async context =>
+        {
+            var response = await _api.GetMediaLibraryFolder(
+                new Api.GetMediaLibraryFolderRequest { FolderId = folderId }, context);
+
+            return Json(new
+            {
+                found = response.Found,
+                folder = response.Folder is null ? null : ToMediaFolder(response.Folder),
+            });
+        });
+
+    /// <summary>Handles <c>POST /media-library/scans</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <returns>The scan handle, or why no scan could start.</returns>
+    public Task<IResult> StartMediaLibraryScanAsync(HttpContext http) =>
+        ExecuteAsync(http, ModuleRestMethods.StartMediaLibraryScan, async context =>
+        {
+            var response = await _api.StartMediaLibraryScan(new Api.StartMediaLibraryScanRequest(), context);
+            return Json(new
+            {
+                success = response.Success,
+                scanId = response.ScanId,
+                errorMessage = response.ErrorMessage,
+            });
+        });
+
+    /// <summary>Handles <c>GET /media-library/scans/{scanId}</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="scanId">The scan handle.</param>
+    /// <returns>The scan status.</returns>
+    public Task<IResult> GetMediaLibraryScanStatusAsync(HttpContext http, string scanId) =>
+        ExecuteAsync(http, ModuleRestMethods.GetMediaLibraryScanStatus, async context =>
+        {
+            var response = await _api.GetMediaLibraryScanStatus(
+                new Api.GetMediaLibraryScanStatusRequest { ScanId = scanId }, context);
+
+            return Json(new
+            {
+                found = response.Found,
+                running = response.Running,
+                canceled = response.Canceled,
+                failed = response.Failed,
+                errorMessage = response.ErrorMessage,
+                phase = response.Phase,
+                currentFile = response.CurrentFile,
+                filesDiscovered = response.FilesDiscovered,
+                filesProcessed = response.FilesProcessed,
+                totalFiles = response.TotalFiles,
+                imported = response.Imported,
+                failedCount = response.FailedCount,
+                removed = response.Removed,
+                totalFound = response.TotalFound,
+                skipped = response.Skipped,
+                percentComplete = response.PercentComplete,
+            });
+        });
+
+    /// <summary>Handles <c>POST /media-library/scans/{scanId}/cancel</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="scanId">The scan handle.</param>
+    /// <returns>Whether a matching scan was found.</returns>
+    public Task<IResult> CancelMediaLibraryScanAsync(HttpContext http, string scanId) =>
+        ExecuteAsync(http, ModuleRestMethods.CancelMediaLibraryScan, async context =>
+        {
+            var response = await _api.CancelMediaLibraryScan(
+                new Api.CancelMediaLibraryScanRequest { ScanId = scanId }, context);
+
+            return Json(new { success = response.Success });
+        });
+
+    /// <summary>Handles <c>POST /media-library/count-not-in-sources</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The sources that would remain.</param>
+    /// <returns>The count, or a caller-safe error.</returns>
+    public Task<IResult> CountMediaLibraryItemsNotInSourcesAsync(
+        HttpContext http,
+        ModuleRestContracts.MediaSourcesRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.CountMediaLibraryItemsNotInSources, async context =>
+        {
+            var proto = new Api.CountMediaLibraryItemsNotInSourcesRequest();
+            proto.Sources.AddRange(request.ToProto());
+
+            var response = await _api.CountMediaLibraryItemsNotInSources(proto, context);
+            return Json(new
+            {
+                success = response.Success,
+                count = response.Count,
+                errorMessage = response.ErrorMessage,
+            });
+        });
+
+    /// <summary>Handles <c>POST /media-library/prune-not-in-sources</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The sources that remain.</param>
+    /// <returns>The removed count, or a caller-safe error.</returns>
+    public Task<IResult> PruneMediaLibraryItemsNotInSourcesAsync(
+        HttpContext http,
+        ModuleRestContracts.MediaSourcesRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.PruneMediaLibraryItemsNotInSources, async context =>
+        {
+            var proto = new Api.PruneMediaLibraryItemsNotInSourcesRequest();
+            proto.Sources.AddRange(request.ToProto());
+
+            var response = await _api.PruneMediaLibraryItemsNotInSources(proto, context);
+            return Json(new
+            {
+                success = response.Success,
+                removed = response.Removed,
+                errorMessage = response.ErrorMessage,
+            });
+        });
+
     /// <summary>Handles <c>GET /health</c>: proves the credential and returns the module identity.</summary>
     /// <param name="http">The HTTP request.</param>
     /// <returns>The response.</returns>
@@ -619,6 +808,29 @@ internal sealed class ModuleRestApiService
         size = node.Size,
         parentId = node.ParentId?.ToString() ?? string.Empty,
         updatedAt = node.UpdatedAt?.ToString("O") ?? string.Empty,
+    };
+
+    private static object ToMediaSource(Api.ModuleMediaLibrarySource source) => new
+    {
+        sourceKind = source.SourceKind,
+        folderId = source.FolderId,
+        sharedFolderId = source.SharedFolderId,
+        relativePath = source.RelativePath,
+        displayPath = source.DisplayPath,
+        displayName = source.DisplayName,
+        enabled = source.Enabled,
+    };
+
+    private static object ToMediaFolder(Api.ModuleMediaLibraryFolder folder) => new
+    {
+        id = folder.Id,
+        name = folder.Name,
+        nodeType = folder.NodeType,
+        isVirtual = folder.IsVirtual,
+        virtualSourceKind = folder.VirtualSourceKind,
+        virtualSourceId = folder.VirtualSourceId,
+        virtualRelativePath = folder.VirtualRelativePath,
+        iconName = folder.IconName,
     };
 
     /// <summary>

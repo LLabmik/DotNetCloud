@@ -55,6 +55,11 @@ public static class CapabilityCatalog
         nameof(IFileDirectory),
         nameof(IFileWriter),
 
+        // The acting user's media-library sources and scans. Sources are ordinary user settings,
+        // but browsing them reads the user's file tree and a scan indexes it, so the capability is
+        // restricted and every call also needs the files:read consent.
+        nameof(IMediaLibrary),
+
         // Module-facing capability RPCs whose grants were previously absent from the catalog,
         // which left the calls unmapped (and therefore unenforced).
         nameof(IAuditLogger),
@@ -134,6 +139,17 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "ListFiles")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "DownloadFile")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
+
+        // Media library: the module manages only its own media type, and the core does the scan.
+        [Rpc(ModuleApiService, "GetMediaLibrarySources")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "SetMediaLibrarySources")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "ListMediaLibraryFolders")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "GetMediaLibraryFolder")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "StartMediaLibraryScan")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "GetMediaLibraryScanStatus")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "CancelMediaLibraryScan")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "CountMediaLibraryItemsNotInSources")] = nameof(IMediaLibrary),
+        [Rpc(ModuleApiService, "PruneMediaLibraryItemsNotInSources")] = nameof(IMediaLibrary),
     };
 
     /// <summary>

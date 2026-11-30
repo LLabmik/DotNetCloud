@@ -54,6 +54,27 @@ public class ModuleRpcCapabilityMappingTests
         Assert.IsNull(CapabilityCatalog.ResolveCapability(path));
     }
 
+    [TestMethod]
+    [DataRow("GetMediaLibrarySources")]
+    [DataRow("SetMediaLibrarySources")]
+    [DataRow("ListMediaLibraryFolders")]
+    [DataRow("GetMediaLibraryFolder")]
+    [DataRow("StartMediaLibraryScan")]
+    [DataRow("GetMediaLibraryScanStatus")]
+    [DataRow("CancelMediaLibraryScan")]
+    [DataRow("CountMediaLibraryItemsNotInSources")]
+    [DataRow("PruneMediaLibraryItemsNotInSources")]
+    public void ModuleApi_MediaLibraryRpc_MapsToRestrictedMediaLibraryCapability(string rpc)
+    {
+        var capability = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, rpc));
+
+        Assert.AreEqual(nameof(IMediaLibrary), capability);
+        Assert.IsTrue(
+            CapabilityCatalog.RequiresGrant(nameof(IMediaLibrary)),
+            "The media library reads the user's file tree, so it must stay grant-gated.");
+    }
+
     private static void AssertEveryRpcIsKnown(ServiceDescriptor service)
     {
         foreach (var method in service.Methods)

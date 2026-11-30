@@ -35,6 +35,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentProvisioner? _defaultUserContentProvisioner;
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
+    private readonly IFileService? _fileService;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FilesGrpcService"/> class.
@@ -49,7 +50,8 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         IWholeFileStorageService? wholeFileStorageService = null,
         DefaultUserContentProvisioner? defaultUserContentProvisioner = null,
         DefaultUserContentQueue? defaultUserContentQueue = null,
-        IDownloadService? downloadService = null)
+        IDownloadService? downloadService = null,
+        IFileService? fileService = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -61,6 +63,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentProvisioner = defaultUserContentProvisioner;
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
+        _fileService = fileService;
     }
 
     /// <inheritdoc />
@@ -221,6 +224,98 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }
 
         return new GetNodeResponse { Found = true, Node = ToMessage(node) };
+    }
+
+    /// <inheritdoc />
+    public override async Task<ListMediaFoldersResponse> ListMediaFolders(
+        ListMediaFoldersRequest request, ServerCallContext context)
+    {
+        var response = new ListMediaFoldersResponse();
+
+        if (!Guid.TryParse(request.UserId, out var userId))
+        {
+            response.ErrorMessage = "Invalid user ID format.";
+            return response;
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            response.ErrorMessage = callerError;
+            return response;
+        }
+
+        if (_fileService is null)
+        {
+            response.ErrorMessage = "Folder listing is unavailable.";
+            return response;
+        }
+
+        var caller = new CallerContext(userId, [], CallerType.User);
+        IReadOnlyList<DotNetCloud.Modules.Files.DTOs.FileNodeDto> nodes;
+
+        if (string.IsNullOrWhiteSpace(request.ParentId))
+        {
+            // ListRootAsync includes the virtual _DotNetCloud root (and its shared mounts) first.
+            nodes = await _fileService.ListRootAsync(caller, context.CancellationToken);
+        }
+        else if (Guid.TryParse(request.ParentId, out var parentId))
+        {
+            nodes = await _fileService.ListChildrenAsync(parentId, caller, context.CancellationToken);
+        }
+        else
+        {
+            response.ErrorMessage = "Invalid parent folder id.";
+            return response;
+        }
+
+        response.Success = true;
+        response.Folders.AddRange(nodes
+            .Where(node => string.Equals(node.NodeType, "Folder", StringComparison.OrdinalIgnoreCase))
+            .Select(ToMediaFolderMessage));
+
+        return response;
+    }
+
+    /// <inheritdoc />
+    public override async Task<GetMediaFolderResponse> GetMediaFolder(
+        GetMediaFolderRequest request, ServerCallContext context)
+    {
+        var response = new GetMediaFolderResponse();
+
+        if (!Guid.TryParse(request.UserId, out var userId))
+        {
+            response.ErrorMessage = "Invalid user ID format.";
+            return response;
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            response.ErrorMessage = callerError;
+            return response;
+        }
+
+        if (_fileService is null)
+        {
+            response.ErrorMessage = "Folder lookup is unavailable.";
+            return response;
+        }
+
+        if (!Guid.TryParse(request.FolderId, out var folderId))
+        {
+            response.ErrorMessage = "Invalid folder id.";
+            return response;
+        }
+
+        var caller = new CallerContext(userId, [], CallerType.User);
+        var node = await _fileService.GetNodeAsync(folderId, caller, context.CancellationToken);
+        if (node is null)
+        {
+            return response;
+        }
+
+        response.Found = true;
+        response.Folder = ToMediaFolderMessage(node);
+        return response;
     }
 
     /// <inheritdoc />
@@ -1464,6 +1559,22 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         if (node.PosixMode.HasValue)
             message.PosixMode = node.PosixMode.Value;
         return message;
+    }
+
+    private static MediaFolderMessage ToMediaFolderMessage(DotNetCloud.Modules.Files.DTOs.FileNodeDto node)
+    {
+        return new MediaFolderMessage
+        {
+            Id = node.Id.ToString(),
+            Name = node.Name,
+            NodeType = node.NodeType,
+            ParentId = node.ParentId?.ToString() ?? string.Empty,
+            IsVirtual = node.IsVirtual,
+            VirtualSourceKind = node.VirtualSourceKind ?? string.Empty,
+            VirtualSourceId = node.VirtualSourceId?.ToString() ?? string.Empty,
+            VirtualRelativePath = node.VirtualRelativePath ?? string.Empty,
+            IconName = node.IconName ?? string.Empty,
+        };
     }
 
     private static FileVersionMessage ToVersionMessage(FileVersion version)

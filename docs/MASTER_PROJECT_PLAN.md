@@ -7681,6 +7681,52 @@ Remaining: a signed-in browser click-through per module against a deployed host,
 
 ---
 
+## Photos Library Settings restored through `IMediaLibrary` (2026-11-30, `fix/photos-library`)
+
+### Status
+
+**completed** — builds clean, tests green; browser click-through against a deployed host and the `.dncpkg`
+repack are still pending.
+
+### Problem
+
+The WASM conversion dropped the Photos module's **Library Settings** section. The old in-core page used
+`IUserSettingsService` (per-user `media-library` settings) and `IMediaLibraryScanner` (the core's media
+importer) directly, and a sandboxed module host can reach neither — the folder picker also needed the
+Files module's virtual `_DotNetCloud` tree.
+
+### Approach
+
+Keep the core as the owner of the per-user sources and the scan, and expose it to the module as one more
+capability instead of duplicating scanning in the module or moving settings into the module database.
+
+### Deliverables
+
+- ✓ `IMediaLibrary` capability interface in `DotNetCloud.Core.Capabilities`; `CapabilityCatalog` marks it
+  restricted (admin grant) and maps nine new RPCs; `ModuleCapabilityScopes` requires `files:read`.
+- ✓ `module_api.proto`: media-library RPCs and messages. The media type is derived from the authenticated
+  module id (`dotnetcloud.photos` → `photos`), never from a request field.
+- ✓ `ModuleMediaLibraryService` — consent-gated sources/browse/scan/count/prune over the existing
+  `MediaLibrarySourceSettings` + `IFilesApiClient`; `MediaLibraryScanCoordinator` — background scans with
+  live progress, one running job per (module, user), 10-minute result retention.
+- ✓ Files gRPC `ListMediaFolders` / `GetMediaFolder` and core `IFilesApiClient` equivalents, resolving
+  virtual `_DotNetCloud` and admin shared-mount nodes through `IFileService`.
+- ✓ REST facade (`/internal/moduleapi/v1/media-library/*`) so non-.NET module backends get the same surface.
+- ✓ SDK contract + gRPC/REST/in-memory implementations; `DotNetCloud.Modules.Sdk` 0.7.4 repacked.
+- ✓ Photos host `api/v1/library/*` controller (sources, folders, scan, count/prune, reset) and the
+  consent/`503` mappings.
+- ✓ Photos WASM UI sidebar **Library Settings**: source list, folder picker, add/remove (with orphan count),
+  Save Sources, Scan Now (polling progress) + Stop Scan, Reset Collection, styles and help text.
+- ✓ Manifest requests `IMediaLibrary` and bumps to `2.1.0`; CHANGELOG entry; `docs/user/PHOTOS.md` stays
+  accurate because the sidebar entry is back.
+
+### Verification
+
+Photos **230**, SDK **52**, Core.Server **1786 passed / 2 skipped**, `DotNetCloud.CI.slnf` 0 warnings /
+0 errors.
+
+---
+
 ## Repository Split: module store + optional modules (2026-11-18, `task/move-module-store-to-new-repo`)
 
 ### Status

@@ -2,6 +2,21 @@
 
 All notable changes to the Photos module are documented here.
 
+## 2.1.0
+
+Library Settings returns to the module UI after the WebAssembly conversion.
+
+- **Library Settings page.** The sidebar's Tools section gains **Library Settings** again: the user's
+  scan sources, a folder picker (owned folders plus admin shared folders under `_DotNetCloud`),
+  add/remove with an orphan-count confirmation, Save Sources, Scan Now with live progress and Stop
+  Scan, and Reset Collection.
+- **Nothing moves out of the core.** Sources are still the per-user `media-library` settings and the
+  scan is still the core's media importer; the module reaches both through the new
+  `IMediaLibrary` capability (`Get`/`SetMediaLibrarySources`, folder browsing, scan start/status/
+  cancel, count/prune). The Photos host never talks to the Files module or the core's stores.
+- **Manifest.** Requests `IMediaLibrary` (restricted; also needs the user's existing `files:read`
+  consent) and bumps to `2.1.0`.
+
 ## 2.0.0
 
 Track C: the module leaves the core and runs as a sandboxed host with its own UI and widget.

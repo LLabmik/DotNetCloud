@@ -211,4 +211,40 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
     /// <inheritdoc />
     public Task<DncFileNode> UploadFileAsync(string? parentId, string fileName, string contentType, Stream content, long totalSize = 0, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<bool> SetMediaLibrarySourcesAsync(IReadOnlyList<DncMediaLibrarySource> sources, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DncMediaLibraryFolder>> ListMediaLibraryFoldersAsync(string? parentId = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncMediaLibraryFolder?> GetMediaLibraryFolderAsync(string folderId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncMediaScanStartResult> StartMediaLibraryScanAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncMediaScanStatus?> GetMediaLibraryScanStatusAsync(string scanId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<bool> CancelMediaLibraryScanAsync(string scanId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncMediaLibraryOperationResult> CountMediaLibraryItemsNotInSourcesAsync(IReadOnlyList<DncMediaLibrarySource> sources, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(IReadOnlyList<DncMediaLibrarySource> sources, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }

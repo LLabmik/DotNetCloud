@@ -76,3 +76,67 @@ public sealed record FileWriteResult
     /// <summary>Gets the module's error message, when it reported one.</summary>
     public string? ErrorMessage { get; init; }
 }
+
+/// <summary>
+/// One folder offered by the media-library source picker. Unlike <see cref="FileNodeInfo"/> this
+/// carries the virtual-node descriptor an admin shared mount needs to become a scan source.
+/// </summary>
+public sealed record MediaFolderInfo
+{
+    /// <summary>Gets the folder node id (synthetic for a virtual node).</summary>
+    public required Guid Id { get; init; }
+
+    /// <summary>Gets the display name.</summary>
+    public string Name { get; init; } = string.Empty;
+
+    /// <summary>Gets the node type; the picker only offers <c>Folder</c>.</summary>
+    public string NodeType { get; init; } = "Folder";
+
+    /// <summary>Gets the parent folder id, when the node has one.</summary>
+    public Guid? ParentId { get; init; }
+
+    /// <summary>Gets a value indicating whether the node is synthetic.</summary>
+    public bool IsVirtual { get; init; }
+
+    /// <summary>Gets the virtual source discriminator (for example <c>AdminSharedFolder</c>).</summary>
+    public string? VirtualSourceKind { get; init; }
+
+    /// <summary>Gets the stable source id of a virtual node.</summary>
+    public Guid? VirtualSourceId { get; init; }
+
+    /// <summary>Gets the relative path inside a virtual source.</summary>
+    public string? VirtualRelativePath { get; init; }
+
+    /// <summary>Gets the Material icon name the Files module suggests.</summary>
+    public string? IconName { get; init; }
+}
+
+/// <summary>
+/// Result of listing one folder for the media-library source picker.
+/// </summary>
+public sealed record MediaFolderListResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets the folders in the requested folder, virtual shared mounts included.</summary>
+    public IReadOnlyList<MediaFolderInfo> Folders { get; init; } = [];
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// Result of resolving one folder for the media-library source picker.
+/// </summary>
+public sealed record MediaFolderResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets the folder, when <see cref="Status"/> is <see cref="FilesAccessStatus.Success"/>.</summary>
+    public MediaFolderInfo? Folder { get; init; }
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}

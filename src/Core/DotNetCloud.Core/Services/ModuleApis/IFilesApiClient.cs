@@ -56,6 +56,31 @@ public interface IFilesApiClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Lists one folder for the media-library source picker, including the virtual
+    /// <c>_DotNetCloud</c> root and the admin shared mounts beneath it.
+    /// </summary>
+    /// <param name="ownerId">The user whose tree to list.</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folder's sub-folders, or why they could not be read.</returns>
+    Task<MediaFolderListResult> ListMediaFoldersAsync(
+        Guid ownerId,
+        Guid? parentId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Resolves one folder (owned or virtual) for the media-library source picker.
+    /// </summary>
+    /// <param name="ownerId">The user who owns or can reach the folder.</param>
+    /// <param name="folderId">The folder node id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folder, or why it could not be read.</returns>
+    Task<MediaFolderResult> GetMediaFolderAsync(
+        Guid ownerId,
+        Guid folderId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Scans virtual file nodes for media files matching the given media type.
     /// Returns discovered file candidates without performing indexing.
     /// </summary>

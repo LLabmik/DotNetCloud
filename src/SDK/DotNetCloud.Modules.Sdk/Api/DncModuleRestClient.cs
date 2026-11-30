@@ -314,6 +314,161 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
             : ToFileNode(result.Node);
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Get, "media-library/sources", content: null, cancellationToken);
+        var result = await ReadAsync<MediaSourcesDto>(response, cancellationToken);
+        return (result.Sources ?? []).Select(ToMediaSource).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> SetMediaLibrarySourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        using var response = await SendAsync(
+            HttpMethod.Put,
+            "media-library/sources",
+            JsonContent.Create(new { sources = sources.Select(ToMediaSourceDto).ToArray() }, options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<SuccessDto>(response, cancellationToken);
+        return result.Success;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DncMediaLibraryFolder>> ListMediaLibraryFoldersAsync(
+        string? parentId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = "media-library/folders";
+
+        if (!string.IsNullOrEmpty(parentId))
+        {
+            path += $"?parentId={Uri.EscapeDataString(parentId)}";
+        }
+
+        using var response = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
+        var result = await ReadAsync<MediaFoldersDto>(response, cancellationToken);
+        return (result.Folders ?? []).Select(ToMediaFolder).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryFolder?> GetMediaLibraryFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
+
+        using var response = await SendAsync(
+            HttpMethod.Get,
+            $"media-library/folders/{Uri.EscapeDataString(folderId)}",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<MediaFolderResultDto>(response, cancellationToken);
+        return result.Found && result.Folder is not null ? ToMediaFolder(result.Folder) : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaScanStartResult> StartMediaLibraryScanAsync(
+        CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "media-library/scans", content: null, cancellationToken);
+        var result = await ReadAsync<MediaScanStartDto>(response, cancellationToken);
+        return new DncMediaScanStartResult(result.Success, result.ScanId, result.ErrorMessage);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaScanStatus?> GetMediaLibraryScanStatusAsync(
+        string scanId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
+
+        using var response = await SendAsync(
+            HttpMethod.Get,
+            $"media-library/scans/{Uri.EscapeDataString(scanId)}",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<MediaScanStatusDto>(response, cancellationToken);
+        return result.Found
+            ? new DncMediaScanStatus(
+                scanId,
+                result.Running,
+                result.Canceled,
+                result.Failed,
+                result.ErrorMessage,
+                result.Phase ?? string.Empty,
+                result.CurrentFile,
+                result.FilesDiscovered,
+                result.FilesProcessed,
+                result.TotalFiles,
+                result.Imported,
+                result.FailedCount,
+                result.Removed,
+                result.TotalFound,
+                result.Skipped,
+                result.PercentComplete)
+            : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> CancelMediaLibraryScanAsync(
+        string scanId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            $"media-library/scans/{Uri.EscapeDataString(scanId)}/cancel",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<SuccessDto>(response, cancellationToken);
+        return result.Success;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryOperationResult> CountMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "media-library/count-not-in-sources",
+            JsonContent.Create(new { sources = sources.Select(ToMediaSourceDto).ToArray() }, options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<MediaOperationDto>(response, cancellationToken);
+        return new DncMediaLibraryOperationResult(result.Success, result.Count, result.ErrorMessage);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "media-library/prune-not-in-sources",
+            JsonContent.Create(new { sources = sources.Select(ToMediaSourceDto).ToArray() }, options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<MediaOperationDto>(response, cancellationToken);
+        return new DncMediaLibraryOperationResult(result.Success, result.Removed, result.ErrorMessage);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         string path,
@@ -389,6 +544,83 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         node.Size,
         node.ParentId ?? string.Empty,
         node.UpdatedAt ?? string.Empty);
+
+    private static DncMediaLibrarySource ToMediaSource(MediaSourceDto source) => new(
+        source.SourceKind ?? string.Empty,
+        source.FolderId,
+        source.SharedFolderId,
+        source.RelativePath,
+        source.DisplayPath ?? string.Empty,
+        source.DisplayName ?? string.Empty,
+        source.Enabled);
+
+    private static object ToMediaSourceDto(DncMediaLibrarySource source) => new
+    {
+        sourceKind = source.SourceKind,
+        folderId = source.FolderId,
+        sharedFolderId = source.SharedFolderId,
+        relativePath = source.RelativePath,
+        displayPath = source.DisplayPath,
+        displayName = source.DisplayName,
+        enabled = source.Enabled,
+    };
+
+    private static DncMediaLibraryFolder ToMediaFolder(MediaFolderDto folder) => new(
+        folder.Id ?? string.Empty,
+        folder.Name ?? string.Empty,
+        folder.NodeType ?? string.Empty,
+        folder.IsVirtual,
+        folder.VirtualSourceKind,
+        folder.VirtualSourceId,
+        folder.VirtualRelativePath,
+        folder.IconName);
+
+    private sealed record MediaSourceDto(
+        string? SourceKind,
+        string? FolderId,
+        string? SharedFolderId,
+        string? RelativePath,
+        string? DisplayPath,
+        string? DisplayName,
+        bool Enabled);
+
+    private sealed record MediaSourcesDto(IReadOnlyList<MediaSourceDto>? Sources);
+
+    private sealed record MediaFolderDto(
+        string? Id,
+        string? Name,
+        string? NodeType,
+        bool IsVirtual,
+        string? VirtualSourceKind,
+        string? VirtualSourceId,
+        string? VirtualRelativePath,
+        string? IconName);
+
+    private sealed record MediaFoldersDto(bool Success, string? ErrorMessage, IReadOnlyList<MediaFolderDto>? Folders);
+
+    private sealed record MediaFolderResultDto(bool Found, string? ErrorMessage, MediaFolderDto? Folder);
+
+    private sealed record MediaScanStartDto(bool Success, string? ScanId, string? ErrorMessage);
+
+    private sealed record MediaScanStatusDto(
+        bool Found,
+        bool Running,
+        bool Canceled,
+        bool Failed,
+        string? ErrorMessage,
+        string? Phase,
+        string? CurrentFile,
+        int FilesDiscovered,
+        int FilesProcessed,
+        int TotalFiles,
+        int Imported,
+        int FailedCount,
+        int Removed,
+        int TotalFound,
+        int Skipped,
+        int PercentComplete);
+
+    private sealed record MediaOperationDto(bool Success, int Count, int Removed, string? ErrorMessage);
 
     private sealed record FileNodeDto(
         string? Id,

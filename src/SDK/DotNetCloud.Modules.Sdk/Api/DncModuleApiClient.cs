@@ -182,6 +182,172 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var response = await _client.GetMediaLibrarySourcesAsync(
+            new ModuleApiV1.GetMediaLibrarySourcesRequest(),
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Sources.Select(ToMediaSource).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> SetMediaLibrarySourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        var request = new ModuleApiV1.SetMediaLibrarySourcesRequest();
+        request.Sources.AddRange(sources.Select(ToMediaSourceMessage));
+
+        var response = await _client.SetMediaLibrarySourcesAsync(
+            request,
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Success;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DncMediaLibraryFolder>> ListMediaLibraryFoldersAsync(
+        string? parentId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await _client.ListMediaLibraryFoldersAsync(
+            new ModuleApiV1.ListMediaLibraryFoldersRequest { ParentId = parentId ?? string.Empty },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Folders.Select(ToMediaFolder).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryFolder?> GetMediaLibraryFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
+
+        var response = await _client.GetMediaLibraryFolderAsync(
+            new ModuleApiV1.GetMediaLibraryFolderRequest { FolderId = folderId },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Found && response.Folder is not null ? ToMediaFolder(response.Folder) : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaScanStartResult> StartMediaLibraryScanAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var response = await _client.StartMediaLibraryScanAsync(
+            new ModuleApiV1.StartMediaLibraryScanRequest(),
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncMediaScanStartResult(
+            response.Success,
+            response.Success ? response.ScanId : null,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaScanStatus?> GetMediaLibraryScanStatusAsync(
+        string scanId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
+
+        var response = await _client.GetMediaLibraryScanStatusAsync(
+            new ModuleApiV1.GetMediaLibraryScanStatusRequest { ScanId = scanId },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        if (!response.Found)
+        {
+            return null;
+        }
+
+        return new DncMediaScanStatus(
+            scanId,
+            response.Running,
+            response.Canceled,
+            response.Failed,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null,
+            response.Phase,
+            response.CurrentFile.Length > 0 ? response.CurrentFile : null,
+            response.FilesDiscovered,
+            response.FilesProcessed,
+            response.TotalFiles,
+            response.Imported,
+            response.FailedCount,
+            response.Removed,
+            response.TotalFound,
+            response.Skipped,
+            response.PercentComplete);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> CancelMediaLibraryScanAsync(
+        string scanId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
+
+        var response = await _client.CancelMediaLibraryScanAsync(
+            new ModuleApiV1.CancelMediaLibraryScanRequest { ScanId = scanId },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Success;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryOperationResult> CountMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        var request = new ModuleApiV1.CountMediaLibraryItemsNotInSourcesRequest();
+        request.Sources.AddRange(sources.Select(ToMediaSourceMessage));
+
+        var response = await _client.CountMediaLibraryItemsNotInSourcesAsync(
+            request,
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncMediaLibraryOperationResult(
+            response.Success,
+            response.Count,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+
+        var request = new ModuleApiV1.PruneMediaLibraryItemsNotInSourcesRequest();
+        request.Sources.AddRange(sources.Select(ToMediaSourceMessage));
+
+        var response = await _client.PruneMediaLibraryItemsNotInSourcesAsync(
+            request,
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncMediaLibraryOperationResult(
+            response.Success,
+            response.Removed,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null);
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         if (_disposed)
@@ -329,4 +495,36 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         user.AvatarUrl,
         user.IsActive,
         user.Email);
+
+    private static DncMediaLibrarySource ToMediaSource(ModuleApiV1.ModuleMediaLibrarySource source) => new(
+        source.SourceKind,
+        EmptyToNull(source.FolderId),
+        EmptyToNull(source.SharedFolderId),
+        EmptyToNull(source.RelativePath),
+        source.DisplayPath,
+        source.DisplayName,
+        source.Enabled);
+
+    private static ModuleApiV1.ModuleMediaLibrarySource ToMediaSourceMessage(DncMediaLibrarySource source) => new()
+    {
+        SourceKind = source.SourceKind,
+        FolderId = source.FolderId ?? string.Empty,
+        SharedFolderId = source.SharedFolderId ?? string.Empty,
+        RelativePath = source.RelativePath ?? string.Empty,
+        DisplayPath = source.DisplayPath,
+        DisplayName = source.DisplayName,
+        Enabled = source.Enabled,
+    };
+
+    private static DncMediaLibraryFolder ToMediaFolder(ModuleApiV1.ModuleMediaLibraryFolder folder) => new(
+        folder.Id,
+        folder.Name,
+        folder.NodeType,
+        folder.IsVirtual,
+        EmptyToNull(folder.VirtualSourceKind),
+        EmptyToNull(folder.VirtualSourceId),
+        EmptyToNull(folder.VirtualRelativePath),
+        EmptyToNull(folder.IconName));
+
+    private static string? EmptyToNull(string value) => string.IsNullOrEmpty(value) ? null : value;
 }

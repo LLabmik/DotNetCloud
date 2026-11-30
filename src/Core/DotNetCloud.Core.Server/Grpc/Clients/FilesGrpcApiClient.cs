@@ -126,6 +126,98 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
     }
 
     /// <inheritdoc />
+    public async Task<MediaFolderListResult> ListMediaFoldersAsync(
+        Guid ownerId,
+        Guid? parentId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.ListMediaFoldersAsync(
+                new ListMediaFoldersRequest
+                {
+                    UserId = ownerId.ToString(),
+                    ParentId = parentId?.ToString() ?? string.Empty,
+                },
+                UserHeaders(ownerId, "files.read"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (!response.Success)
+            {
+                return new MediaFolderListResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = response.ErrorMessage,
+                };
+            }
+
+            return new MediaFolderListResult
+            {
+                Status = FilesAccessStatus.Success,
+                Folders = ProjectMediaFolders(response.Folders),
+            };
+        }
+        catch (RpcException ex)
+        {
+            return new MediaFolderListResult { Status = MapFailure(ex, "list media folders"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to list media folders of {UserId}", ownerId);
+            return new MediaFolderListResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<MediaFolderResult> GetMediaFolderAsync(
+        Guid ownerId,
+        Guid folderId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.GetMediaFolderAsync(
+                new GetMediaFolderRequest
+                {
+                    UserId = ownerId.ToString(),
+                    FolderId = folderId.ToString(),
+                },
+                UserHeaders(ownerId, "files.read"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (!response.Found || response.Folder is null)
+            {
+                return new MediaFolderResult
+                {
+                    Status = response.ErrorMessage.Length > 0 ? FilesAccessStatus.Failed : FilesAccessStatus.NotFound,
+                    ErrorMessage = response.ErrorMessage.Length > 0 ? response.ErrorMessage : null,
+                };
+            }
+
+            return new MediaFolderResult
+            {
+                Status = FilesAccessStatus.Success,
+                Folder = ToMediaFolderInfo(response.Folder),
+            };
+        }
+        catch (RpcException ex)
+        {
+            return new MediaFolderResult { Status = MapFailure(ex, "read media folder"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to read media folder of {UserId}", ownerId);
+            return new MediaFolderResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<FileReadResult> OpenReadAsync(
         Guid ownerId,
         Guid nodeId,
@@ -409,6 +501,22 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
             _ => FilesAccessStatus.Failed,
         };
     }
+
+    private static IReadOnlyList<MediaFolderInfo> ProjectMediaFolders(IEnumerable<MediaFolderMessage> folders) =>
+        folders.Select(ToMediaFolderInfo).ToArray();
+
+    private static MediaFolderInfo ToMediaFolderInfo(MediaFolderMessage folder) => new()
+    {
+        Id = Guid.TryParse(folder.Id, out var id) ? id : Guid.Empty,
+        Name = folder.Name,
+        NodeType = string.IsNullOrEmpty(folder.NodeType) ? "Folder" : folder.NodeType,
+        ParentId = Guid.TryParse(folder.ParentId, out var parentId) ? parentId : null,
+        IsVirtual = folder.IsVirtual,
+        VirtualSourceKind = string.IsNullOrEmpty(folder.VirtualSourceKind) ? null : folder.VirtualSourceKind,
+        VirtualSourceId = Guid.TryParse(folder.VirtualSourceId, out var sourceId) ? sourceId : null,
+        VirtualRelativePath = string.IsNullOrEmpty(folder.VirtualRelativePath) ? null : folder.VirtualRelativePath,
+        IconName = string.IsNullOrEmpty(folder.IconName) ? null : folder.IconName,
+    };
 
     private static IReadOnlyList<FileNodeInfo> ProjectNodes(IEnumerable<FileNodeMessage> nodes)
     {

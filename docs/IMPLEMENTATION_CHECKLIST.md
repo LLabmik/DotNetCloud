@@ -9124,6 +9124,36 @@ WebAssembly apps served by their own module host, matching the Tracks shape.
 - ✓ **Browser click-through (2026-11-12, dev server)** — the framed Photos app loads and is interactive (library, viewer, all edit controls); the click-through found two defects unit tests could not see: the single-shot frame handshake (fixed, see the edit-flow entry above) and crop refusing to run for photos without a recorded pixel size (fixed by sending normalized fractions).
 - ☐ **Next** — click through the remaining frames (Email, AI, Bookmarks, Tracks) against a deployed host, then re-pack/re-publish the affected modules.
 
+#### Photos Library Settings restored through `IMediaLibrary` (2026-11-30)
+
+The WASM conversion dropped the module's Library Settings section (it had used in-process
+`IUserSettingsService`/`IMediaLibraryScanner`, which a sandboxed host cannot reach). Settings are back
+inside the framed Photos UI without moving source storage or scanning out of the core.
+
+- ✓ **Core capability** — new `IMediaLibrary` capability interface (`Core/Capabilities`), added to
+  `CapabilityCatalog` as restricted and mapped to the user's `files:read` consent; nine new
+  `module_api.proto` RPCs (`Get`/`SetMediaLibrarySources`, `List`/`GetMediaLibraryFolder`,
+  `Start`/`Get`/`CancelMediaLibraryScan`, `Count`/`PruneMediaLibraryItemsNotInSources`). The media type is
+  derived from the authenticated module id, so Photos can never read or rewrite Music/Video sources.
+- ✓ **Core broker** — `ModuleMediaLibraryService` reads/writes the existing per-user `media-library`
+  settings, `MediaLibraryScanCoordinator` runs the core's `IMediaLibraryScanner` beside the request and
+  scopes each job to (module, user), and the internal JSON facade mirrors the same RPCs.
+- ✓ **Virtual folder browsing** — two new Files gRPC RPCs (`ListMediaFolders`, `GetMediaFolder`) resolve
+  the virtual `_DotNetCloud` root and admin shared mounts through `IFileService`, so the picker offers the
+  same folders the old in-core page did.
+- ✓ **SDK** — `IDncModuleApi` records and methods implemented by the gRPC client, the REST client and the
+  in-memory test harness; `DotNetCloud.Modules.Sdk` 0.7.4 repacked into `.sdk-feed`.
+- ✓ **Photos host** — `api/v1/library/*` endpoints (sources, folder picker, scan start/status/cancel,
+  count/prune, reset) mapping core consent refusals to the shell's `MODULE_CONSENT_REQUIRED` prompt and a
+  missing supervisor launch to `503 MEDIA_LIBRARY_UNAVAILABLE`.
+- ✓ **Photos WASM UI** — sidebar **Library Settings** view: source list, folder picker (owned +
+  `_DotNetCloud` mounts), add/remove with orphan-count confirmation, Save Sources, Scan Now with live
+  progress and Stop Scan, Reset Collection, and an empty-library shortcut.
+- ✓ **Tests** — Photos **230**, SDK **52**, Core.Server **1786 passed / 2 skipped** (new
+  `MediaLibraryScanCoordinatorTests`, media RPC capability-mapping rows and Photos API-client cases);
+  `DotNetCloud.CI.slnf` builds with 0 warnings / 0 errors.
+- ☐ **Next** — click through the settings flow against a deployed host and repack the Photos `.dncpkg`.
+
 #### Documentation — Third-Party Module Sandbox Track D (2026-11-12)
 
 Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (Track D).

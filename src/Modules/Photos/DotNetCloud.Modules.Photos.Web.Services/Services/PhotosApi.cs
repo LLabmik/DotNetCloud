@@ -22,6 +22,7 @@ public sealed class PhotosApi
 {
     private const string PhotosPath = "api/v1/photos";
     private const string AlbumsPath = "api/v1/albums";
+    private const string LibraryPath = "api/v1/library";
 
     private readonly ModuleApiClient _api;
 
@@ -217,4 +218,122 @@ public sealed class PhotosApi
     /// <param name="photoId">The photo id.</param>
     /// <returns>A URL relative to the frame document.</returns>
     public static string DownloadUrl(Guid photoId) => $"{PhotosPath}/{photoId}/download";
+
+    // ── Library Settings ────────────────────────────────────
+
+    /// <summary>Gets the caller's persisted library sources.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The sources.</returns>
+    public async Task<IReadOnlyList<LibrarySourceDto>> GetLibrarySourcesAsync(
+        CancellationToken cancellationToken = default) =>
+        await _api.SendAsync<List<LibrarySourceDto>>(
+            HttpMethod.Get,
+            $"{LibraryPath}/sources",
+            cancellationToken: cancellationToken).ConfigureAwait(false) ?? [];
+
+    /// <summary>Replaces the caller's library sources.</summary>
+    /// <param name="sources">The full source list.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the host stored the list.</returns>
+    public Task SaveLibrarySourcesAsync(
+        IReadOnlyList<LibrarySourceDto> sources,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync(
+            HttpMethod.Put,
+            $"{LibraryPath}/sources",
+            new { sources = sources.ToArray() },
+            cancellationToken);
+
+    /// <summary>Lists one folder of the caller's files for the source picker.</summary>
+    /// <param name="parentId">Folder to list; null lists the user's root.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folders.</returns>
+    public async Task<IReadOnlyList<LibraryFolderDto>> ListLibraryFoldersAsync(
+        string? parentId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = string.IsNullOrEmpty(parentId)
+            ? $"{LibraryPath}/folders"
+            : $"{LibraryPath}/folders?parentId={Uri.EscapeDataString(parentId)}";
+
+        return await _api.SendAsync<List<LibraryFolderDto>>(
+            HttpMethod.Get,
+            path,
+            cancellationToken: cancellationToken).ConfigureAwait(false) ?? [];
+    }
+
+    /// <summary>Gets one folder (owned or virtual).</summary>
+    /// <param name="folderId">The folder node.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The folder, or <see langword="null"/> when it is gone.</returns>
+    public Task<LibraryFolderDto?> GetLibraryFolderAsync(
+        string folderId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<LibraryFolderDto>(
+            HttpMethod.Get,
+            $"{LibraryPath}/folders/{Uri.EscapeDataString(folderId)}",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Starts a library scan (or joins the one already running).</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The scan handle.</returns>
+    public Task<LibraryScanStartDto?> StartLibraryScanAsync(CancellationToken cancellationToken = default) =>
+        _api.SendAsync<LibraryScanStartDto>(
+            HttpMethod.Post,
+            $"{LibraryPath}/scan",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Polls one scan.</summary>
+    /// <param name="scanId">The scan handle.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The status.</returns>
+    public Task<LibraryScanStatusDto?> GetLibraryScanStatusAsync(
+        string scanId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<LibraryScanStatusDto>(
+            HttpMethod.Get,
+            $"{LibraryPath}/scan/{Uri.EscapeDataString(scanId)}",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Requests cancellation of one scan.</summary>
+    /// <param name="scanId">The scan handle.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the host accepted the request.</returns>
+    public Task CancelLibraryScanAsync(string scanId, CancellationToken cancellationToken = default) =>
+        _api.SendAsync(
+            HttpMethod.Post,
+            $"{LibraryPath}/scan/{Uri.EscapeDataString(scanId)}/cancel",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Counts indexed items a source removal would orphan.</summary>
+    /// <param name="sources">The sources that would remain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The count.</returns>
+    public async Task<int> CountLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<LibrarySourceDto> sources,
+        CancellationToken cancellationToken = default) =>
+        (await _api.SendAsync<LibraryCountDto>(
+            HttpMethod.Post,
+            $"{LibraryPath}/count-not-in-sources",
+            new { sources = sources.ToArray() },
+            cancellationToken).ConfigureAwait(false))?.Count ?? 0;
+
+    /// <summary>Removes items reachable only through sources no longer configured.</summary>
+    /// <param name="sources">The sources that remain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of removed items.</returns>
+    public async Task<int> PruneLibraryItemsNotInSourcesAsync(
+        IReadOnlyList<LibrarySourceDto> sources,
+        CancellationToken cancellationToken = default) =>
+        (await _api.SendAsync<LibraryPruneDto>(
+            HttpMethod.Post,
+            $"{LibraryPath}/prune-not-in-sources",
+            new { sources = sources.ToArray() },
+            cancellationToken).ConfigureAwait(false))?.Removed ?? 0;
+
+    /// <summary>Deletes the caller's indexed photo metadata (image files are untouched).</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the host reset the collection.</returns>
+    public Task ResetLibraryAsync(CancellationToken cancellationToken = default) =>
+        _api.SendAsync(HttpMethod.Post, $"{LibraryPath}/reset", cancellationToken: cancellationToken);
 }

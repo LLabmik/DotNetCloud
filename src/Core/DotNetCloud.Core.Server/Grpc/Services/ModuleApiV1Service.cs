@@ -4,6 +4,7 @@ using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.Services;
+using DotNetCloud.Core.Services.ModuleApis;
 using Grpc.Core;
 using Microsoft.Extensions.Logging;
 
@@ -37,6 +38,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     private readonly ModuleHealthRegistry _health;
     private readonly ModuleConsentPolicy _consentPolicy;
     private readonly ModuleFileAccessService _files;
+    private readonly ModuleMediaLibraryService? _media;
     private readonly ILogger<ModuleApiV1Service> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleApiV1Service"/> class.</summary>
@@ -45,18 +47,24 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     /// <param name="consentPolicy">Consent policy used to read and narrow stored consent.</param>
     /// <param name="files">Broker for the file capabilities (delegates to the Files module).</param>
     /// <param name="logger">Logger.</param>
+    /// <param name="media">
+    /// Broker for the media-library capability, or <see langword="null"/> in hosts that do not wire
+    /// it (unit tests construct this service directly).
+    /// </param>
     public ModuleApiV1Service(
         CoreCapabilitiesServiceImpl legacy,
         ModuleHealthRegistry health,
         ModuleConsentPolicy consentPolicy,
         ModuleFileAccessService files,
-        ILogger<ModuleApiV1Service> logger)
+        ILogger<ModuleApiV1Service> logger,
+        ModuleMediaLibraryService? media = null)
     {
         _legacy = legacy;
         _health = health;
         _consentPolicy = consentPolicy;
         _files = files;
         _logger = logger;
+        _media = media;
     }
 
     /// <inheritdoc />
@@ -600,6 +608,299 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
 
         return new Api.UploadFileResponse { Node = ToModuleFileNode(saved.Node) };
     }
+
+    // --- Media library (IMediaLibrary) ----------------------------------------------------------
+
+    /// <inheritdoc />
+    public override async Task<Api.GetMediaLibrarySourcesResponse> GetMediaLibrarySources(
+        Api.GetMediaLibrarySourcesRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var userId = RequireActingUser(context);
+        var mediaType = RequireMediaType(GetModuleId(context));
+
+        var sources = await media.GetSourcesAsync(mediaType, userId, context.CancellationToken);
+
+        var response = new Api.GetMediaLibrarySourcesResponse();
+        response.Sources.AddRange(sources.Select(ToModuleMediaSource));
+        return response;
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.SetMediaLibrarySourcesResponse> SetMediaLibrarySources(
+        Api.SetMediaLibrarySourcesRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var userId = RequireActingUser(context);
+        var mediaType = RequireMediaType(GetModuleId(context));
+
+        var sources = request.Sources.Select(ToCoreMediaSource).ToArray();
+        await media.SetSourcesAsync(mediaType, userId, sources);
+
+        return new Api.SetMediaLibrarySourcesResponse { Success = true };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.ListMediaLibraryFoldersResponse> ListMediaLibraryFolders(
+        Api.ListMediaLibraryFoldersRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
+
+        var result = await media.ListFoldersAsync(
+            userId,
+            ParseOptionalGuid(request.ParentId),
+            context.CancellationToken);
+
+        var response = new Api.ListMediaLibraryFoldersResponse
+        {
+            Success = result.Status == FilesAccessStatus.Success,
+            ErrorMessage = result.ErrorMessage ?? string.Empty,
+        };
+
+        if (result.Status == FilesAccessStatus.Success)
+        {
+            response.Folders.AddRange(result.Folders.Select(ToModuleMediaFolder));
+        }
+        else
+        {
+            response.ErrorMessage = "The files module is unavailable.";
+        }
+
+        return response;
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.GetMediaLibraryFolderResponse> GetMediaLibraryFolder(
+        Api.GetMediaLibraryFolderRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
+
+        if (!Guid.TryParse(request.FolderId, out var folderId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "folder_id must be a GUID."));
+        }
+
+        var result = await media.GetFolderAsync(userId, folderId, context.CancellationToken);
+        if (result.Status != FilesAccessStatus.Success || result.Folder is null)
+        {
+            return new Api.GetMediaLibraryFolderResponse { Found = false };
+        }
+
+        return new Api.GetMediaLibraryFolderResponse
+        {
+            Found = true,
+            Folder = ToModuleMediaFolder(result.Folder),
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.StartMediaLibraryScanResponse> StartMediaLibraryScan(
+        Api.StartMediaLibraryScanRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+        var mediaType = RequireMediaType(moduleId, out var scanType);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
+
+        var sources = await media.GetSourcesAsync(mediaType, userId, context.CancellationToken);
+        if (sources.Count == 0)
+        {
+            return new Api.StartMediaLibraryScanResponse
+            {
+                Success = false,
+                ErrorMessage = "No library sources are configured. Add a folder first.",
+            };
+        }
+
+        var scanId = media.StartScan(moduleId, scanType, userId, sources);
+        return new Api.StartMediaLibraryScanResponse { Success = true, ScanId = scanId.ToString() };
+    }
+
+    /// <inheritdoc />
+    public override Task<Api.GetMediaLibraryScanStatusResponse> GetMediaLibraryScanStatus(
+        Api.GetMediaLibraryScanStatusRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.ScanId, out var scanId))
+        {
+            return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse { Found = false });
+        }
+
+        var snapshot = media.GetScanStatus(GetModuleId(context), userId, scanId);
+        if (snapshot is null)
+        {
+            return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse { Found = false });
+        }
+
+        return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse
+        {
+            Found = true,
+            Running = snapshot.Running,
+            Canceled = snapshot.Canceled,
+            Failed = snapshot.Failed,
+            ErrorMessage = snapshot.ErrorMessage ?? string.Empty,
+            Phase = snapshot.Phase,
+            CurrentFile = snapshot.CurrentFile ?? string.Empty,
+            FilesDiscovered = snapshot.FilesDiscovered,
+            FilesProcessed = snapshot.FilesProcessed,
+            TotalFiles = snapshot.TotalFiles,
+            Imported = snapshot.Imported,
+            FailedCount = snapshot.FailedCount,
+            Removed = snapshot.Removed,
+            TotalFound = snapshot.TotalFound,
+            Skipped = snapshot.Skipped,
+            PercentComplete = snapshot.PercentComplete,
+        });
+    }
+
+    /// <inheritdoc />
+    public override Task<Api.CancelMediaLibraryScanResponse> CancelMediaLibraryScan(
+        Api.CancelMediaLibraryScanRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.ScanId, out var scanId))
+        {
+            return Task.FromResult(new Api.CancelMediaLibraryScanResponse { Success = false });
+        }
+
+        var canceled = media.CancelScan(GetModuleId(context), userId, scanId);
+        return Task.FromResult(new Api.CancelMediaLibraryScanResponse { Success = canceled });
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.CountMediaLibraryItemsNotInSourcesResponse> CountMediaLibraryItemsNotInSources(
+        Api.CountMediaLibraryItemsNotInSourcesRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+        var scanType = RequireScanType(moduleId);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
+
+        var sources = request.Sources.Select(ToCoreMediaSource).ToArray();
+        var (count, error) = await media.CountNotInSourcesAsync(
+            sources, userId, scanType, context.CancellationToken);
+
+        return new Api.CountMediaLibraryItemsNotInSourcesResponse
+        {
+            Success = error is null,
+            Count = count,
+            ErrorMessage = error ?? string.Empty,
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.PruneMediaLibraryItemsNotInSourcesResponse> PruneMediaLibraryItemsNotInSources(
+        Api.PruneMediaLibraryItemsNotInSourcesRequest request,
+        ServerCallContext context)
+    {
+        var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+        var scanType = RequireScanType(moduleId);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
+
+        var sources = request.Sources.Select(ToCoreMediaSource).ToArray();
+        var (removed, error) = await media.PruneNotInSourcesAsync(
+            sources, userId, scanType, context.CancellationToken);
+
+        return new Api.PruneMediaLibraryItemsNotInSourcesResponse
+        {
+            Success = error is null,
+            Removed = removed,
+            ErrorMessage = error ?? string.Empty,
+        };
+    }
+
+    private ModuleMediaLibraryService RequireMediaBroker() =>
+        _media ?? throw new RpcException(new Status(
+            StatusCode.Unavailable,
+            "The media library capability is not available in this core."));
+
+    private static string RequireMediaType(string moduleId)
+        => RequireMediaType(moduleId, out _);
+
+    private static string RequireMediaType(string moduleId, out string scanType)
+    {
+        if (!ModuleMediaLibraryService.TryResolveMediaType(moduleId, out var mediaType, out scanType))
+        {
+            throw new RpcException(new Status(
+                StatusCode.FailedPrecondition,
+                "This module does not own a media library."));
+        }
+
+        return mediaType;
+    }
+
+    private static string RequireScanType(string moduleId)
+    {
+        RequireMediaType(moduleId, out var scanType);
+        return scanType;
+    }
+
+    private static Api.ModuleMediaLibrarySource ToModuleMediaSource(DotNetCloud.Core.DTOs.Media.MediaLibrarySource source) =>
+        new()
+        {
+            SourceKind = source.SourceKind.ToString(),
+            FolderId = source.FolderId?.ToString() ?? string.Empty,
+            SharedFolderId = source.SharedFolderId?.ToString() ?? string.Empty,
+            RelativePath = source.RelativePath ?? string.Empty,
+            DisplayPath = source.DisplayPath,
+            DisplayName = source.DisplayName,
+            Enabled = source.Enabled,
+        };
+
+    private static DotNetCloud.Core.DTOs.Media.MediaLibrarySource ToCoreMediaSource(Api.ModuleMediaLibrarySource source)
+    {
+        if (!Enum.TryParse<DotNetCloud.Core.DTOs.Media.MediaLibrarySourceKind>(
+                source.SourceKind, ignoreCase: true, out var kind))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "source_kind is not a known media source kind."));
+        }
+
+        return new DotNetCloud.Core.DTOs.Media.MediaLibrarySource
+        {
+            SourceKind = kind,
+            FolderId = ParseOptionalGuid(source.FolderId),
+            SharedFolderId = ParseOptionalGuid(source.SharedFolderId),
+            RelativePath = string.IsNullOrWhiteSpace(source.RelativePath) ? null : source.RelativePath,
+            DisplayPath = source.DisplayPath,
+            DisplayName = source.DisplayName,
+            Enabled = source.Enabled,
+        };
+    }
+
+    private static Api.ModuleMediaLibraryFolder ToModuleMediaFolder(MediaFolderInfo folder) =>
+        new()
+        {
+            Id = folder.Id.ToString(),
+            Name = folder.Name,
+            NodeType = folder.NodeType,
+            IsVirtual = folder.IsVirtual,
+            VirtualSourceKind = folder.VirtualSourceKind ?? string.Empty,
+            VirtualSourceId = folder.VirtualSourceId?.ToString() ?? string.Empty,
+            VirtualRelativePath = folder.VirtualRelativePath ?? string.Empty,
+            IconName = folder.IconName ?? string.Empty,
+        };
 
     /// <summary>
     /// Requires the call to act for a verified end user.

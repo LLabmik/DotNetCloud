@@ -22,7 +22,7 @@ namespace DotNetCloud.Modules.Photos.Web.Pages;
 /// module URL there would be refused.
 /// </para>
 /// </remarks>
-public partial class Photos : ComponentBase
+public partial class Photos : ComponentBase, IDisposable
 {
     private const int PageSize = 60;
 
@@ -56,6 +56,27 @@ public partial class Photos : ComponentBase
     private string _albumTitle = string.Empty;
     private string _albumDescription = string.Empty;
     private bool _creatingAlbum;
+
+    // Library Settings: persisted scan sources, the folder picker and the running scan.
+    private readonly List<LibrarySourceDto> _librarySources = [];
+    private readonly List<LibraryFolderDto> _pickerFolders = [];
+    private readonly List<(string Id, string Name)> _pickerBreadcrumb = [];
+    private string? _pickerCurrentId;
+    private bool _pickerOpen;
+    private bool _pickerLoading;
+    private string? _pickerError;
+    private bool _libraryLoading;
+    private bool _librarySaving;
+    private string? _libraryError;
+    private string? _libraryNotice;
+    private string? _activeScanId;
+    private LibraryScanStatusDto? _scanStatus;
+    private CancellationTokenSource? _scanPollCts;
+    private LibrarySourceDto? _sourceRemovePending;
+    private int _sourceRemoveCount = -1;
+    private bool _removingSource;
+    private bool _showResetConfirm;
+    private bool _resettingLibrary;
 
     // Tone and radius sliders. They are previews of the next operation, not the state of the stack:
     // pressing Apply records the value; the stack stays the source of truth.
@@ -305,6 +326,18 @@ public partial class Photos : ComponentBase
         return Task.CompletedTask;
     }
 
+    private async Task ShowSettingsAsync()
+    {
+        _view = PhotoView.Settings;
+        _viewTitle = "Library Settings";
+        _selectedAlbumId = null;
+        _searchQuery = null;
+        _searchInput = string.Empty;
+        _libraryError = null;
+        _libraryNotice = null;
+        await LoadLibrarySourcesAsync();
+    }
+
     private async Task OpenAlbumAsync(Guid albumId, string? title)
     {
         _view = PhotoView.Album;
@@ -325,6 +358,9 @@ public partial class Photos : ComponentBase
         {
             case PhotoView.Shared:
                 await LoadSharesAsync();
+                break;
+            case PhotoView.Settings:
+                await LoadLibrarySourcesAsync();
                 break;
             case PhotoView.Albums:
             case PhotoView.Help:
@@ -390,6 +426,7 @@ public partial class Photos : ComponentBase
             (PhotoView.Timeline, "nav-timeline") => true,
             (PhotoView.Shared, "nav-shared") => true,
             (PhotoView.Help, "nav-help") => true,
+            (PhotoView.Settings, "nav-settings") => true,
             _ => false,
         };
 
@@ -1038,16 +1075,505 @@ public partial class Photos : ComponentBase
         _statusIsError = isError;
     }
 
-    /// <summary>
-    /// Reports a failure inline, and turns a refused <c>files:read</c> consent into the shell's prompt.
-    /// </summary>
-    /// <param name="exception">The failure.</param>
-    /// <returns>A task that completes once the prompt request is posted.</returns>
-    /// <remarks>
-    /// Reading an original is brokered by the core under the user's <c>files:read</c> approval. The
-    /// frame cannot approve anything itself, so the shell has to be asked; without this the user sees
-    /// only "request failed" and never gets the prompt that would fix it.
-    /// </remarks>
+    // ── Library Settings ────────────────────────────────────
+
+    private async Task LoadLibrarySourcesAsync()
+    {
+        _libraryLoading = true;
+        _libraryError = null;
+
+        try
+        {
+            var sources = await Api.GetLibrarySourcesAsync();
+            _librarySources.Clear();
+            _librarySources.AddRange(sources);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await HandleLibraryExceptionAsync(ex);
+        }
+        finally
+        {
+            _libraryLoading = false;
+        }
+    }
+
+    private async Task SaveLibrarySourcesAsync(bool showNotice)
+    {
+        _librarySaving = true;
+        _libraryError = null;
+
+        if (showNotice)
+        {
+            _libraryNotice = null;
+        }
+
+        try
+        {
+            await Api.SaveLibrarySourcesAsync(_librarySources);
+
+            if (showNotice)
+            {
+                _libraryNotice = "Sources saved.";
+            }
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await HandleLibraryExceptionAsync(ex);
+        }
+        finally
+        {
+            _librarySaving = false;
+        }
+    }
+
+    private async Task OpenSourcePickerAsync()
+    {
+        _pickerError = null;
+        _pickerOpen = true;
+        _pickerCurrentId = null;
+        _pickerBreadcrumb.Clear();
+        await LoadPickerFoldersAsync();
+    }
+
+    private void CloseSourcePicker()
+    {
+        _pickerOpen = false;
+        _pickerError = null;
+    }
+
+    private async Task LoadPickerFoldersAsync()
+    {
+        _pickerLoading = true;
+        _pickerError = null;
+
+        try
+        {
+            var folders = await Api.ListLibraryFoldersAsync(_pickerCurrentId);
+            _pickerFolders.Clear();
+            _pickerFolders.AddRange(folders);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await HandlePickerExceptionAsync(ex);
+        }
+        finally
+        {
+            _pickerLoading = false;
+        }
+    }
+
+    private async Task PickerNavigateAsync(LibraryFolderDto folder)
+    {
+        if (string.IsNullOrEmpty(folder.Id))
+        {
+            return;
+        }
+
+        _pickerBreadcrumb.Add((folder.Id, folder.Name ?? "Folder"));
+        _pickerCurrentId = folder.Id;
+        await LoadPickerFoldersAsync();
+    }
+
+    private async Task PickerGoUpAsync()
+    {
+        if (_pickerBreadcrumb.Count == 0)
+        {
+            return;
+        }
+
+        _pickerBreadcrumb.RemoveAt(_pickerBreadcrumb.Count - 1);
+        _pickerCurrentId = _pickerBreadcrumb.Count > 0 ? _pickerBreadcrumb[^1].Id : null;
+        await LoadPickerFoldersAsync();
+    }
+
+    private async Task PickerNavigateToRootAsync()
+    {
+        _pickerCurrentId = null;
+        _pickerBreadcrumb.Clear();
+        await LoadPickerFoldersAsync();
+    }
+
+    private async Task PickerNavigateToCrumbAsync(int index)
+    {
+        if (index < 0 || index >= _pickerBreadcrumb.Count)
+        {
+            return;
+        }
+
+        if (index < _pickerBreadcrumb.Count - 1)
+        {
+            _pickerBreadcrumb.RemoveRange(index + 1, _pickerBreadcrumb.Count - index - 1);
+        }
+
+        _pickerCurrentId = _pickerBreadcrumb[index].Id;
+        await LoadPickerFoldersAsync();
+    }
+
+    private string PickerPath => _pickerBreadcrumb.Count == 0
+        ? "/"
+        : "/" + string.Join('/', _pickerBreadcrumb.Select(crumb => crumb.Name));
+
+    private async Task ConfirmPickerAsync()
+    {
+        _pickerError = null;
+
+        LibrarySourceDto? source;
+
+        if (_pickerCurrentId is null)
+        {
+            source = new LibrarySourceDto("OwnedFileNode", null, null, null, "/", "Home", Enabled: true);
+        }
+        else
+        {
+            LibraryFolderDto? node;
+            try
+            {
+                node = await Api.GetLibraryFolderAsync(_pickerCurrentId);
+            }
+            catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+            {
+                await HandlePickerExceptionAsync(ex);
+                return;
+            }
+
+            if (node is null)
+            {
+                _pickerError = "The selected folder is no longer available.";
+                return;
+            }
+
+            if (!string.Equals(node.NodeType, "Folder", StringComparison.OrdinalIgnoreCase))
+            {
+                _pickerError = "Select a folder.";
+                return;
+            }
+
+            if (!node.IsVirtual)
+            {
+                source = new LibrarySourceDto(
+                    "OwnedFileNode", node.Id, null, null, PickerPath, node.Name ?? "Folder", Enabled: true);
+            }
+            else if (string.Equals(node.VirtualSourceKind, "AdminSharedFolder", StringComparison.OrdinalIgnoreCase)
+                && node.VirtualSourceId is { Length: > 0 })
+            {
+                source = new LibrarySourceDto(
+                    "SharedMount", null, node.VirtualSourceId, node.VirtualRelativePath,
+                    PickerPath, node.Name ?? "Shared folder", Enabled: true);
+            }
+            else
+            {
+                _pickerError = "Only folders from your library or _DotNetCloud admin shared folders can be added.";
+                return;
+            }
+        }
+
+        if (_librarySources.Any(existing => string.Equals(existing.Key, source.Key, StringComparison.OrdinalIgnoreCase)))
+        {
+            _pickerError = "This folder is already selected.";
+            return;
+        }
+
+        _librarySources.Add(source);
+        _pickerOpen = false;
+
+        // Persist immediately so the source survives a navigation away from this view.
+        await SaveLibrarySourcesAsync(showNotice: false);
+
+        if (_libraryError is null)
+        {
+            _libraryNotice = "Source added.";
+        }
+    }
+
+    private async Task RequestRemoveSourceAsync(LibrarySourceDto source)
+    {
+        _libraryError = null;
+        _libraryNotice = null;
+        _removingSource = true;
+
+        try
+        {
+            var remaining = _librarySources
+                .Where(existing => !string.Equals(existing.Key, source.Key, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            var count = await Api.CountLibraryItemsNotInSourcesAsync(remaining);
+            if (count == 0)
+            {
+                await ApplySourceRemovalAsync(source, remaining, prune: false);
+            }
+            else
+            {
+                _sourceRemovePending = source;
+                _sourceRemoveCount = count;
+            }
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // The library could not be inspected; still let the user remove the source, with a
+            // generic warning instead of a count.
+            _sourceRemovePending = source;
+            _sourceRemoveCount = -1;
+        }
+        finally
+        {
+            _removingSource = false;
+        }
+    }
+
+    private async Task ConfirmRemoveSourceAsync()
+    {
+        if (_sourceRemovePending is not { } source)
+        {
+            return;
+        }
+
+        var remaining = _librarySources
+            .Where(existing => !string.Equals(existing.Key, source.Key, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        _sourceRemovePending = null;
+        _sourceRemoveCount = -1;
+        _removingSource = true;
+
+        try
+        {
+            await ApplySourceRemovalAsync(source, remaining, prune: true);
+        }
+        finally
+        {
+            _removingSource = false;
+        }
+    }
+
+    private void CancelRemoveSource()
+    {
+        _sourceRemovePending = null;
+        _sourceRemoveCount = -1;
+    }
+
+    private async Task ApplySourceRemovalAsync(
+        LibrarySourceDto source,
+        IReadOnlyList<LibrarySourceDto> remaining,
+        bool prune)
+    {
+        _librarySources.Clear();
+        _librarySources.AddRange(remaining);
+
+        await SaveLibrarySourcesAsync(showNotice: false);
+        if (_libraryError is not null)
+        {
+            return;
+        }
+
+        if (!prune)
+        {
+            _libraryNotice = "Source removed.";
+            return;
+        }
+
+        try
+        {
+            var removed = await Api.PruneLibraryItemsNotInSourcesAsync(remaining);
+            _libraryNotice = removed > 0
+                ? $"Source removed. {removed} item(s) removed from your library."
+                : "Source removed.";
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            _libraryNotice = "Source removed, but some items remain until the next scan.";
+        }
+    }
+
+    private async Task StartScanAsync()
+    {
+        _libraryError = null;
+        _libraryNotice = null;
+        _scanStatus = null;
+
+        await SaveLibrarySourcesAsync(showNotice: false);
+        if (_libraryError is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            var started = await Api.StartLibraryScanAsync();
+            if (started?.ScanId is not { Length: > 0 } scanId)
+            {
+                _libraryError = "The scan could not start.";
+                return;
+            }
+
+            _activeScanId = scanId;
+            _scanStatus = new LibraryScanStatusDto(
+                scanId, Running: true, Canceled: false, Failed: false, ErrorMessage: null,
+                Phase: "Starting", CurrentFile: null, FilesDiscovered: 0, FilesProcessed: 0,
+                TotalFiles: 0, Imported: 0, FailedCount: 0, Removed: 0, TotalFound: 0,
+                Skipped: 0, PercentComplete: 0);
+
+            _scanPollCts?.Cancel();
+            _scanPollCts?.Dispose();
+            _scanPollCts = new CancellationTokenSource();
+            _ = PollScanAsync(scanId, _scanPollCts.Token);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await HandleLibraryExceptionAsync(ex);
+        }
+    }
+
+    private async Task PollScanAsync(string scanId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(800, cancellationToken);
+
+                var status = await Api.GetLibraryScanStatusAsync(scanId);
+                if (status is null)
+                {
+                    await InvokeAsync(() =>
+                    {
+                        _libraryError = "The scan status is no longer available.";
+                        _activeScanId = null;
+                        StateHasChanged();
+                    });
+                    return;
+                }
+
+                await InvokeAsync(() =>
+                {
+                    _scanStatus = status;
+                    StateHasChanged();
+                });
+
+                if (!status.Running)
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        _activeScanId = null;
+                        await LoadAlbumsAsync();
+                        _libraryNotice = status.Summary;
+                        StateHasChanged();
+                    });
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The view is closing or the user pressed Stop Scan.
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await InvokeAsync(() =>
+            {
+                _libraryError = "Live scan progress stopped. Use Refresh to see the result.";
+                _activeScanId = null;
+                StateHasChanged();
+            });
+        }
+    }
+
+    private async Task StopScanAsync()
+    {
+        var scanId = _activeScanId;
+
+        _scanPollCts?.Cancel();
+        _activeScanId = null;
+
+        if (_scanStatus is { } status)
+        {
+            _scanStatus = status with { Running = false, Canceled = true, Phase = "Cancelled" };
+        }
+
+        _libraryNotice = "Scan cancelled.";
+
+        if (scanId is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Api.CancelLibraryScanAsync(scanId);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // The scan may have finished between the last poll and this click; that is fine.
+        }
+    }
+
+    private async Task ResetCollectionAsync()
+    {
+        _resettingLibrary = true;
+        _libraryError = null;
+        _libraryNotice = null;
+
+        try
+        {
+            await Api.ResetLibraryAsync();
+            _photos.Clear();
+            _gridUrls.Clear();
+            _albums.Clear();
+            _scanStatus = null;
+            _activeScanId = null;
+            _showResetConfirm = false;
+            _libraryNotice = "Photo collection reset. Run Scan Now to rebuild your library.";
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            await HandleLibraryExceptionAsync(ex);
+        }
+        finally
+        {
+            _resettingLibrary = false;
+        }
+    }
+
+    private async Task HandleLibraryExceptionAsync(Exception exception)
+    {
+        if (exception is ModuleConsentRequiredException consent)
+        {
+            await Bridge.RequestConsentAsync(consent.Scopes.ToArray());
+            _libraryError = "Approve the file permission request shown above, then try again.";
+            return;
+        }
+
+        _libraryError = exception.Message;
+    }
+
+    private async Task HandlePickerExceptionAsync(Exception exception)
+    {
+        if (exception is ModuleConsentRequiredException consent)
+        {
+            await Bridge.RequestConsentAsync(consent.Scopes.ToArray());
+            _pickerError = "Approve the file permission request shown above, then try again.";
+            return;
+        }
+
+        _pickerError = exception.Message;
+    }
+
+    private static string SourceKindLabel(LibrarySourceDto source) => source.IsShared ? "Shared" : "Owned";
+
+    private static string Shorten(string? value, int maxLength) =>
+        string.IsNullOrEmpty(value)
+            ? string.Empty
+            : value.Length <= maxLength ? value : value[..(maxLength - 1)] + "…";
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _scanPollCts?.Cancel();
+        _scanPollCts?.Dispose();
+        _scanPollCts = null;
+    }
+
     private async Task HandleExceptionAsync(Exception exception)
     {
         if (exception is ModuleConsentRequiredException consent)
@@ -1087,5 +1613,6 @@ public partial class Photos : ComponentBase
         Albums,
         Shared,
         Help,
+        Settings,
     }
 }
