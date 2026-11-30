@@ -97,6 +97,36 @@ module's event must never reference that module's assembly.
   signature is detached as `<package>.sig` — see §3.
 - Directories are implicit; the packer never writes directory entries.
 
+### 1.1 Package size: what not to ship
+
+`files/<rid>/` is the host's publish output, and for a module with a framed Blazor WebAssembly UI
+most of the bytes are that UI. Two things inflate it by two to three times and neither is needed at
+runtime:
+
+- **Pre-compressed static assets.** Blazor writes `.br` and `.gz` next to every `_framework` file.
+  The module host serves `wwwroot` with `UseStaticFiles` and no compression provider, so those
+  copies are never requested. Turn them off in **both** projects — the host is the root
+  static-web-asset project and re-compresses everything it publishes, including the referenced UI:
+
+  ```xml
+  <PropertyGroup>
+    <EnableDefaultCompressionFormats>false</EnableDefaultCompressionFormats>
+  </PropertyGroup>
+  ```
+
+  `BlazorEnableCompression` was the switch before .NET 10 and no longer exists — setting it does
+  nothing. `DisableBuildCompression` gates only the build-time pass, not the publish one.
+
+- **The platform's server dependencies in a browser build.** `DotNetCloud.Modules.Sdk` does not
+  declare EF Core, its SQL Server and PostgreSQL providers, ASP.NET Identity, OpenIddict,
+  BouncyCastle or the PKCS package as package dependencies: a NuGet dependency group is per target
+  framework, so a WebAssembly consumer would restore them too — 77 extra assemblies in the bundle.
+  Reference what your host needs yourself; `Grpc.AspNetCore` already brings the gRPC client the
+  module API is built on.
+
+Measured on the first-party modules after both fixes: **42–51 MB** for a two-RID package, against
+60–70 MB before, and 115 MB for the Photos module, whose UI is the largest.
+
 ---
 
 ## 2. Determinism
@@ -321,6 +351,8 @@ directory when present.
 - ☐ `LICENSE`, `README.md`, `CHANGELOG.md` next to the manifest.
 - ☐ A host project that publishes per RID (`dotnet publish -r <rid>`).
 - ☐ `minCoreVersion` set to the oldest core you support (`0.7.0` today).
+- ☐ With a framed UI: `EnableDefaultCompressionFormats=false` in the host **and** the browser project,
+  and let the host declare its own server dependencies (see §1.1).
 - ☐ `dotnetcloud module pack --project … --rid linux-x64 --rid win-x64 --sign-key …`
 - ☐ `dotnetcloud module verify <package> --key <your-key-id>=<public-key>` passes.
 - ☐ `dotnetcloud module inspect <package>` shows exactly the entries you expect.
