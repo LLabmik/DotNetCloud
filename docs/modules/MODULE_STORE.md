@@ -163,7 +163,7 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
 | --------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `IndexUrl`            | _(unset)_                                       | Published store index. When set it **replaces** the local feed; must be `https` (loopback `http` for dev).        |
 | `Mirrors`             | `[]`                                            | Additional index URLs tried in order when `IndexUrl` cannot be fetched or verified.                              |
-| `CachePath`           | `store-cache` (beside the application)          | Where the verified index and downloaded packages are cached.                                                     |
+| `CachePath`           | `{DOTNETCLOUD_DATA_DIR}/store-cache`            | Where the verified index and downloaded packages are cached. Beside the application only when the data directory is unset.                 |
 | `IndexCacheTtl`       | 1 hour                                          | How long a cached index is served before it is refetched.                                                        |
 | `DownloadTimeout`     | 60 s                                            | Per-request timeout for index and package downloads.                                                             |
 | `DownloadBaseUrl`     | the index origin                                | Base for relative `downloadUrl` values (`https://modules.dotnetcloud.net/`).                                    |
@@ -227,8 +227,11 @@ generation, secret storage, offline backup, rotation, compromise response) is
   `CREATE TABLE/VIEW/FUNCTION/PROCEDURE/TYPE/SYNONYM`; creation anywhere else stays denied.
   `dotnetcloud setup` and `dotnetcloud datastore preflight` print the exact statement when it is missing.
 - **`CachePath` must be writable by the service account.** Under the systemd unit the application
-  directory is read-only (`ProtectSystem=strict`), so set it under the data directory, for example
-  `/var/lib/dotnetcloud/store-cache`. The client creates the directory on first use.
+  directory is read-only (`ProtectSystem=strict`), so the cache defaults to
+  `{DOTNETCLOUD_DATA_DIR}/store-cache` (for example `/var/lib/dotnetcloud/store-cache`) and is created
+  on first use; it falls back beside the application only for standalone runs. An explicit
+  `CachePath` must still be writable — an unwritable root fails **Review** and install with a
+  `not writable` message naming this key (the admin page shows the server's reason).
 - **Packages ship portable RIDs** (`files/linux-x64`, `files/win-x64`). The installer matches a
   distro host such as `ubuntu.24.04-x64` by OS family plus architecture, so one `linux-x64` build
   serves every glibc distribution; Alpine/musl hosts need `linux-musl-<arch>`. An exact

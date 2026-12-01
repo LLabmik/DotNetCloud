@@ -712,7 +712,11 @@ public sealed class DotNetCloudApiClient
     /// <summary>
     /// Fetches a package the store lists and returns its review without installing it (admin only).
     /// </summary>
-    public async Task<ModulePackageReviewDto?> InspectStorePackageAsync(
+    /// <remarks>
+    /// A failed fetch keeps the server's reason (for example "the module store cache directory is not
+    /// writable"), so the page can show it rather than a generic error.
+    /// </remarks>
+    public async Task<ModuleStoreInspectResult> InspectStorePackageAsync(
         string moduleId, string? version, CancellationToken ct = default)
     {
         var url = $"api/v1/core/admin/modules/store/{Uri.EscapeDataString(moduleId)}/inspect";
@@ -724,11 +728,38 @@ public sealed class DotNetCloudApiClient
         var response = await _http.PostAsync(url, null, ct);
         if (!response.IsSuccessStatusCode)
         {
-            return null;
+            return new ModuleStoreInspectResult(null, await ReadErrorMessageAsync(response, ct));
         }
 
         var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<ModulePackageReviewDto>>(JsonOptions, ct);
-        return envelope?.Data;
+        if (envelope?.Data is null)
+        {
+            return new ModuleStoreInspectResult(
+                null, envelope?.Error?.Message ?? "The server returned no package review.");
+        }
+
+        return new ModuleStoreInspectResult(envelope.Data, null);
+    }
+
+    /// <summary>
+    /// Reads the error message out of a failed API response, falling back to the status code.
+    /// </summary>
+    private static async Task<string> ReadErrorMessageAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<JsonElement>>(JsonOptions, ct);
+            if (envelope?.Error?.Message is { Length: > 0 } message)
+            {
+                return message;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        {
+            // Not an envelope (an HTML error page, a proxy response): report the status instead.
+        }
+
+        return $"The request failed with status {(int)response.StatusCode}.";
     }
 
     /// <summary>

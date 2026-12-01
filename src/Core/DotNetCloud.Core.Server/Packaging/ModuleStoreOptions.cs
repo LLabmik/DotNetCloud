@@ -53,8 +53,15 @@ public sealed class ModuleStoreOptions
 
     /// <summary>
     /// Where the fetched index and downloaded packages are cached. Relative paths resolve against
-    /// the application base directory; when unset, <c>store-cache</c> is used.
+    /// the application base directory; when unset, <c>store-cache</c> is created under
+    /// <c>DOTNETCLOUD_DATA_DIR</c> (falling back to the application base directory when that is
+    /// unset, e.g. a developer run).
     /// </summary>
+    /// <remarks>
+    /// The systemd unit mounts the application directory read-only (<c>ProtectSystem=strict</c>), so
+    /// the default must live under the data directory; a value pointing at the application directory
+    /// makes Review and install fail with a not-writable error.
+    /// </remarks>
     public string? CachePath { get; set; }
 
     /// <summary>

@@ -280,11 +280,12 @@ public partial class Store : ComponentBase
 
         try
         {
-            _review = await Api.InspectStorePackageAsync(moduleId, version);
+            var result = await Api.InspectStorePackageAsync(moduleId, version);
+            _review = result.Review;
 
             if (_review is null)
             {
-                Toast.ShowError($"Could not fetch {moduleId} {version} from the store.");
+                Toast.ShowError(result.Error ?? $"Could not fetch {moduleId} {version} from the store.");
                 _storeModuleId = null;
                 _storeVersion = null;
             }

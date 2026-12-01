@@ -426,6 +426,53 @@ public class RemoteModuleIndexStoreServiceTests
         Assert.AreEqual("credential leak", resolution.Package.YankReason);
     }
 
+    [TestMethod]
+    public async Task ResolveAsync_NoCachePathConfigured_UsesDataDirectory()
+    {
+        // The hardened systemd unit mounts the application directory read-only, so the default cache
+        // has to live under DOTNETCLOUD_DATA_DIR — otherwise Review fails with an unhandled 500.
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler);
+
+        var dataDirectory = Path.Combine(_fixture.RootPath, "data");
+        var options = _fixture.CreateOptions();
+        options.CachePath = null;
+
+        var previous = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_DATA_DIR", dataDirectory);
+
+            var resolution = await CreateService(handler, options).ResolveAsync(ModuleId);
+
+            Assert.IsNotNull(resolution);
+            StringAssert.StartsWith(
+                resolution.PackagePath,
+                Path.Combine(dataDirectory, RemoteModuleIndexStoreService.DefaultCacheFolderName));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_DATA_DIR", previous);
+        }
+    }
+
+    [TestMethod]
+    public async Task ResolveAsync_CachePathIsAFile_ThrowsActionableError()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler);
+
+        var options = _fixture.CreateOptions();
+        options.CachePath = Path.Combine(_fixture.RootPath, "cache-is-a-file");
+        await File.WriteAllTextAsync(options.CachePath, "not a directory");
+
+        var error = await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler, options).ResolveAsync(ModuleId));
+
+        StringAssert.Contains(error.Message, "not writable");
+        StringAssert.Contains(error.Message, "Modules:Store:CachePath");
+    }
+
     // ---------------------------------------------------------------------
     // Fixtures
     // ---------------------------------------------------------------------
@@ -513,6 +560,8 @@ public class RemoteModuleIndexStoreServiceTests
         public TestTimeProvider Time { get; } = new();
 
         public DateTimeOffset Now => Time.Now;
+
+        public string RootPath => _root;
 
         public string CachePath => Path.Combine(_root, "cache");
 
