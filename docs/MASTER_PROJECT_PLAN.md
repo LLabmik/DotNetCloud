@@ -7846,5 +7846,5 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - `bash scripts/check-blazor-standards.sh` — no violations.
 - Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
-- ✓ Email `1.2.2` packed and signed with `store-2027`; catalogue built and index verified.
+- ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 

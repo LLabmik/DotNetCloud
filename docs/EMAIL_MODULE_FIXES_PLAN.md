@@ -242,7 +242,7 @@
 - ✓ `dotnet test tests/DotNetCloud.UI.Shared.Tests` (301/301)
 - ✓ `dotnet test tests/DotNetCloud.Core.Server.Tests --filter EmailSyncScheduler` (14/14 with the host-theme guards)
 - ✓ `bash scripts/check-blazor-standards.sh`
-- ✓ SDK re-pack (`0.7.6`) and module `.dncpkg` re-pack (`1.2.2`, signed with `store-2027`)
+- ✓ SDK re-pack (`0.7.6`) and module `.dncpkg` publish (`1.2.3`, signed with `store-2027`, live on the store)
 - ✓ Live click-through on the deployment (verified 2026-12-01): Drafts icon renders; open message → Back returns to the folder with the list; new mail arrives without a manual refresh (≤ cadence + 30 s); discard returns to the last folder, refreshed; create folder and subfolder appear nested after creation; thread row shows a time for today's mail and a full date+time tooltip in the **viewer's** zone, flipping between 12h and 24h when the profile clock setting changes. Live verification is **required** — unit tests missed 8 defects in a previous module conversion.
 
 ---
@@ -261,7 +261,7 @@
 | SDK re-pack (`pack-module-sdk.ps1 -Version 0.7.6`) + `DotNetCloudSdkVersion` bump | ✓ |
 | EF migrations `AddEmailMailboxDepth` (PostgreSQL) and `AddEmailMailboxDepth_SqlServer` | ✓ generated |
 | Live click-through on the deployment | ✓ 2026-12-01 on the dev instance — user-confirmed ("working good") |
-| Email `.dncpkg` re-pack | ✓ `1.2.2` packed and signed with `store-2027`; catalogue built, index verified |
+| Email `.dncpkg` publish | ✓ `1.2.3` packed and signed with `store-2027`; catalogue rebuilt and verified locally, package + index copied to the store host, and the live index hash, package hash and signature bytes verified |
 
 ---
 
