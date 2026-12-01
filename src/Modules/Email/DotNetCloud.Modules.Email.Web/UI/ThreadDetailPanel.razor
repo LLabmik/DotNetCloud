@@ -2,7 +2,11 @@
 
 @if (State.SelectedThread is not { } thread)
 {
-    <p class="hint">Loading messages…</p>
+    <div class="empty">
+        <span class="empty-icon"><MaterialIcon Icon="mail" Size="MaterialIconSize.Xl" /></span>
+        <h3>No message selected</h3>
+        <p>Choose a conversation from the folder to read it.</p>
+    </div>
 }
 else
 {
@@ -29,7 +33,7 @@ else
             <div class="message" @key="entry.Message.Id">
                 <div class="message-header">
                     <span class="message-from">@EmailState.FormatFrom(entry.Message.FromJson)</span>
-                    <span class="message-date">@FormatDate(entry.Message.DateReceived ?? entry.Message.CreatedAt)</span>
+                    <span class="message-date"><LocalTimestamp Utc="@(entry.Message.DateReceived ?? entry.Message.CreatedAt)" Kind="TimestampKind.DateAndTime" /></span>
                 </div>
 
                 @* The message's own HTML is untrusted: it renders inside a nested frame with sandbox=""

@@ -98,6 +98,21 @@ public sealed class FileBrowserState
 }
 
 /// <summary>
+/// The in-progress "new folder" form.
+/// </summary>
+public sealed class FolderDraft
+{
+    /// <summary>Gets or sets the folder name being entered.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the parent folder, or <see langword="null"/> to create a top-level folder.</summary>
+    public Guid? ParentId { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the create request is in flight.</summary>
+    public bool Busy { get; set; }
+}
+
+/// <summary>
 /// The in-progress compose form.
 /// </summary>
 public sealed class ComposeDraft

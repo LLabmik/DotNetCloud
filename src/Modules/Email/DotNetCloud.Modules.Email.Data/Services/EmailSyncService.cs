@@ -111,13 +111,14 @@ public sealed class EmailSyncService : IEmailSyncService
         var provider = providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
         if (provider is null)
         {
-            _logger.LogWarning("No provider found for account {AccountId} with type {ProviderType}",
-                account.Id, account.ProviderType);
+            // The account id and address are sensitive identifiers: log the provider type only.
+            _logger.LogWarning(
+                "No provider is registered for the account provider type {ProviderType}",
+                account.ProviderType);
             return;
         }
 
-        _logger.LogInformation("Starting sync for account {AccountId} ({EmailAddress})",
-            account.Id, account.EmailAddress);
+        _logger.LogInformation("Starting an email account sync");
 
         var status = new EmailSyncStatus
         {
@@ -156,9 +157,10 @@ public sealed class EmailSyncService : IEmailSyncService
             await db.SaveChangesAsync(ct);
 
             // Reload mailboxes from DB to get correct IDs (the objects from
-            // ListMailboxesAsync have locally-generated IDs that may differ)
+            // ListMailboxesAsync have locally-generated IDs that may differ). These are tracked on
+            // purpose: LastSyncedAt is bookkeeping the UI uses to decide whether opening an account
+            // should trigger a sync, so it must be written after each successful mailbox sync.
             var dbMailboxes = await db.EmailMailboxes
-                .AsNoTracking()
                 .Where(m => m.AccountId == account.Id)
                 .ToListAsync(ct);
 
@@ -173,6 +175,9 @@ public sealed class EmailSyncService : IEmailSyncService
                 totalNew += result.NewMessages;
                 totalUpdated += result.UpdatedMessages;
                 totalDeleted += result.DeletedMessages;
+
+                // Only a mailbox whose sync returned is marked as synced.
+                mailbox.LastSyncedAt = DateTime.UtcNow;
 
                 if (result.SyncWatermark is not null)
                     account.SyncStateJson = result.SyncWatermark;
@@ -189,7 +194,7 @@ public sealed class EmailSyncService : IEmailSyncService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Sync failed for account {AccountId}", account.Id);
+            _logger.LogError(ex, "Email account sync failed");
             status.CompletedAt = DateTime.UtcNow;
             status.Status = "Failed";
             status.ErrorMessage = ex.Message;

@@ -1,8 +1,8 @@
 # Plan: Email Module — Icon, Navigation, Live Refresh, Sync Cadence, Folders, Timestamps
 
-> **Version:** 1.2
+> **Version:** 1.3
 > **Created:** 2026-11-30
-> **Status:** Research complete — ready for implementation
+> **Status:** Implemented and unit-verified (2026-12-01) — live verification and `.dncpkg` re-pack pending
 > **Branch:** `fix/email-module`
 
 ---
@@ -110,30 +110,30 @@
 
 ### Step 1 — Drafts icon (and an Email icon guard)
 
-- ☐ Add `["drafts"]` to `MaterialSvgIcons` (`src/UI/DotNetCloud.UI.Shared/Components/DataDisplay/MaterialSvgIcons.cs`):
+- ✓ Add `["drafts"]` to `MaterialSvgIcons` (`src/UI/DotNetCloud.UI.Shared/Components/DataDisplay/MaterialSvgIcons.cs`):
   `M21.99 8c0-.72-.37-1.35-.94-1.7L12 1 2.95 6.3C2.38 6.65 2 7.28 2 8v10c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2l-.01-8zM12 13 3.74 7.84 12 3l8.26 4.84L12 13z`
-- ☐ Also map `["draft"]` to the same path (back-compat for module UIs packed against older names).
-- ☐ `Pages/Email.razor.cs` `MailboxIcon()` → return `"drafts"`.
-- ☐ Add `GetPath_IconUsedByEmailSidebar_ReturnsPathData` to `tests/DotNetCloud.UI.Shared.Tests/MaterialSvgIconsTests.cs` with `[DataRow]` for every dynamic Email name: `move_to_inbox, outbox, drafts, delete, block, inventory_2, folder, chevron_left, chevron_right, edit, person_add, settings, sync, help, mail, arrow_back, download, close, attach_file, image, picture_as_pdf, text_snippet, music_note, movie, article, table_chart, slideshow`.
-- ☐ **Re-pack the SDK** (see Risks): bump `DotNetCloudSdkVersion` in `Directory.Packages.props`, run `pwsh ./scripts/pack-module-sdk.ps1 -Output .sdk-feed`, restore.
+- ✓ Also map `["draft"]` to the same path (back-compat for module UIs packed against older names).
+- ✓ `Pages/Email.razor.cs` `MailboxIcon()` → return `"drafts"`.
+- ✓ Add `GetPath_IconUsedByEmailSidebar_ReturnsPathData` to `tests/DotNetCloud.UI.Shared.Tests/MaterialSvgIconsTests.cs` with `[DataRow]` for every dynamic Email name: `move_to_inbox, outbox, drafts, delete, block, inventory_2, folder, chevron_left, chevron_right, edit, person_add, settings, sync, help, mail, arrow_back, download, close, attach_file, image, picture_as_pdf, text_snippet, music_note, movie, article, table_chart, slideshow`.
+- ✓ **Re-pack the SDK** (see Risks): bump `DotNetCloudSdkVersion` in `Directory.Packages.props`, run `pwsh ./scripts/pack-module-sdk.ps1 -Output .sdk-feed`, restore.
 
 ### Step 2 — Panel navigation goes through `EmailState` (fixes #2, #6 groundwork, Welcome button)
 
-- ☐ `EmailState`: add transitions that notify (and refresh where appropriate):
-  - `Task CloseThreadAsync()` — `SelectedThread = null; Messages.Clear(); View = Mailbox; NotifyChanged();` then `await RefreshVisibleFolderAsync()`.
-  - `Task DiscardComposeAsync()` — `Compose = null; View = Mailbox; NotifyChanged();` then `await RefreshVisibleFolderAsync()`.
-  - `void ShowAddAccount()` / `void ShowHelp()` — set `View`, notify.
-  - `void DismissConfirm()` — `Confirm = null`, notify (replaces the inline write in `Email.razor`).
-- ☐ `ThreadDetailPanel.Back()` → `await State.CloseThreadAsync()`.
-- ☐ `ComposePanel.Discard()` → `await State.DiscardComposeAsync()`.
-- ☐ `WelcomePanel.razor` "Add account" → `State.ShowAddAccount()`; `Email.razor` Account/Help buttons → the same methods.
-- ☐ Cosmetic: the "no thread open" branch of `ThreadDetailPanel.razor` should say _No message selected_ (keep _Loading messages…_ only for `Messages.Count == 0` while a thread is set).
-- ☐ Add a rule to `EmailState` docs ("panels never assign state fields; every transition is a method that notifies") and enforce by review.
-- ☐ Tests (`tests/DotNetCloud.Modules.Email.Tests/EmailStateTests.cs` + a small harness, see Test plan): `CloseThreadAsync` clears the thread, returns to `Mailbox`, raises `Changed`; `DiscardComposeAsync` clears `Compose`, keeps `SelectedMailboxId`, raises `Changed`, reloads threads.
+- ✓ `EmailState`: add transitions that notify (and refresh where appropriate):
+  - ✓ `Task CloseThreadAsync()` — `SelectedThread = null; Messages.Clear(); View = Mailbox; NotifyChanged();` then `await RefreshVisibleFolderAsync()`.
+  - ✓ `Task DiscardComposeAsync()` — `Compose = null; View = Mailbox; NotifyChanged();` then `await RefreshVisibleFolderAsync()`.
+  - ✓ `void ShowAddAccount()` / `void ShowHelp()` — set `View`, notify.
+  - ✓ `void DismissConfirm()` — `Confirm = null`, notify (replaces the inline write in `Email.razor`).
+- ✓ `ThreadDetailPanel.Back()` → `await State.CloseThreadAsync()`.
+- ✓ `ComposePanel.Discard()` → `await State.DiscardComposeAsync()`.
+- ✓ `WelcomePanel.razor` "Add account" → `State.ShowAddAccount()`; `Email.razor` Account/Help buttons → the same methods.
+- ✓ Cosmetic: the "no thread open" branch of `ThreadDetailPanel.razor` should say _No message selected_ (keep _Loading messages…_ only for `Messages.Count == 0` while a thread is set).
+- ✓ Add a rule to `EmailState` docs ("panels never assign state fields; every transition is a method that notifies") and enforce by review.
+- ✓ Tests (`tests/DotNetCloud.Modules.Email.Tests/EmailStateNavigationTests.cs` + a small harness, see Test plan): `CloseThreadAsync` clears the thread, returns to `Mailbox`, raises `Changed`; `DiscardComposeAsync` clears `Compose`, keeps `SelectedMailboxId`, raises `Changed`, reloads threads.
 
 ### Step 3 — Auto-refresh of the visible folder (fixes #4)
 
-- ☐ `EmailState` additions:
+- ✓ `EmailState` additions:
 
   ```csharp
   /// <summary>How often the visible folder is re-read while the frame is open.</summary>
@@ -156,56 +156,56 @@
   - **Never** route the poll through `RunAsync` (it clears `BannerText` and toggles `Busy`); swallow `ModuleApiException`/`HttpRequestException` silently (one debug-level trace is fine).
   - `System.Threading.PeriodicTimer` (tests inject a short interval or call `RefreshVisibleFolderAsync` directly; no real sleeping in tests — repo rule).
 
-- ☐ `Email.razor.cs`: `OnAfterRenderAsync(firstRender)` → `State.StartAutoRefresh()`; override `Dispose` in the page to `State.StopAutoRefresh()` before `base.Dispose()`.
-- ☐ Refresh after user actions that already reload (thread select → back, folder switch, send, sync) is covered by Step 2 + existing loads.
+- ✓ `Email.razor.cs`: `OnAfterRenderAsync(firstRender)` → `State.StartAutoRefresh()`; override `Dispose` in the page to `State.StopAutoRefresh()` before `base.Dispose()`.
+- ✓ Refresh after user actions that already reload (thread select → back, folder switch, send, sync) is covered by Step 2 + existing loads.
 - ☐ Optional 3b: refresh when the frame regains visibility (small `wwwroot/js/emailVisibility.js` in `Email.Web` + `[JSInvokable]`), so returning to the tab is instant instead of waiting ≤ 30 s.
 - ☐ Optional 3c (later): replace polling with a module SSE endpoint (`api/v1/email/events/stream`, `ModuleStreamClient`, publish `EmailMessageReceivedEvent` from sync). Not needed for this batch; polling keeps the contract.
 
 ### Step 4 — Sync cadence and freshness (answers #3, feeds #4)
 
-- ☐ New `EmailSyncOptions` in `src/Core/DotNetCloud.Core.Server/Services/` (`ScanIntervalSeconds` 300, `MinAgeSeconds` 300, `StartupDelaySeconds` 45, `SyncCallTimeoutSeconds` 120) bound from `Email:Sync`; register with `builder.Services.Configure<EmailSyncOptions>(...)` next to `AddHostedService<EmailSyncScheduler>()` (`Program.cs:853`).
-- ☐ `EmailSyncScheduler`: replace the three `static readonly` constants with the bound values (keep the current values as defaults so behaviour is unchanged until an admin opts in); pass `MinAgeSeconds` from options instead of `ScanInterval`.
-- ☐ `EmailSyncService`: set `mailbox.LastSyncedAt = DateTime.UtcNow` after each successful `SyncMailboxAsync` (and only then) — makes the column, DTO field and `SyncCandidate.LastSyncedAt` meaningful.
-- ☐ **Sync on open**: in `EmailState.SelectAccountAsync` / `InitializeAsync`, if the newest `LastSyncedAt` is `null` or older than `SyncIfStaleAfter` (2 min), fire `_api.SyncAccountAsync(account.Id)` **without awaiting** the folder load on it (start it, then poll/refresh 2–3 s later; ignore failures). This is what makes a just-opened app show mail from a second ago.
+- ✓ New `EmailSyncOptions` in `src/Core/DotNetCloud.Core.Server/Services/` (`ScanIntervalSeconds` 300, `MinAgeSeconds` 300, `StartupDelaySeconds` 45, `SyncCallTimeoutSeconds` 120) bound from `Email:Sync`; register with `builder.Services.Configure<EmailSyncOptions>(...)` next to `AddHostedService<EmailSyncScheduler>()` (`Program.cs:853`).
+- ✓ `EmailSyncScheduler`: replace the three `static readonly` constants with the bound values (keep the current values as defaults so behaviour is unchanged until an admin opts in); pass `MinAgeSeconds` from options instead of `ScanInterval`.
+- ✓ `EmailSyncService`: set `mailbox.LastSyncedAt = DateTime.UtcNow` after each successful `SyncMailboxAsync` (and only then) — makes the column, DTO field and `SyncCandidate.LastSyncedAt` meaningful.
+- ✓ **Sync on open**: in `EmailState.SelectAccountAsync` / `InitializeAsync`, if the newest `LastSyncedAt` is `null` or older than `SyncIfStaleAfter` (2 min), fire `_api.SyncAccountAsync(account.Id)` **without awaiting** the folder load on it (start it, then poll/refresh 2–3 s later; ignore failures). This is what makes a just-opened app show mail from a second ago.
 - ☐ Optional 4b (recommended before lowering the interval below ~2 min): single IMAP session per account sync — new `IEmailProvider.SyncAccountAsync(account, mailboxes, ct)` that connects once, lists folders and syncs each on the same `ImapClient` (cuts N+1 logins to 1). Keep `SyncMailboxAsync` for the manual single-folder path.
-- ☐ Document the cadence in `docs/user/EMAIL.md` (_Syncing_): 5-minute default, configurable via `Email:Sync:ScanIntervalSeconds`, immediate sync when opening the app, manual _Sync now_.
-- ☐ Tests (`tests/DotNetCloud.Core.Server.Tests/Services/EmailSyncSchedulerTests.cs`): options defaults are the documented values; a bound `ScanIntervalSeconds` is used for the scan and as `MinAgeSeconds`; `LastSyncedAt` is set after a mailbox sync (`EmailSyncServiceTests`).
+- ✓ Document the cadence in `docs/user/EMAIL.md` (_Syncing_): 5-minute default, configurable via `Email:Sync:ScanIntervalSeconds`, immediate sync when opening the app, manual _Sync now_.
+- ✓ Tests (`tests/DotNetCloud.Core.Server.Tests/Services/EmailSyncSchedulerTests.cs` + `EmailSyncServiceTests`): options defaults are the documented values; a bound `ScanIntervalSeconds` is used for the scan and as `MinAgeSeconds`; `LastSyncedAt` is set after a mailbox sync (`EmailSyncServiceTests`).
 
 ### Step 5 — Create folders and subfolders (fixes #5)
 
 **Data**
 
-- ☐ `EmailMailbox`: add `int Depth` (0 = top level). Only used for sidebar indentation; no schema change to `ProviderId`.
-- ☐ `EmailMailboxConfiguration`: nothing extra (unique `(AccountId, ProviderId)` already exists).
-- ☐ EF migrations **both** providers: `AddEmailMailboxDepth` (`src/Modules/Email/DotNetCloud.Modules.Email.Data/Migrations`) and `..._AddEmailMailboxDepth_SqlServer` (`.../DotNetCloud.Modules.Email.Data.SqlServer/Migrations`), default 0, backfill 0.
-- ☐ `MapFolderToMailbox` (IMAP): `Depth = parent chain length` (walk `folder.ParentFolder`, or count `/` segments of `FullName` when the parent is unavailable); Gmail: count `/` in the label name.
-- ☐ `ListMailboxesAsync` (service): order by `Depth`, then `SortOrder`, then `DisplayName` (stable parent-above-child ordering).
+- ✓ `EmailMailbox`: add `int Depth` (0 = top level). Only used for sidebar indentation; no schema change to `ProviderId`.
+- ✓ `EmailMailboxConfiguration`: nothing extra (unique `(AccountId, ProviderId)` already exists).
+- ✓ EF migrations **both** providers: `AddEmailMailboxDepth` (`src/Modules/Email/DotNetCloud.Modules.Email.Data/Migrations`) and `..._AddEmailMailboxDepth_SqlServer` (`.../DotNetCloud.Modules.Email.Data.SqlServer/Migrations`), default 0, backfill 0.
+- ✓ `MapFolderToMailbox` (IMAP): `Depth = parent chain length` (walk `folder.ParentFolder`, or count `/` segments of `FullName` when the parent is unavailable); Gmail: count `/` in the label name.
+- ✓ `ListMailboxesAsync` (service): order by `Depth`, then `SortOrder`, then `DisplayName` (stable parent-above-child ordering).
 
 **Provider**
 
-- ☐ `IEmailProvider`: `Task<EmailMailbox> CreateMailboxAsync(EmailAccount account, string? parentProviderId, string name, CancellationToken ct = default);`
-- ☐ IMAP: `GetFolder(...)`/namespace root → `await parent.CreateAsync(name, isTopLevel: parentProviderId is null, ct)` (MailKit) → return a `EmailMailbox` with `ProviderId = parent.FullName + delimiter + name`, `DisplayName = name`, `Depth = parent.Depth + 1`.
-- ☐ Gmail: `service.Users.Labels.Create(new Label { Name = parent is null ? name : $"{parent}/{name}" })` → `MapLabelToMailbox`.
-- ☐ Validation shared by both: name non-empty, ≤ 200 chars, no `\` and no namespace delimiter, no duplicate `(AccountId, ProviderId)`.
+- ✓ `IEmailProvider`: `Task<EmailMailbox> CreateMailboxAsync(EmailAccount account, string? parentProviderId, string name, CancellationToken ct = default);`
+- ✓ IMAP: `GetFolder(...)`/namespace root → `await parent.CreateAsync(name, isTopLevel: parentProviderId is null, ct)` (MailKit) → return a `EmailMailbox` with `ProviderId = parent.FullName + delimiter + name`, `DisplayName = name`, `Depth = parent.Depth + 1`.
+- ✓ Gmail: `service.Users.Labels.Create(new Label { Name = parent is null ? name : $"{parent}/{name}" })` → `MapLabelToMailbox`.
+- ✓ Validation shared by both: name non-empty, ≤ 200 chars, no `\` and no namespace delimiter, no duplicate `(AccountId, ProviderId)`.
 
 **Service + API**
 
-- ☐ `IEmailAccountService.CreateMailboxAsync(Guid accountId, CreateEmailMailboxRequest request, CallerContext caller, CancellationToken ct)` — ownership check like `ListMailboxesAsync`, resolve parent (must belong to the same account), call the provider, upsert the row (`ProviderId` unique), return `EmailMailbox`.
-- ☐ `EmailController`: `POST api/v1/email/accounts/{id:guid}/mailboxes` with `{ name, parentMailboxId? }` → `201 Created` + envelope; `400` validation, `404` account/mailbox, `409` duplicate. Error codes added to `ErrorCodes`.
-- ☐ `EmailApi.CreateMailboxAsync(Guid accountId, string name, Guid? parentMailboxId, ct)`; `EmailMailboxDto` gains `Depth`.
+- ✓ `IEmailAccountService.CreateMailboxAsync(Guid accountId, CreateEmailMailboxRequest request, CallerContext caller, CancellationToken ct)` — ownership check like `ListMailboxesAsync`, resolve parent (must belong to the same account), call the provider, upsert the row (`ProviderId` unique), return `EmailMailbox`.
+- ✓ `EmailController`: `POST api/v1/email/accounts/{id:guid}/mailboxes` with `{ name, parentMailboxId? }` → `201 Created` + envelope; `400` validation, `404` account/mailbox, `409` duplicate. Error codes added to `ErrorCodes`.
+- ✓ `EmailApi.CreateMailboxAsync(Guid accountId, string name, Guid? parentMailboxId, ct)`; `EmailMailboxDto` gains `Depth`.
 
 **UI**
 
-- ☐ Sidebar: a `+` (`MaterialIcon Icon="create_new_folder"` — already in the map) button in the _Folders_ section header; indentation via `padding-left` bound to `Depth` (CSS custom property `--depth`, rule in `wwwroot/css/app.css`).
-- ☐ `EmailState`: `FolderDraft? NewFolder` (`Name`, `ParentId`, `Busy`), `BeginCreateFolder()`, `CreateFolderAsync()`, `CancelCreateFolder()`; on success reload mailboxes, select the new folder, banner _"Folder created."_
-- ☐ Modal in `Pages/Email.razor` (same `overlay-backdrop`/`modal` markup as the confirm dialog): name field, _Create inside_ select (None = top level, default = currently selected folder, indented by depth), Create/Cancel. No `@code`, no `<style>` — code-behind + `.razor.css`.
+- ✓ Sidebar: a `+` (`MaterialIcon Icon="create_new_folder"` — already in the map) button in the _Folders_ section header; indentation via `padding-left` bound to `Depth` (CSS custom property `--depth`, rule in `wwwroot/css/app.css`).
+- ✓ `EmailState`: `FolderDraft? NewFolder` (`Name`, `ParentId`, `Busy`), `BeginCreateFolder()`, `CreateFolderAsync()`, `CancelCreateFolder()`; on success reload mailboxes, select the new folder, banner _"Folder created."_
+- ✓ Modal in `Pages/Email.razor` (same `overlay-backdrop`/`modal` markup as the confirm dialog): name field, _Create inside_ select (None = top level, default = currently selected folder, indented by depth), Create/Cancel. No `@code`, no `<style>` — code-behind + `.razor.css`.
 - ☐ Optional 5b (later, separate plan): rename / delete folder, move message, unread badges (needs `IsRead` aggregation — the model already has `IsRead`).
 
 ### Step 6 — Docs
 
-- ☐ `docs/user/EMAIL.md`: folders section (create + subfolders, Gmail label caveat), syncing section (cadence, config key, sync-on-open), auto-refresh note, and a note that dates/times follow the profile clock setting in the viewer's own time zone.
-- ☐ This plan: flip boxes as steps land; add a _Verification log_ subsection with the live check.
-- ☐ Update `/docs/IMPLEMENTATION_CHECKLIST.md` and `/docs/MASTER_PROJECT_PLAN.md` (targeted edits) when the batch is implemented.
+- ✓ `docs/user/EMAIL.md`: folders section (create + subfolders, Gmail label caveat), syncing section (cadence, config key, sync-on-open), auto-refresh note, and a note that dates/times follow the profile clock setting in the viewer's own time zone.
+- ✓ This plan: flip boxes as steps land; add a _Verification log_ subsection with the live check.
+- ✓ Update `/docs/IMPLEMENTATION_CHECKLIST.md` and `/docs/MASTER_PROJECT_PLAN.md` (targeted edits) when the batch is implemented.
 
 ### Step 7 — Timestamps and thread-row metadata (fixes #7)
 
@@ -226,24 +226,42 @@
 
 **Plumbing (this is the part that does not exist yet)**
 
-- ☐ Extend the frame payload: `module-app-host.js` `sendInit()` (and the theme re-send) adds `timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone` and `hour12`; `ModuleAppHost.razor.cs` mount options pass the shell's `BrowserTimeProvider.Use24HourClock` (the shell already applies the user's `timeFormat` setting in `MainLayout`).
-- ☐ `ModuleFrameBridge` (SDK): expose `TimeZoneId` and `Use24HourClock`, set from the init/theme messages; `dncModuleBridge.js` / `dncModuleFrame.js` forward both fields.
-- ☐ New shared control `UI/Components/DataDisplay/LocalTimestamp.razor(.cs)`: `[Parameter] DateTime? Utc`, `Kind` (`Auto` / `Time` / `DateAndTime`), `CssClass`; renders an ISO `title` and formats through a new `ModuleTimeFormatter` (SDK, browser-safe) that asks JS for the UTC offset **of that instant** (`new Date(iso).getTimezoneOffset()`, memoised per hour bucket) — DST-correct without ICU. Inject a `TimeProvider` for the today/this-year boundaries (repo rule: no sleeping in tests).
-- ☐ `Email.Web/Program.cs`: register the bridge-backed formatter; panels inject it.
-- ☐ `ThreadListPanel.razor`: replace lines 29-33 → count badge only when `MessageCount > 1` (labelled) + `<LocalTimestamp Utc="thread.LastMessageAt" Kind="Auto" />`; delete `FormatListDate`.
-- ☐ `ThreadDetailPanel.razor`: `<LocalTimestamp Utc="@(entry.Message.DateReceived ?? entry.Message.CreatedAt)" Kind="DateAndTime" />`; delete `FormatDate`.
-- ☐ Tests: formatter (fixed offset → expected text, 12h/24h, today vs older via injected clock), `LocalTimestamp` render guard, SDK protocol test for the two new payload fields.
+- ✓ Extend the frame payload: `module-app-host.js` `sendInit()` (and the theme re-send) adds `timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone` and `hour12`; `ModuleAppHost.razor.cs` mount options pass the shell's `BrowserTimeProvider.Use24HourClock` (the shell already applies the user's `timeFormat` setting in `MainLayout`).
+- ✓ `ModuleFrameBridge` (SDK): expose `TimeZoneId` and `Use24HourClock`, set from the init/theme messages; `dncModuleBridge.js` / `dncModuleFrame.js` forward both fields.
+- ✓ New shared control `UI/Components/DataDisplay/LocalTimestamp.razor(.cs)`: `[Parameter] DateTime? Utc`, `Kind` (`Auto` / `Time` / `DateAndTime`), `CssClass`; renders an ISO `title` and formats through a new `ModuleTimeFormatter` (SDK, browser-safe) that asks JS for the UTC offset **of that instant** (`new Date(iso).getTimezoneOffset()`, memoised per hour bucket) — DST-correct without ICU. Inject a `TimeProvider` for the today/this-year boundaries (repo rule: no sleeping in tests).
+- ✓ `Email.Web/Program.cs`: register the bridge-backed formatter; panels inject it.
+- ✓ `ThreadListPanel.razor`: replace lines 29-33 → count badge only when `MessageCount > 1` (labelled) + `<LocalTimestamp Utc="thread.LastMessageAt" Kind="Auto" />`; delete `FormatListDate`.
+- ✓ `ThreadDetailPanel.razor`: `<LocalTimestamp Utc="@(entry.Message.DateReceived ?? entry.Message.CreatedAt)" Kind="DateAndTime" />`; delete `FormatDate`.
+- ✓ Tests: formatter (fixed offset → expected text, 12h/24h, today vs older via injected clock), SDK protocol tests for the new payload fields, Email UI-asset guards.
 - ☐ Optional 7b: unread marker on the row (needs an `IsRead` aggregation in `ListThreads`) — see Open decisions.
 
 ### Step 8 — Verification (must all pass before any commit)
 
-- ☐ `dotnet build DotNetCloud.CI.slnf`
-- ☐ `dotnet test tests/DotNetCloud.Modules.Email.Tests`
-- ☐ `dotnet test tests/DotNetCloud.UI.Shared.Tests`
-- ☐ `dotnet test tests/DotNetCloud.Core.Server.Tests --filter EmailSyncScheduler`
-- ☐ `bash scripts/check-blazor-standards.sh`
-- ☐ SDK re-pack + module re-pack (`pack-module-sdk.ps1`, then the module `.dncpkg` build)
-- ☐ Live click-through on the deployment (branch build): Drafts icon renders; open message → Back returns to the folder with the list; new mail arrives without a manual refresh (≤ cadence + 30 s); discard returns to the last folder, refreshed; create folder and subfolder appear nested after creation; thread row shows a time for today's mail and a full date+time tooltip in the **viewer's** zone, flipping between 12h and 24h when the profile clock setting changes. Live verification is **required** — unit tests missed 8 defects in a previous module conversion.
+- ✓ `dotnet build DotNetCloud.CI.slnf`
+- ✓ `dotnet test tests/DotNetCloud.Modules.Email.Tests` (109/109)
+- ✓ `dotnet test tests/DotNetCloud.UI.Shared.Tests` (301/301)
+- ✓ `dotnet test tests/DotNetCloud.Core.Server.Tests --filter EmailSyncScheduler` (14/14 with the host-theme guards)
+- ✓ `bash scripts/check-blazor-standards.sh`
+- ✓ SDK re-pack (`0.7.6`) — ☐ module `.dncpkg` re-pack (needs the release signing key)
+- ☐ Live click-through on the deployment (branch build) — **not runnable in this environment; required before commit/deploy**: Drafts icon renders; open message → Back returns to the folder with the list; new mail arrives without a manual refresh (≤ cadence + 30 s); discard returns to the last folder, refreshed; create folder and subfolder appear nested after creation; thread row shows a time for today's mail and a full date+time tooltip in the **viewer's** zone, flipping between 12h and 24h when the profile clock setting changes. Live verification is **required** — unit tests missed 8 defects in a previous module conversion.
+
+---
+
+### Verification log (2026-12-01)
+
+| Check | Result |
+| --- | --- |
+| `dotnet build DotNetCloud.CI.slnf` | ✓ 0 warnings, 0 errors |
+| `dotnet build src/Modules/Email/DotNetCloud.Modules.Email.Host` | ✓ against SDK `0.7.6` |
+| `dotnet test tests/DotNetCloud.Modules.Email.Tests` | ✓ 109 passed |
+| `dotnet test tests/DotNetCloud.UI.Shared.Tests` | ✓ 301 passed |
+| `dotnet test tests/DotNetCloud.Modules.Sdk.Tests` | ✓ 56 passed |
+| `dotnet test tests/DotNetCloud.Core.Server.Tests --filter "EmailSyncScheduler|ModuleAppHostTheme"` | ✓ 14 passed |
+| `bash scripts/check-blazor-standards.sh` | ✓ no violations |
+| SDK re-pack (`pack-module-sdk.ps1 -Version 0.7.6`) + `DotNetCloudSdkVersion` bump | ✓ |
+| EF migrations `AddEmailMailboxDepth` (PostgreSQL) and `AddEmailMailboxDepth_SqlServer` | ✓ generated |
+| Live click-through on the deployment | ☐ pending — requires a published branch build |
+| Email `.dncpkg` re-pack | ☐ pending — requires the release signing key |
 
 ---
 

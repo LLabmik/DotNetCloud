@@ -353,6 +353,58 @@ public class MaterialSvgIconsTests
         }
     }
 
+    /// <summary>
+    /// Every icon the Email module sidebar can emit (literal and computed). A missing path renders the
+    /// raw icon name as text, which is exactly how "draft" appeared in the sidebar instead of a glyph.
+    /// </summary>
+    [TestMethod]
+    [DataRow("move_to_inbox")]
+    [DataRow("outbox")]
+    [DataRow("drafts")]
+    [DataRow("draft")]
+    [DataRow("delete")]
+    [DataRow("block")]
+    [DataRow("inventory_2")]
+    [DataRow("folder")]
+    [DataRow("chevron_left")]
+    [DataRow("chevron_right")]
+    [DataRow("create_new_folder")]
+    [DataRow("edit")]
+    [DataRow("person_add")]
+    [DataRow("settings")]
+    [DataRow("sync")]
+    [DataRow("help")]
+    [DataRow("mail")]
+    [DataRow("arrow_back")]
+    [DataRow("download")]
+    [DataRow("close")]
+    [DataRow("attach_file")]
+    [DataRow("image")]
+    [DataRow("picture_as_pdf")]
+    [DataRow("text_snippet")]
+    [DataRow("music_note")]
+    [DataRow("movie")]
+    [DataRow("article")]
+    [DataRow("table_chart")]
+    [DataRow("slideshow")]
+    public void GetPath_IconUsedByEmailSidebar_ReturnsPathData(string icon)
+    {
+        Assert.IsTrue(MaterialSvgIcons.HasPath(icon), $"Icon '{icon}' has no SVG path and would render as text.");
+        var path = MaterialSvgIcons.GetPath(icon);
+        Assert.IsNotNull(path, $"Icon '{icon}' returned a null path.");
+        Assert.IsTrue(path!.Length > 10, $"Icon '{icon}' path data is unexpectedly short.");
+    }
+
+    /// <summary>
+    /// The plural and singular draft icons must both resolve: the sidebar emits <c>drafts</c> while
+    /// module builds packed against the older name still emit <c>draft</c>.
+    /// </summary>
+    [TestMethod]
+    public void GetPath_DraftAliases_ShareTheSamePathData()
+    {
+        Assert.AreEqual(MaterialSvgIcons.GetPath("drafts"), MaterialSvgIcons.GetPath("draft"));
+    }
+
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

@@ -146,8 +146,9 @@ public class EmailController : EmailControllerBase
     [HttpPost("accounts/{id:guid}/send")]
     public async Task<IActionResult> Send(Guid id, [FromBody] EmailSendRequest request)
     {
-        _logger.LogInformation("EmailController.Send called: accountId={Id}, To={To}, Subject={Subj}",
-            id, request.To?.Count, LogSanitizer.Sanitize(request.Subject));
+        _logger.LogInformation(
+            "Email send requested with {RecipientCount} recipient(s)",
+            request.To?.Count ?? 0);
         try
         {
             var caller = GetAuthenticatedCaller();
@@ -209,6 +210,56 @@ public class EmailController : EmailControllerBase
                 ErrorCodes.EmailAccountNotFound => NotFound(ErrorEnvelope(ex.ErrorCode, ex.Message)),
                 _ => BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message))
             };
+        }
+    }
+
+    /// <summary>Creates a folder (or a subfolder) for an email account.</summary>
+    /// <remarks>
+    /// The account, the parent and the name are checked here so the endpoint can answer the
+    /// documented statuses (404 for an unknown account or parent, 400 for an unusable name) before a
+    /// provider connection is opened. A provider-side duplicate is reported as 409.
+    /// </remarks>
+    [HttpPost("accounts/{id:guid}/mailboxes")]
+    public async Task<IActionResult> CreateMailbox(Guid id, [FromBody] CreateEmailMailboxRequest request)
+    {
+        var caller = GetAuthenticatedCaller();
+
+        var ownsAccount = await _db.EmailAccounts
+            .AsNoTracking()
+            .AnyAsync(a => a.Id == id && a.OwnerId == caller.UserId && !a.IsDeleted);
+
+        if (!ownsAccount)
+            return NotFound(ErrorEnvelope(ErrorCodes.EmailAccountNotFound, "Email account not found."));
+
+        if (!EmailMailboxName.IsValid(request.Name))
+        {
+            return BadRequest(ErrorEnvelope(
+                ErrorCodes.EmailMailboxInvalidName,
+                "Folder names cannot be empty, longer than 200 characters, or contain slashes or control characters."));
+        }
+
+        if (request.ParentMailboxId is { } parentId)
+        {
+            var parentExists = await _db.EmailMailboxes
+                .AsNoTracking()
+                .AnyAsync(m => m.Id == parentId && m.AccountId == id);
+
+            if (!parentExists)
+                return NotFound(ErrorEnvelope(ErrorCodes.EmailMailboxNotFound, "Parent folder not found."));
+        }
+
+        try
+        {
+            var mailbox = await _accountService.CreateMailboxAsync(id, request, caller);
+            return CreatedAtAction(nameof(ListMailboxes), new { id }, Envelope(mailbox));
+        }
+        catch (EmailMailboxConflictException ex)
+        {
+            return Conflict(ErrorEnvelope(ErrorCodes.EmailMailboxAlreadyExists, ex.Message));
+        }
+        catch (ValidationException ex)
+        {
+            return BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
         }
     }
 

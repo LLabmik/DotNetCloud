@@ -85,4 +85,51 @@ public class ModuleBridgeContractTests
         Assert.IsTrue(source.Contains("'use strict'", StringComparison.Ordinal));
         Assert.IsTrue(source.Contains("window.dncModuleBridge", StringComparison.Ordinal));
     }
+
+    [TestMethod]
+    public void Bridge_CarriesTheViewerTimeZoneAndClockPreference()
+    {
+        var source = ReadBridgeSource();
+
+        StringAssert.Contains(source, "timeZoneId", "the host sends the viewer's IANA zone in dnc:init/dnc:theme");
+        StringAssert.Contains(source, "hour12", "the host sends the viewer's clock preference too");
+        StringAssert.Contains(
+            source,
+            "getTimeZone:",
+            "the C# side must be able to read the zone without waiting for another message");
+        StringAssert.Contains(
+            source,
+            "if (name === 'theme')",
+            "a listener registered after the handshake must be replayed the context the bridge already has");
+    }
+
+    [TestMethod]
+    public void FrameWrapper_ExposesTheUtcOffsetHelper()
+    {
+        var path = Path.Combine(FindRepositoryRoot(), "src", "SDK", "DotNetCloud.Modules.Sdk.Web", "wwwroot", "dncModuleFrame.js");
+        Assert.IsTrue(File.Exists(path), $"Expected the frame wrapper at {path}");
+
+        var source = File.ReadAllText(path);
+
+        StringAssert.Contains(source, "utcOffsetMinutes: function", "the formatter calls dncModuleFrame.utcOffsetMinutes");
+        StringAssert.Contains(source, "getTimezoneOffset()", "the offset must come from the browser's Date, which is DST-correct");
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "DotNetCloud.sln")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        Assert.Fail($"Could not locate DotNetCloud.sln above {AppContext.BaseDirectory}.");
+        return string.Empty;
+    }
 }

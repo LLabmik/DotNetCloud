@@ -36,13 +36,31 @@
         return;
       }
 
+      // The bridge replays the context it already has, so this fires immediately as well as on a
+      // later change; the C# side therefore never keeps the defaults by missing the handshake.
       b.on("theme", function (payload) {
         dotNetRef.invokeMethodAsync(
           "OnThemeChanged",
           payload && payload.theme === "dark" ? "dark" : "light",
           (payload && payload.locale) || "",
+          (payload && payload.timeZoneId) || "",
+          !(payload && payload.hour12 === false),
         );
       });
+    },
+
+    /**
+     * Returns the viewer's UTC offset, in minutes east of UTC, at a given instant.
+     * The module frame is built with invariant globalization, so it cannot resolve IANA ids or DST
+     * rules; the browser's Date is the only DST-correct source available to it.
+     */
+    utcOffsetMinutes: function (iso) {
+      var date = new Date(iso);
+      if (isNaN(date.getTime())) {
+        return 0;
+      }
+
+      return -date.getTimezoneOffset();
     },
 
     mediaUrl: function (url) {

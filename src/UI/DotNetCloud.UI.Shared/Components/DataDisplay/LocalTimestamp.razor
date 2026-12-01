@@ -1,0 +1,14 @@
+@namespace DotNetCloud.UI.Shared.Components.DataDisplay
+
+@*
+    Renders a stored UTC instant in the viewer's own time zone and clock preference.
+
+    Usage:
+        <LocalTimestamp Utc="thread.LastMessageAt" />
+        <LocalTimestamp Utc="@(entry.Message.DateReceived ?? entry.Message.CreatedAt)" Kind="TimestampKind.DateAndTime" />
+
+    The value is never converted with DateTime.ToLocalTime(): a module frame is built with invariant
+    globalization, so that would render UTC (or the server's zone) as if it were the viewer's.
+*@
+
+<time class="@CssClass" datetime="@_iso" title="@_iso">@_text</time>

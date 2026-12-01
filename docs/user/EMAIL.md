@@ -27,7 +27,11 @@ Use the account selector in the sidebar to switch between accounts you've added.
 
 ### Syncing
 
-Click **Sync Now** to fetch new messages immediately. Otherwise, sync happens automatically on an interval.
+Click **Sync Now** to fetch new messages immediately. Otherwise mail syncs automatically:
+
+- The server syncs each account about every **5 minutes**. An administrator can change this with the `Email:Sync` configuration section (`ScanIntervalSeconds`, `MinAgeSeconds`, `StartupDelaySeconds`, `SyncCallTimeoutSeconds`).
+- Opening Email syncs an account that has not synced for **2 minutes**, so a just-opened app shows recent mail without pressing **Sync Now**.
+- While a folder is open, its contents are re-read every **30 seconds**, so newly synced messages appear without a manual refresh.
 
 ### Removing an Account
 
@@ -58,6 +62,27 @@ Use **Reply** and **Forward** from an open message. Closing the compose window d
 ## Folders
 
 The sidebar lists the mailboxes synced from your account — for example **Inbox**, **Sent**, **Drafts**, **Spam**, and **Trash** (depending on your mail server). Click a folder to view its message threads.
+
+### Creating folders and subfolders
+
+1. Click the **new folder** button next to the **Folders** heading
+2. Enter a name
+3. Leave **Create inside** on **Top level**, or pick a parent folder to create a subfolder
+4. Click **Create** — the new folder is created on the mail server and selected
+
+Subfolders are indented under their parent. Folder names cannot contain slashes (`/` or `\`)
+because a slash is the server's own hierarchy separator.
+
+> **Gmail:** Gmail has labels rather than folders. A subfolder is stored as a label whose name
+> contains a `/` (for example `Work/Projects`), and it appears nested in DotNetCloud.
+
+### Dates and times
+
+Message times are shown in **your own time zone**, using the 12- or 24-hour clock from your
+profile settings. Hovering a timestamp shows the exact stored (UTC) value. In the thread list, the
+right side shows the time for today's mail, a short date for this year, and a full date otherwise;
+the number beside it is the count of messages in the conversation (shown only for threads with more
+than one message).
 
 ---
 

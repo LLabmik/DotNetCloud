@@ -16,12 +16,7 @@ namespace DotNetCloud.Modules.Email.Web.UI;
 /// </remarks>
 public partial class ThreadDetailPanel : EmailPanelBase
 {
-    private void Back()
-    {
-        State.SelectedThread = null;
-        State.Messages.Clear();
-        State.View = EmailView.Mailbox;
-    }
+    private Task Back() => State.CloseThreadAsync();
 
     private static string BuildBodyDocument(MessageEntry entry)
     {
@@ -108,20 +103,6 @@ public partial class ThreadDetailPanel : EmailPanelBase
         }
 
         return string.Join(string.Empty, output);
-    }
-
-    private static string FormatDate(DateTime? value)
-    {
-        if (value is not { } date || date == default)
-        {
-            return string.Empty;
-        }
-
-        var local = date.Kind == DateTimeKind.Unspecified
-            ? DateTime.SpecifyKind(date, DateTimeKind.Utc).ToLocalTime()
-            : date.ToLocalTime();
-
-        return local.ToString("g", System.Globalization.CultureInfo.CurrentCulture);
     }
 
     private static string FormatSize(long bytes)

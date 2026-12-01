@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.Email.Data;
 using DotNetCloud.Modules.Email.Data.Services;
 using DotNetCloud.Modules.Email.Models;
@@ -28,7 +29,12 @@ public class EmailAccountServiceTests
         _db = new EmailDbContext(options);
         var protectionProvider = DataProtectionProvider.Create("DotNetCloud.Test");
         var encryption = new EmailCredentialEncryptionService(protectionProvider);
-        _service = new EmailAccountService(_db, encryption, Mock.Of<IAuditLogger>(), NullLogger<EmailAccountService>.Instance);
+        _service = new EmailAccountService(
+            _db,
+            encryption,
+            Array.Empty<IEmailProvider>(),
+            Mock.Of<IAuditLogger>(),
+            NullLogger<EmailAccountService>.Instance);
         _caller = new CallerContext(UserId, new[] { "user" }, CallerType.User);
     }
 
@@ -128,5 +134,110 @@ public class EmailAccountServiceTests
 
         var result = await _service.GetAsync(created.Id, _caller);
         Assert.IsNull(result);
+    }
+
+    [TestMethod]
+    public async Task CreateMailboxAsync_ValidName_CreatesAndReturnsTheRow()
+    {
+        var account = await CreateAccountAsync();
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.CreateMailboxAsync(It.IsAny<EmailAccount>(), null, "Projects", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EmailMailbox { ProviderId = "Projects", DisplayName = "Projects", Depth = 0 });
+
+        var service = CreateService(provider.Object);
+        var created = await service.CreateMailboxAsync(
+            account.Id,
+            new CreateEmailMailboxRequest { Name = "  Projects  " },
+            _caller);
+
+        Assert.AreEqual("Projects", created.DisplayName);
+        Assert.AreEqual("Projects", created.ProviderId);
+        Assert.AreEqual(account.Id, created.AccountId);
+        Assert.AreEqual(1, await _db.EmailMailboxes.CountAsync());
+        provider.Verify(
+            p => p.CreateMailboxAsync(It.IsAny<EmailAccount>(), null, "Projects", It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task CreateMailboxAsync_Subfolder_PassesTheParentProviderId()
+    {
+        var account = await CreateAccountAsync();
+        var parent = new EmailMailbox { AccountId = account.Id, ProviderId = "INBOX/Projects", DisplayName = "Projects", Depth = 1 };
+        _db.EmailMailboxes.Add(parent);
+        await _db.SaveChangesAsync();
+
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.CreateMailboxAsync(It.IsAny<EmailAccount>(), "INBOX/Projects", "2026", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EmailMailbox { ProviderId = "INBOX/Projects/2026", DisplayName = "2026", Depth = 2 });
+
+        var service = CreateService(provider.Object);
+        var created = await service.CreateMailboxAsync(
+            account.Id,
+            new CreateEmailMailboxRequest { Name = "2026", ParentMailboxId = parent.Id },
+            _caller);
+
+        Assert.AreEqual("INBOX/Projects/2026", created.ProviderId);
+        Assert.AreEqual(2, created.Depth);
+    }
+
+    [TestMethod]
+    public async Task CreateMailboxAsync_InvalidName_ThrowsAndDoesNotCallTheProvider()
+    {
+        var account = await CreateAccountAsync();
+        var provider = new Mock<IEmailProvider>();
+
+        var service = CreateService(provider.Object);
+
+        await Assert.ThrowsExactlyAsync<ValidationException>(() =>
+            service.CreateMailboxAsync(account.Id, new CreateEmailMailboxRequest { Name = "a/b" }, _caller));
+
+        provider.Verify(
+            p => p.CreateMailboxAsync(It.IsAny<EmailAccount>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [TestMethod]
+    public async Task CreateMailboxAsync_DuplicateProviderId_ThrowsConflict()
+    {
+        var account = await CreateAccountAsync();
+        _db.EmailMailboxes.Add(new EmailMailbox { AccountId = account.Id, ProviderId = "Projects", DisplayName = "Projects" });
+        await _db.SaveChangesAsync();
+
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.CreateMailboxAsync(It.IsAny<EmailAccount>(), null, "Projects", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EmailMailbox { ProviderId = "Projects", DisplayName = "Projects" });
+
+        var service = CreateService(provider.Object);
+
+        await Assert.ThrowsExactlyAsync<EmailMailboxConflictException>(() =>
+            service.CreateMailboxAsync(account.Id, new CreateEmailMailboxRequest { Name = "Projects" }, _caller));
+    }
+
+    private async Task<EmailAccount> CreateAccountAsync() =>
+        await _service.CreateAsync(new CreateEmailAccountRequest
+        {
+            ProviderType = EmailProviderType.ImapSmtp,
+            EmailAddress = "folders@example.com",
+            DisplayName = "Folders",
+            CredentialsJson = "{}"
+        }, _caller);
+
+    private EmailAccountService CreateService(params IEmailProvider[] providers)
+    {
+        var protectionProvider = DataProtectionProvider.Create("DotNetCloud.Test");
+        var encryption = new EmailCredentialEncryptionService(protectionProvider);
+        return new EmailAccountService(
+            _db,
+            encryption,
+            providers,
+            Mock.Of<IAuditLogger>(),
+            NullLogger<EmailAccountService>.Instance);
     }
 }

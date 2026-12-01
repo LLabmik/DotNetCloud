@@ -13,6 +13,22 @@ public interface IEmailProvider
     /// <summary>Lists mailboxes/labels for the account.</summary>
     Task<IReadOnlyList<EmailMailbox>> ListMailboxesAsync(EmailAccount account, CancellationToken ct = default);
 
+    /// <summary>
+    /// Creates a mailbox (folder) or subfolder on the provider and returns its local mapping.
+    /// </summary>
+    /// <param name="account">The account to create the folder in.</param>
+    /// <param name="parentProviderId">
+    /// The provider id of the parent folder, or <see langword="null"/> to create a top-level folder.
+    /// </param>
+    /// <param name="name">The leaf name; it must not contain a path separator.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The created folder, ready to be persisted.</returns>
+    Task<EmailMailbox> CreateMailboxAsync(
+        EmailAccount account,
+        string? parentProviderId,
+        string name,
+        CancellationToken ct = default);
+
     /// <summary>Syncs messages from a mailbox into the local database.</summary>
     Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default);
 

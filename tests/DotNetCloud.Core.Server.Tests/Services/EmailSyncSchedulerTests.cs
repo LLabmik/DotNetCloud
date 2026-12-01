@@ -5,6 +5,7 @@ using DotNetCloud.Core.Server.Grpc.Interceptors;
 using DotNetCloud.Core.Server.Services;
 using DotNetCloud.Core.Server.Supervisor;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using EmailProto = DotNetCloud.Modules.Email.Host.Protos;
 
 namespace DotNetCloud.Core.Server.Tests.Services;
@@ -59,7 +60,53 @@ public class EmailSyncSchedulerTests
             endpointProvider,
             new ModuleAssertionKeyRing(),
             identityResolver,
+            Options.Create(new EmailSyncOptions()),
             NullLogger<EmailSyncScheduler>.Instance);
+    }
+
+    [TestMethod]
+    public void EmailSyncOptions_Defaults_MatchTheHistoricalCadence()
+    {
+        var options = new EmailSyncOptions();
+
+        Assert.AreEqual(TimeSpan.FromMinutes(5), options.ScanInterval);
+        Assert.AreEqual(TimeSpan.FromMinutes(5), options.MinAge);
+        Assert.AreEqual(TimeSpan.FromSeconds(45), options.StartupDelay);
+        Assert.AreEqual(TimeSpan.FromMinutes(2), options.SyncCallTimeout);
+    }
+
+    [TestMethod]
+    public void EmailSyncOptions_BoundValues_AreUsed()
+    {
+        var options = new EmailSyncOptions
+        {
+            ScanIntervalSeconds = 90,
+            MinAgeSeconds = 60,
+            StartupDelaySeconds = 10,
+            SyncCallTimeoutSeconds = 30,
+        };
+
+        Assert.AreEqual(TimeSpan.FromSeconds(90), options.ScanInterval);
+        Assert.AreEqual(TimeSpan.FromSeconds(60), options.MinAge);
+        Assert.AreEqual(TimeSpan.FromSeconds(10), options.StartupDelay);
+        Assert.AreEqual(TimeSpan.FromSeconds(30), options.SyncCallTimeout);
+    }
+
+    [TestMethod]
+    public void EmailSyncOptions_NonPositiveValues_FallBackToTheDefaults()
+    {
+        var options = new EmailSyncOptions
+        {
+            ScanIntervalSeconds = 0,
+            MinAgeSeconds = -1,
+            StartupDelaySeconds = 0,
+            SyncCallTimeoutSeconds = 0,
+        };
+
+        Assert.AreEqual(TimeSpan.FromSeconds(EmailSyncOptions.DefaultScanIntervalSeconds), options.ScanInterval);
+        Assert.AreEqual(TimeSpan.FromSeconds(EmailSyncOptions.DefaultMinAgeSeconds), options.MinAge);
+        Assert.AreEqual(TimeSpan.FromSeconds(EmailSyncOptions.DefaultStartupDelaySeconds), options.StartupDelay);
+        Assert.AreEqual(TimeSpan.FromSeconds(EmailSyncOptions.DefaultSyncCallTimeoutSeconds), options.SyncCallTimeout);
     }
 
     private static EmailProto.SyncCandidate CreateCandidate(

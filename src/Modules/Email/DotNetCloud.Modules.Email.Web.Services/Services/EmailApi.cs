@@ -83,6 +83,24 @@ public sealed class EmailApi
             $"{BasePath}/accounts/{accountId}/mailboxes",
             cancellationToken: cancellationToken).ConfigureAwait(false) ?? [];
 
+    /// <summary>Creates a folder (or a subfolder) in an account.</summary>
+    /// <param name="accountId">The account id.</param>
+    /// <param name="name">The folder name.</param>
+    /// <param name="parentMailboxId">The parent folder, or <see langword="null"/> for the top level.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created folder.</returns>
+    public async Task<EmailMailboxDto> CreateMailboxAsync(
+        Guid accountId,
+        string name,
+        Guid? parentMailboxId,
+        CancellationToken cancellationToken = default) =>
+        await _api.SendAsync<EmailMailboxDto>(
+            HttpMethod.Post,
+            $"{BasePath}/accounts/{accountId}/mailboxes",
+            new { name, parentMailboxId },
+            cancellationToken).ConfigureAwait(false)
+        ?? new EmailMailboxDto { AccountId = accountId, DisplayName = name };
+
     /// <summary>Lists the threads in one mailbox.</summary>
     /// <param name="accountId">The account id.</param>
     /// <param name="mailboxId">The mailbox id.</param>

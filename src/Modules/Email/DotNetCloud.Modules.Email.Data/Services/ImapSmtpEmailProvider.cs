@@ -73,6 +73,35 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
     }
 
     /// <inheritdoc />
+    public async Task<EmailMailbox> CreateMailboxAsync(
+        EmailAccount account,
+        string? parentProviderId,
+        string name,
+        CancellationToken ct = default)
+    {
+        EmailMailboxName.Validate(name);
+        var leafName = EmailMailboxName.Normalize(name);
+
+        using var client = await ConnectImapAsync(account, ct);
+
+        // The namespace root is the only valid parent for a top-level folder; GetFolderAsync would
+        // reject an empty provider id.
+        var parent = string.IsNullOrEmpty(parentProviderId)
+            ? (client.PersonalNamespaces.Count > 0
+                ? client.GetFolder(client.PersonalNamespaces[0])
+                : client.GetFolder(new FolderNamespace('/', string.Empty)))
+            : await client.GetFolderAsync(parentProviderId, ct);
+
+        var created = await parent.CreateAsync(leafName, isMessageFolder: true, ct)
+            ?? throw new System.InvalidOperationException("The IMAP server did not return the created folder.");
+        var mailbox = MapFolderToMailbox(created, account.Id);
+        mailbox.DisplayName = leafName;
+
+        await client.DisconnectAsync(true, ct);
+        return mailbox;
+    }
+
+    /// <inheritdoc />
     public async Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
     {
         using var client = await ConnectImapAsync(account, ct);
@@ -804,8 +833,34 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
             AccountId = accountId,
             ProviderId = folder.FullName,
             DisplayName = folder.Name ?? folder.FullName,
-            SyncFlags = (int)flags
+            SyncFlags = (int)flags,
+            Depth = CountFolderDepth(folder.FullName, folder.DirectorySeparator)
         };
+    }
+
+    /// <summary>
+    /// Counts how many separators a folder's full name contains. IMAP exposes hierarchy only through
+    /// the full name and the namespace delimiter, so this is the provider-independent equivalent of a
+    /// "parent chain length".
+    /// </summary>
+    /// <param name="fullName">The folder's full name.</param>
+    /// <param name="directorySeparator">The folder's directory separator (<c>\0</c> when the server has none).</param>
+    /// <returns>The nesting depth (0 for a top-level folder).</returns>
+    internal static int CountFolderDepth(string? fullName, char directorySeparator)
+    {
+        if (string.IsNullOrEmpty(fullName))
+            return 0;
+
+        var separator = directorySeparator == '\0' ? '/' : directorySeparator;
+        var depth = 0;
+
+        foreach (var character in fullName)
+        {
+            if (character == separator)
+                depth++;
+        }
+
+        return depth;
     }
 }
 

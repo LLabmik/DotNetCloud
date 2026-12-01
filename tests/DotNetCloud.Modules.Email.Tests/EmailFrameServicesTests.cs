@@ -34,6 +34,17 @@ public class EmailFrameServicesTests
     }
 
     [TestMethod]
+    public void Program_RegistersTheSharedTimeFormatterForLocalTimestamp()
+    {
+        var program = ReadProgram();
+
+        StringAssert.Contains(
+            program,
+            "ModuleTimeFormatter",
+            "LocalTimestamp injects the shared formatter, so every timestamp fails to render without this registration.");
+    }
+
+    [TestMethod]
     public void Program_RegistersTheFrameBridgeBeforeAuthentication()
     {
         var program = ReadProgram();

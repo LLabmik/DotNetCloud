@@ -60,6 +60,44 @@ public sealed class GmailEmailProvider : IEmailProvider
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Gmail has no real folders: a nested label is a single label whose name contains <c>/</c>. The
+    /// parent is therefore resolved to its label name before the new label is created, and the result
+    /// carries the same depth convention as IMAP folders.
+    /// </remarks>
+    public async Task<EmailMailbox> CreateMailboxAsync(
+        EmailAccount account,
+        string? parentProviderId,
+        string name,
+        CancellationToken ct = default)
+    {
+        EmailMailboxName.Validate(name);
+        var leafName = EmailMailboxName.Normalize(name);
+        var service = await CreateGmailServiceAsync(account, ct);
+
+        var labelName = leafName;
+        if (!string.IsNullOrEmpty(parentProviderId))
+        {
+            var parent = await service.Users.Labels.Get("me", parentProviderId).ExecuteAsync(ct);
+            if (parent?.Name is { Length: > 0 } parentName)
+            {
+                labelName = $"{parentName}/{leafName}";
+            }
+        }
+
+        var label = await service.Users.Labels.Create(new Label
+        {
+            Name = labelName,
+            LabelListVisibility = "labelShow",
+            MessageListVisibility = "show",
+        }, "me").ExecuteAsync(ct);
+
+        var mailbox = MapLabelToMailbox(label, account.Id);
+        mailbox.DisplayName = labelName;
+        return mailbox;
+    }
+
+    /// <inheritdoc />
     public async Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
     {
         var service = await CreateGmailServiceAsync(account, ct);
@@ -717,8 +755,27 @@ public sealed class GmailEmailProvider : IEmailProvider
             AccountId = accountId,
             ProviderId = labelId,
             DisplayName = label.Name ?? labelId,
-            SyncFlags = (int)flags
+            SyncFlags = (int)flags,
+            Depth = CountLabelDepth(label.Name)
         };
+    }
+
+    /// <summary>Counts the <c>/</c>-separated segments of a Gmail label name.</summary>
+    /// <param name="labelName">The label's display name.</param>
+    /// <returns>The nesting depth (0 for a top-level label).</returns>
+    internal static int CountLabelDepth(string? labelName)
+    {
+        if (string.IsNullOrEmpty(labelName))
+            return 0;
+
+        var depth = 0;
+        foreach (var character in labelName)
+        {
+            if (character == '/')
+                depth++;
+        }
+
+        return depth;
     }
 
     private async Task ProcessGmailAttachmentsAsync(GmailService service, Message message, EmailMessage emailMessage, CancellationToken ct)

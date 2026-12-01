@@ -1,6 +1,7 @@
 using DotNetCloud.Modules.Email.Web;
 using DotNetCloud.Modules.Email.Web.Services;
 using DotNetCloud.Modules.Sdk.Web;
+using DotNetCloud.UI.Shared.Services;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
@@ -27,6 +28,11 @@ builder.Services.AddScoped<EmailState>();
 
 // Frame contract with the core shell: theme, title, toasts, consent prompts and external tabs.
 builder.Services.AddSingleton<ModuleFrameBridge>();
+
+// Timestamps: the frame cannot use DateTime.ToLocalTime() or TimeZoneInfo (invariant globalization),
+// so the shared formatter asks the browser for the offset of each instant and applies the clock
+// preference the shell handed down. LocalTimestamp components resolve this from DI.
+builder.Services.AddScoped<ModuleTimeFormatter>();
 
 // The frame has no cookie of its own; the acting user is read from the module host once per page.
 builder.Services.AddScoped<ModuleFrameAuthenticationStateProvider>();

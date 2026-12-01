@@ -46,18 +46,19 @@ public class ModuleFrameBridgeTests
     }
 
     [TestMethod]
-    public async Task OnThemeChanged_Dark_UpdatesTheThemeAndRaisesChanged()
+    public void OnThemeChanged_Dark_UpdatesTheThemeAndRaisesChanged()
     {
         var bridge = new ModuleFrameBridge(new Mock<IJSRuntime>().Object);
         var raised = 0;
         bridge.Changed += () => raised++;
 
-        bridge.OnThemeChanged("dark", "en-GB");
+        bridge.OnThemeChanged("dark", "en-GB", "Europe/London", hour12: true);
 
         Assert.AreEqual("dark", bridge.Theme);
         Assert.AreEqual("en-GB", bridge.Locale);
+        Assert.AreEqual("Europe/London", bridge.TimeZoneId);
+        Assert.IsFalse(bridge.Use24HourClock);
         Assert.AreEqual(1, raised);
-        await Task.CompletedTask;
     }
 
     [TestMethod]
@@ -65,10 +66,37 @@ public class ModuleFrameBridgeTests
     {
         var bridge = new ModuleFrameBridge(new Mock<IJSRuntime>().Object);
 
-        bridge.OnThemeChanged("", "");
+        bridge.OnThemeChanged("", "", null, hour12: true);
 
         Assert.AreEqual("light", bridge.Theme);
         Assert.AreEqual(string.Empty, bridge.Locale);
+        Assert.AreEqual("UTC", bridge.TimeZoneId, "an absent zone must not erase the last known one");
+    }
+
+    [TestMethod]
+    public void OnThemeChanged_TwentyFourHourPreference_SetsUse24HourClock()
+    {
+        var bridge = new ModuleFrameBridge(new Mock<IJSRuntime>().Object);
+
+        bridge.OnThemeChanged("light", "en", "America/Chicago", hour12: false);
+
+        Assert.IsTrue(bridge.Use24HourClock);
+        Assert.AreEqual("America/Chicago", bridge.TimeZoneId);
+    }
+
+    [TestMethod]
+    public async Task GetUtcOffsetMinutesAsync_PassesTheInstantToTheBrowserHelper()
+    {
+        var captured = new StrongBox<object?[]?>(null);
+        var js = new Mock<IJSRuntime>();
+        js.Setup(x => x.InvokeAsync<int>("dncModuleFrame.utcOffsetMinutes", It.IsAny<object?[]>()))
+            .Callback<string, object?[]>((_, args) => captured.Value = args)
+            .Returns(ValueTask.FromResult(-300));
+
+        var offset = await new ModuleFrameBridge(js.Object).GetUtcOffsetMinutesAsync("2026-12-01T12:00:00Z");
+
+        Assert.AreEqual(-300, offset);
+        Assert.AreEqual("2026-12-01T12:00:00Z", captured.Value![0]);
     }
 
     [TestMethod]

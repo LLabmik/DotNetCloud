@@ -39,6 +39,25 @@ public class ModuleAppHostThemeTests
     }
 
     [TestMethod]
+    public void FrameHost_SendsTheViewerTimeContextIntoTheFrame()
+    {
+        var host = ReadScript("module-app-host.js");
+
+        StringAssert.Contains(
+            host,
+            "timeZone: hostContext.timeZone",
+            "a framed module cannot read the viewer's zone itself, so the handshake must carry it");
+        StringAssert.Contains(
+            host,
+            "hour12: hostContext.hour12",
+            "the viewer's clock preference must reach the frame in the same payload");
+        StringAssert.Contains(
+            host,
+            "currentTimeZone()",
+            "the zone must fall back to the browser when the shell has not supplied one");
+    }
+
+    [TestMethod]
     public void FrameHost_PushesThemeChangesIntoTheFrame()
     {
         var host = ReadScript("module-app-host.js");
