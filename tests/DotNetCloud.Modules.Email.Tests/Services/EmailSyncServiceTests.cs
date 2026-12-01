@@ -198,6 +198,70 @@ public class EmailSyncServiceTests
             "The account identifier must not be written to the log in clear text.");
     }
 
+    [TestMethod]
+    public async Task SyncAccountAsync_SuccessfulMailboxSync_SetsLastSyncedAt()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var ownerId = Guid.CreateVersion7();
+        var account = CreateAccount(ownerId);
+        await SeedAsync(dbName, account);
+
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.ListMailboxesAsync(It.IsAny<EmailAccount>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmailMailbox { AccountId = account.Id, ProviderId = "INBOX", DisplayName = "Inbox" },
+            });
+        provider
+            .Setup(p => p.SyncMailboxAsync(It.IsAny<EmailAccount>(), It.IsAny<EmailMailbox>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EmailSyncResult());
+
+        var (service, services) = CreateService(dbName, provider.Object);
+        await using (services)
+        {
+            Assert.IsTrue(await service.SyncAccountAsync(account.Id, ownerId));
+        }
+
+        await using var db = new EmailDbContext(
+            new DbContextOptionsBuilder<EmailDbContext>().UseInMemoryDatabase(dbName).Options);
+        var mailbox = await db.EmailMailboxes.SingleAsync();
+        Assert.IsNotNull(mailbox.LastSyncedAt, "the UI uses LastSyncedAt to decide whether to sync on open");
+    }
+
+    [TestMethod]
+    public async Task SyncAccountAsync_ProviderThrows_LeavesLastSyncedAtUnset()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var ownerId = Guid.CreateVersion7();
+        var account = CreateAccount(ownerId);
+        await SeedAsync(dbName, account);
+
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.ListMailboxesAsync(It.IsAny<EmailAccount>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmailMailbox { AccountId = account.Id, ProviderId = "INBOX", DisplayName = "Inbox" },
+            });
+        provider
+            .Setup(p => p.SyncMailboxAsync(It.IsAny<EmailAccount>(), It.IsAny<EmailMailbox>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("IMAP refused the connection"));
+
+        var (service, services) = CreateService(dbName, provider.Object);
+        await using (services)
+        {
+            Assert.IsTrue(await service.SyncAccountAsync(account.Id, ownerId));
+        }
+
+        await using var db = new EmailDbContext(
+            new DbContextOptionsBuilder<EmailDbContext>().UseInMemoryDatabase(dbName).Options);
+        var mailbox = await db.EmailMailboxes.SingleAsync();
+        Assert.IsNull(mailbox.LastSyncedAt, "a failed sync must not look fresh");
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<string> Messages { get; } = [];

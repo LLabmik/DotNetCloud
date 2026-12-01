@@ -34,6 +34,8 @@ public sealed class EmailState
     private readonly NavigationManager _navigation;
 
     private TaskCompletionSource<FileChoice?>? browserCompletion;
+    private CancellationTokenSource? autoRefreshCancellation;
+    private Task? autoRefreshLoop;
 
     /// <summary>Initializes a new instance of the <see cref="EmailState"/> class.</summary>
     /// <param name="api">The module API client.</param>
@@ -106,6 +108,22 @@ public sealed class EmailState
     /// <summary>Gets or sets the open file browser.</summary>
     public FileBrowserState? FileBrowser { get; set; }
 
+    /// <summary>Gets or sets the in-progress "new folder" form.</summary>
+    public FolderDraft? NewFolder { get; set; }
+
+    /// <summary>
+    /// Gets or sets how often the visible folder is re-read while the frame is open. Polling is a
+    /// local query on the module host, so this stays cheap; it exists because the module has no push
+    /// channel yet.
+    /// </summary>
+    public TimeSpan AutoRefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Gets or sets how old an account's newest mailbox sync may be before opening the account starts
+    /// a background sync. This is what makes a just-opened app show mail that arrived seconds ago.
+    /// </summary>
+    public TimeSpan SyncIfStaleAfter { get; set; } = TimeSpan.FromMinutes(2);
+
     /// <summary>Gets the selected account.</summary>
     public EmailAccountDto? SelectedAccount =>
         Accounts.FirstOrDefault(account => account.Id == SelectedAccountId);
@@ -128,6 +146,7 @@ public sealed class EmailState
 
         GmailConfigured = await _api.IsGmailConfiguredAsync(cancellationToken).ConfigureAwait(false);
         NotifyChanged();
+        StartStaleSyncIfNeeded();
     }
 
     /// <summary>Shows the rule list.</summary>
@@ -154,6 +173,7 @@ public sealed class EmailState
         View = EmailView.Mailbox;
 
         await RunAsync(() => LoadMailboxesAsync(selectInbox: true)).ConfigureAwait(false);
+        StartStaleSyncIfNeeded();
     }
 
     /// <summary>Selects a mailbox and loads its threads.</summary>
@@ -553,6 +573,276 @@ public sealed class EmailState
     {
         SidebarCollapsed = !SidebarCollapsed;
         NotifyChanged();
+    }
+
+    // ── Panel transitions ───────────────────────────────────
+    //
+    // Panels must never assign state fields directly. Blazor re-renders only the component that
+    // handled an event, so a child panel that mutates the state and does not notify leaves the page
+    // that owns the panel switch showing the previous panel — the reported "Back hangs on Loading
+    // messages…". Every transition is a method here that assigns, notifies, and (where the mailbox
+    // view becomes visible again) re-reads the open folder.
+
+    /// <summary>Closes the open thread and returns to the folder, refreshed.</summary>
+    /// <returns>A task that completes when the folder was re-read.</returns>
+    public async Task CloseThreadAsync()
+    {
+        SelectedThread = null;
+        Messages.Clear();
+        View = EmailView.Mailbox;
+        NotifyChanged();
+        await RefreshVisibleFolderAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Discards the compose draft and returns to the last folder, refreshed.</summary>
+    /// <returns>A task that completes when the folder was re-read.</returns>
+    public async Task DiscardComposeAsync()
+    {
+        Compose = null;
+        View = EmailView.Mailbox;
+        NotifyChanged();
+        await RefreshVisibleFolderAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Shows the add-account form and re-renders the page that owns the panel switch.</summary>
+    public void ShowAddAccount()
+    {
+        View = EmailView.AddAccount;
+        NotifyChanged();
+    }
+
+    /// <summary>Shows the help panel and re-renders the page that owns the panel switch.</summary>
+    public void ShowHelp()
+    {
+        View = EmailView.Help;
+        NotifyChanged();
+    }
+
+    /// <summary>Dismisses the pending confirmation.</summary>
+    public void DismissConfirm()
+    {
+        Confirm = null;
+        NotifyChanged();
+    }
+
+    // ── Auto refresh ────────────────────────────────────────
+
+    /// <summary>Starts polling the visible folder. Idempotent; call from the page's first render.</summary>
+    public void StartAutoRefresh()
+    {
+        if (autoRefreshLoop is not null)
+        {
+            return;
+        }
+
+        autoRefreshCancellation = new CancellationTokenSource();
+        autoRefreshLoop = AutoRefreshLoopAsync(autoRefreshCancellation.Token);
+    }
+
+    /// <summary>Stops polling. Called from the page's dispose.</summary>
+    public void StopAutoRefresh()
+    {
+        if (autoRefreshCancellation is null)
+        {
+            return;
+        }
+
+        autoRefreshCancellation.Cancel();
+        autoRefreshCancellation.Dispose();
+        autoRefreshCancellation = null;
+        autoRefreshLoop = null;
+    }
+
+    private async Task AutoRefreshLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(AutoRefreshInterval);
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                try
+                {
+                    await RefreshVisibleFolderAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception)
+                {
+                    // One bad poll must not stop the loop; the next tick retries.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Disposed frame.
+        }
+    }
+
+    /// <summary>
+    /// Re-reads the account's mailboxes and the open folder's threads, replacing the lists only when
+    /// they actually changed. Never used for a user-initiated action: it does not toggle
+    /// <see cref="Busy"/> or clear the banner, so a poll cannot fight the user.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the folder was re-read.</returns>
+    public async Task RefreshVisibleFolderAsync(CancellationToken cancellationToken = default)
+    {
+        if (Busy || View != EmailView.Mailbox || SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        try
+        {
+            var changed = false;
+
+            var mailboxes = SortMailboxes(await _api.ListMailboxesAsync(account.Id, cancellationToken).ConfigureAwait(false));
+            if (!MailboxesMatch(Mailboxes, mailboxes))
+            {
+                Mailboxes.Clear();
+                Mailboxes.AddRange(mailboxes);
+                changed = true;
+            }
+
+            if (SelectedMailboxId is { } mailboxId && SelectedMailbox is not null)
+            {
+                var threads = await _api.ListThreadsAsync(account.Id, mailboxId, cancellationToken).ConfigureAwait(false);
+                if (!ThreadsMatch(Threads, threads))
+                {
+                    Threads.Clear();
+                    Threads.AddRange(threads);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                NotifyChanged();
+            }
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // A poll that cannot reach the host must stay silent: the next tick retries, and the
+            // user has not asked for anything.
+        }
+        catch (OperationCanceledException)
+        {
+            // Frame disposed while a poll was in flight.
+        }
+    }
+
+    private void StartStaleSyncIfNeeded()
+    {
+        if (SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        var newest = Mailboxes.Count == 0 ? (DateTime?)null : Mailboxes.Max(mailbox => mailbox.LastSyncedAt);
+        var fresh = newest is { } syncedAt
+            && DateTime.UtcNow - NormalizeUtc(syncedAt) < SyncIfStaleAfter;
+
+        if (!fresh)
+        {
+            _ = SyncInBackgroundAsync(account.Id);
+        }
+    }
+
+    private async Task SyncInBackgroundAsync(Guid accountId)
+    {
+        try
+        {
+            await _api.SyncAccountAsync(accountId).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await RefreshVisibleFolderAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // Sync-on-open is opportunistic; the periodic sync and "Sync now" still apply.
+        }
+        catch (OperationCanceledException)
+        {
+            // Frame disposed.
+        }
+    }
+
+    // ── Folder creation ─────────────────────────────────────
+
+    /// <summary>Opens the "new folder" form, defaulting to creating inside the selected folder.</summary>
+    public void BeginCreateFolder()
+    {
+        if (SelectedAccount is null)
+        {
+            SetBanner("Add an email account before creating folders.", isSuccess: false);
+            return;
+        }
+
+        NewFolder = new FolderDraft { ParentId = SelectedMailboxId };
+        NotifyChanged();
+    }
+
+    /// <summary>Closes the "new folder" form without creating anything.</summary>
+    public void CancelCreateFolder()
+    {
+        NewFolder = null;
+        NotifyChanged();
+    }
+
+    /// <summary>Creates the folder described by the open form, then selects it.</summary>
+    /// <returns>A task that completes when the host accepted the folder.</returns>
+    public async Task CreateFolderAsync()
+    {
+        if (NewFolder is not { } draft || SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        var name = (draft.Name ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            SetBanner("Give the folder a name.", isSuccess: false);
+            return;
+        }
+
+        draft.Busy = true;
+        NotifyChanged();
+
+        try
+        {
+            var created = await _api.CreateMailboxAsync(account.Id, name, draft.ParentId).ConfigureAwait(false);
+
+            NewFolder = null;
+            await LoadMailboxesAsync(selectInbox: false).ConfigureAwait(false);
+            SelectedMailboxId = created.Id;
+            SelectedThread = null;
+            Messages.Clear();
+            await LoadThreadsAsync().ConfigureAwait(false);
+            View = EmailView.Mailbox;
+            SetBanner("Folder created.", isSuccess: true);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            draft.Busy = false;
+            SetBanner(DescribeFolderError(ex), isSuccess: false);
+        }
+    }
+
+    /// <summary>Turns a failed folder creation into a message the user can act on.</summary>
+    /// <param name="exception">The failure.</param>
+    /// <returns>The message to show.</returns>
+    public static string DescribeFolderError(Exception exception)
+    {
+        var code = (exception as ModuleApiException)?.ErrorCode;
+
+        return code switch
+        {
+            "EMAIL_MAILBOX_ALREADY_EXISTS" => "A folder with that name already exists.",
+            "EMAIL_MAILBOX_INVALID_NAME" => "Folder names cannot be empty or contain slashes.",
+            "EMAIL_MAILBOX_NOT_FOUND" => "The parent folder no longer exists. Refresh and try again.",
+            _ => exception.Message,
+        };
     }
 
     // ── Rules ───────────────────────────────────────────────
@@ -972,7 +1262,65 @@ public sealed class EmailState
     private static List<EmailMailboxDto> SortMailboxes(IReadOnlyList<EmailMailboxDto> mailboxes) =>
         [.. mailboxes
             .OrderBy(Rank)
-            .ThenBy(mailbox => mailbox.SortOrder)];
+            .ThenBy(mailbox => mailbox.Depth)
+            .ThenBy(mailbox => mailbox.SortOrder)
+            .ThenBy(mailbox => mailbox.DisplayName, StringComparer.OrdinalIgnoreCase)];
+
+    private static bool MailboxesMatch(IReadOnlyList<EmailMailboxDto> current, IReadOnlyList<EmailMailboxDto> next)
+    {
+        if (current.Count != next.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < current.Count; index++)
+        {
+            var left = current[index];
+            var right = next[index];
+
+            if (left.Id != right.Id
+                || !string.Equals(left.DisplayName, right.DisplayName, StringComparison.Ordinal)
+                || left.SyncFlags != right.SyncFlags
+                || left.SortOrder != right.SortOrder
+                || left.Depth != right.Depth
+                || left.LastSyncedAt != right.LastSyncedAt)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ThreadsMatch(IReadOnlyList<EmailThreadDto> current, IReadOnlyList<EmailThreadDto> next)
+    {
+        if (current.Count != next.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < current.Count; index++)
+        {
+            var left = current[index];
+            var right = next[index];
+
+            if (left.Id != right.Id
+                || left.MessageCount != right.MessageCount
+                || left.LastMessageAt != right.LastMessageAt)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Local => value.ToUniversalTime(),
+        DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+        _ => value,
+    };
 
     private static int Rank(EmailMailboxDto mailbox)
     {

@@ -849,7 +849,10 @@ public class Program
         builder.Services.AddHostedService<AdminBroadcastSchedulerHostedService>();
 
         // Drives email account syncs: the core names the user (core-signed assertion) and the
-        // Email module performs the sync. The module no longer schedules itself.
+        // Email module performs the sync. The module no longer schedules itself. The cadence is
+        // configurable (Email:Sync) with the historical five-minute defaults.
+        builder.Services.Configure<EmailSyncOptions>(
+            builder.Configuration!.GetSection(EmailSyncOptions.SectionName));
         builder.Services.AddHostedService<EmailSyncScheduler>();
 
         // Register admin shared folder cleanup handler

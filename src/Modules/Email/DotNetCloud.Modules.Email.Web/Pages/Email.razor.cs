@@ -1,6 +1,7 @@
 using DotNetCloud.Modules.Email.Web.Services;
 using DotNetCloud.Modules.Email.Web.UI;
 using DotNetCloud.Modules.Sdk.Web;
+using DotNetCloud.UI.Shared.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace DotNetCloud.Modules.Email.Web.Pages;
@@ -29,10 +30,14 @@ public partial class Email : EmailPanelBase
     [Inject]
     private ModuleFrameBridge Bridge { get; set; } = default!;
 
+    [Inject]
+    private ModuleTimeFormatter TimeFormatter { get; set; } = default!;
+
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
         base.OnInitialized();
+        Bridge.Changed += OnBridgeChanged;
         await State.InitializeAsync();
     }
 
@@ -45,12 +50,39 @@ public partial class Email : EmailPanelBase
         }
 
         await Bridge.InitializeAsync();
+        ApplyTimeContext();
+        State.StartAutoRefresh();
         ApplyStatusParameters();
 
         if (Guid.TryParse(ThreadId, out var threadId))
         {
             await State.OpenThreadFromQueryAsync(threadId);
         }
+    }
+
+    /// <summary>
+    /// Applies the viewer's clock preference and time zone the core shell handed down. The frame is
+    /// built with invariant globalization and cannot resolve IANA ids, so both values must arrive in
+    /// the frame payload rather than being read locally.
+    /// </summary>
+    private void ApplyTimeContext()
+    {
+        TimeFormatter.Use24HourClock = Bridge.Use24HourClock;
+        TimeFormatter.TimeZoneId = Bridge.TimeZoneId;
+    }
+
+    private void OnBridgeChanged()
+    {
+        ApplyTimeContext();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        Bridge.Changed -= OnBridgeChanged;
+        State.StopAutoRefresh();
+        base.Dispose();
     }
 
     /// <summary>
@@ -91,7 +123,7 @@ public partial class Email : EmailPanelBase
 
         return (flags & EmailState.InboxFlag) != 0 ? "move_to_inbox"
             : (flags & EmailState.SentFlag) != 0 ? "outbox"
-            : (flags & EmailState.DraftsFlag) != 0 ? "draft"
+            : (flags & EmailState.DraftsFlag) != 0 ? "drafts"
             : (flags & 4) != 0 ? "delete"
             : (flags & 32) != 0 ? "block"
             : (flags & 16) != 0 ? "inventory_2"

@@ -45,6 +45,9 @@ public sealed record EmailMailboxDto
     /// <summary>Gets the sort order within the account.</summary>
     public int SortOrder { get; init; }
 
+    /// <summary>Gets the nesting depth (0 = top level), used for sidebar indentation.</summary>
+    public int Depth { get; init; }
+
     /// <summary>Gets when the mailbox was last synced.</summary>
     public DateTime? LastSyncedAt { get; init; }
 }

@@ -23,7 +23,7 @@
                 <MaterialIcon Icon="edit" />
                 <span class="nav-text">Compose</span>
             </button>
-            <button type="button" class="btn btn-secondary" @onclick="() => State.View = EmailView.AddAccount">
+            <button type="button" class="btn btn-secondary" @onclick="() => State.ShowAddAccount()">
                 <MaterialIcon Icon="person_add" />
                 <span class="nav-text">Account</span>
             </button>
@@ -50,11 +50,22 @@
         @if (State.Mailboxes.Count > 0)
         {
             <div class="sidebar-section">
-                <p class="sidebar-section-header">Folders</p>
+                <div class="sidebar-section-header-row">
+                    <p class="sidebar-section-header">Folders</p>
+                    <button type="button"
+                            class="icon-btn"
+                            title="New folder"
+                            aria-label="New folder"
+                            disabled="@(State.Busy || State.SelectedAccount is null)"
+                            @onclick="() => State.BeginCreateFolder()">
+                        <MaterialIcon Icon="create_new_folder" />
+                    </button>
+                </div>
                 @foreach (var mailbox in State.Mailboxes)
                 {
                     <button type="button"
-                            class="nav-item @(mailbox.Id == State.SelectedMailboxId && State.View is not EmailView.Rules ? "is-active" : null)"
+                            class="nav-item folder-item @(mailbox.Id == State.SelectedMailboxId && State.View is not EmailView.Rules ? "is-active" : null)"
+                            style="--depth: @mailbox.Depth"
                             title="@mailbox.DisplayName"
                             @key="mailbox.Id"
                             @onclick="() => State.SelectMailboxAsync(mailbox.Id)">
@@ -67,7 +78,17 @@
         else if (State.Accounts.Count > 0)
         {
             <div class="sidebar-section">
-                <p class="sidebar-section-header">Folders</p>
+                <div class="sidebar-section-header-row">
+                    <p class="sidebar-section-header">Folders</p>
+                    <button type="button"
+                            class="icon-btn"
+                            title="New folder"
+                            aria-label="New folder"
+                            disabled="@(State.Busy || State.SelectedAccount is null)"
+                            @onclick="() => State.BeginCreateFolder()">
+                        <MaterialIcon Icon="create_new_folder" />
+                    </button>
+                </div>
                 <p class="sidebar-empty">No folders yet</p>
             </div>
         }
@@ -89,7 +110,7 @@
                 <MaterialIcon Icon="delete" />
                 <span class="nav-text">Delete account</span>
             </button>
-            <button type="button" class="nav-item @(State.View is EmailView.Help ? "is-active" : null)" @onclick="() => State.View = EmailView.Help">
+            <button type="button" class="nav-item @(State.View is EmailView.Help ? "is-active" : null)" @onclick="() => State.ShowHelp()">
                 <MaterialIcon Icon="help" />
                 <span class="nav-text">Help</span>
             </button>
@@ -151,10 +172,41 @@
             <h3 class="modal-title" id="email-confirm-title">@confirm.Title</h3>
             <p class="modal-text">@confirm.Message</p>
             <div class="modal-actions">
-                <button type="button" class="btn btn-secondary" @onclick="() => State.Confirm = null">Cancel</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => State.DismissConfirm()">Cancel</button>
                 <button type="button" class="btn @(confirm.Danger ? "btn-danger" : "btn-primary")" @onclick="() => State.AcceptConfirmAsync()">
                     @confirm.ConfirmLabel
                 </button>
+            </div>
+        </section>
+    </div>
+}
+
+@if (State.NewFolder is { } folder)
+{
+    <div class="overlay-backdrop">
+        <section class="modal" aria-labelledby="email-folder-title">
+            <h3 class="modal-title" id="email-folder-title">New folder</h3>
+            <label class="field">
+                <span>Name</span>
+                <input class="input"
+                       maxlength="200"
+                       aria-label="Folder name"
+                       @bind="folder.Name"
+                       @bind:event="oninput" />
+            </label>
+            <label class="field">
+                <span>Create inside</span>
+                <select class="select" aria-label="Parent folder" @bind="folder.ParentId">
+                    <option value="">Top level</option>
+                    @foreach (var mailbox in State.Mailboxes)
+                    {
+                        <option value="@mailbox.Id">@(new string('\u2014', mailbox.Depth) + (mailbox.Depth > 0 ? " " : string.Empty))@mailbox.DisplayName</option>
+                    }
+                </select>
+            </label>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" @onclick="() => State.CancelCreateFolder()">Cancel</button>
+                <button type="button" class="btn btn-primary" disabled="@folder.Busy" @onclick="() => State.CreateFolderAsync()">Create</button>
             </div>
         </section>
     </div>

@@ -6,6 +6,7 @@ using DotNetCloud.Core.Services;
 using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using EmailProto = DotNetCloud.Modules.Email.Host.Protos;
 
 namespace DotNetCloud.Core.Server.Services;
@@ -36,23 +37,12 @@ internal sealed class EmailSyncScheduler : BackgroundService
     /// <summary>The module whose accounts are synced.</summary>
     internal const string ModuleId = "dotnetcloud.email";
 
-    /// <summary>How often the scheduler looks for accounts that are due.</summary>
-    internal static readonly TimeSpan ScanInterval = TimeSpan.FromMinutes(5);
-
-    /// <summary>
-    /// Delay before the first scan. Module hosts register with the supervisor a little after the
-    /// core starts; scanning immediately would only log a connection failure.
-    /// </summary>
-    internal static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(45);
-
-    /// <summary>Per-call deadline for a sync — a large mailbox can take a while.</summary>
-    internal static readonly TimeSpan SyncCallTimeout = TimeSpan.FromMinutes(2);
-
     private const string ServiceName = "Email Account Sync";
 
     private readonly ModuleEndpointProvider _endpointProvider;
     private readonly ModuleAssertionKeyRing _assertionKeyRing;
     private readonly ICallerIdentityResolver _identityResolver;
+    private readonly EmailSyncOptions _options;
     private readonly IBackgroundServiceTracker? _tracker;
     private readonly ILogger<EmailSyncScheduler> _logger;
 
@@ -63,12 +53,15 @@ internal sealed class EmailSyncScheduler : BackgroundService
         ModuleEndpointProvider endpointProvider,
         ModuleAssertionKeyRing assertionKeyRing,
         ICallerIdentityResolver identityResolver,
+        IOptions<EmailSyncOptions> options,
         ILogger<EmailSyncScheduler> logger,
         IBackgroundServiceTracker? tracker = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
         _endpointProvider = endpointProvider;
         _assertionKeyRing = assertionKeyRing;
         _identityResolver = identityResolver;
+        _options = options.Value;
         _logger = logger;
         _tracker = tracker;
     }
@@ -77,19 +70,19 @@ internal sealed class EmailSyncScheduler : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "EmailSyncScheduler started. Scan interval: {Interval}, startup delay: {Delay}",
-            ScanInterval, StartupDelay);
+            "EmailSyncScheduler started. Scan interval: {Interval}, min age: {MinAge}, startup delay: {Delay}",
+            _options.ScanInterval, _options.MinAge, _options.StartupDelay);
 
         try
         {
-            await Task.Delay(StartupDelay, stoppingToken);
+            await Task.Delay(_options.StartupDelay, stoppingToken);
         }
         catch (OperationCanceledException)
         {
             return;
         }
 
-        using var timer = new PeriodicTimer(ScanInterval);
+        using var timer = new PeriodicTimer(_options.ScanInterval);
 
         do
         {
@@ -127,7 +120,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
             candidates = await client.ListSyncCandidatesAsync(
                 new EmailProto.ListSyncCandidatesRequest
                 {
-                    MinAgeSeconds = (int)ScanInterval.TotalSeconds
+                    MinAgeSeconds = (int)_options.MinAge.TotalSeconds
                 },
                 deadline: DateTime.UtcNow.AddSeconds(30),
                 cancellationToken: cancellationToken);
@@ -190,7 +183,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
                     },
                     new CallOptions(
                         headers: new Metadata { { ModuleIdentityMetadata.UserAssertionHeader, assertion } },
-                        deadline: DateTime.UtcNow.Add(SyncCallTimeout),
+                        deadline: DateTime.UtcNow.Add(_options.SyncCallTimeout),
                         cancellationToken: cancellationToken));
 
                 if (response.Success)

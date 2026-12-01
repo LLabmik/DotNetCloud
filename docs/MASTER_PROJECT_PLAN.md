@@ -7809,3 +7809,42 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - The moved modules compile against the packed SDK feed (`DotNetCloud.* 0.7.1`), so the split is real rather
   than a path coincidence: no project in the store repository references a `.csproj` in this one.
 
+---
+
+## Email Module — Icon, Navigation, Live Refresh, Sync Cadence, Folders, Timestamps (2026-12-01, `fix/email-module`)
+
+**Status:** completed and live-verified (2026-12-01)
+
+**Source plan:** `docs/EMAIL_MODULE_FIXES_PLAN.md` (v1.3).
+
+### Deliverables
+
+- ✓ **Drafts icon** — `drafts` and the `draft` alias in `MaterialSvgIcons`; sidebar emits `drafts`; the Email
+  icon guard covers all 29 names the UI can emit.
+- ✓ **Panel transitions** — `EmailState.CloseThreadAsync` / `DiscardComposeAsync` / `ShowAddAccount` /
+  `ShowHelp` / `DismissConfirm` notify before returning, fixing the "Back hangs on Loading messages…" defect
+  (a child panel cannot re-render the page that owns the panel switch).
+- ✓ **Auto-refresh** — `StartAutoRefresh`/`StopAutoRefresh` (30 s `PeriodicTimer`) plus
+  `RefreshVisibleFolderAsync`, which replaces lists only on a real signature change.
+- ✓ **Sync cadence** — `EmailSyncOptions` (`Email:Sync`), scheduler uses the bound scan interval / min age /
+  startup delay / call timeout; `LastSyncedAt` written per successful mailbox sync; sync-on-open for an
+  account older than 2 minutes.
+- ✓ **Folder creation** — provider `CreateMailboxAsync`, `IEmailAccountService.CreateMailboxAsync`,
+  `POST accounts/{id}/mailboxes` (201/400/404/409), `Depth` column + migrations for both providers, sidebar
+  `+` button / modal / indentation.
+- ✓ **Timestamps** — `ModuleTimeFormatter` + `LocalTimestamp`; frame payload carries `timeZone` and `hour12`;
+  the bridge exposes `TimeZoneId`/`Use24HourClock` and asks the browser for a per-instant UTC offset. Thread
+  rows show a labelled count only when `MessageCount > 1`.
+
+### Verification
+
+- `dotnet build DotNetCloud.CI.slnf` — 0 warnings / 0 errors.
+- `dotnet test tests/DotNetCloud.Modules.Email.Tests` — 109/109.
+- `dotnet test tests/DotNetCloud.UI.Shared.Tests` — 301/301.
+- `dotnet test tests/DotNetCloud.Modules.Sdk.Tests` — 56/56.
+- `dotnet test tests/DotNetCloud.Core.Server.Tests --filter "EmailSyncScheduler|ModuleAppHostTheme"` — 14/14.
+- `bash scripts/check-blazor-standards.sh` — no violations.
+- Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
+- ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
+- ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
+

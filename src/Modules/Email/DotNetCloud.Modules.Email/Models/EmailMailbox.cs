@@ -23,6 +23,9 @@ public sealed class EmailMailbox
     /// <summary>Sort order for UI display.</summary>
     public int SortOrder { get; set; }
 
+    /// <summary>Nesting depth (0 = top level), used only for sidebar indentation.</summary>
+    public int Depth { get; set; }
+
     /// <summary>Last sync time.</summary>
     public DateTime? LastSyncedAt { get; set; }
 

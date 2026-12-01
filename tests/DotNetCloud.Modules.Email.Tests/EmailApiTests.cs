@@ -72,6 +72,26 @@ public class EmailApiTests
     }
 
     [TestMethod]
+    public async Task CreateMailboxAsync_PostsNameAndParentToTheMailboxPath()
+    {
+        var accountId = Guid.NewGuid();
+        var parentId = Guid.NewGuid();
+        var handler = StubHttpMessageHandler.Json(
+            """
+            { "success": true, "data": { "id": "0e6b8e26-1fd9-4bd5-9d55-a5d1f1ad0f0d", "displayName": "Projects", "depth": 1 } }
+            """);
+
+        var created = await CreateApi(handler).CreateMailboxAsync(accountId, "Projects", parentId);
+
+        Assert.AreEqual("Projects", created.DisplayName);
+        Assert.AreEqual(1, created.Depth);
+        Assert.AreEqual(HttpMethod.Post, handler.Methods[0]);
+        Assert.AreEqual($"/api/v1/email/accounts/{accountId}/mailboxes", handler.Requests[0]);
+        StringAssert.Contains(handler.Bodies[0], "\"name\":\"Projects\"");
+        StringAssert.Contains(handler.Bodies[0], parentId.ToString());
+    }
+
+    [TestMethod]
     public async Task ListFilesAsync_ReadsTheNodesProperty()
     {
         var handler = StubHttpMessageHandler.Json(

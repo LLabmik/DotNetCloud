@@ -578,6 +578,15 @@ public static class ErrorCodes
     /// <summary>Error code for email account already exists.</summary>
     public const string EmailAccountAlreadyExists = "EMAIL_ACCOUNT_ALREADY_EXISTS";
 
+    /// <summary>Error code for an email mailbox (folder) that does not exist.</summary>
+    public const string EmailMailboxNotFound = "EMAIL_MAILBOX_NOT_FOUND";
+
+    /// <summary>Error code for an email mailbox (folder) that already exists.</summary>
+    public const string EmailMailboxAlreadyExists = "EMAIL_MAILBOX_ALREADY_EXISTS";
+
+    /// <summary>Error code for an email mailbox (folder) name that cannot be used.</summary>
+    public const string EmailMailboxInvalidName = "EMAIL_MAILBOX_INVALID_NAME";
+
     /// <summary>Error code for invalid email credentials.</summary>
     public const string EmailCredentialInvalid = "EMAIL_CREDENTIAL_INVALID";
 

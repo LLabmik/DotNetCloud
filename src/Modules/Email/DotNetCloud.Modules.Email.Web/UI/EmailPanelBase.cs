@@ -18,7 +18,7 @@ public abstract class EmailPanelBase : ComponentBase, IDisposable
     private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
 
     /// <inheritdoc />
-    public void Dispose()
+    public virtual void Dispose()
     {
         State.Changed -= OnStateChanged;
         GC.SuppressFinalize(this);

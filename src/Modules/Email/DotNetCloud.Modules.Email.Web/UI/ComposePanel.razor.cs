@@ -15,11 +15,7 @@ public partial class ComposePanel : EmailPanelBase
 {
     private const long MaxBrowserFileBytes = 25L * 1024 * 1024;
 
-    private void Discard()
-    {
-        State.Compose = null;
-        State.View = EmailView.Mailbox;
-    }
+    private Task Discard() => State.DiscardComposeAsync();
 
     private async Task OnFilesSelected(InputFileChangeEventArgs args)
     {

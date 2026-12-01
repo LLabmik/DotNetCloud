@@ -50,6 +50,17 @@
     return document.documentElement.getAttribute('lang') || 'en';
   }
 
+  // The frame is built with invariant globalization, so it cannot resolve a time zone itself.
+  // The viewer's IANA zone travels in the handshake payload, alongside the shell's clock preference.
+  function currentTimeZone() {
+    try {
+      var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return typeof zone === 'string' && zone.length > 0 ? zone : 'UTC';
+    } catch (e) {
+      return 'UTC';
+    }
+  }
+
   function clampHeight(value) {
     var height = Number(value);
     if (!isFinite(height)) {
@@ -73,6 +84,13 @@
 
       options = options || {};
       var role = options.role === 'widget' ? 'widget' : 'app';
+      var hostContext = {
+        timeZone:
+          typeof options.timeZone === 'string' && options.timeZone.length > 0
+            ? options.timeZone
+            : currentTimeZone(),
+        hour12: options.hour12 !== false
+      };
       var notifyTimestamps = [];
       var disposed = false;
       var handshakeTimer = null;
@@ -99,7 +117,9 @@
           moduleId: options.moduleId || '',
           theme: currentTheme(),
           locale: currentLocale(),
-          title: options.title || ''
+          title: options.title || '',
+          timeZone: hostContext.timeZone,
+          hour12: hostContext.hour12
         });
       }
 
@@ -281,7 +301,13 @@
 
         lastTheme = theme;
         lastLocale = locale;
-        post({ type: 'dnc:theme', theme: theme, locale: locale });
+        post({
+          type: 'dnc:theme',
+          theme: theme,
+          locale: locale,
+          timeZone: hostContext.timeZone,
+          hour12: hostContext.hour12
+        });
       }
 
       if (typeof MutationObserver === 'function') {
@@ -305,7 +331,13 @@
         refresh: function () {
           lastTheme = currentTheme();
           lastLocale = currentLocale();
-          post({ type: 'dnc:theme', theme: lastTheme, locale: lastLocale });
+          post({
+            type: 'dnc:theme',
+            theme: lastTheme,
+            locale: lastLocale,
+            timeZone: hostContext.timeZone,
+            hour12: hostContext.hour12
+          });
         },
 
         navigate: function (path) {

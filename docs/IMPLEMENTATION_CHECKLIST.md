@@ -8,6 +8,36 @@
 
 ---
 
+## Recent Work — Email module: icon, navigation, auto-refresh, sync cadence, folders, timestamps (2026-12-01, `fix/email-module`)
+
+Implementation of `docs/EMAIL_MODULE_FIXES_PLAN.md` (v1.3). Unit-verified; the live click-through and the
+signed `.dncpkg` re-pack remain for the deployment environment.
+
+- ✓ **Drafts icon** — `drafts` (+ `draft` alias) added to `MaterialSvgIcons`; the sidebar emits `drafts`;
+  `GetPath_IconUsedByEmailSidebar_ReturnsPathData` guards every dynamic icon name.
+- ✓ **Back / Discard / Welcome navigation** — every panel transition is an `EmailState` method that
+  notifies (`CloseThreadAsync`, `DiscardComposeAsync`, `ShowAddAccount`, `ShowHelp`, `DismissConfirm`), so the
+  page that owns the panel switch re-renders. The empty thread panel now says _No message selected_.
+- ✓ **Auto-refresh** — the visible folder is re-read every 30 s with change detection
+  (`RefreshVisibleFolderAsync`); the poll never toggles `Busy`, clears the banner, or re-renders an unchanged
+  list.
+- ✓ **Sync cadence** — `EmailSyncOptions` binds `Email:Sync` (`ScanIntervalSeconds`, `MinAgeSeconds`,
+  `StartupDelaySeconds`, `SyncCallTimeoutSeconds`); defaults unchanged at 5 min / 45 s / 2 min. Opening an
+  account syncs it when the newest mailbox is older than 2 min. `EmailMailbox.LastSyncedAt` is now written
+  after each successful mailbox sync.
+- ✓ **Folder creation** — `CreateMailboxAsync` on `IEmailProvider` (IMAP `CreateAsync`, Gmail `Labels.Create`),
+  the account service and `POST api/v1/email/accounts/{id}/mailboxes` (201 / 400 / 404 / 409); `Depth` column
+  with PostgreSQL + SQL Server migrations; sidebar `+` button, parent picker and indentation.
+- ✓ **Timestamps** — `ModuleTimeFormatter` + `LocalTimestamp` format stored UTC instants with the viewer's
+  zone (per-instant offset from the browser) and clock preference (delivered in the `dnc:init`/`dnc:theme`
+  payload); the thread count is labelled and hidden for single-message threads.
+- ✓ **Tests** — Email 109, UI.Shared 301, SDK 56, Core.Server scheduler/host-theme 14; `DotNetCloud.CI.slnf`
+  0 warnings / 0 errors; Blazor standards gate clean. SDK re-packed as **0.7.6**.
+- ✓ **Live verified 2026-12-01** — deployed click-through confirmed by the user ("working good");
+  Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net (live index hash, package hash and signature bytes verified).
+
+---
+
 ## Recent Work — Database audit: 56 GB transaction log + unbounded retention tables (2026-11-25, `chore/db-cleanup`)
 
 Live audit of the production `DotNetCloud` database (SQL Server) found 58.7 GB total, of which **57.7 GB was the

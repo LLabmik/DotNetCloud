@@ -28,8 +28,13 @@ else
                 <span class="thread-subject">@(string.IsNullOrWhiteSpace(thread.Subject) ? "(No subject)" : thread.Subject)</span>
                 <span class="thread-meta">
                     <span class="thread-participants">@EmailState.FormatParticipants(thread.ParticipantsJson)</span>
-                    <span class="thread-count">@thread.MessageCount</span>
-                    <span>@FormatListDate(thread.LastMessageAt)</span>
+                    @if (thread.MessageCount > 1)
+                    {
+                        <span class="thread-count"
+                              title="@thread.MessageCount messages"
+                              aria-label="@thread.MessageCount messages">@thread.MessageCount</span>
+                    }
+                    <LocalTimestamp Utc="thread.LastMessageAt" Kind="TimestampKind.Auto" />
                 </span>
             </button>
         }

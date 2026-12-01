@@ -25,6 +25,23 @@ public interface IEmailAccountService
 
     /// <summary>Lists mailboxes for an account.</summary>
     Task<IReadOnlyList<EmailMailbox>> ListMailboxesAsync(Guid accountId, CallerContext caller, CancellationToken ct = default);
+
+    /// <summary>Creates a folder (or a subfolder) in an account.</summary>
+    Task<EmailMailbox> CreateMailboxAsync(
+        Guid accountId,
+        CreateEmailMailboxRequest request,
+        CallerContext caller,
+        CancellationToken ct = default);
+}
+
+/// <summary>Request DTO for creating an email mailbox (folder).</summary>
+public sealed record CreateEmailMailboxRequest
+{
+    /// <summary>The folder name (leaf only; no path separators).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The parent folder, or <see langword="null"/> to create a top-level folder.</summary>
+    public Guid? ParentMailboxId { get; init; }
 }
 
 /// <summary>Request DTO for creating an email account.</summary>

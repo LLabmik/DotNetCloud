@@ -145,6 +145,31 @@ public class EmailUiAssetsTests
         StringAssert.Contains(bridge, "dnc:ready");
     }
 
+    [TestMethod]
+    public void ThreadList_ShowsALabelledCountAndLocalTimestamp_NotFormatListDate()
+    {
+        var razor = ReadRepositorySource("src/Modules/Email/DotNetCloud.Modules.Email.Web/UI/ThreadListPanel.razor");
+
+        StringAssert.Contains(razor, "<LocalTimestamp", "the row timestamp must follow the viewer's zone and clock preference");
+        StringAssert.Contains(razor, "thread.MessageCount > 1", "a one-message thread must not show a bare number");
+        StringAssert.Contains(razor, "messages", "the count needs a label, not an unexplained digit");
+        Assert.IsFalse(
+            razor.Contains("FormatListDate", StringComparison.Ordinal),
+            "FormatListDate used DateTime.ToLocalTime() in a frame whose local zone is UTC");
+    }
+
+    [TestMethod]
+    public void ThreadDetail_UsesTheSharedLocalTimestamp()
+    {
+        var razor = ReadRepositorySource("src/Modules/Email/DotNetCloud.Modules.Email.Web/UI/ThreadDetailPanel.razor");
+
+        StringAssert.Contains(razor, "<LocalTimestamp");
+        StringAssert.Contains(razor, "TimestampKind.DateAndTime");
+        Assert.IsFalse(
+            razor.Contains("FormatDate(", StringComparison.Ordinal),
+            "the message header must not fall back to DateTime.ToLocalTime()");
+    }
+
     private static string ReadUiFile(string relativePath)
     {
         var path = Path.Combine(
@@ -154,5 +179,25 @@ public class EmailUiAssetsTests
 
         Assert.IsTrue(File.Exists(path), $"Expected UI asset was not copied to the test output: {path}");
         return File.ReadAllText(path);
+    }
+
+    private static string ReadRepositorySource(string relativePath)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "DotNetCloud.sln")))
+            {
+                var path = Path.Combine(directory.FullName, relativePath.Replace('/', Path.DirectorySeparatorChar));
+                Assert.IsTrue(File.Exists(path), $"Expected source file was not found: {path}");
+                return File.ReadAllText(path);
+            }
+
+            directory = directory.Parent;
+        }
+
+        Assert.Fail($"Could not locate DotNetCloud.sln above {AppContext.BaseDirectory}.");
+        return string.Empty;
     }
 }

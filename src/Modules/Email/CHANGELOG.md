@@ -2,6 +2,23 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.3
+
+- **Drafts icon.** The shared SVG map gains `drafts` (and a `draft` alias), so the sidebar no longer
+  renders the word "draft" as fallback text.
+- **Navigation.** Back, Discard and the Welcome "Add account" button go through `EmailState`
+  transitions that notify the page owning the panel switch; Back no longer hangs on
+  "Loading messages…".
+- **Live refresh.** The open folder is re-read every 30 seconds with change detection, and opening
+  an account syncs it when the newest mailbox sync is older than two minutes.
+- **Sync cadence.** The core scheduler's interval, minimum account age, startup delay and call
+  timeout are configurable through `Email:Sync`; `LastSyncedAt` is recorded for each mailbox.
+- **Folders.** Folders and subfolders can be created from the sidebar on IMAP and Gmail; a `Depth`
+  column (with PostgreSQL and SQL Server migrations) drives the sidebar indentation.
+- **Timestamps.** Thread and message times render in the viewer's time zone and 12/24-hour clock
+  preference (delivered by the shell in the frame payload), and a thread's message count is shown
+  only when it is more than one.
+
 ## 1.2.2
 
 Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 69.8 MB to 51.2 MB.

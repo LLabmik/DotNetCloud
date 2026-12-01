@@ -218,6 +218,13 @@ h4 {
   padding-bottom: 12px;
 }
 
+.sidebar-section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 6px;
+}
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -231,6 +238,11 @@ h4 {
   text-align: left;
   cursor: pointer;
   border-radius: 0;
+}
+
+/* Subfolders are indented by their nesting depth, set as a CSS custom property on the row. */
+.nav-item.folder-item {
+  padding-left: calc(14px + (var(--depth, 0) * 14px));
 }
 
 .nav-item:hover {

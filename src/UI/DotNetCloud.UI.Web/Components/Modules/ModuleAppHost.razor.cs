@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Ui;
+using DotNetCloud.UI.Shared.Services;
 using DotNetCloud.UI.Web.Client.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -170,6 +171,14 @@ public partial class ModuleAppHost : ComponentBase, IAsyncDisposable
     [Inject]
     private IJSRuntime JSRuntime { get; set; } = default!;
 
+    /// <summary>
+    /// The shell's time-zone and clock preference, sent into the frame. A module frame cannot read
+    /// either one itself (opaque origin, no storage) and cannot resolve an IANA id (invariant
+    /// globalization), so the shell has to hand both down in the handshake payload.
+    /// </summary>
+    [Inject]
+    private BrowserTimeProvider TimeProvider { get; set; } = default!;
+
     [Inject]
     private NavigationManager Navigation { get; set; } = default!;
 
@@ -236,6 +245,8 @@ public partial class ModuleAppHost : ComponentBase, IAsyncDisposable
 
         try
         {
+            await TimeProvider.EnsureInitializedAsync();
+
             _selfRef ??= DotNetObjectReference.Create(this);
             _handle = await JSRuntime.InvokeAsync<IJSObjectReference>(
                 "dotnetcloudModuleApp.mount",
@@ -247,6 +258,8 @@ public partial class ModuleAppHost : ComponentBase, IAsyncDisposable
                     title = DisplayTitle,
                     role = "app",
                     handshakeTimeoutMs = (int)HandshakeTimeout.TotalMilliseconds,
+                    timeZone = TimeProvider.IanaTimeZone,
+                    hour12 = !TimeProvider.Use24HourClock,
                 });
         }
         finally

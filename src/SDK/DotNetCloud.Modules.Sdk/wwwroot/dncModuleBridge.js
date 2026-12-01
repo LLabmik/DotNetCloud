@@ -41,6 +41,8 @@
     moduleId: '',
     theme: 'light',
     locale: 'en',
+    timeZoneId: 'UTC',
+    hour12: true,
     title: '',
     listeners: { init: [], theme: [], consent: [] },
     started_at: 0,
@@ -222,6 +224,9 @@
         state.theme = data.theme === 'dark' ? 'dark' : 'light';
         state.locale = typeof data.locale === 'string' ? data.locale : 'en';
         state.title = typeof data.title === 'string' ? data.title : '';
+        state.timeZoneId =
+          typeof data.timeZone === 'string' && data.timeZone.length > 0 ? data.timeZone : state.timeZoneId;
+        state.hour12 = data.hour12 !== false;
 
         document.documentElement.setAttribute('data-theme', state.theme);
         document.documentElement.setAttribute('lang', state.locale);
@@ -229,15 +234,30 @@
         // Announce readiness only after the host handshake: the host uses this as its liveness
         // signal, so a thrown listener must not swallow it.
         post({ type: 'dnc:ready' });
-        emit('init', { role: state.role, moduleId: state.moduleId, theme: state.theme, locale: state.locale });
+        emit('init', {
+          role: state.role,
+          moduleId: state.moduleId,
+          theme: state.theme,
+          locale: state.locale,
+          timeZoneId: state.timeZoneId,
+          hour12: state.hour12
+        });
         break;
 
       case 'dnc:theme':
         state.theme = data.theme === 'dark' ? 'dark' : 'light';
         state.locale = typeof data.locale === 'string' ? data.locale : state.locale;
+        state.timeZoneId =
+          typeof data.timeZone === 'string' && data.timeZone.length > 0 ? data.timeZone : state.timeZoneId;
+        state.hour12 = data.hour12 !== false;
         document.documentElement.setAttribute('data-theme', state.theme);
         document.documentElement.setAttribute('lang', state.locale);
-        emit('theme', { theme: state.theme, locale: state.locale });
+        emit('theme', {
+          theme: state.theme,
+          locale: state.locale,
+          timeZoneId: state.timeZoneId,
+          hour12: state.hour12
+        });
         break;
 
       case 'dnc:consentResult':
@@ -308,10 +328,29 @@
       return bridge;
     },
 
-    /** Registers a listener for 'init' | 'theme' | 'consent'. */
+    /**
+     * Registers a listener for 'init' | 'theme' | 'consent'.
+     *
+     * A late 'theme' listener is replayed the context already received: Blazor subscribes after the
+     * bridge has answered the handshake, so without the replay the C# side would keep the defaults
+     * (light, UTC, 12-hour) until the user toggled the theme.
+     */
     on: function (name, handler) {
       if (Object.prototype.hasOwnProperty.call(state.listeners, name) && typeof handler === 'function') {
         state.listeners[name].push(handler);
+
+        if (name === 'theme') {
+          try {
+            handler({
+              theme: state.theme,
+              locale: state.locale,
+              timeZoneId: state.timeZoneId,
+              hour12: state.hour12
+            });
+          } catch (e) {
+            /* a broken listener must not break the bridge */
+          }
+        }
       }
       return bridge;
     },
@@ -374,6 +413,16 @@
     /** Current theme handed down by the core ('light' | 'dark'). */
     getTheme: function () {
       return state.theme;
+    },
+
+    /** IANA time zone handed down by the core (e.g. 'America/Chicago'). */
+    getTimeZone: function () {
+      return state.timeZoneId;
+    },
+
+    /** Whether the viewer's clock preference is 12-hour. */
+    getHour12: function () {
+      return state.hour12;
     },
 
     /** Stops the bridge and removes its listeners. */
