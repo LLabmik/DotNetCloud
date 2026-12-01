@@ -7813,7 +7813,7 @@ the rule and `StoreRequiredModuleTests` pins the list.
 
 ## Email Module — Icon, Navigation, Live Refresh, Sync Cadence, Folders, Timestamps (2026-12-01, `fix/email-module`)
 
-**Status:** completed (unit-verified) — live click-through and signed `.dncpkg` re-pack pending
+**Status:** completed and live-verified (2026-12-01)
 
 **Source plan:** `docs/EMAIL_MODULE_FIXES_PLAN.md` (v1.3).
 
@@ -7845,5 +7845,6 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - `dotnet test tests/DotNetCloud.Core.Server.Tests --filter "EmailSyncScheduler|ModuleAppHostTheme"` — 14/14.
 - `bash scripts/check-blazor-standards.sh` — no violations.
 - Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
-- ☐ Live click-through on a deployed branch build; ☐ signed Email `.dncpkg` re-pack.
+- ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
+- ✓ Email `1.2.2` packed and signed with `store-2027`; catalogue built and index verified.
 

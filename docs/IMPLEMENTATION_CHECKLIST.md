@@ -33,8 +33,8 @@ signed `.dncpkg` re-pack remain for the deployment environment.
   payload); the thread count is labelled and hidden for single-message threads.
 - ✓ **Tests** — Email 109, UI.Shared 301, SDK 56, Core.Server scheduler/host-theme 14; `DotNetCloud.CI.slnf`
   0 warnings / 0 errors; Blazor standards gate clean. SDK re-packed as **0.7.6**.
-- ☐ **Live verification pending** — deployed click-through (drafts icon, Back, auto-arrival, folder nesting,
-  viewer-zone timestamps) and the signed Email `.dncpkg` re-pack.
+- ✓ **Live verified 2026-12-01** — deployed click-through confirmed by the user ("working good");
+  Email `1.2.2` packed and signed with `store-2027`, catalogue built and index verified.
 
 ---
 

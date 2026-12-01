@@ -2,7 +2,7 @@
 
 > **Version:** 1.3
 > **Created:** 2026-11-30
-> **Status:** Implemented and unit-verified (2026-12-01) — live verification and `.dncpkg` re-pack pending
+> **Status:** Implemented, unit-verified and live-verified (2026-12-01)
 > **Branch:** `fix/email-module`
 
 ---
@@ -242,8 +242,8 @@
 - ✓ `dotnet test tests/DotNetCloud.UI.Shared.Tests` (301/301)
 - ✓ `dotnet test tests/DotNetCloud.Core.Server.Tests --filter EmailSyncScheduler` (14/14 with the host-theme guards)
 - ✓ `bash scripts/check-blazor-standards.sh`
-- ✓ SDK re-pack (`0.7.6`) — ☐ module `.dncpkg` re-pack (needs the release signing key)
-- ☐ Live click-through on the deployment (branch build) — **not runnable in this environment; required before commit/deploy**: Drafts icon renders; open message → Back returns to the folder with the list; new mail arrives without a manual refresh (≤ cadence + 30 s); discard returns to the last folder, refreshed; create folder and subfolder appear nested after creation; thread row shows a time for today's mail and a full date+time tooltip in the **viewer's** zone, flipping between 12h and 24h when the profile clock setting changes. Live verification is **required** — unit tests missed 8 defects in a previous module conversion.
+- ✓ SDK re-pack (`0.7.6`) and module `.dncpkg` re-pack (`1.2.2`, signed with `store-2027`)
+- ✓ Live click-through on the deployment (verified 2026-12-01): Drafts icon renders; open message → Back returns to the folder with the list; new mail arrives without a manual refresh (≤ cadence + 30 s); discard returns to the last folder, refreshed; create folder and subfolder appear nested after creation; thread row shows a time for today's mail and a full date+time tooltip in the **viewer's** zone, flipping between 12h and 24h when the profile clock setting changes. Live verification is **required** — unit tests missed 8 defects in a previous module conversion.
 
 ---
 
@@ -260,8 +260,8 @@
 | `bash scripts/check-blazor-standards.sh` | ✓ no violations |
 | SDK re-pack (`pack-module-sdk.ps1 -Version 0.7.6`) + `DotNetCloudSdkVersion` bump | ✓ |
 | EF migrations `AddEmailMailboxDepth` (PostgreSQL) and `AddEmailMailboxDepth_SqlServer` | ✓ generated |
-| Live click-through on the deployment | ☐ pending — requires a published branch build |
-| Email `.dncpkg` re-pack | ☐ pending — requires the release signing key |
+| Live click-through on the deployment | ✓ 2026-12-01 on the dev instance — user-confirmed ("working good") |
+| Email `.dncpkg` re-pack | ✓ `1.2.2` packed and signed with `store-2027`; catalogue built, index verified |
 
 ---
 
