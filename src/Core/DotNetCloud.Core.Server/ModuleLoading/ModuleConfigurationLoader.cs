@@ -80,7 +80,7 @@ internal sealed class ModuleConfigurationLoader
 
         _logger.LogInformation(
             "Loaded {Count} configuration values for module {ModuleId}",
-            config.Count, moduleId);
+            config.Count, LogSanitizer.Sanitize(moduleId));
 
         return config;
     }
@@ -96,7 +96,7 @@ internal sealed class ModuleConfigurationLoader
         if (!File.Exists(appSettingsPath))
         {
             _logger.LogDebug("No appsettings.json found for module {ModuleId} at {Path}",
-                moduleId, appSettingsPath);
+                LogSanitizer.Sanitize(moduleId), LogSanitizer.Sanitize(appSettingsPath));
             return config;
         }
 
@@ -109,13 +109,13 @@ internal sealed class ModuleConfigurationLoader
 
             _logger.LogDebug(
                 "Loaded {Count} settings from {Path} for module {ModuleId}",
-                config.Count, appSettingsPath, moduleId);
+                config.Count, LogSanitizer.Sanitize(appSettingsPath), LogSanitizer.Sanitize(moduleId));
         }
         catch (JsonException ex)
         {
             _logger.LogError(ex,
                 "Failed to parse appsettings.json for module {ModuleId} at {Path}",
-                moduleId, appSettingsPath);
+                LogSanitizer.Sanitize(moduleId), LogSanitizer.Sanitize(appSettingsPath));
         }
 
         return config;
@@ -139,7 +139,7 @@ internal sealed class ModuleConfigurationLoader
 
         _logger.LogDebug(
             "Loaded {Count} system settings for module {ModuleId}",
-            config.Count, moduleId);
+            config.Count, LogSanitizer.Sanitize(moduleId));
 
         return config;
     }
