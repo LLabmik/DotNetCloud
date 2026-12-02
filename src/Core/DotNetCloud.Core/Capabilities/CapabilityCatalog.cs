@@ -139,6 +139,8 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "ListFiles")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "DownloadFile")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "DeleteFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "CreateFolder")] = nameof(IFileWriter),
 
         // Media library: the module manages only its own media type, and the core does the scan.
         [Rpc(ModuleApiService, "GetMediaLibrarySources")] = nameof(IMediaLibrary),

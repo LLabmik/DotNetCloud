@@ -3,6 +3,7 @@ using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Server.Grpc.Interceptors;
 using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.Grpc.Services;
+using DotNetCloud.Core.Services.ModuleApis;
 using Grpc.Core;
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
 
@@ -72,6 +73,12 @@ internal static class ModuleRestMethods
 
     /// <summary><c>POST /files</c>.</summary>
     public const string UploadFile = Service + "UploadFile";
+
+    /// <summary><c>DELETE /files/{nodeId}</c>.</summary>
+    public const string DeleteFile = Service + "DeleteFile";
+
+    /// <summary><c>POST /files/folders</c>.</summary>
+    public const string CreateFolder = Service + "CreateFolder";
 
     /// <summary><c>GET /media-library/sources</c>.</summary>
     public const string GetMediaLibrarySources = Service + "GetMediaLibrarySources";
@@ -272,6 +279,21 @@ internal sealed class ModuleRestApiService
         {
             var response = await _api.GetTeamsForUser(
                 new Api.GetTeamsForUserRequest { UserId = userId },
+                context);
+
+            return Json(new { teams = response.Teams.Select(ToTeam).ToArray() });
+        });
+
+    /// <summary>Handles <c>GET /me/teams</c>: the acting user's teams.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <returns>The acting user's teams.</returns>
+    public Task<IResult> GetMyTeamsAsync(HttpContext http) =>
+        ExecuteAsync(http, ModuleRestMethods.GetTeamsForUser, async context =>
+        {
+            var (_, userId) = RequireActingUser(context);
+
+            var response = await _api.GetTeamsForUser(
+                new Api.GetTeamsForUserRequest { UserId = userId.ToString() },
                 context);
 
             return Json(new { teams = response.Teams.Select(ToTeam).ToArray() });
@@ -495,6 +517,45 @@ internal sealed class ModuleRestApiService
                 context.CancellationToken);
 
             return Json(new { node = ToFileNode(saved.Node!) });
+        });
+
+    /// <summary>Handles <c>DELETE /files/{nodeId}</c>: moves a node to the user's Files trash.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The node to remove.</param>
+    /// <returns>Whether a live node was moved to the trash.</returns>
+    public Task<IResult> DeleteFileAsync(HttpContext http, string nodeId) =>
+        ExecuteAsync(http, ModuleRestMethods.DeleteFile, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            if (!Guid.TryParse(nodeId, out var id) || id == Guid.Empty)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "nodeId must be a GUID."));
+            }
+
+            var result = await _files.DeleteAsync(moduleId, userId, id, context.CancellationToken);
+
+            return Json(new { success = result.Status == FilesAccessStatus.Success });
+        });
+
+    /// <summary>Handles <c>POST /files/folders?parentId=&amp;name=</c>: creates a folder.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="parentId">Parent folder; empty creates at the user's root.</param>
+    /// <param name="name">Folder name.</param>
+    /// <returns>The created folder.</returns>
+    public Task<IResult> CreateFolderAsync(HttpContext http, string? parentId, string name) =>
+        ExecuteAsync(http, ModuleRestMethods.CreateFolder, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            var created = await _files.CreateFolderAsync(
+                moduleId,
+                userId,
+                Guid.TryParse(parentId, out var folderId) && folderId != Guid.Empty ? folderId : null,
+                name,
+                context.CancellationToken);
+
+            return Json(new { node = ToFileNode(created.Node!) });
         });
 
     // --- Media library (IMediaLibrary) ----------------------------------------------------------

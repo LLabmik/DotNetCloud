@@ -289,6 +289,8 @@ message DeleteNodeRequest {
 message DeleteNodeResponse {
   bool success = 1;
   string error_message = 2;
+  // False when no live node matched, so the caller can tell "already gone" from "refused".
+  bool found = 3;
 }
 
 // --- Trash ---

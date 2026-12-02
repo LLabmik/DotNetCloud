@@ -37,6 +37,8 @@ public class ModuleApiContractTests
         "ListFiles",
         "DownloadFile",
         "UploadFile",
+        "DeleteFile",
+        "CreateFolder",
         "GetMediaLibrarySources",
         "SetMediaLibrarySources",
         "ListMediaLibraryFolders",

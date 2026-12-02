@@ -442,10 +442,13 @@ feature staying deleted.
 
 - ✓ `DownloadFile` implemented for real via `IDownloadService` (it previously streamed empty placeholders): whole-file and chunked storage both work, historic version numbers are rejected rather than silently answered with the latest content.
 - ✓ `IFilesApiClient` gained `ListChildrenAsync`, `OpenReadAsync` (spooled stream) and `UploadFileAsync` (4 MiB chunk manifest → initiate → missing chunks → complete); every call carries a core-minted assertion for the acting user.
+- ✓ Follow-up (2026-12-02): `IFileWriter` gained `DeleteAsync` (moves the node to the user's Files trash — recoverable) and `CreateFolderAsync`; `IFilesApiClient` gained `DeleteNodeAsync`/`CreateFolderAsync`; `module_api.proto` gained `DeleteFile`/`CreateFolder`; `DeleteNodeResponse.found` separates "already gone" from "refused"; REST facade gained `DELETE /files/{nodeId}` and `POST /files/folders`.
 
 **SDK**
 
 - ✓ `IDncModuleApi` gained `ListFilesAsync`, `DownloadFileAsync` and `UploadFileAsync`, implemented over gRPC (streaming), over the REST facade, and in the in-memory test double.
+- ✓ Follow-up (2026-12-02): `IDncModuleApi` gained `GetTeamsForUserAsync`/`GetTeamAsync` (gRPC empty target = acting user; REST `GET /me/teams` and `GET /teams/{id}`) and `DeleteFileAsync`/`CreateFolderAsync`, implemented by all three clients including `InMemoryDncModuleApi`.
+- ✓ Follow-up (2026-12-02): the team RPCs require `profile` consent, but `ModuleCapabilityScopes` (F18) was deliberately **not** extended for `ITeamDirectory`/`IOrganizationDirectory` — that would reject every already-published package declaring the team capability with other scopes (Photos has `ITeamDirectory` + `files:read`/`notifications:send`), so the requirement stays a runtime consent check; the store's `STORE_POLICY.md` §4 catalogue now lists `profile` (it was already in `StorePolicy.KnownScopes` and `declarations.json`).
 
 **Email module**
 

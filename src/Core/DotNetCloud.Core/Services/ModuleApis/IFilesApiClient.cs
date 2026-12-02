@@ -56,6 +56,32 @@ public interface IFilesApiClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Moves a node of a user's Files tree to that user's trash.
+    /// </summary>
+    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="nodeId">The node to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The outcome, or why the node could not be removed.</returns>
+    Task<FileDeleteResult> DeleteNodeAsync(
+        Guid ownerId,
+        Guid nodeId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a folder in a user's Files tree.
+    /// </summary>
+    /// <param name="ownerId">The user whose files receive the folder.</param>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="name">Folder name, already sanitized by the caller.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created folder, or why it could not be created.</returns>
+    Task<FileWriteResult> CreateFolderAsync(
+        Guid ownerId,
+        Guid? parentId,
+        string name,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Lists one folder for the media-library source picker, including the virtual
     /// <c>_DotNetCloud</c> root and the admin shared mounts beneath it.
     /// </summary>

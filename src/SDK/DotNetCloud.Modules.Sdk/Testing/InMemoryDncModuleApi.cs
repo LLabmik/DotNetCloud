@@ -47,6 +47,15 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     /// <summary>Gets the uploads the module performed, as (parent, name, content) tuples.</summary>
     public List<(string? ParentId, string FileName, byte[] Content)> UploadedFiles { get; } = [];
 
+    /// <summary>Gets the node ids the module deleted.</summary>
+    public List<string> DeletedFiles { get; } = [];
+
+    /// <summary>Gets the folders the module created, as (parent id, name) pairs.</summary>
+    public List<(string? ParentId, string Name)> CreatedFolders { get; } = [];
+
+    /// <summary>Gets the teams the acting user can see, keyed by team id.</summary>
+    public Dictionary<string, Api.DncTeam> Teams { get; } = new(StringComparer.Ordinal);
+
     /// <summary>Gets the media-library sources the module persisted.</summary>
     public List<Api.DncMediaLibrarySource> MediaSources { get; } = [];
 
@@ -96,6 +105,15 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
 
         return Task.FromResult<IReadOnlyList<Api.DncModuleUser>>(matches);
     }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<Api.DncTeam>> GetTeamsForUserAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<Api.DncTeam>>(
+            Teams.Values.OrderBy(team => team.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+
+    /// <inheritdoc />
+    public Task<Api.DncTeam?> GetTeamAsync(string teamId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Teams.TryGetValue(teamId, out var team) ? team : null);
 
     /// <inheritdoc />
     public Task<int> SendNotificationAsync(
@@ -219,6 +237,37 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         FileContents[node.Id] = bytes;
         UploadedFiles.Add((parentId, fileName, bytes));
         return node;
+    }
+
+    /// <inheritdoc />
+    public Task DeleteFileAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        Files.Remove(nodeId);
+        FileContents.Remove(nodeId);
+        DeletedFiles.Add(nodeId);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileNode> CreateFolderAsync(
+        string? parentId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var node = new Api.DncFileNode(
+            Guid.CreateVersion7().ToString(),
+            name,
+            "Folder",
+            string.Empty,
+            0,
+            parentId ?? string.Empty,
+            DateTimeOffset.UtcNow.ToString("O"));
+
+        Files[node.Id] = node;
+        CreatedFolders.Add((parentId, name));
+        return Task.FromResult(node);
     }
 
     /// <inheritdoc />

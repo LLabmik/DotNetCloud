@@ -515,7 +515,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         if (node is null)
         {
-            return new DeleteNodeResponse { Success = false, ErrorMessage = "Node not found." };
+            return new DeleteNodeResponse
+            {
+                Success = false,
+                Found = false,
+                ErrorMessage = "Node not found.",
+            };
         }
 
         node.IsDeleted = true;

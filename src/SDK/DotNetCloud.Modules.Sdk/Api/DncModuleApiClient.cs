@@ -85,6 +85,31 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DncTeam>> GetTeamsForUserAsync(CancellationToken cancellationToken = default)
+    {
+        // An empty target means "the acting user", so no id ever crosses the wire.
+        var response = await _client.GetTeamsForUserAsync(
+            new ModuleApiV1.GetTeamsForUserRequest(),
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Teams.Select(ToTeam).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<DncTeam?> GetTeamAsync(string teamId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+
+        var response = await _client.GetTeamAsync(
+            new ModuleApiV1.GetTeamRequest { TeamId = teamId },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Found && response.Team is not null ? ToTeam(response.Team) : null;
+    }
+
+    /// <inheritdoc />
     public async Task<int> SendNotificationAsync(
         DncNotification notification,
         CancellationToken cancellationToken = default)
@@ -478,6 +503,43 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         return ToFileNode(response.Node);
     }
 
+    /// <inheritdoc />
+    public async Task DeleteFileAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        // success = false means "no live node matched", which is the caller's intended end state.
+        await _client.DeleteFileAsync(
+            new ModuleApiV1.DeleteFileRequest { NodeId = nodeId },
+            Metadata(),
+            cancellationToken: cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileNode> CreateFolderAsync(
+        string? parentId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var response = await _client.CreateFolderAsync(
+            new ModuleApiV1.CreateFolderRequest
+            {
+                ParentId = parentId ?? string.Empty,
+                Name = name,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Node is null
+            ? throw new DncModuleApiException(
+                "MODULE_API_EMPTY_RESPONSE",
+                "The core accepted the folder request but returned no node.",
+                statusCode: 200)
+            : ToFileNode(response.Node);
+    }
+
     private Metadata Metadata() => _environment.CreateMetadata();
 
     private static DncFileNode ToFileNode(ModuleApiV1.ModuleFileNode node) => new(
@@ -495,6 +557,14 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         user.AvatarUrl,
         user.IsActive,
         user.Email);
+
+    private static DncTeam ToTeam(ModuleApiV1.ModuleTeam team) => new(
+        team.Id,
+        team.OrganizationId,
+        team.Name,
+        team.Description,
+        team.MemberCount,
+        team.CreatedAt);
 
     private static DncMediaLibrarySource ToMediaSource(ModuleApiV1.ModuleMediaLibrarySource source) => new(
         source.SourceKind,

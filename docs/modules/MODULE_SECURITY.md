@@ -235,11 +235,15 @@ the drive — reaches them through the core, never through another module:
 rpc ListFiles (ListFilesRequest) returns (ListFilesResponse);        // IFileDirectory, files:read
 rpc DownloadFile (DownloadFileRequest) returns (stream FileContentChunk); // IFileDirectory, files:read
 rpc UploadFile (stream UploadFileRequest) returns (UploadFileResponse);   // IFileWriter, files:write
+rpc DeleteFile (DeleteFileRequest) returns (DeleteFileResponse);     // IFileWriter, files:write
+rpc CreateFolder (CreateFolderRequest) returns (CreateFolderResponse);    // IFileWriter, files:write
 ```
 
 REST facade: `GET /internal/moduleapi/v1/files?parentId=`,
-`GET /internal/moduleapi/v1/files/{nodeId}/content` and
-`POST /internal/moduleapi/v1/files?parentId=&fileName=&contentType=` (the request body is the content).
+`GET /internal/moduleapi/v1/files/{nodeId}/content`,
+`POST /internal/moduleapi/v1/files?parentId=&fileName=&contentType=` (the request body is the content),
+`DELETE /internal/moduleapi/v1/files/{nodeId}` and
+`POST /internal/moduleapi/v1/files/folders?parentId=&name=`.
 
 **Why it is brokered rather than direct.** A module may not dial another module's socket, read its
 schema or hold its credential (§4.1 of the sandbox plan). The core calls the Files module over the
@@ -250,9 +254,9 @@ still apply (including shared-folder and quota rules). The module never names a 
 **Three gates, in order.**
 
 1. **Transport** — the module credential proves which process is calling.
-2. **Capability** — `ListFiles`/`DownloadFile` map to `IFileDirectory`, `UploadFile` to
-   `IFileWriter`; both are **Restricted**, so the install needs an explicit grant, and a module that
-   only exports can be granted read-only access.
+2. **Capability** — `ListFiles`/`DownloadFile` map to `IFileDirectory`, `UploadFile`/`DeleteFile`/
+   `CreateFolder` to `IFileWriter`; both are **Restricted**, so the install needs an explicit grant,
+   and a module that only exports can be granted read-only access.
 3. **Consent** — `(module, user, files:read)` for reads and `(module, user, files:write)` for writes.
    A missing consent fails with `MODULE_CONSENT_REQUIRED` (REST: `403` + `details.consentScopes`),
    which is what the module UI turns into a consent prompt.
@@ -260,10 +264,12 @@ still apply (including shared-folder and quota rules). The module never names a 
 There is **no module-scope form**: a call without a verified end-user assertion is answered
 `UNAUTHENTICATED` rather than guessed at, because "whose files" has no safe default.
 
-**Bounds.** One save may carry at most 100 MiB; a listing is capped at 500 entries per page; the
-file name is reduced to a single sanitized path segment by the core (a module cannot write outside
-the user's tree by naming `../../…`). Reading and writing the user's own tree is all the capability
-can express — rename, move and delete stay with the Files UI.
+**Bounds.** One save may carry at most 100 MiB; a listing is capped at 500 entries per page; a file
+or folder name is reduced to a single sanitized path segment by the core (a module cannot write
+outside the user's tree by naming `../../…`, and a folder name with nothing usable is rejected with
+`InvalidArgument`). Deleting moves the node to the user's Files **trash** — the same soft delete the
+Files UI performs, so the user can restore it — and deleting a node that is already gone answers
+`success = false` rather than an error. Rename, move and sharing stay with the Files UI.
 
 **Boundary statement.** The capability is only as strong as the Files module's own authorization:
 the core asserts _who_ is asking, and the Files module decides _what that user may touch_. A module

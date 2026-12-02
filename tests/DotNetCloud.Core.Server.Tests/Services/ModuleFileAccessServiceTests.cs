@@ -179,6 +179,92 @@ public class ModuleFileAccessServiceTests
         Assert.AreEqual("application/octet-stream", capturedType);
     }
 
+    [TestMethod]
+    public async Task DeleteAsync_WithoutFilesWriteConsent_ThrowsConsentRequiredAndDoesNotCallFiles()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.DeleteAsync(ModuleId, UserId, Guid.CreateVersion7(), CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
+        StringAssert.Contains(ex.Trailers.GetValue("consent-scopes"), "files:write");
+        files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task DeleteAsync_NodeAlreadyGone_ReturnsNotFoundInsteadOfThrowing()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.DeleteNodeAsync(UserId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileDeleteResult { Status = FilesAccessStatus.NotFound });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var result = await service.DeleteAsync(ModuleId, UserId, Guid.CreateVersion7(), CancellationToken.None);
+
+        Assert.AreEqual(FilesAccessStatus.NotFound, result.Status);
+    }
+
+    [TestMethod]
+    public async Task DeleteAsync_WithConsent_DeletesTheNodeForTheActingUser()
+    {
+        var nodeId = Guid.CreateVersion7();
+
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.DeleteNodeAsync(UserId, nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileDeleteResult { Status = FilesAccessStatus.Success });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var result = await service.DeleteAsync(ModuleId, UserId, nodeId, CancellationToken.None);
+
+        Assert.AreEqual(FilesAccessStatus.Success, result.Status);
+        files.Verify(client => client.DeleteNodeAsync(UserId, nodeId, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task CreateFolderAsync_HostileName_IsReducedToOneSegment()
+    {
+        string? capturedName = null;
+
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.CreateFolderAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, Guid?, string, CancellationToken>((_, _, name, _) => capturedName = name)
+            .ReturnsAsync(new FileWriteResult
+            {
+                Status = FilesAccessStatus.Success,
+                Node = new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "Whiteboards", NodeType = "Folder" },
+            });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        await service.CreateFolderAsync(ModuleId, UserId, null, "../../Whiteboards", CancellationToken.None);
+
+        Assert.AreEqual("Whiteboards", capturedName);
+    }
+
+    [TestMethod]
+    public async Task CreateFolderAsync_UnusableName_ThrowsInvalidArgumentAndDoesNotCallFiles()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.CreateFolderAsync(ModuleId, UserId, null, "..", CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        files.VerifyNoOtherCalls();
+    }
+
     private static ModuleFileAccessService CreateService(
         Mock<IFilesApiClient> files,
         IReadOnlyList<string> grantedScopes)
