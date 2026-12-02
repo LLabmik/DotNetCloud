@@ -222,6 +222,82 @@ public class DncModuleRestClientTests
         CollectionAssert.AreEqual(new byte[] { 1, 2 }, buffer.ToArray());
     }
 
+    [TestMethod]
+    public async Task GetTeamsForUser_RequestsMeTeamsAndMapsTheTeam()
+    {
+        var handler = new RecordingHandler(_ => Json(
+            """{"teams":[{"id":"t1","organizationId":"o1","name":"Design","description":"Design team","memberCount":4,"createdAt":"2026-11-01T00:00:00Z"}]}"""));
+
+        using var client = CreateClient(handler);
+
+        var teams = await client.GetTeamsForUserAsync();
+
+        Assert.HasCount(1, teams);
+        Assert.AreEqual("Design", teams[0].Name);
+        Assert.AreEqual(4, teams[0].MemberCount);
+        Assert.AreEqual("/internal/moduleapi/v1/me/teams", handler.LastRequest!.RequestUri!.AbsolutePath);
+    }
+
+    [TestMethod]
+    public async Task GetTeam_NotFound_ReturnsNull()
+    {
+        var handler = new RecordingHandler(_ => Json("""{"found":false,"team":null}"""));
+        using var client = CreateClient(handler);
+
+        Assert.IsNull(await client.GetTeamAsync("missing"));
+        Assert.AreEqual("/internal/moduleapi/v1/teams/missing", handler.LastRequest!.RequestUri!.AbsolutePath);
+    }
+
+    [TestMethod]
+    public async Task DeleteFile_SendsDeleteForTheNode()
+    {
+        var handler = new RecordingHandler(_ => Json("""{"success":true}"""));
+
+        using var client = CreateClient(handler);
+
+        await client.DeleteFileAsync("n1");
+
+        Assert.AreEqual(HttpMethod.Delete, handler.LastRequest!.Method);
+        StringAssert.EndsWith(handler.LastRequest.RequestUri!.AbsolutePath, "/files/n1");
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_PostsNameAndParentAndReturnsTheNode()
+    {
+        var parentId = Guid.CreateVersion7();
+        var handler = new RecordingHandler(_ => Json(
+            """{"node":{"id":"f1","name":"Whiteboards","nodeType":"Folder","mimeType":"","size":0,"parentId":"","updatedAt":""}}"""));
+
+        using var client = CreateClient(handler);
+
+        var node = await client.CreateFolderAsync(parentId.ToString(), "Whiteboards");
+
+        Assert.AreEqual("Folder", node.NodeType);
+        Assert.AreEqual("Whiteboards", node.Name);
+        Assert.AreEqual(HttpMethod.Post, handler.LastRequest!.Method);
+        StringAssert.EndsWith(handler.LastRequest.RequestUri!.AbsolutePath, "/files/folders");
+        StringAssert.Contains(handler.LastRequest.RequestUri.Query, "name=Whiteboards");
+        StringAssert.Contains(handler.LastRequest.RequestUri.Query, "parentId=" + parentId);
+    }
+
+    [TestMethod]
+    public async Task InMemoryHarness_RoundTripsTeamsFoldersAndDeletes()
+    {
+        var api = new InMemoryDncModuleApi();
+        api.Teams["t1"] = new DncTeam("t1", "o1", "Design", "Design team", 4, "2026-11-01T00:00:00Z");
+
+        Assert.HasCount(1, await api.GetTeamsForUserAsync());
+        Assert.AreEqual("Design", (await api.GetTeamAsync("t1"))!.Name);
+
+        var folder = await api.CreateFolderAsync(null, "Whiteboards");
+        Assert.AreEqual("Folder", folder.NodeType);
+        Assert.HasCount(1, await api.ListFilesAsync());
+
+        await api.DeleteFileAsync(folder.Id);
+        Assert.HasCount(0, await api.ListFilesAsync());
+        CollectionAssert.AreEqual(new[] { folder.Id }, api.DeletedFiles.ToArray());
+    }
+
     private static DncModuleRestClient CreateClient(RecordingHandler handler, string? assertion = null) =>
         new(
             new Uri("https://core.example/internal/moduleapi/v1"),

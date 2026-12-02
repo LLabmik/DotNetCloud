@@ -39,6 +39,7 @@ internal static class ModuleRestEndpointExtensions
             api.GetGroupsForUserAsync(http, userId));
         group.MapGet("/users/{userId}/teams", (HttpContext http, ModuleRestApiService api, string userId) =>
             api.GetTeamsForUserAsync(http, userId));
+        group.MapGet("/me/teams", (HttpContext http, ModuleRestApiService api) => api.GetMyTeamsAsync(http));
 
         group.MapGet("/groups/{groupId}", (HttpContext http, ModuleRestApiService api, string groupId) =>
             api.GetGroupAsync(http, groupId));
@@ -80,6 +81,10 @@ internal static class ModuleRestEndpointExtensions
             api.DownloadFileAsync(http, nodeId));
         group.MapPost("/files", (HttpContext http, ModuleRestApiService api, string? parentId, string fileName, string? contentType) =>
             api.UploadFileAsync(http, parentId, fileName, contentType));
+        group.MapDelete("/files/{nodeId}", (HttpContext http, ModuleRestApiService api, string nodeId) =>
+            api.DeleteFileAsync(http, nodeId));
+        group.MapPost("/files/folders", (HttpContext http, ModuleRestApiService api, string? parentId, string name) =>
+            api.CreateFolderAsync(http, parentId, name));
 
         // Media library (IMediaLibrary): per-module sources, folder picker and core-side scans.
         group.MapGet("/media-library/sources", (HttpContext http, ModuleRestApiService api) =>

@@ -263,8 +263,12 @@ a load error instead of a silently missing capability.
 
 - **Consent coverage (F18).** Once you declare any `userConsentScopes`, every capability that reaches
   personal data must be covered: `IUserDirectory`/`ICurrentUserContext` → `profile`,
-  `IStorageProvider` → `files:read`, `INotificationService` → `notifications:send`. Otherwise the user
-  could be handing over data through a scope nobody approved.
+  `IStorageProvider`/`IFileDirectory` → `files:read`, `IFileWriter` → `files:write`,
+  `INotificationService` → `notifications:send`. Otherwise the user could be handing over data
+  through a scope nobody approved. The team/organization directory RPCs additionally require
+  `profile` consent at **runtime**, even though F18 does not map `ITeamDirectory`/
+  `IOrganizationDirectory`; declare `profile` when you use them, or the call answers
+  `MODULE_CONSENT_REQUIRED`.
 - **Erasure contract.** A module that stores user data must implement `EraseUserData`; declaring
   `handlesUserErasure: true` without an `AddModuleUserErasureHandler<T>()` registration fails the
   account-deletion flow at runtime, not at install time — register it.
@@ -488,12 +492,13 @@ Everything a module may do on the core goes through one interface, `IDncModuleAp
 | Area          | Calls                                                                                              |
 | ------------- | -------------------------------------------------------------------------------------------------- |
 | Identity      | `GetCurrentUserAsync`, `GetUserAsync`, `SearchUsersAsync`                                          |
+| Teams         | `GetTeamsForUserAsync`, `GetTeamAsync`                                                             |
 | Notifications | `SendNotificationAsync`                                                                            |
 | Events        | `PublishEventAsync`                                                                                |
 | Search        | `SubmitSearchIndexAsync`                                                                           |
 | Settings      | `GetSettingAsync`, `SetSettingAsync`                                                               |
 | Audit         | `LogAuditAsync`                                                                                    |
-| Files         | `ListFilesAsync`, `DownloadFileAsync`, `UploadFileAsync` (consent-checked)                          |
+| Files         | `ListFilesAsync`, `DownloadFileAsync`, `UploadFileAsync`, `DeleteFileAsync`, `CreateFolderAsync` (consent-checked) |
 
 Each call is authorized twice: the **capability** must be granted by an administrator, and any call
 that touches one user's data additionally needs that user's **consent** for the matching scope. See
@@ -523,10 +528,10 @@ explicit operator grant. A capped grant that the store policy narrows is re-revi
 A module that needs the user's real files does **not** call the Files module. It calls the core, which
 brokers the request and enforces the user's consent:
 
-| Capability       | Scope         | RPCs (via `IDncModuleApi`)            |
-| ---------------- | ------------- | ------------------------------------- |
-| `IFileDirectory` | `files:read`  | `ListFilesAsync`, `DownloadFileAsync` |
-| `IFileWriter`    | `files:write` | `UploadFileAsync`                     |
+| Capability       | Scope         | Calls (via `IDncModuleApi`)                                |
+| ---------------- | ------------- | ---------------------------------------------------------- |
+| `IFileDirectory` | `files:read`  | `ListFilesAsync`, `DownloadFileAsync`                      |
+| `IFileWriter`    | `files:write` | `UploadFileAsync`, `DeleteFileAsync`, `CreateFolderAsync`  |
 
 Both are **Restricted** and per-user consent is required on top of the grant. Declare the capability
 and the scope in the manifest:
@@ -539,8 +544,10 @@ and the scope in the manifest:
 A call without the user's consent fails with `MODULE_CONSENT_REQUIRED` (REST: `403` plus
 `details.consentScopes`); ask for consent (`bridge.requestConsent([...])`) and retry. The acting user
 comes from the verified assertion — a module never passes a user id, and there is no module-scope
-form. Saves are capped at 100 MiB, listings at 500 entries per page, and the file name is reduced to
-a single sanitized path segment by the core.
+form. Saves are capped at 100 MiB, listings at 500 entries per page, and a file or folder name is
+reduced to a single sanitized path segment by the core (a folder name with nothing usable is
+rejected with `InvalidArgument`). `DeleteFileAsync` moves the node to the user's Files **trash**, so
+it is recoverable from the Files UI; deleting a node that is already gone is not an error.
 
 ### Requesting capabilities
 

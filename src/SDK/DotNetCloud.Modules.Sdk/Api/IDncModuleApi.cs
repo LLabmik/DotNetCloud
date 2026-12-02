@@ -15,6 +15,21 @@ public sealed record DncModuleUser(
     bool IsActive,
     string Email);
 
+/// <summary>A team the acting user belongs to, as the core reports it.</summary>
+/// <param name="Id">The team id.</param>
+/// <param name="OrganizationId">The organization the team belongs to.</param>
+/// <param name="Name">The team name.</param>
+/// <param name="Description">Optional description; empty when unset.</param>
+/// <param name="MemberCount">Number of members.</param>
+/// <param name="CreatedAt">RFC 3339 timestamp of creation.</param>
+public sealed record DncTeam(
+    string Id,
+    string OrganizationId,
+    string Name,
+    string Description,
+    int MemberCount,
+    string CreatedAt);
+
 /// <summary>The end user a module call is acting for.</summary>
 /// <param name="UserId">The user id; empty when the module is acting for itself.</param>
 /// <param name="DisplayName">The display name.</param>
@@ -174,6 +189,22 @@ public interface IDncModuleApi
         int maxResults = 20,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Lists the teams the acting user belongs to. Requires the <c>ITeamDirectory</c> capability and
+    /// the user's consent to <c>profile</c>.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The acting user's teams.</returns>
+    Task<IReadOnlyList<DncTeam>> GetTeamsForUserAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Looks up one team. Requires the <c>ITeamDirectory</c> capability.
+    /// </summary>
+    /// <param name="teamId">The team id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The team, or <see langword="null"/> when it is unknown.</returns>
+    Task<DncTeam?> GetTeamAsync(string teamId, CancellationToken cancellationToken = default);
+
     /// <summary>Sends a notification through the core's delivery pipeline.</summary>
     /// <param name="notification">The notification.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -270,6 +301,29 @@ public interface IDncModuleApi
         string contentType,
         Stream content,
         long totalSize = 0,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves one of the acting user's files or folders to their Files trash. Requires
+    /// <c>files:write</c> consent. Deleting a node that is already gone is not an error.
+    /// </summary>
+    /// <param name="nodeId">The node to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="DncModuleApiException">When the core refused the call.</exception>
+    Task DeleteFileAsync(string nodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a folder in the acting user's files. Requires <c>files:write</c> consent. The core
+    /// reduces <paramref name="name"/> to one path segment and rejects a name with no usable
+    /// characters.
+    /// </summary>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="name">Folder name.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created folder.</returns>
+    Task<DncFileNode> CreateFolderAsync(
+        string? parentId,
+        string name,
         CancellationToken cancellationToken = default);
 
     /// <summary>Gets the acting user's persisted scan sources for this module's media type.</summary>

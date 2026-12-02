@@ -115,6 +115,28 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DncTeam>> GetTeamsForUserAsync(CancellationToken cancellationToken = default)
+    {
+        // /me/teams resolves the acting user server-side, so no user id crosses the wire.
+        using var response = await SendAsync(HttpMethod.Get, "me/teams", content: null, cancellationToken);
+
+        var result = await ReadAsync<TeamListDto>(response, cancellationToken);
+        return (result.Teams ?? []).Select(ToTeam).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<DncTeam?> GetTeamAsync(string teamId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+
+        using var response = await SendAsync(
+            HttpMethod.Get, $"teams/{Uri.EscapeDataString(teamId)}", content: null, cancellationToken);
+
+        var result = await ReadAsync<TeamResponseDto>(response, cancellationToken);
+        return result.Found && result.Team is not null ? ToTeam(result.Team) : null;
+    }
+
+    /// <inheritdoc />
     public async Task<int> SendNotificationAsync(
         DncNotification notification,
         CancellationToken cancellationToken = default)
@@ -310,6 +332,48 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
             ? throw new DncModuleApiException(
                 "MODULE_API_EMPTY_RESPONSE",
                 "The core accepted the upload but returned no file node.",
+                (int)response.StatusCode)
+            : ToFileNode(result.Node);
+    }
+
+    /// <inheritdoc />
+    public async Task DeleteFileAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        using var response = await SendAsync(
+            HttpMethod.Delete,
+            $"files/{Uri.EscapeDataString(nodeId)}",
+            content: null,
+            cancellationToken);
+
+        // success = false means "no live node matched", which is the caller's intended end state.
+        _ = await ReadAsync<SuccessDto>(response, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileNode> CreateFolderAsync(
+        string? parentId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var path = $"files/folders?name={Uri.EscapeDataString(name)}";
+
+        if (!string.IsNullOrEmpty(parentId))
+        {
+            path += $"&parentId={Uri.EscapeDataString(parentId)}";
+        }
+
+        using var response = await SendAsync(HttpMethod.Post, path, content: null, cancellationToken);
+
+        var result = await ReadAsync<FolderDto>(response, cancellationToken);
+
+        return result.Node is null
+            ? throw new DncModuleApiException(
+                "MODULE_API_EMPTY_RESPONSE",
+                "The core accepted the folder request but returned no file node.",
                 (int)response.StatusCode)
             : ToFileNode(result.Node);
     }
@@ -545,6 +609,14 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         node.ParentId ?? string.Empty,
         node.UpdatedAt ?? string.Empty);
 
+    private static DncTeam ToTeam(TeamDto team) => new(
+        team.Id ?? string.Empty,
+        team.OrganizationId ?? string.Empty,
+        team.Name ?? string.Empty,
+        team.Description ?? string.Empty,
+        team.MemberCount,
+        team.CreatedAt ?? string.Empty);
+
     private static DncMediaLibrarySource ToMediaSource(MediaSourceDto source) => new(
         source.SourceKind ?? string.Empty,
         source.FolderId,
@@ -634,6 +706,20 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     private sealed record FileListDto(IReadOnlyList<FileNodeDto>? Nodes, int TotalCount);
 
     private sealed record UploadFileDto(FileNodeDto? Node);
+
+    private sealed record FolderDto(FileNodeDto? Node);
+
+    private sealed record TeamDto(
+        string? Id,
+        string? OrganizationId,
+        string? Name,
+        string? Description,
+        int MemberCount,
+        string? CreatedAt);
+
+    private sealed record TeamListDto(IReadOnlyList<TeamDto>? Teams);
+
+    private sealed record TeamResponseDto(bool Found, TeamDto? Team);
 
     private sealed record UserDto(string? Id, string? DisplayName, string? AvatarUrl, bool IsActive, string? Email);
 

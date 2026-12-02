@@ -9,10 +9,12 @@ namespace DotNetCloud.Core.Capabilities;
 /// requires the user's consent to the <c>files:write</c> scope.
 /// </para>
 /// <para>
-/// <b>Deliberate minimalism.</b> This is not a filesystem: it creates content the user asked to keep
-/// (a downloaded attachment, an exported report) and nothing else. Renaming, moving, deleting and
-/// folder creation stay with the Files module's own UI, because a module that can delete a user's
-/// files needs a much stronger review than a module that can add one.
+/// <b>A narrow write surface.</b> This is not a filesystem: it creates content the user asked to
+/// keep (a downloaded attachment, an exported report), creates one folder for that content, and
+/// moves a node the module itself owns into the user's Files trash. Renaming, moving and sharing
+/// stay with the Files module's own UI. Deletion is recoverable — the Files module soft-deletes the
+/// node and the user can restore it — and every call is scoped to the acting user, so a module can
+/// never reach another account's tree.
 /// </para>
 /// <para>
 /// <b>No caller-supplied identity.</b> The user is taken from the verified end-user assertion on the
@@ -35,5 +37,32 @@ public interface IFileWriter : ICapabilityInterface
         string fileName,
         string contentType,
         Stream content,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves one of the acting user's files or folders to their Files trash.
+    /// </summary>
+    /// <param name="nodeId">The node to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the node was removed; <see langword="false"/> when it does not
+    /// exist or belongs to another account.
+    /// </returns>
+    /// <remarks>
+    /// The node is soft-deleted, exactly as the Files UI deletes it, so the user can restore it. A
+    /// module should only pass ids it obtained for the acting user in the first place.
+    /// </remarks>
+    Task<bool> DeleteAsync(Guid nodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a folder in the acting user's files.
+    /// </summary>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="name">Folder name. The core reduces it to one path segment.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created folder node.</returns>
+    Task<FileNodeInfo> CreateFolderAsync(
+        Guid? parentId,
+        string name,
         CancellationToken cancellationToken = default);
 }

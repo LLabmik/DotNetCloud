@@ -609,6 +609,53 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         return new Api.UploadFileResponse { Node = ToModuleFileNode(saved.Node) };
     }
 
+    /// <inheritdoc />
+    public override async Task<Api.DeleteFileResponse> DeleteFile(
+        Api.DeleteFileRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var result = await _files.DeleteAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            context.CancellationToken);
+
+        // "Not found" is reported as success = false rather than an error: a module cleaning up a
+        // pointer should not have to treat an already-deleted file as a failed operation.
+        return new Api.DeleteFileResponse { Success = result.Status == FilesAccessStatus.Success };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.CreateFolderResponse> CreateFolder(
+        Api.CreateFolderRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        var result = await _files.CreateFolderAsync(
+            GetModuleId(context),
+            userId,
+            ParseOptionalGuid(request.ParentId),
+            request.Name,
+            context.CancellationToken);
+
+        if (result.Node is null)
+        {
+            throw new RpcException(new Status(
+                StatusCode.Internal,
+                "The Files module did not return the created folder."));
+        }
+
+        return new Api.CreateFolderResponse { Node = ToModuleFileNode(result.Node) };
+    }
+
     // --- Media library (IMediaLibrary) ----------------------------------------------------------
 
     /// <inheritdoc />

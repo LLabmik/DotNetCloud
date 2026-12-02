@@ -78,6 +78,18 @@ public sealed record FileWriteResult
 }
 
 /// <summary>
+/// Result of moving one node of a user's Files tree to that user's trash.
+/// </summary>
+public sealed record FileDeleteResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
 /// One folder offered by the media-library source picker. Unlike <see cref="FileNodeInfo"/> this
 /// carries the virtual-node descriptor an admin shared mount needs to become a scan source.
 /// </summary>

@@ -55,6 +55,23 @@ public class ModuleRpcCapabilityMappingTests
     }
 
     [TestMethod]
+    [DataRow("ListFiles", nameof(IFileDirectory))]
+    [DataRow("DownloadFile", nameof(IFileDirectory))]
+    [DataRow("UploadFile", nameof(IFileWriter))]
+    [DataRow("DeleteFile", nameof(IFileWriter))]
+    [DataRow("CreateFolder", nameof(IFileWriter))]
+    public void ModuleApi_FilesRpc_MapsToTheFileCapability(string rpc, string expected)
+    {
+        var capability = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, rpc));
+
+        Assert.AreEqual(expected, capability);
+        Assert.IsTrue(
+            CapabilityCatalog.RequiresGrant(expected),
+            "Reading or writing the user's real files must stay grant-gated.");
+    }
+
+    [TestMethod]
     [DataRow("GetMediaLibrarySources")]
     [DataRow("SetMediaLibrarySources")]
     [DataRow("ListMediaLibraryFolders")]

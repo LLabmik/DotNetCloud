@@ -468,6 +468,107 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
     }
 
+    /// <inheritdoc />
+    public async Task<FileDeleteResult> DeleteNodeAsync(
+        Guid ownerId,
+        Guid nodeId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.DeleteNodeAsync(
+                new DeleteNodeRequest
+                {
+                    NodeId = nodeId.ToString(),
+                    UserId = ownerId.ToString(),
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (response.Success)
+            {
+                return new FileDeleteResult { Status = FilesAccessStatus.Success };
+            }
+
+            // The Files module reports a matching-but-dead node separately from a refused call, so
+            // "already deleted" is an idempotent success of sorts and never a hard failure.
+            if (!response.Found)
+            {
+                return new FileDeleteResult { Status = FilesAccessStatus.NotFound };
+            }
+
+            return new FileDeleteResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                    ? "The Files module refused the delete."
+                    : response.ErrorMessage,
+            };
+        }
+        catch (RpcException ex)
+        {
+            return new FileDeleteResult { Status = MapFailure(ex, "delete file"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to delete a node from the files of {UserId}", ownerId);
+            return new FileDeleteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<FileWriteResult> CreateFolderAsync(
+        Guid ownerId,
+        Guid? parentId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.CreateFolderAsync(
+                new CreateFolderRequest
+                {
+                    Name = name,
+                    ParentId = parentId?.ToString() ?? string.Empty,
+                    UserId = ownerId.ToString(),
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            var node = response.Node is null ? null : ToFileNodeInfo(response.Node);
+
+            if (!response.Success || node is null)
+            {
+                return new FileWriteResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                        ? "The Files module did not create the folder."
+                        : response.ErrorMessage,
+                };
+            }
+
+            return new FileWriteResult { Status = FilesAccessStatus.Success, Node = node };
+        }
+        catch (RpcException ex)
+        {
+            return new FileWriteResult { Status = MapFailure(ex, "create folder"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to create a folder in the files of {UserId}", ownerId);
+            return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
     private Metadata UserHeaders(Guid ownerId, string operation) =>
         new()
         {

@@ -204,6 +204,79 @@ public class ModuleApiFilesRpcTests
         Assert.AreEqual("hello.txt", response.Node.Name);
     }
 
+    [TestMethod]
+    public async Task DeleteFile_WithConsent_ReturnsSuccessWhenTheNodeWasRemoved()
+    {
+        var nodeId = Guid.CreateVersion7();
+
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.DeleteNodeAsync(UserId, nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileDeleteResult { Status = FilesAccessStatus.Success });
+
+        var response = await harness.Service.DeleteFile(
+            new Api.DeleteFileRequest { NodeId = nodeId.ToString() },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/DeleteFile"));
+
+        Assert.IsTrue(response.Success);
+    }
+
+    [TestMethod]
+    public async Task DeleteFile_NodeAlreadyGone_AnswersSuccessFalse()
+    {
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.DeleteNodeAsync(UserId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileDeleteResult { Status = FilesAccessStatus.NotFound });
+
+        var response = await harness.Service.DeleteFile(
+            new Api.DeleteFileRequest { NodeId = Guid.CreateVersion7().ToString() },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/DeleteFile"));
+
+        Assert.IsFalse(response.Success, "an already-deleted node is an idempotent no-op, not an error");
+    }
+
+    [TestMethod]
+    public async Task DeleteFile_NonGuidNodeId_ThrowsInvalidArgument()
+    {
+        var harness = new Harness();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => harness.Service.DeleteFile(
+                new Api.DeleteFileRequest { NodeId = "not-a-guid" },
+                UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/DeleteFile")));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        harness.Files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_HostileName_IsReducedToOneSegment()
+    {
+        string? capturedName = null;
+
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.CreateFolderAsync(
+                UserId,
+                null,
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, Guid?, string, CancellationToken>((_, _, name, _) => capturedName = name)
+            .ReturnsAsync(new FileWriteResult
+            {
+                Status = FilesAccessStatus.Success,
+                Node = new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "Whiteboards", NodeType = "Folder" },
+            });
+
+        var response = await harness.Service.CreateFolder(
+            new Api.CreateFolderRequest { Name = "../../Whiteboards" },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateFolder"));
+
+        Assert.AreEqual("Whiteboards", capturedName);
+        Assert.AreEqual("Whiteboards", response.Node.Name);
+    }
+
     private static TestServerCallContext UserContext(string method)
     {
         var context = new TestServerCallContext(method, []);

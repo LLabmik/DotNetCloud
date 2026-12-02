@@ -150,6 +150,70 @@ internal sealed class ModuleFileAccessService
         return result;
     }
 
+    /// <summary>
+    /// Moves one node of the acting user's files to that user's Files trash.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="nodeId">The node to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The outcome; a node that is already gone answers <see cref="FilesAccessStatus.NotFound"/>.</returns>
+    public async Task<FileDeleteResult> DeleteAsync(
+        string moduleId,
+        Guid userId,
+        Guid nodeId,
+        CancellationToken cancellationToken)
+    {
+        await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesWrite, cancellationToken);
+
+        using var scope = _scopeFactory.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+
+        var result = await files.DeleteNodeAsync(userId, nodeId, cancellationToken);
+
+        // Deleting something that is already gone is the caller's intended end state, not an error.
+        if (result.Status == FilesAccessStatus.NotFound)
+        {
+            return result;
+        }
+
+        ThrowIfFailed(result.Status, result.ErrorMessage, "delete file");
+
+        return result;
+    }
+
+    /// <summary>
+    /// Creates a folder in the acting user's files.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="name">Folder name.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created folder.</returns>
+    public async Task<FileWriteResult> CreateFolderAsync(
+        string moduleId,
+        Guid userId,
+        Guid? parentId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        var safeName = SanitizeFolderName(name)
+            ?? throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "The folder name has no usable characters."));
+
+        await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesWrite, cancellationToken);
+
+        using var scope = _scopeFactory.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+
+        var result = await files.CreateFolderAsync(userId, parentId, safeName, cancellationToken);
+        ThrowIfFailed(result.Status, result.ErrorMessage, "create folder");
+
+        return result;
+    }
+
     private async Task RequireConsentAsync(
         string moduleId,
         Guid userId,
@@ -224,6 +288,35 @@ internal sealed class ModuleFileAccessService
         if (cleaned is "" or "." or "..")
         {
             cleaned = "attachment";
+        }
+
+        return cleaned.Length <= 255 ? cleaned : cleaned[..255];
+    }
+
+    /// <summary>
+    /// Reduces a module-supplied folder name to one path segment, or rejects it when nothing usable
+    /// remains. Unlike a file name there is no generic fallback: a folder the user cannot recognise
+    /// is worse than a clear rejection.
+    /// </summary>
+    /// <param name="name">The proposed name.</param>
+    /// <returns>A safe folder name, or <see langword="null"/> when the input has no usable characters.</returns>
+    private static string? SanitizeFolderName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        var segment = Path.GetFileName(name.Replace('\\', '/'));
+
+        var cleaned = new string(segment
+            .Where(character => !char.IsControl(character))
+            .ToArray())
+            .Trim();
+
+        if (cleaned is "" or "." or "..")
+        {
+            return null;
         }
 
         return cleaned.Length <= 255 ? cleaned : cleaned[..255];

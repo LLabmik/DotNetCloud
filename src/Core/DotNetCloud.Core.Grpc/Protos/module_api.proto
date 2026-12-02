@@ -120,6 +120,15 @@ service ModuleApi {
   // Requires `files:write` consent. The first message must be the metadata message.
   rpc UploadFile (stream UploadFileRequest) returns (UploadFileResponse);
 
+  // Moves one node of the acting user's files to their Files trash (recoverable, exactly as the
+  // Files UI deletes it). Requires `files:write` consent. A node that does not exist, was already
+  // deleted, or belongs to another account answers `success = false`.
+  rpc DeleteFile (DeleteFileRequest) returns (DeleteFileResponse);
+
+  // Creates a folder in the acting user's files. Requires `files:write` consent. The name is
+  // reduced by the core to a single path segment; a name with no usable characters is rejected.
+  rpc CreateFolder (CreateFolderRequest) returns (CreateFolderResponse);
+
   // --- Media library (IMediaLibrary) ----------------------------------------------------------
   //
   // Per-user scan sources for the module's own media type (photos / music / video), plus the
@@ -537,6 +546,31 @@ message ModuleFileUploadMetadata {
 }
 
 message UploadFileResponse {
+  ModuleFileNode node = 1;
+}
+
+message DeleteFileRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+}
+
+message DeleteFileResponse {
+  // False when the node does not exist, was already deleted, or belongs to another account.
+  bool success = 1;
+}
+
+message CreateFolderRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Parent folder; empty = the root of the acting user's files.
+  string parent_id = 2;
+  string name = 3;
+}
+
+message CreateFolderResponse {
   ModuleFileNode node = 1;
 }
 
