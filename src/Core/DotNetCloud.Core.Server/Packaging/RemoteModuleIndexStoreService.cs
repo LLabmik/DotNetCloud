@@ -37,6 +37,13 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
     /// <summary>The named <see cref="HttpClient"/> used by this client (for handlers and diagnostics).</summary>
     public const string HttpClientName = "ModuleStore";
 
+    /// <summary>
+    /// Folder created under <c>DOTNETCLOUD_DATA_DIR</c> for the index and package cache when
+    /// <see cref="ModuleStoreOptions.CachePath"/> is not configured.
+    /// </summary>
+    public const string DefaultCacheFolderName = "store-cache";
+
+    private const string DataDirEnvironmentVariable = "DOTNETCLOUD_DATA_DIR";
     private const string IndexFileName = "index.json";
     private const string CacheStateFileName = "state.json";
     private const int MaxIndexBytes = 16 * 1024 * 1024;
@@ -168,7 +175,7 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         await _downloadGate.WaitAsync(cancellationToken);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(packagePath)!);
+            EnsureCacheDirectory(cacheRoot, Path.GetDirectoryName(packagePath)!);
 
             if (!await IsCachedPackageValidAsync(packagePath, selected, cancellationToken))
             {
@@ -718,7 +725,38 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, configured));
         }
 
-        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "store-cache"));
+        // The server runs under a hardened systemd unit (ProtectSystem=strict) that mounts the
+        // application directory read-only, so a cache beside the binaries cannot be created — the
+        // failure only showed up when an administrator pressed Review, as a generic error. Default to
+        // the writable data directory instead, and fall back beside the binaries only for standalone
+        // runs (development, Windows) that set neither.
+        var dataDirectory = Environment.GetEnvironmentVariable(DataDirEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(dataDirectory))
+        {
+            return Path.GetFullPath(Path.Combine(dataDirectory, DefaultCacheFolderName));
+        }
+
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, DefaultCacheFolderName));
+    }
+
+    /// <summary>
+    /// Creates the cache directory a download needs, turning a read-only or permission failure into
+    /// an actionable <see cref="ModulePackageException"/> instead of an unhandled 500.
+    /// </summary>
+    /// <param name="cacheRoot">The configured cache root, named in the error.</param>
+    /// <param name="directory">The directory the package is written to.</param>
+    private static void EnsureCacheDirectory(string cacheRoot, string directory)
+    {
+        try
+        {
+            Directory.CreateDirectory(directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ModulePackageException(
+                $"The module store cache directory '{cacheRoot}' is not writable: {ex.Message} "
+                + "Set Modules:Store:CachePath to a directory the service account can write.");
+        }
     }
 
     // ---------------------------------------------------------------------

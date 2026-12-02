@@ -256,6 +256,10 @@ internal static class ServiceProviderFactory
         if (string.IsNullOrWhiteSpace(dataDirectory))
             dataDirectory = config.DataDirectory;
 
+        // Options that default under DOTNETCLOUD_DATA_DIR (the module store cache) must resolve the
+        // same directory the server uses, so seed the variable the systemd unit would have provided.
+        Environment.SetEnvironmentVariable("DOTNETCLOUD_DATA_DIR", dataDirectory);
+
         var keyRingPath = Path.Combine(dataDirectory, "data-protection-keys");
         Directory.CreateDirectory(keyRingPath);
         services.AddDataProtection()
