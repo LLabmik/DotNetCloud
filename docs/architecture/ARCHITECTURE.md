@@ -89,12 +89,12 @@ dotnetcloud (core process — supervisor)
 ├── dotnetcloud-module calendar   (child process, gRPC)
 ├── dotnetcloud-module music      (child process, gRPC)
 ├── collabora-code                (managed component, optional)
-└── livekit                       (managed component, optional)
+└── livekit                       (external component, optional)
 ```
 
 ### Why This Pattern
 
-- **Simple deployment:** Single install, single command to start (`dotnetcloud serve`)
+- **Simple deployment:** Single install, single command to start (`dotnetcloud start`)
 - **Process isolation (Level 4):** Each module runs in its own process — a crash in Chat doesn't affect Files
 - **Security boundary:** Modules cannot access core memory, databases, or other modules directly
 - **Future extraction:** Modules already communicate over gRPC — moving one to a separate server is a configuration change
@@ -186,7 +186,7 @@ without re-applying anything.
 ### Design Rules
 
 - All module code stays within EF Core's LINQ abstraction — no raw SQL in business logic
-- Provider-specific features (full-text search, JSON columns) abstracted behind interfaces (`ISearchProvider`, `IMetadataStore`)
+- Provider-specific features (full-text search, JSON columns) abstracted behind interfaces (for example `ISearchProvider`)
 - Provider-specific integration tests in CI (Docker containers for each DB engine)
 
 ---
@@ -201,8 +201,8 @@ without re-applying anything.
 | ------------------ | ------------------------------------ | ------------------------------------------------------------------------------ |
 | User/role storage  | ASP.NET Core Identity                | User management, password hashing, MFA TOTP, lockout, email confirmation       |
 | OAuth2/OIDC server | OpenIddict (Apache 2.0)              | Issues access/refresh/ID tokens, authorization code + PKCE, client credentials |
-| Federation         | ASP.NET Core External Authentication | Sign in with Google/Microsoft/GitHub, enterprise SAML/OIDC                     |
-| MFA                | Identity TOTP + Fido2NetLib (MIT)    | Authenticator apps + hardware keys/passkeys                                    |
+| Federation         | Not implemented                      | No external identity providers are wired up yet                                |
+| MFA                | ASP.NET Core Identity TOTP           | Authenticator apps; passkey/WebAuthn endpoints are stubs (no FIDO2 library)     |
 
 ### Why OpenIddict Over Duende
 
@@ -335,17 +335,19 @@ falls below 90% of the limit or the quota is raised.
    store key; installing requires both, and either can be revoked.
 
 ```csharp
-public record CallerContext
+public sealed record CallerContext
 {
-    public Guid UserId { get; init; }
-    public IReadOnlyList<string> Roles { get; init; }
-    public required CallerType Type { get; init; } // User, System, Module
+    public CallerContext(Guid userId, IReadOnlyList<string> roles, CallerType type);
+
+    public Guid UserId { get; }
+    public IReadOnlyList<string> Roles { get; }
+    public CallerType Type { get; } // User, System, Module
 }
 ```
 
-### Zero-Knowledge Encryption (E2EE)
+### Zero-Knowledge Encryption (E2EE) — planned (Phase 10)
 
-Optional, not default. When enabled per-user or per-folder:
+Not implemented yet. The target design is optional, not default. When enabled per-user or per-folder:
 
 - Server stores ciphertext only — admin cannot read user data
 - Client-side encryption/decryption (Avalonia/MAUI via WebCrypto or .NET crypto APIs)
@@ -361,7 +363,7 @@ Optional, not default. When enabled per-user or per-folder:
 | Layer                         | Technology                           | License      |
 | ----------------------------- | ------------------------------------ | ------------ |
 | Chat, presence, notifications | SignalR (.NET)                       | MIT          |
-| WebRTC signaling              | SIPSorcery (.NET)                    | BSD-3-Clause |
+| WebRTC signaling              | Core signaling endpoints + browser/mobile WebRTC | N/A          |
 | P2P calls (1-3 people)        | WebRTC peer-to-peer (browser-native) | N/A          |
 | Group calls / SFU (4+ people) | LiveKit (optional, Go)               | Apache 2.0   |
 
@@ -378,8 +380,8 @@ User sends message → SignalR hub (core) → Chat module (gRPC) → validates, 
 
 - **Hybrid approach:** P2P for small calls (1-3 people), SFU for larger groups (4+)
 - **LiveKit is optional:** Instances without video calling don't install it
-- **LiveKit installation is seamless:** `dotnetcloud setup` downloads and configures it automatically. Users never see LiveKit's configuration.
-- **LiveKit runs as a managed component** under DotNetCloud's process supervisor
+- **LiveKit is operator-deployed:** configure it under `Chat:LiveKit`; there is no automatic download or setup step
+- **No supervisor management:** LiveKit runs as a separate container or host service, not as a DotNetCloud child process. When it is not configured, calls degrade to a null service
 
 ### Push Notifications (Android)
 
@@ -477,7 +479,7 @@ DotNetCloud integrates with [Collabora Online](https://www.collaboraoffice.com/c
 
 #### Architecture
 
-Collabora Online is an external managed component (like LiveKit). It runs as a separate process under DotNetCloud's process supervisor and communicates with the Files module via the **WOPI protocol** (Web Application Open Platform Interface).
+Collabora Online is an external component (like LiveKit). It runs as a separate container or host process, not under DotNetCloud's process supervisor, and communicates with the Files module via the **WOPI protocol** (Web Application Open Platform Interface).
 
 ```
 User opens document → Blazor UI loads Collabora iframe
@@ -490,15 +492,15 @@ User opens document → Blazor UI loads Collabora iframe
 
 | Mode                | Component                            | For whom                                                                                                |
 | ------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| **Built-in (CODE)** | Collabora CODE (Development Edition) | Small instances, home users, development. Auto-installed by `dotnetcloud setup`.                        |
+| **Built-in (CODE)** | Collabora CODE (Development Edition) | Small instances, home users, development. Installed by `dotnetcloud install collabora`.               |
 | **External**        | Collabora Online (full)              | Organizations needing higher capacity. Admin points DotNetCloud at an external Collabora Online server. |
 | **Docker**          | Collabora CODE container             | Docker Compose deployments. Included in auto-generated `docker-compose.yml`.                            |
 
 #### Collabora CODE (Built-In)
 
 - **Collabora CODE** is the free, community edition of Collabora Online — same LibreOffice-based engine, designed for smaller deployments
-- `dotnetcloud setup` downloads and configures CODE automatically (same pattern as LiveKit)
-- Runs under the process supervisor as a managed component
+- `dotnetcloud install collabora` installs and configures CODE
+- Runs as a separate service/container, not as a supervisor-managed child process
 - Users never see Collabora's configuration — DotNetCloud handles WOPI discovery, URL routing, and TLS
 - Suitable for personal/family instances and small teams
 
@@ -543,23 +545,21 @@ The Files module implements a **WOPI host** endpoint:
 #### CLI
 
 ```sh
-dotnetcloud component status collabora    # Check Collabora CODE status
-dotnetcloud component restart collabora   # Restart Collabora CODE
+dotnetcloud install collabora             # Install the built-in Collabora CODE server
+dotnetcloud component status modules      # Known components: database, server, modules, signalr, grpc
 ```
 
 ---
 
 ## 8. AI & LLM Integration
 
-**Decision: Microsoft.Extensions.AI with Pluggable Providers (Ollama + Cloud)**
+**Decision: `ILlmProvider` capability, implemented today by a built-in Ollama client**
 
 ### Overview
 
-DotNetCloud integrates LLM capabilities through a provider-agnostic abstraction layer, supporting both **local/network LLMs via Ollama** and **cloud-hosted LLMs** (Anthropic Claude, OpenAI, etc.). Users choose where their AI runs — privacy-conscious users keep everything local; others can opt into cloud providers for more capable models.
+DotNetCloud exposes LLM capabilities through the `ILlmProvider` capability interface. The current implementation talks to an **Ollama-compatible endpoint** (local or LAN); the base URL and model are administrator settings. Cloud-provider clients (Anthropic/OpenAI) are not implemented yet.
 
 ### Architecture
-
-`Microsoft.Extensions.AI` provides the `IChatClient` abstraction — a first-party .NET interface that decouples application code from specific LLM providers. This follows the same multi-provider pattern used for databases (`ISearchProvider`) and storage (`IStorageProvider`).
 
 ```
 DotNetCloud.Core (ILlmProvider capability interface)
@@ -567,14 +567,9 @@ DotNetCloud.Core (ILlmProvider capability interface)
         ▼
 DotNetCloud.Modules.AI (module process)
         │
-        ├── OllamaProvider  ← Microsoft.Extensions.AI.Ollama
-        │     └── Connects to http://localhost:11434 or LAN address
-        │
-        ├── AnthropicProvider ← Community IChatClient for Claude
-        │     └── API key in encrypted settings
-        │
-        └── OpenAIProvider ← Microsoft.Extensions.AI.OpenAI
-              └── API key in encrypted settings (optional)
+        └── OllamaClient : IOllamaClient
+              └── Connects to the configured API base URL (default http://localhost:11434)
+                  Model chosen by the administrator
 ```
 
 ### Capability Interface
@@ -675,59 +670,53 @@ DotNetCloud.sln
 ├── src/
 │   ├── Core/
 │   │   ├── DotNetCloud.Core/                    ← Shared abstractions, interfaces, DTOs
+│   │   ├── DotNetCloud.Core.Auth/               ← Identity, OpenIddict, MFA
 │   │   ├── DotNetCloud.Core.Data/               ← CoreDbContext (Identity, Orgs, Permissions)
-│   │   ├── DotNetCloud.Core.Server/             ← Process supervisor, gRPC host, OpenIddict,
-│   │   │                                          SignalR, module loader
+│   │   ├── DotNetCloud.Core.Data.SqlServer/     ← SQL Server migrations
+│   │   ├── DotNetCloud.Core.Grpc/               ← gRPC contracts and clients
+│   │   ├── DotNetCloud.Core.Packaging/          ← .dncpkg packaging and signing
+│   │   ├── DotNetCloud.Core.Search/             ← Search capability
+│   │   ├── DotNetCloud.Core.Search.Extraction/  ← Document extraction
+│   │   ├── DotNetCloud.Core.Server/             ← Process supervisor, REST API, hubs
 │   │   └── DotNetCloud.Core.ServiceDefaults/    ← Logging, health checks, telemetry
 │   │
-│   ├── Modules/
-│   │   ├── DotNetCloud.Modules.Files/
-│   │   │   ├── DotNetCloud.Modules.Files/
-│   │   │   ├── DotNetCloud.Modules.Files.Data/
-│   │   │   └── DotNetCloud.Modules.Files.Host/
-│   │   ├── DotNetCloud.Modules.Chat/
-│   │   ├── DotNetCloud.Modules.Calendar/
-│   │   ├── DotNetCloud.Modules.Contacts/
-│   │   ├── DotNetCloud.Modules.Notes/
-│   │   ├── DotNetCloud.Modules.Music/
-│   │   ├── DotNetCloud.Modules.Email/
-│   │   ├── DotNetCloud.Modules.Tracks/
-│   │   ├── DotNetCloud.Modules.Photos/
-│   │   ├── DotNetCloud.Modules.Bookmarks/
-│   │   ├── DotNetCloud.Modules.Announcements/
-│   │   ├── DotNetCloud.Modules.AI/              ← LLM integration (Ollama + cloud)
-│   │   └── DotNetCloud.Modules.Example/         ← Developer reference module
-│   │
+│   ├── Modules/                                 ← About, AI, Bookmarks, Calendar, Chat,
+│   │                                              Contacts, Email, Example, Files, Music,
+│   │                                              Notes, Photos, Tracks, Video
+│   ├── CLI/
+│   │   └── DotNetCloud.CLI/                     ← setup/start/module/backup commands
 │   ├── UI/
 │   │   ├── DotNetCloud.UI.Web/                  ← Blazor app shell
+│   │   ├── DotNetCloud.UI.Web.Client/           ← Interactive WebAssembly components
 │   │   ├── DotNetCloud.UI.Shared/               ← Shared components, themes
-│   │   └── DotNetCloud.UI.Modules/              ← Per-module UI extensions
+│   │   └── DotNetCloud.UI.Android/              ← Android Blazor UI
 │   │
 │   └── Clients/
-│       ├── DotNetCloud.Client.Core/             ← Shared: sync engine, API, auth, SQLite
-│       ├── DotNetCloud.Client.SyncService/      ← .NET Worker Service (background, no UI)
-│       ├── DotNetCloud.Client.SyncTray/         ← Avalonia tray app
-│       ├── DotNetCloud.Client.Desktop/          ← Avalonia full app
-│       └── DotNetCloud.Client.Mobile/           ← .NET MAUI (Android)
+│       ├── DotNetCloud.Client.Core/             ← Shared sync engine, API, auth, SQLite
+│       ├── DotNetCloud.Client.SyncTray/         ← Avalonia tray app (hosts sync in-process)
+│       ├── DotNetCloud.Client.Updater/          ← Client updater
+│       ├── DotNetCloud.Client.Android/          ← .NET MAUI (Android)
+│       └── DotNetCloud.Client.BrowserExtension/ ← Bookmark sync extension
 │
 ├── tests/
 │   ├── DotNetCloud.Core.Tests/
-│   ├── DotNetCloud.Modules.Files.Tests/
-│   ├── DotNetCloud.Modules.Chat.Tests/
+│   ├── DotNetCloud.Core.Data.Tests/
+│   ├── DotNetCloud.Core.Server.Tests/
+│   ├── DotNetCloud.Modules.*.Tests/             ← One per module
+│   ├── DotNetCloud.Client.Core.Tests/
+│   ├── DotNetCloud.Client.SyncTray.Tests/
+│   ├── DotNetCloud.Client.Android.Tests/
 │   ├── DotNetCloud.Integration.Tests/           ← Multi-DB, cross-module
-│   └── DotNetCloud.Client.Tests/
+│   └── DotNetCloud.UI.Shared.Tests/
 │
 ├── tools/
-│   ├── DotNetCloud.CLI/                         ← Setup wizard, module mgmt, backup
-│   └── DotNetCloud.Installer/                   ← Package build scripts (deb, rpm, msi)
+│   ├── install.sh / install-windows.ps1         ← Installers
+│   └── packaging/                               ← Bundle and package build scripts
 │
 └── docs/
-    ├── architecture/
-    ├── module-development/                      ← 10-chapter developer guide + example walkthrough
-    ├── admin-guide/
-    ├── api-reference/
-    ├── development/                             ← Android builds, push notifications, CI/CD
-    └── distribution-infrastructure/
+    ├── architecture/   ├── api/       ├── admin/
+    ├── user/           ├── modules/   ├── clients/
+    ├── development/    ├── security/  └── guides/
 ```
 
 ### Key Rules
@@ -758,73 +747,39 @@ Monorepo now (single Git repo), designed for easy split later. When split, modul
 
 ## 11. Client Architecture
 
-### Three Desktop Components (Option D)
+### Desktop Client
 
-| Component                        | Technology          | Purpose                                                                               |
-| -------------------------------- | ------------------- | ------------------------------------------------------------------------------------- |
-| `DotNetCloud.Client.SyncService` | .NET Worker Service | Background file sync. Runs as Windows Service / systemd unit. No UI. Survives logout. |
-| `DotNetCloud.Client.SyncTray`    | Avalonia tray app   | Tray icon, sync status, settings window. Communicates with SyncService via IPC.       |
-| `DotNetCloud.Client.Desktop`     | Avalonia full app   | Chat, music, notes, calendar UI. Rich windowed application.                           |
+| Component                     | Technology        | Purpose                                                               |
+| ----------------------------- | ----------------- | --------------------------------------------------------------------- |
+| `DotNetCloud.Client.Core`     | .NET library      | Sync engine, API client, OAuth2 PKCE, local SQLite. Shared code.      |
+| `DotNetCloud.Client.SyncTray` | Avalonia tray app | Tray icon, sync status and settings; hosts the sync engine in-process |
+| `DotNetCloud.Client.Updater`  | .NET library/app  | Client update checks and application                                  |
 
 ### Android
 
-| Component                   | Technology | Purpose                                               |
-| --------------------------- | ---------- | ----------------------------------------------------- |
-| `DotNetCloud.Client.Mobile` | .NET MAUI  | File browsing, photo auto-upload, chat, notifications |
-
-### Shared Library
-
-`DotNetCloud.Client.Core` — sync engine, API client, OAuth2 PKCE, local SQLite. Used by all clients. Written once.
+| Component                    | Technology | Purpose                                               |
+| ---------------------------- | ---------- | ----------------------------------------------------- |
+| `DotNetCloud.Client.Android` | .NET MAUI  | File browsing, photo auto-upload, chat, notifications |
 
 ### Multi-User Client Support
 
-A single client machine may have multiple OS-level users (e.g., a family sharing a Windows PC), and each OS user may connect to one or more DotNetCloud server accounts (e.g., personal + work). The sync service handles both scenarios.
-
-#### Architecture
-
-The `SyncService` runs as a **single system-level service** (Windows Service / systemd unit) but manages **independent sync contexts** — one per OS-user-plus-account combination.
-
-```
-SyncService (system service, one process)
-├── SyncContext: alice@pc → alice@home.dotnetcloud.net
-│   ├── Auth: OAuth2 refresh token (encrypted, per-context)
-│   ├── Sync folder: C:\Users\Alice\DotNetCloud\Home\
-│   └── State DB: %LOCALAPPDATA%\DotNetCloud\sync-home.db
-├── SyncContext: alice@pc → alice@work.dotnetcloud.net
-│   ├── Auth: OAuth2 refresh token (encrypted, per-context)
-│   ├── Sync folder: C:\Users\Alice\DotNetCloud\Work\
-│   └── State DB: %LOCALAPPDATA%\DotNetCloud\sync-work.db
-└── SyncContext: bob@pc → bob@home.dotnetcloud.net
-    ├── Auth: OAuth2 refresh token (encrypted, per-context)
-    ├── Sync folder: C:\Users\Bob\DotNetCloud\Home\
-    └── State DB: %LOCALAPPDATA%\DotNetCloud\sync-home.db
-```
+Each OS user runs their own `SyncTray` process with their own credentials and sync folder. The tray app hosts the sync engine in-process (the former separate `SyncService` process has been removed), so there is no system-level daemon and no IPC between components.
 
 #### Data Isolation
 
-| Concern          | Approach                                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------- |
-| Configuration    | Stored under OS user profile (`%LOCALAPPDATA%\DotNetCloud\` / `~/.local/share/dotnetcloud/`)                  |
-| SQLite state DBs | One per account, under the OS user's profile directory                                                        |
-| Sync folders     | Default under OS user's home directory; user-configurable per account                                         |
-| Auth tokens      | Encrypted per-context, stored in OS user's profile; inaccessible to other OS users via filesystem permissions |
-| Selective sync   | Configured independently per account                                                                          |
-
-OS-level filesystem permissions ensure one OS user cannot access another's sync data, tokens, or state databases.
-
-#### SyncTray ↔ SyncService Communication
-
-The `SyncTray` app runs per OS user session. On launch it connects to the shared `SyncService` over IPC (Named Pipe on Windows, Unix socket on Linux) and identifies itself with the current OS user identity. The `SyncService` responds with only the sync contexts belonging to that OS user — no cross-user information is exposed.
+| Concern          | Approach                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| Configuration    | Stored under the OS user profile (`%LOCALAPPDATA%\DotNetCloud\` / `~/.local/share/dotnetcloud/`) |
+| SQLite state DBs | One per account, under the OS user's profile directory                                        |
+| Sync folders     | Default under the OS user's home directory; user-configurable                                  |
+| Auth tokens      | Encrypted, stored in the OS user's profile; filesystem permissions isolate users              |
+| Selective sync   | Configured per account from the folder's **Choose Folders** action                             |
 
 #### Account Management
 
-- **Add account:** `SyncTray → Settings → Add Account` initiates OAuth2 PKCE in the system browser. On success, the `SyncService` creates a new sync context for the OS user.
-- **Remove account:** Stops sync, deletes the refresh token and state DB for that context. Synced files on disk are optionally deleted.
-- **Switch default:** When multiple accounts exist, the user picks a default for the tray icon status display.
-
-#### Linux Considerations
-
-On multi-user Linux systems the `SyncService` systemd unit runs as root (or a dedicated `dotnetcloud-sync` user) and drops privileges per sync context using the target OS user's UID/GID for all filesystem operations. This ensures files are created with correct ownership and prevents privilege escalation.
+- **Connect:** `SyncTray → Settings → Accounts → Connect` starts OAuth2 PKCE in the system browser.
+- **Remove account:** Stops sync and deletes the refresh token and state DB; synced files on disk are left in place.
+- **Scope:** one account per OS user profile today.
 
 ### Android Specifics
 
@@ -1006,7 +961,7 @@ Three paths:
 
 1. **One-line install script:** `curl -fsSL https://raw.githubusercontent.com/LLabmik/DotNetCloud/main/tools/install.sh | bash`
 2. **Native package manager:** `apt install dotnetcloud` (requires adding APT repo)
-3. **Unattended/headless:** `dotnetcloud setup --unattended` with all flags for automation (Ansible, Terraform, cloud-init)
+3. **Automation:** `setup` is interactive (or `--beginner` / `--migrate-only`); pre-seed `config.json` for unattended installs
 
 ### Linux File System Layout (FHS-compliant)
 
@@ -1030,14 +985,14 @@ MSI installer via WinGet with component checkboxes. Runs as Windows Service.
 
 ```sh
 dotnetcloud setup              # Interactive first-run wizard
-dotnetcloud serve              # Start everything
+dotnetcloud start              # Start everything
 dotnetcloud status             # Show service & module status
 dotnetcloud module list        # List all modules
 dotnetcloud module start X     # Start a module
 dotnetcloud module stop X      # Stop a module
 dotnetcloud module restart X   # Restart a module
 dotnetcloud module install X   # Install a module
-dotnetcloud component restart livekit  # Manage components
+dotnetcloud component status modules   # Manage components
 dotnetcloud logs               # View logs
 dotnetcloud logs chat          # Module-specific logs
 dotnetcloud backup             # Create backup
@@ -1055,7 +1010,7 @@ dotnetcloud help               # Full command reference
 ```sh
 dotnetcloud backup --output /backups/dotnetcloud-2025-07-14.tar.gz
 dotnetcloud restore --input /backups/dotnetcloud-2025-07-14.tar.gz
-dotnetcloud backup --schedule daily --keep 30 --output /backups/
+dotnetcloud backup schedule --interval daily
 ```
 
 ### What's Backed Up
@@ -1115,17 +1070,9 @@ dotnetcloud backup --schedule daily --keep 30 --output /backups/
 
 ## 19. NextCloud Migration
 
-### Migration Tool
+**Not implemented yet.** The current `dotnetcloud migrate` command applies EF Core migrations only; it has no `--from nextcloud` importer.
 
-```sh
-dotnetcloud migrate --from nextcloud --data-dir /var/www/nextcloud
-```
-
-Imports: users, files, calendars, contacts, bookmarks.
-
-### Architecture
-
-`IMigrationProvider` interface defined in Core. Each source platform (NextCloud, OwnCloud, future others) implements the interface. Planned for Phase 3-4.
+Core defines import contracts (`IImportProvider`, `IImportPipeline`) and an `ImportDtos` `Nextcloud` source enum, but no NextCloud provider is registered.
 
 ---
 
@@ -1162,21 +1109,16 @@ All dependencies are open source with permissive or compatible licenses. Zero co
 | .NET MAUI                               | Android mobile UI                            | MIT                | ✅          |
 | OpenIddict                              | OAuth2/OIDC server                           | Apache 2.0         | ✅          |
 | ASP.NET Core Identity                   | User management                              | MIT                | ✅          |
-| Fido2NetLib                             | WebAuthn/passkey MFA                         | MIT                | ✅          |
 | SignalR                                 | Real-time messaging                          | MIT                | ✅          |
 | gRPC for .NET                           | Module process communication                 | Apache 2.0         | ✅          |
-| SIPSorcery                              | WebRTC signaling                             | BSD-3-Clause       | ✅          |
 | Serilog                                 | Structured logging                           | Apache 2.0         | ✅          |
 | OpenTelemetry .NET                      | Metrics & tracing                            | Apache 2.0         | ✅          |
 | Npgsql                                  | PostgreSQL provider                          | PostgreSQL License | ✅          |
-| MIT                                     | ✅                                           |
 | Microsoft.EntityFrameworkCore.SqlServer | SQL Server provider                          | MIT                | ✅          |
+| Microsoft.Data.SqlClient                | SQL Server driver                            | MIT                | ✅          |
 | LiveKit                                 | Video SFU (optional external)                | Apache 2.0         | ❌ (Go)     |
 | Collabora CODE                          | Online document editing (optional, built-in) | MPL-2.0            | ❌ (C++/JS) |
 | Collabora Online                        | Online document editing (optional, external) | MPL-2.0            | ❌ (C++/JS) |
-| Microsoft.Extensions.AI                 | LLM abstraction layer                        | MIT                | ✅          |
-| Microsoft.Extensions.AI.Ollama          | Ollama IChatClient                           | MIT                | ✅          |
-| Microsoft.Extensions.AI.OpenAI          | OpenAI/Azure OpenAI IChatClient              | MIT                | ✅          |
 | Ollama                                  | Local LLM inference (optional external)      | MIT                | ❌ (Go)     |
 
 **Rules:**
@@ -1198,7 +1140,7 @@ All dependencies are open source with permissive or compatible licenses. Zero co
 - `DotNetCloud.Core.Data` — CoreDbContext with Identity, multi-provider
 - `DotNetCloud.Core.Server` — process supervisor, gRPC host, OpenIddict, Identity, SignalR shell
 - `DotNetCloud.UI.Web` — Blazor shell, login, admin dashboard skeleton, module plugin host
-- `DotNetCloud.CLI` — `dotnetcloud setup`, `dotnetcloud serve`, `dotnetcloud module list`
+- `DotNetCloud.CLI` — `dotnetcloud setup`, `dotnetcloud start`, `dotnetcloud module list`
 - `DotNetCloud.Modules.Example` — working reference module
 - i18n infrastructure
 - Unit + integration tests
@@ -1213,7 +1155,7 @@ All dependencies are open source with permissive or compatible licenses. Zero co
 - File browser UI (grid/list, drag-drop upload, context menus, drag-drop move, upload queue management with pause/resume/cancel, paste-to-upload, client-side size validation, sharing, preview)
 - Collabora CODE integration (WOPI host in Files module, managed component, browser-based document editing)
 - Client.Core (sync engine, chunked upload, conflict detection)
-- Client.SyncService + Client.SyncTray
+- Client.Core + Client.SyncTray + Client.Updater
 - Full REST API with bulk operations
 - Documentation: admin guide, API reference, user guide
 
@@ -1224,7 +1166,7 @@ All dependencies are open source with permissive or compatible licenses. Zero co
 **Goal:** Real-time messaging + Android app.
 
 - Chat module (channels, DMs, typing, presence, file sharing in chat)
-- Announcements module
+- Announcements (inside the Chat module)
 - Chat UI (web, desktop, Android)
 - Android MAUI app (chat, generic background alerts via the app's own poll)
 - SignalR real-time delivery
@@ -1310,9 +1252,9 @@ All dependencies are open source with permissive or compatible licenses. Zero co
 **Goal:** LLM-powered assistant with local and cloud provider support.
 
 - AI module (`DotNetCloud.Modules.AI`) with `ILlmProvider` capability interface
-- `Microsoft.Extensions.AI` abstraction with Ollama + Anthropic Claude + OpenAI providers
+- `ILlmProvider` capability with a built-in Ollama client
 - Ollama integration (local or LAN, model management via admin UI)
-- Cloud provider support (API keys encrypted in settings, per-user opt-in)
+- Cloud providers are not implemented yet
 - Blazor chat-style assistant UI with streaming responses
 - Cross-module AI features (Notes summarization, Email drafts, Search enhancement)
 - Conversation history with configurable retention
@@ -1476,47 +1418,14 @@ Documentation is continuous — every phase ships with complete docs for what wa
 
 ```
 docs/
-├── architecture/
-│   └── ARCHITECTURE.md              ← This document
-├── module-development/
-│   ├── 01-getting-started.md
-│   ├── 02-module-manifest.md
-│   ├── 03-data-access.md
-│   ├── 04-capability-interfaces.md
-│   ├── 05-events.md
-│   ├── 06-api-endpoints.md
-│   ├── 07-ui-extensions.md
-│   ├── 08-background-jobs.md
-│   ├── 09-testing.md
-│   ├── 10-packaging.md
-│   └── example-walkthrough.md
-├── admin-guide/
-│   ├── installation-linux.md
-│   ├── installation-windows.md
-│   ├── reverse-proxy-apache.md
-│   ├── reverse-proxy-iis.md
-│   ├── reverse-proxy-nginx.md
-│   ├── letsencrypt.md
-│   ├── backup-restore.md
-│   ├── module-management.md
-│   ├── rate-limiting.md
-│   ├── push-notifications.md
-│   ├── multi-organization.md       ← Future: how to enable multi-org
-│   └── troubleshooting.md
-├── api-reference/
-│   ├── envelope-format.md
-│   ├── authentication.md
-│   ├── rate-limiting.md
-│   └── versioning.md
-├── development/
-│   ├── android-builds.md
-│   ├── push-notifications.md
-│   ├── ci-cd-setup.md
-│   └── multi-db-testing.md
+├── architecture/          ← This document, core abstractions, roles, observability
+├── api/                   ← REST API conventions and module references
+├── admin/                 ← Installation, configuration, backup, module admin
+├── user/                  ← End-user guides
+├── modules/               ← Module architecture and API references
+├── clients/               ← Desktop, Android and browser-extension docs
+├── development/           ← Build, test and sync-development guides
+├── security/              ← Security model, hardening and SOC 2 material
+├── guides/                ← MODULE_DEVELOPMENT.md
 └── distribution-infrastructure/
-    ├── apt-repo-hosting.md
-    ├── gpg-key-management.md
-    ├── install-script-hosting.md
-    ├── livekit-binary-hosting.md
-    └── ci-cd-package-publishing.md
 ```

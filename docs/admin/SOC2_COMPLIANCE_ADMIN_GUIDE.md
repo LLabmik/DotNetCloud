@@ -45,7 +45,7 @@ Verify the table exists:
 
 ```bash
 # SQL Server (production host)
-/opt/mssql-tools18/bin/sqlcmd -S hyperdrive.kimball.home -d DotNetCloud -U dotnetcloud -C \
+/opt/mssql-tools18/bin/sqlcmd -S db.example.com -d DotNetCloud -U dotnetcloud -C \
   -Q "SELECT COUNT(*) FROM [core].[AuditLogs];"
 
 # PostgreSQL (dev)
@@ -92,7 +92,7 @@ SOC2_REPORT_DIR=~/soc2-evidence bash scripts/soc2-compliance-scan.sh --markdown
 - Weak/hostile crypto (MD5, SHA1, DES, RC4, AesManaged, …) and TLS-validation bypass patterns
 - Raw SQL with potential user input (`FromSqlRaw` / `ExecuteSqlRaw` / `SqlQueryRaw`)
 - Open-redirect patterns (manual review), security TODO/FIXME markers, PII fields
-- A **module coverage section** — all 15 modules and every client/UI/CLI project with file
+- A **module coverage section** — all 14 modules and every client/UI/CLI project with file
   counts. `0 missing` = the whole tree was audited.
 
 **Step 3 — triage every finding**
@@ -194,7 +194,7 @@ SOC 2 Availability criteria require evidence that backups **work**, not just tha
 2. Restore the latest backup to a scratch database:
    ```bash
    # SQL Server example — restore to a scratch DB, never over production
-   /opt/mssql-tools18/bin/sqlcmd -S hyperdrive.kimball.home -U dotnetcloud -C \
+   /opt/mssql-tools18/bin/sqlcmd -S db.example.com -U dotnetcloud -C \
      -Q "RESTORE DATABASE DotNetCloud_RestoreTest FROM DISK='...' WITH REPLACE;"
    ```
 3. Verify: row counts on key tables, and `SELECT COUNT(*) FROM [core].[AuditLogs]` returns the expected number.

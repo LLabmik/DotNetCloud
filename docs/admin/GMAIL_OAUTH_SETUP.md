@@ -67,7 +67,7 @@ No passwords are ever seen or stored by DotNetCloud. Each user authorizes their 
 4. Name it (e.g., "DotNetCloud Web")
 5. Under **Authorized redirect URIs**, click **Add URI** and enter:
    ```
-   https://YOUR_SERVER_URL/api/v1/email/gmail/oauth/complete
+   https://YOUR_SERVER_URL/apps/dotnetcloud.email/api/v1/email/gmail/oauth/complete
    ```
    Replace `YOUR_SERVER_URL` with your DotNetCloud server's hostname (e.g., `mydomain.com:5443`).
 
@@ -102,7 +102,7 @@ export Email__Gmail__ClientSecret="YOUR_CLIENT_SECRET"
 {
   "Email": {
     "Gmail": {
-      "RedirectUri": "https://custom-callback.example.com/api/v1/email/gmail/oauth/complete"
+      "RedirectUri": "https://custom-callback.example.com/apps/dotnetcloud.email/api/v1/email/gmail/oauth/complete"
     }
   }
 }
@@ -137,7 +137,7 @@ The server doesn't have valid OAuth credentials. Check that `Email:Gmail:ClientI
 ### "redirect_uri_mismatch" from Google
 The redirect URI your browser used doesn't match what's configured in Google Cloud Console.
 - Check the authorized redirect URIs in [Credentials](https://console.cloud.google.com/apis/credentials)
-- Ensure the URL includes the full path: `/api/v1/email/gmail/oauth/complete`
+- Ensure the URL includes the module prefix and full path: `/apps/dotnetcloud.email/api/v1/email/gmail/oauth/complete` (or set `Email:Gmail:RedirectUri` explicitly)
 - Ensure the scheme (`http` vs `https`) matches
 - If using a non-standard port (e.g., `:5443`), it must be included
 

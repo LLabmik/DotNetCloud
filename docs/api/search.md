@@ -23,7 +23,7 @@ GET /api/v1/search?q={query}&module={moduleId}&type={entityType}&page={n}&pageSi
 | `type` | string | — | No | Filter results by entity type (e.g., `FileNode`, `Note`, `Message`) |
 | `page` | int | 1 | No | Page number (1-based) |
 | `pageSize` | int | 20 | No | Results per page |
-| `sort` | string | `Relevance` | No | Sort order: `Relevance`, `DateDesc`, `DateAsc` |
+| `sort` | string | `relevance` | No | Sort order: `relevance`, `date_desc`, `date_asc` (unknown values fall back to relevance) |
 
 **Response:**
 
@@ -62,7 +62,7 @@ GET /api/v1/search?q={query}&module={moduleId}&type={entityType}&page={n}&pageSi
 
 | Status | Code | Condition |
 |---|---|---|
-| `400` | — | Missing `q` parameter |
+| `400` | `INVALID_QUERY` | Missing `q` parameter |
 
 ---
 
@@ -83,24 +83,18 @@ GET /api/v1/search/suggest?q={query}
 ```json
 {
   "success": true,
-  "data": {
-    "items": [
-      {
-        "moduleId": "files",
-        "entityId": "...",
-        "entityType": "FileNode",
-        "title": "quarterly-report-2026.pdf",
-        "snippet": "...quarterly financial report...",
-        "relevanceScore": 0.92,
-        "updatedAt": "2026-01-10T08:00:00Z",
-        "metadata": {}
-      }
-    ],
-    "totalCount": 10,
-    "page": 1,
-    "pageSize": 10,
-    "facetCounts": {}
-  }
+  "data": [
+    {
+      "moduleId": "files",
+      "entityId": "...",
+      "entityType": "FileNode",
+      "title": "quarterly-report-2026.pdf",
+      "snippet": "...quarterly financial report...",
+      "relevanceScore": 0.92,
+      "updatedAt": "2026-01-10T08:00:00Z",
+      "metadata": {}
+    }
+  ]
 }
 ```
 
@@ -316,53 +310,11 @@ message ReindexModuleRequest {
 
 ---
 
-## Client Library
+## Client Integration
 
-The `DotNetCloud.Modules.Search.Client` package provides a gRPC client for modules that want to use search:
-
-```csharp
-// Register in DI
-services.AddSearchFtsClient(configuration);
-
-// Inject and use
-public class MyService(ISearchFtsClient searchClient)
-{
-    public async Task<SearchResultDto?> SearchAsync(string query, Guid userId)
-    {
-        if (!searchClient.IsAvailable) return null;
-
-        return await searchClient.SearchAsync(
-            queryText: query,
-            moduleFilter: null,
-            entityTypeFilter: null,
-            userId: userId,
-            page: 1,
-            pageSize: 20,
-            sortOrder: SearchSortOrder.Relevance,
-            cancellationToken: CancellationToken.None);
-    }
-}
-```
-
-**Configuration:**
-
-```json
-{
-  "SearchModule": {
-    "SearchModuleAddress": "unix:///var/run/dotnetcloud/search.sock",
-    "Timeout": "00:00:10"
-  }
-}
-```
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `SearchModuleAddress` | `string?` | `null` | gRPC address (`http://`, `https://`, `unix://`). Null = search unavailable. |
-| `Timeout` | `TimeSpan` | `00:00:10` | gRPC call deadline |
-
-**Graceful Degradation:**
-
-When `SearchModuleAddress` is null or the search module is unreachable, `ISearchFtsClient.IsAvailable` returns `false` and `SearchAsync()` returns `null`. Module controllers (Files, Chat, Notes) automatically fall back to LIKE-based queries.
+Search is a core capability, not a module. There is no `SearchModule` address to configure and no
+`ISearchFtsClient` package. Modules integrate by publishing `SearchIndexRequestEvent` and implementing
+the `IModuleSearchDocumentClient` gRPC contract; the core indexes and queries on their behalf.
 
 ---
 

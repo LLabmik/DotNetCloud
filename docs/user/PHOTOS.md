@@ -50,10 +50,6 @@ View photos organized chronologically, grouped by date.
 
 Star photos to view them together in the **Favorites** section.
 
-### Map
-
-Photos with GPS location data appear in the **Map** section, clustered by coordinates.
-
 ### Searching
 
 Use the toolbar search box to find photos by filename.
@@ -77,15 +73,11 @@ Open the edit panel to:
 
 Changes can be undone, reverted, or saved.
 
-### Slideshow
-
-Start a fullscreen slideshow that automatically advances through your photos.
-
 ---
 
 ## Sharing
 
-Share individual photos with other users or teams by searching for their display name in the share dialog, and manage your shares from the **Shared** section.
+Photos shared with you appear in the **Shared** section. Creating a new share is not exposed in the web gallery yet; use the Photos API for that.
 
 ---
 

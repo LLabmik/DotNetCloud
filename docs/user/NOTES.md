@@ -21,7 +21,7 @@ DotNetCloud Notes is a Markdown-first note-taking system with folders, tags, ver
 5. Optionally:
    - Select a **Folder** to organize the note
    - Add **Tags** for categorization
-   - Toggle **Pin** or **Favorite** for quick access
+   - Toggle **Favorite** for quick access (pin is available in the Android app)
 6. Click **Save**
 
 ### Editing a Note
@@ -75,11 +75,9 @@ Folders provide hierarchical organization for your notes.
 
 1. In the Notes sidebar, click **New Folder**
 2. Enter a folder name
-3. Optionally select a parent folder (for nesting)
-4. Optionally set a color
-5. Click **Create**
+3. Click **Save**
 
-Folders can be nested to any depth.
+The web UI keeps folders flat (one level).
 
 ### Moving Notes Between Folders
 
@@ -107,7 +105,7 @@ If a note was shared with you and it lives in the owner's folder, the tag reads 
 
 ### Folder Sorting
 
-Folders have a sort order that controls their display position. Drag and drop to reorder folders.
+Folders are shown in a simple list. Drag-and-drop reordering is not available in the web UI.
 
 ---
 
@@ -118,7 +116,7 @@ Tags let you categorize notes across folders with free-form labels.
 ### Adding Tags
 
 1. Open a note
-2. In the **Tags** section, type a tag name and press Enter
+2. In the **Tags** field, enter a comma-separated list of tags
 3. Save the note
 
 You can add multiple tags to a single note (e.g., "work", "idea", "todo", "project-alpha").
@@ -151,7 +149,7 @@ Every time you save a note, a new version is automatically created. This gives y
 
 1. Open a note
 2. Click **Version History**
-3. Browse previous versions with timestamps and the user who made each edit
+3. Browse previous versions with timestamps
 
 ### Restoring a Version
 
@@ -183,17 +181,10 @@ Notes can link to entities in other DotNetCloud modules:
 | `Contact`       | A contact in the Contacts module |
 | `Note`          | Another note                     |
 
-### Adding Links
+### Viewing Links
 
-When creating or editing a note:
-
-1. Click **Add Link**
-2. Select the link type
-3. Search for or select the target entity
-4. Optionally add a display label
-5. Save the note
-
-Links are stored as metadata and enable cross-module navigation.
+Cross-module links are displayed on the note. The web UI renders existing links but does not expose
+an **Add Link** control; links are created through the API.
 
 ---
 
@@ -247,30 +238,10 @@ DotNetCloud accepts a JSON manifest format for bulk note imports:
 ]
 ```
 
-### Import from Markdown
+### Import
 
-You can also import raw Markdown files:
-
-- H1 headings (`# Title`) become note titles
-- Content under each H1 becomes the note body
-- Multiple H1 headings in a single file create multiple notes
-
-### Import Steps
-
-1. Go to **Notes**
-2. Click **Import**
-3. Paste or upload the JSON manifest or Markdown content
-4. Select a target folder (optional)
-5. Review the import preview (dry-run)
-6. Click **Import**
-
-### Duplicate Detection
-
-Notes are detected as duplicates when the title and owner match. Choose a conflict strategy:
-
-- **Skip** — ignore duplicates (default)
-- **Overwrite** — replace existing notes
-- **Create Copy** — import alongside existing notes
+Notes import (JSON manifest or Markdown) is available through the API, but the web UI does not expose
+an **Import** control yet.
 
 ---
 
@@ -278,8 +249,8 @@ Notes are detected as duplicates when the title and owner match. Choose a confli
 
 ### Quick Access
 
-- **Pin** important notes to keep them at the top of your list
 - **Favorite** notes you reference frequently
+- **Pin** is available in the Android app
 
 ### Organization Strategies
 
@@ -289,9 +260,7 @@ Notes are detected as duplicates when the title and owner match. Choose a confli
 
 ### Keyboard Shortcuts
 
-- **Ctrl+S** — Save note
-- **Ctrl+N** — New note
-- **Ctrl+F** — Search notes
+The web notes UI does not define dedicated keyboard shortcuts.
 
 ---
 

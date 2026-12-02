@@ -91,11 +91,12 @@ Recommended minimums for shared hosting:
 
 ## 4. Host Header Validation
 
-**The `AllowedHosts` setting was hardened in the security review.** Default configuration:
+`AllowedHosts` is deployment-specific. The shipped default is not a security boundary by itself;
+set it to the exact hostnames your instance serves:
 
 ```json
 {
-  "AllowedHosts": "localhost;*.dotnetcloud.net;*.local"
+  "AllowedHosts": "localhost;cloud.example.com"
 }
 ```
 
@@ -130,11 +131,15 @@ For production, set your actual domains:
 
 ### Current Status
 
-File extension whitelisting and magic byte validation are not yet implemented (scheduled for Beta). In the meantime:
+File uploads are validated by `FileValidationService` (`src/Core/DotNetCloud.Core/Security`): it
+enforces an extension whitelist, MIME type and magic-byte checks, and size limits. It is wired into
+the core server and the module hosts.
 
-1. Configure reverse proxy to block dangerous file types at the ingress level
+For defense in depth you can still:
+
+1. Configure the reverse proxy to block dangerous file types at the ingress level
 2. Monitor upload directories for suspicious files
-3. Consider ClamAV integration for malware scanning (planned for GA)
+3. Add ClamAV integration for malware scanning if your threat model requires it
 
 ### nginx Configuration (Built-in Templates)
 
@@ -205,8 +210,9 @@ Each module runs as a separate OS process, supervised by the core. In production
 - A module with `dataStore: "isolated"` gets its own database schema and login principal; that
   principal is denied `core`, every sibling schema and database-scoped DDL.
 - Sandboxing is on by default. The transitional `ProcessSupervisor:AllowLegacyAccess` override
-  (bundled modules only, never store-tier) exists for migration and should be **off** — it hands the
-  module the shared config/data directories.
+  (bundled modules only, never store-tier) ships **true** so v1 manifests keep working; set it to
+  `false` once every bundled module is on manifest v2. While on, it hands those modules the shared
+  config/data directories.
 - No module accesses another module's database, files or endpoint.
 
 In containers, mount the data directory into every module container so the socket path is visible to

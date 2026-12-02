@@ -10,7 +10,7 @@
 
 The Chat and Tracks modules maintain a **bidirectional real-time integration** via the DotNetCloud event bus and SignalR. When either module is active, users see live cross-module activity without leaving their current view:
 
-- **Chat sidebar** shows a live **Board Activity** feed of Tracks events (cards created/moved, sprints started, assignments)
+- **Chat sidebar** shows a live **Tracks Activity** feed of Tracks events (work items created/moved, sprints started, assignments)
 - **Tracks board view** shows a compact **Chat Activity** indicator when chat messages or channel events occur
 
 Both directions degrade gracefully — if either module is not installed, the integration UI elements are hidden automatically.
@@ -21,7 +21,7 @@ Both directions degrade gracefully — if either module is not installed, the in
 ┌──────────────────────────────────┐       ┌──────────────────────────────────┐
 │         Chat Module              │       │         Tracks Module            │
 │                                  │       │                                  │
-│  TracksActivityChatHandler       │◄──────│  Card / Sprint / Board events    │
+│  TracksActivityChatHandler       │◄──────┤  Work item / Sprint / Product    │
 │    ↓ IRealtimeBroadcaster        │       │                                  │
 │    ↓ SignalR → tracks-activity   │       │  ChatMessageTracksHandler        │◄──┐
 │                                  │       │    ↓ ITracksRealtimeService      │   │
@@ -37,7 +37,7 @@ Both directions degrade gracefully — if either module is not installed, the in
 
 ### Event Flow
 
-1. **Tracks → Chat:** When a Tracks event fires (e.g., `CardCreatedEvent`), the `TracksActivityChatHandler` in the Chat module catches it and broadcasts a `TracksActivityNotification` signal via `IRealtimeBroadcaster` to the `tracks-activity` SignalR group.
+1. **Tracks → Chat:** When a Tracks event fires (e.g., `WorkItemCreatedEvent`), the `TracksActivityChatHandler` in the Chat module catches it and broadcasts a `TracksActivityNotification` signal via `IRealtimeBroadcaster` to the `tracks-activity` SignalR group.
 
 2. **Chat → Tracks:** When a Chat event fires (e.g., `MessageSentEvent`), the `ChatMessageTracksHandler` in the Tracks module catches it and broadcasts via `ITracksRealtimeService` to connected board views.
 
@@ -49,12 +49,12 @@ Both directions degrade gracefully — if either module is not installed, the in
 
 | Event Name | Payload | Description |
 |---|---|---|
-| `TracksActivityNotification` | `{ action, boardId, cardId?, title?, userId }` | General board activity signal |
-| `TracksCardAssignedToYou` | `{ cardId, boardId, assignedByUserId }` | Direct notification when you are assigned to a card |
+| `TracksActivityNotification` | `{ action, productId, payload, timestamp }` | General product/work-item activity signal |
+| `TracksWorkItemAssignedToYou` | `{ workItemId }` | Direct notification when you are assigned to a work item |
 
 **Broadcast groups:**
 - `tracks-activity` — Global group; all connected users receive these signals
-- `tracks-board-chat-{boardId}` — Board-scoped group for targeted updates
+- `tracks-product-chat-{productId}` — Product-scoped group for targeted updates
 
 ### Server → Client Events (Chat Activity in Tracks)
 
@@ -81,16 +81,16 @@ The Chat module subscribes to 10 Tracks events:
 
 | Event | Action | Notification |
 |---|---|---|
-| `CardCreatedEvent` | `card_created` | Group broadcast |
-| `CardMovedEvent` | `card_moved` | Group broadcast |
-| `CardUpdatedEvent` | `card_updated` | Group broadcast |
-| `CardDeletedEvent` | `card_deleted` | Group broadcast |
-| `CardAssignedEvent` | `card_assigned` | Group broadcast + direct user notification |
-| `CardCommentAddedEvent` | `comment_added` | Group broadcast |
+| `WorkItemCreatedEvent` | `workitem_created` | Group broadcast |
+| `WorkItemMovedEvent` | `workitem_moved` | Group broadcast |
+| `WorkItemUpdatedEvent` | `workitem_updated` | Group broadcast |
+| `WorkItemDeletedEvent` | `workitem_deleted` | Group broadcast |
+| `WorkItemAssignedEvent` | `workitem_assigned` | Group broadcast + direct user notification |
+| `WorkItemCommentAddedEvent` | `comment_added` | Group broadcast |
 | `SprintStartedEvent` | `sprint_started` | Group broadcast |
 | `SprintCompletedEvent` | `sprint_completed` | Group broadcast |
-| `BoardCreatedEvent` | `board_created` | Group broadcast |
-| `BoardDeletedEvent` | `board_deleted` | Group broadcast |
+| `ProductCreatedEvent` | `product_created` | Group broadcast |
+| `ProductDeletedEvent` | `product_deleted` | Group broadcast |
 
 ### Chat Events Consumed by Tracks
 
@@ -120,18 +120,18 @@ A sidebar widget in the Chat interface that shows a live stream of board activit
 
 | Action | Icon |
 |---|---|
-| Card created | 📋 |
-| Card moved | ➡ |
-| Card updated | ✏ |
-| Card deleted | 🗑 |
-| Card assigned | 👤 |
+| Work item created | 📋 |
+| Work item moved | ➡️ |
+| Work item updated | ✏️ |
+| Work item deleted | 🗑️ |
+| Work item assigned | 👤 |
 | Comment added | 💬 |
 | Sprint started | 🏃 |
 | Sprint completed | ✅ |
-| Board created | 📋 |
-| Board deleted | 🗑 |
+| Product created | 📋 |
+| Product deleted | 🗑️ |
 
-### ChatActivityIndicator (Tracks Board View)
+### ChatActivityIndicator (Tracks Product View)
 
 **Location:** `DotNetCloud.Modules.Tracks/UI/ChatActivityIndicator.razor`
 
@@ -197,7 +197,7 @@ connection.on("TracksActivityNotification", (data) => {
     console.log(`Board activity: ${data.action}`);
 });
 
-connection.on("TracksCardAssignedToYou", (data) => {
+connection.on("TracksWorkItemAssignedToYou", (data) => {
     // data: { cardId, boardId, assignedByUserId }
     showAssignmentAlert(data);
 });
@@ -222,7 +222,7 @@ _hubConnection.On<TracksActivitySignal>("TracksActivityNotification", signal =>
     ActivityFeed.Insert(0, signal);
 });
 
-_hubConnection.On<CardAssignmentNotification>("TracksCardAssignedToYou", notification =>
+_hubConnection.On<WorkItemAssignmentNotification>("TracksWorkItemAssignedToYou", notification =>
 {
     // Show push notification or in-app alert
     NotificationService.ShowAssignment(notification);

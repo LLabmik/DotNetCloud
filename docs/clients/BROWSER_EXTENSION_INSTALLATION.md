@@ -7,7 +7,7 @@ Supports **Chrome** (Manifest V3) and **Firefox** (Manifest V3, Firefox ≥ 109)
 
 ## Prerequisites
 
-- **Node.js** ≥ 18 and **npm** ≥ 9
+- **Node.js** ≥ 20.19 (Vite 8) and **npm** ≥ 10
 - A running DotNetCloud server with the Bookmarks module enabled
 - (The server must have the `dotnetcloud-browser-extension` OIDC client registered — this is set up automatically during server initialization)
 
@@ -110,7 +110,7 @@ The ZIP file (`dist/dotnetcloud-bookmarks-firefox.zip`) can be submitted to Mozi
 ## First Run
 
 1. Click the toolbar icon → the **Connect to Server** screen appears
-2. Enter your DotNetCloud server URL (e.g. `https://mint22:5443`)
+2. Enter your DotNetCloud server URL (e.g. `https://cloud.example.com`)
 3. Click **Connect to Server**
 4. A browser tab opens for authorization — log in to your server and approve the device
 5. The popup transitions to the main UI and initial sync begins automatically
@@ -145,7 +145,7 @@ src/
   sync/         # Sync engine (initial sync, push, pull, ID mapping)
   background/   # Service worker (alarms, auth listener, sync lifecycle)
   popup/        # Popup UI (Save, Browse, Search panels)
-tests/          # Jest unit tests (79 tests, 7 suites)
+tests/          # Unit tests (83 tests, 8 suites)
 ```
 
 ---

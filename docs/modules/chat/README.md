@@ -37,22 +37,25 @@ The Chat module provides real-time messaging for DotNetCloud organizations. It s
 
 ## Architecture
 
-The Chat module follows the DotNetCloud module architecture pattern with three projects:
+The Chat module follows the DotNetCloud module architecture pattern with five projects:
 
 ```
 src/Modules/Chat/
-├── DotNetCloud.Modules.Chat/          # Core domain models, DTOs, interfaces, events
-├── DotNetCloud.Modules.Chat.Data/     # EF Core context, entity configs, service implementations
-└── DotNetCloud.Modules.Chat.Host/     # ASP.NET Core host: REST controllers, gRPC services
+├── DotNetCloud.Modules.Chat/                # Core domain models, DTOs, interfaces, events
+├── DotNetCloud.Modules.Chat.Data/           # EF Core context, entity configs, services
+├── DotNetCloud.Modules.Chat.Data.SqlServer/ # SQL Server migrations
+├── DotNetCloud.Modules.Chat.Host/           # ASP.NET Core host: REST, gRPC, hub
+└── DotNetCloud.Modules.Chat.Widget/         # Home-page widget
 ```
 
 ### Module Manifest
 
 The `ChatModuleManifest` declares:
 
-- **Required Capabilities:** `INotificationService`, `IUserDirectory`, `ICurrentUserContext`, `IRealtimeBroadcaster`
-- **Published Events:** `MessageSentEvent`, `ChannelCreatedEvent`, `ChannelDeletedEvent`, `UserJoinedChannelEvent`, `UserLeftChannelEvent`, `PresenceChangedEvent`, `VideoCallInitiatedEvent`, `VideoCallAnsweredEvent`, `VideoCallEndedEvent`, `VideoCallMissedEvent`, `ParticipantJoinedCallEvent`, `ParticipantLeftCallEvent`, `ScreenShareStartedEvent`, `ScreenShareEndedEvent`
-- **Subscribed Events:** `FileUploadedEvent` (from Files module — for file sharing integration)
+- **Required Capabilities:** `INotificationService`, `IUserDirectory`, `ICurrentUserContext`, `IAuditLogger`, `IRealtimeBroadcaster`
+- **Published Events:** `MessageSentEvent`, `ChannelCreatedEvent`
+- **Subscribed Events:** none
+- **Real-time events:** `NewMessage`, `MessageEdited`, `MessageDeleted`, `TypingIndicator`, `ReactionUpdated`, `ChannelUpdated`, `MemberJoined`, `MemberLeft`, `PresenceChanged`, `HostTransferred`, `AnnouncementCreated`, `UrgentAnnouncement`, `TracksActivityNotification`
 
 ### Data Flow
 

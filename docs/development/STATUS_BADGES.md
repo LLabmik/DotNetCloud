@@ -58,7 +58,7 @@ Triggered on version tags (`v*`). Builds, tests, publishes self-contained binari
 ### Version
 
 ```markdown
-![Version](https://img.shields.io/badge/version-0.1.0--alpha-blue)
+![Version](https://img.shields.io/badge/version-0.7.5-blue)
 ```
 
 ---
@@ -77,7 +77,7 @@ Add badges to the top of `README.md` inside the centered header block:
   </a>
   <img src="https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet" alt=".NET 10" />
   <img src="https://img.shields.io/github/license/LLabmik/DotNetCloud" alt="License" />
-  <img src="https://img.shields.io/badge/version-0.1.0--alpha-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.7.5-blue" alt="Version" />
 </p>
 ```
 

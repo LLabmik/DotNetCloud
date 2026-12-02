@@ -12,6 +12,16 @@
 
 ---
 
+> **Documentation truth pass (2026-12-01, `update/docs`):** every reference doc under
+> `docs/{architecture,api,admin,user,modules,clients,development,security,guides}` plus the top-level
+> `README.md`, `CLAUDE.md` and `docs/README.md` was checked against the code. ~200 stale claims were
+> corrected (storage keys, listen-address defaults, auth payloads, setup/Docker flags, module
+> routes/events, Tracks v2 product/work-item model, Search as a core capability, security controls),
+> `docs/modules/tracks/REST_API.md` was added, and the legacy boards/cards API was marked historical.
+> All relative Markdown links resolve. Historical plan/handoff records were left intact.
+
+---
+
 > **Database growth (2026-11-25, `chore/db-cleanup`): the 58.7 GB was a transaction log, not data.** Live audit of the
 > production `DotNetCloud` database: `.mdf` 995 MB / `.ldf` **57,736 MB**, recovery model `FULL`,
 > `log_reuse_wait_desc = LOG_BACKUP`, and only full (`D`) backups in `msdb.dbo.backupset` — the log had never truncated.

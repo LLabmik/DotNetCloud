@@ -21,15 +21,13 @@
 
 ### Windows
 
-1. **Recommended (MSIX):** Download from [GitHub Releases](https://github.com/LLabmik/DotNetCloud/releases) and install
-
-   - `dotnetcloud-sync-tray-win-x64-<version>.msix`
-
-   This installs the SyncTray desktop app (which owns sync in-process).
-
-2. **Alternative (ZIP + installer scripts):** Download installer bundle from GitHub Releases:
+1. **Recommended (ZIP bundle):** Download from [GitHub Releases](https://github.com/LLabmik/DotNetCloud/releases):
 
    - `dotnetcloud-desktop-client-win-x64-<version>.zip`
+
+2. **Optional (MSIX):** `dotnetcloud-sync-tray-win-x64-<version>.msix` is built only when the
+   packaging script is run with `-BuildMsix` (it needs a signing certificate); CI releases do not
+   publish it.
 
 3. **Extract** the zip to a folder.
 
@@ -170,13 +168,13 @@ Output artifacts:
 
 1. **Start SyncTray** — it will display a tray icon
 2. **Right-click the tray icon** → click **"Settings..."**
-3. In the Settings window, click **"Add Account"**
+3. In the Settings window, click **"Connect"**
 4. Enter your DotNetCloud server URL (e.g., `https://cloud.example.com`)
 5. Your default web browser will open for authentication
 6. Log in with your DotNetCloud credentials
 7. After successful login, the browser will redirect back and the account will be added
-8. Choose a local folder for syncing (default: `~/DotNetCloud/{server-name}`)
-9. Click **"Save"** — syncing will begin automatically
+8. Choose a local folder for syncing (default: `~/synctray`, i.e. `%USERPROFILE%\synctray` on Windows)
+9. Finish the sign-in dialog — syncing begins automatically
 
 ### Current Account Limit
 
@@ -195,7 +193,8 @@ If multiple people share the same machine, use separate OS user accounts so each
 1. Open **Settings** → **Accounts** tab
 2. Select the account to remove
 3. Click **"Remove Account"**
-4. Choose whether to keep or delete the local sync folder
+
+Synced files on disk are left in place; the client deletes the account's sync state and tokens.
 
 ---
 
@@ -203,11 +202,11 @@ If multiple people share the same machine, use separate OS user accounts so each
 
 Not all folders need to be synced. To configure selective sync:
 
-1. Open **Settings** → **Sync** tab
-2. Click **"Select Folders..."**
+1. Open **Settings** → **Accounts** tab
+2. Click **"Choose Folders"** on the sync folder row
 3. A folder tree shows all server-side folders with checkboxes
 4. Uncheck folders you do not want synced locally
-5. Click **"Apply"**
+5. Confirm
 
 Excluded folders remain on the server but are not downloaded or monitored locally.
 
@@ -217,11 +216,15 @@ Excluded folders remain on the server but are not downloaded or monitored locall
 
 | Setting | Description | Default |
 |---|---|---|
-| **Start on login** | Auto-start SyncTray when you log in | Enabled |
-| **Full scan interval** | How often to do a complete sync check | 5 minutes |
-| **Upload bandwidth limit** | Max upload speed (0 = unlimited) | 0 |
-| **Download bandwidth limit** | Max download speed (0 = unlimited) | 0 |
-| **Notification preferences** | Which notifications to show | All enabled |
+| **Start on login** | Auto-start SyncTray when you log in | Disabled |
+| **Mute chat notifications** | Suppress chat notifications from the tray app | Off |
+| **Storage mode** | Where the local cache lives | Per-profile default |
+| **Local cache size** | Cache size limit | Client default |
+| **Upload bandwidth limit** | Max upload speed in KB/s (0 = unlimited) | 0 |
+| **Download bandwidth limit** | Max download speed in KB/s (0 = unlimited) | 0 |
+| **Folder size limit** | Maximum size of the sync folder | Client default |
+
+The General tab does not expose a full-scan interval or per-notification preferences.
 
 ---
 
@@ -231,10 +234,10 @@ By default, each account syncs to a folder under your home directory:
 
 | Platform | Default Path |
 |---|---|
-| Windows | `%USERPROFILE%\DotNetCloud\{server-name}` |
-| Linux | `~/DotNetCloud/{server-name}` |
+| Windows | `%USERPROFILE%\synctray` |
+| Linux | `~/synctray` |
 
-You can change the sync folder in **Settings** → **Sync** tab → **"Change Folder..."**.
+You can add or change folders from **Settings** → **Accounts** using **Add Folder** / **Choose Folders**.
 
 ---
 

@@ -80,24 +80,12 @@ DotNetCloud.Modules.Chat.Data/
 │   ├── MessageAttachmentConfiguration.cs
 │   ├── AnnouncementConfiguration.cs
 │   └── AnnouncementAcknowledgementConfiguration.cs
-├── Services/
-│   ├── ChannelService.cs
-│   ├── MessageService.cs
-│   ├── ChannelMemberService.cs
-│   ├── ReactionService.cs
-│   ├── PinService.cs
-│   ├── TypingIndicatorService.cs
-│   ├── AnnouncementService.cs
-│   ├── MentionNotificationService.cs
-│   └── Push/
-│       ├── NotificationRouter.cs
-│       ├── FcmPushProvider.cs
-│       ├── InMemoryNotificationDeliveryQueue.cs
-│       └── NotificationDeliveryBackgroundService.cs
+├── Services/                    # Channel, message, reaction, pin, typing, announcement
+│                                # and mention-notification services
+│                                # (push routing/delivery services are also here)
 ├── ChatDbInitializer.cs         # Seeds default public channels
-└── Migrations/
-    ├── PostgreSQL/              # Default provider migrations
-    └── SqlServer/               # SQL Server-specific migrations
+└── Migrations/                  # Flat EF migrations (SQL Server migrations live in
+                                 # DotNetCloud.Modules.Chat.Data.SqlServer)
 ```
 
 ### DotNetCloud.Modules.Chat.Host (Web Host)
@@ -107,9 +95,10 @@ ASP.NET Core host process with REST controllers, gRPC services, and health check
 ```
 DotNetCloud.Modules.Chat.Host/
 ├── Controllers/
-│   └── ChatController.cs       # Consolidated REST API (~30 routes)
+│   ├── ChatController.cs       # Consolidated REST API (~76 routes)
+│   └── ChatControllerBase.cs
 ├── Services/
-│   ├── ChatGrpcService.cs      # gRPC service implementation (10 RPCs)
+│   ├── ChatGrpcService.cs      # gRPC service implementation (29 RPCs)
 │   ├── ChatLifecycleService.cs # Module lifecycle gRPC (init/start/stop/health)
 │   ├── ChatRealtimeService.cs  # Real-time broadcast via IRealtimeBroadcaster
 │   └── ChatHealthCheck.cs      # ASP.NET Core IHealthCheck
@@ -160,10 +149,10 @@ Announcement ──1:N── AnnouncementAcknowledgement
 | `SentAt`           | `DateTime`    | Send timestamp             |
 | `EditedAt`         | `DateTime?`   | Last edit timestamp        |
 | `IsEdited`         | `bool`        | Edit flag                  |
-| `IsPinned`         | `bool`        | Pin flag                   |
-| `PinnedAt`         | `DateTime?`   | Pin timestamp              |
 | `IsDeleted`        | `bool`        | Soft delete flag           |
 | `ReplyToMessageId` | `Guid?`       | Thread parent              |
+
+Pinning is tracked by a separate `PinnedMessage` entity, not by columns on `Message`.
 
 ### ChannelMember
 
@@ -219,7 +208,9 @@ Typing indicators are **in-memory only** (not persisted). They auto-expire after
 
 The Chat module's gRPC interface is used by the core supervisor for inter-process communication:
 
-### ChatService (10 RPCs)
+### ChatService (29 RPCs)
+
+The ten most-used RPCs are shown here; `chat_service.proto` declares 29 in total.
 
 | RPC              | Description                 |
 | ---------------- | --------------------------- |

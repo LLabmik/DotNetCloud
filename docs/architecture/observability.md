@@ -169,10 +169,14 @@ DotNetCloud uses **W3C Trace Context** for distributed trace propagation across:
 
 | Source | Purpose |
 |--------|---------|
-| `DotNetCloud.Core` | Core platform operations |
-| `DotNetCloud.Modules` | Module lifecycle and cross-module calls |
-| `DotNetCloud.Authentication` | Login, token issuance, MFA |
-| `DotNetCloud.Authorization` | Permission checks, capability validation |
+| `Microsoft.AspNetCore.Hosting` | Host lifecycle |
+| `Microsoft.AspNetCore.Server.Kestrel` | HTTP server |
+| `Microsoft.AspNetCore.Http.Connections` | SignalR/WebSocket connections |
+| `Microsoft.AspNetCore.Routing` | Request routing |
+| `System.Net.Http` | Outbound HTTP |
+
+`AddDotNetCloudTelemetry` registers these sources explicitly; additional sources supplied through
+`options.AdditionalSources` are added on top.
 
 ### Sampling
 

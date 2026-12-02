@@ -83,7 +83,7 @@ DELETE /api/v1/calendars/{calendarId}
 
 Soft-deletes the calendar and all its events. Only the owner can delete.
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -100,9 +100,9 @@ GET /api/v1/calendars/{calendarId}/events?from={date}&to={date}&skip={n}&take={n
 | `from`    | DateTime | —       | Start of date range filter (UTC) |
 | `to`      | DateTime | —       | End of date range filter (UTC)   |
 | `skip`    | int      | 0       | Pagination offset                |
-| `take`    | int      | 200     | Page size                        |
+| `take`    | int      | 50      | Page size                        |
 
-**Response:** Paginated array of `CalendarEventDto`
+**Response:** Array of `CalendarEventDto` in `data` (no total count is returned)
 
 **Recurrence Expansion:** When `from` and `to` are provided, recurring events within the window are automatically expanded into individual occurrence instances. Each expanded occurrence is returned as a `CalendarEventDto` where `recurringEventId` is set to the master event's ID and `originalStartUtc` is set to that occurrence's computed start time. Exception overrides (single-occurrence edits) replace the generated occurrence they modify.
 
@@ -175,7 +175,7 @@ PUT /api/v1/calendars/events/{eventId}
 
 **Response:** Updated `CalendarEventDto`
 
-**Errors:** `404` CALENDAR_EVENT_NOT_FOUND, `403` insufficient permissions, `409` CALENDAR_EVENT_CONFLICT
+**Errors:** `404` CALENDAR_EVENT_NOT_FOUND, `403` insufficient permissions
 
 ---
 
@@ -185,7 +185,7 @@ PUT /api/v1/calendars/events/{eventId}
 DELETE /api/v1/calendars/events/{eventId}
 ```
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -222,9 +222,9 @@ GET /api/v1/calendars/events/search?q={query}&from={date}&to={date}&skip={n}&tak
 | `from`    | DateTime | —       | Start of date range                         |
 | `to`      | DateTime | —       | End of date range                           |
 | `skip`    | int      | 0       | Pagination offset                           |
-| `take`    | int      | 200     | Page size                                   |
+| `take`    | int      | 50      | Page size                                   |
 
-**Response:** Paginated array of `CalendarEventDto`
+**Response:** Array of `CalendarEventDto` in `data` (no total count is returned)
 
 **Recurrence Expansion:** Same expansion behavior as List Events — recurring events within the date range are expanded into individual occurrences and included in search results. Searches across all of the authenticated user's calendars (owned and shared).
 
@@ -272,7 +272,7 @@ Provide either `userId` or `teamId`, not both. Sharing applies to the entire cal
 DELETE /api/v1/calendars/shares/{shareId}
 ```
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -315,12 +315,16 @@ GET /api/v1/calendars/{calendarId}/export
 ### Import Events from iCalendar
 
 ```
-POST /api/v1/calendars/events/import
+POST /api/v1/calendars/{calendarId}/import
 ```
 
-**Request Body:** Raw iCalendar text (`text/plain` or `text/calendar`)
+**Request Body:** JSON
 
-**Response:** Array of created `CalendarEventDto`
+```json
+{ "iCalText": "BEGIN:VCALENDAR\n..." }
+```
+
+**Response:** `200` with `{ "success": true, "data": { "imported": 3, "events": [...] } }`
 
 ---
 
@@ -480,10 +484,8 @@ Reminders are dispatched automatically by a background service that scans every 
 | `CALENDAR_NOT_FOUND`          | 404  | Calendar does not exist or is not accessible                  |
 | `CALENDAR_EVENT_NOT_FOUND`    | 404  | Event does not exist or is not accessible                     |
 | `CALENDAR_ALREADY_EXISTS`     | 409  | Duplicate calendar                                            |
-| `CALENDAR_EVENT_CONFLICT`     | 409  | Event version conflict (concurrent edit)                      |
-| `CALENDAR_INVALID_RECURRENCE` | 400  | Invalid RRULE format (unsupported FREQ, malformed components) |
-| `ATTENDEE_NOT_FOUND`          | 404  | Referenced attendee not found                                 |
-| `CALENDAR_SHARE_NOT_FOUND`    | 404  | Share does not exist                                          |
+| `CALENDAR_INVALID_RRULE`      | 400  | Invalid RRULE format                                          |
+| `CALENDAR_ATTENDEE_NOT_FOUND` | 404  | Referenced attendee not found                                 |
 
 ---
 

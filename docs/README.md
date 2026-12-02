@@ -124,6 +124,7 @@ below. The project-level [README](../README.md) covers the build/test quick star
 | [admin/server/WINDOWS_SERVICE_ARCHITECTURE_NOTES.md](admin/server/WINDOWS_SERVICE_ARCHITECTURE_NOTES.md) | Windows hosting architecture options |
 | [admin/SITES.md](admin/SITES.md) | Static `www` and `modules` sites on IIS |
 | [admin/BACKUP.md](admin/BACKUP.md) | Backup and restore procedures |
+| [admin/DATABASE_MAINTENANCE.md](admin/DATABASE_MAINTENANCE.md) | Log growth, retention and database maintenance |
 | [distribution-infrastructure/install-script-hosting.md](distribution-infrastructure/install-script-hosting.md) | How the install script is hosted |
 
 ### Module administration
@@ -352,6 +353,7 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [NOTES_REQUIRED_MODULE_PLAN.md](NOTES_REQUIRED_MODULE_PLAN.md) | Notes as a required module |
 | [EMAIL_ATTACHMENTS_PLAN.md](EMAIL_ATTACHMENTS_PLAN.md) | Attachments (inbound + outbound) |
 | [EMAIL_BROWSE_FILES_PLAN.md](EMAIL_BROWSE_FILES_PLAN.md) | Browse-files in email compose |
+| [EMAIL_MODULE_FIXES_PLAN.md](EMAIL_MODULE_FIXES_PLAN.md) | Email icon, navigation, refresh, folders and timestamps |
 | [BROWSER_EXTENSION_BOOKMARKS_PLAN.md](BROWSER_EXTENSION_BOOKMARKS_PLAN.md) | Bookmarks browser extension |
 
 ### Android client

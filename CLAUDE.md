@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DotNetCloud is a self-hosted, open-source cloud platform (.NET 10 / C#) — a modern alternative to NextCloud. It uses a **modular monolith with process-isolated modules** communicating via gRPC over Unix sockets or Named Pipes. The project is in **Phase 0 (Foundation)**, with Phase 1 (Files + Sync Client) as the first public launch milestone.
+DotNetCloud is a self-hosted, open-source cloud platform (.NET 10 / C#) — a modern alternative to NextCloud. It uses a **modular monolith with process-isolated modules** communicating via gRPC over Unix sockets or Named Pipes. Phases 0–9 and 11 are complete (core platform, Files + desktop sync, Chat + Android, Contacts/Calendar/Notes, Tracks, Photos/Music/Video, Email/Bookmarks, video calls, search, AI assistant, auto-updates); Phase 10 (end-to-end encryption) is still future work.
 
 ## Commands
 
@@ -65,14 +65,23 @@ dotnetcloud (core process — supervisor)
 src/
   Core/
     DotNetCloud.Core/               # Interfaces & DTOs only (SDK — Apache 2.0)
+    DotNetCloud.Core.Auth/          # Identity, OpenIddict, MFA
     DotNetCloud.Core.Data/          # EF Core models, DbContext, migrations
+    DotNetCloud.Core.Data.SqlServer/# SQL Server migration assembly
+    DotNetCloud.Core.Grpc/          # gRPC contracts and clients
+    DotNetCloud.Core.Packaging/     # .dncpkg packaging and signing
+    DotNetCloud.Core.Search/        # Full-text search capability (+ extraction worker)
+    DotNetCloud.Core.Server/        # Supervisor, REST API, hubs, hosted services
     DotNetCloud.Core.ServiceDefaults/  # Serilog, OpenTelemetry, health checks, security middleware
-  Modules/                          # Feature modules (not yet implemented)
-  Clients/                          # Desktop (Avalonia) and mobile (MAUI) clients
-  UI/                               # Blazor web UI
+  Modules/                          # Process-isolated modules: About, AI, Bookmarks, Calendar,
+                                    # Chat, Contacts, Email, Example, Files, Music, Notes,
+                                    # Photos, Tracks, Video
+  Clients/                          # Android (MAUI), BrowserExtension, Core, SyncTray, Updater
+  UI/                               # Blazor web UI (Web, Web.Client, Shared, Android)
 tests/
   DotNetCloud.Core.Tests/
   DotNetCloud.Core.Data.Tests/
+  ...                               # per-module, client, UI and integration test projects
 docs/
   architecture/ARCHITECTURE.md      # Full system design
   MASTER_PROJECT_PLAN.md            # Phase-by-phase plan with status
@@ -168,7 +177,7 @@ Enforcement plan and violation inventory: `docs/BLAZOR_CODE_STANDARDS_PLAN.md`.
 - XML doc comments required on all public members.
 - Test method naming: `MethodName_Condition_ExpectedResult` (Arrange-Act-Assert).
 - Interfaces prefixed with `I`; event types suffixed with `Event`; capability interfaces named `I<CapabilityName>`.
-- Current version: `0.1.0-alpha`.
+- Current version: `0.7.5` (see `Directory.Build.props`).
 
 ## Development Environment
 

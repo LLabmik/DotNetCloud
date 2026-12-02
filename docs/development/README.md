@@ -85,12 +85,12 @@ dotnet test
 ### Daily Development
 
 ```bash
-# 1. Start databases
-docker compose up -d postgres
+# 1. Start the database
+docker compose up -d db
 
-# 2. Create feature branch (see DEVELOPMENT_WORKFLOW.md)
-git checkout develop
-git pull origin develop
+# 2. Create a short-lived feature branch from main (see DEVELOPMENT_WORKFLOW.md)
+git checkout main
+git pull origin main
 git checkout -b feature/my-feature
 
 # 3. Make changes and test
@@ -106,13 +106,12 @@ git push -u origin feature/my-feature
 ### Testing All Databases Locally
 
 ```bash
-# Start all databases
-docker compose up -d postgres sqlserver
+# Start both databases
+docker compose --profile sqlserver up -d db sqlserver
 
-# Test against each
-dotnet test -- --Database:Provider=PostgreSQL
-dotnet test -- --Database:Provider=SqlServer
-
+# Run the provider-specific integration suites
+dotnet test tests/DotNetCloud.Integration.Tests.PostgreSQL
+dotnet test tests/DotNetCloud.Integration.Tests.SqlServer
 
 # Clean up
 docker compose down
@@ -163,18 +162,18 @@ docker compose down
 - **Databases:** PostgreSQL and SQL Server
 - **Web Framework:** ASP.NET Core
 - **Web UI:** Blazor
-- **Testing:** xUnit
+- **Testing:** MSTest
 - **ORM:** Entity Framework Core
 - **Authentication:** OpenIddict (OAuth2/OIDC)
 
 ### Code Standards
 
-- **Language:** C# 13 (latest)
+- **Language:** C# 14 (.NET 10)
 - **Style:** Enforced by `.editorconfig`
 - **Format:** Run `dotnet format` before commits
 - **Commits:** Follow Conventional Commits (see DEVELOPMENT_WORKFLOW.md)
-- **Tests:** Minimum 80% coverage
-- **Branches:** Git Flow model (feature/_, bugfix/_, release/\*)
+- **Tests:** Target 80% coverage (collected in CI, not gated)
+- **Branches:** `main` plus short-lived `feature/*` / `fix/*` branches merged by PR
 
 ### Important Files
 

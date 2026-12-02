@@ -121,7 +121,7 @@ This is intentional. A machine-level Windows Service should not depend on an ind
 
 ### Default User Content on Windows
 
-`DOTNETCLOUD_DATA_DIR` is a Linux-only convention, so on Windows the template path must be set explicitly:
+The Windows installer sets `DOTNETCLOUD_DATA_DIR` to `C:\ProgramData\DotNetCloud`, and the resolver reads it on Windows too. Set `Files:DefaultUserContent:RootPath` only when you need a different template path:
 
 ```json
 {

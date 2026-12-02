@@ -20,7 +20,7 @@ GET /api/v1/contacts?search={query}&skip={n}&take={n}
 | `skip` | int | 0 | Pagination offset |
 | `take` | int | 50 | Page size |
 
-**Response:** Paginated array of `ContactDto`.
+**Response:** Array of `ContactDto` in `data` (page with `skip`/`take`; no total count is returned).
 
 ---
 
@@ -290,11 +290,11 @@ PUT /api/v1/contacts/{contactId}/avatar
 
 | Parameter | Type | Description |
 |---|---|---|
-| `file` | IFormFile | Image file (JPEG, PNG, GIF, WebP, SVG) |
+| `file` | IFormFile | Image file (JPEG, PNG, GIF, WebP) |
 
 **Constraints:**
 - Maximum file size: 5 MB
-- Allowed types: `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/svg+xml`
+- Allowed types: `image/jpeg`, `image/png`, `image/gif`, `image/webp`
 
 **Response:** Updated `ContactDto` with `avatarUrl` populated
 
@@ -348,7 +348,7 @@ POST /api/v1/contacts/{contactId}/attachments?description={text}
 | `description` | string (query) | Optional description |
 
 **Constraints:**
-- Maximum file size: 25 MB
+- Maximum file size: 10 MB
 
 **Response:** `201` with created `ContactAttachmentDto`
 
@@ -418,9 +418,13 @@ GET /api/v1/contacts/export
 POST /api/v1/contacts/import
 ```
 
-**Request Body:** Raw vCard text (`text/plain` or `text/vcard`)
+**Request Body:** JSON
 
-**Response:** Array of created contact GUIDs
+```json
+{ "vCardData": "BEGIN:VCARD\n..." }
+```
+
+**Response:** `200` with `{ "success": true, "data": { "importedCount": 3, "contactIds": [...] } }`
 
 **Note:** If a vCard contains a `PHOTO` property with base64-encoded image data, the avatar is automatically saved to the contact.
 
@@ -499,8 +503,7 @@ POST /api/v1/contacts/import
 | `CONTACT_NOT_FOUND` | 404 | Contact does not exist or is not accessible |
 | `CONTACT_ALREADY_EXISTS` | 409 | Duplicate contact detected |
 | `CONTACT_GROUP_NOT_FOUND` | 404 | Group does not exist |
-| `CONTACT_INVALID_EMAIL` | 400 | Invalid email format |
-| `CONTACT_SHARE_NOT_FOUND` | 404 | Share does not exist |
+| `CONTACT_INVALID_VCARD` | 400 | Invalid vCard content |
 | `VALIDATION_ERROR` | 400 | Invalid file type, size, or missing data |
 
 ---
@@ -515,7 +518,7 @@ CardDAV (RFC 6352) endpoints for external client synchronization.
 GET /.well-known/carddav
 ```
 
-Returns `301` redirect to the user's address book collection.
+Returns a `302` redirect to the user's address book collection.
 
 ### DAV Capabilities
 

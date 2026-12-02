@@ -20,24 +20,20 @@ DotNetCloud Calendar lets you manage calendars and events, invite attendees, set
 4. Optionally set:
    - **Description** — what this calendar is for
    - **Color** — a hex color code for visual distinction
-   - **Timezone** — IANA timezone identifier (e.g., `America/New_York`). Defaults to UTC.
 5. Click **Create**
 
 You can have multiple calendars (e.g., "Work", "Personal", "Holidays").
 
 ### Editing a Calendar
 
-1. Click the settings icon next to the calendar name
-2. Update the name, description, color, or timezone
-3. Click **Save**
-
-### Hiding a Calendar
-
-Toggle the visibility checkbox next to a calendar name to show or hide its events in the calendar view without deleting it.
+1. Select the calendar
+2. Click **Edit** in the sidebar actions
+3. Update the name, description, or color
+4. Click **Save**
 
 ### Deleting a Calendar
 
-1. Click the settings icon next to the calendar
+1. Select the calendar and click **Delete** in the sidebar actions
 2. Click **Delete**
 3. The calendar and all its events are soft-deleted
 
@@ -76,10 +72,8 @@ Toggle the visibility checkbox next to a calendar name to show or hide its event
 
 ### Searching Events
 
-1. Click the **Search** icon in the toolbar
-2. Enter keywords to search event titles, descriptions, and locations
-3. Optionally filter by date range
-4. Results show matching events across all your calendars
+The calendar page has no dedicated event search. Use the global search (`Ctrl+K`) or the REST API to
+search event titles, descriptions and locations.
 
 ---
 
@@ -160,10 +154,11 @@ Events can repeat on a regular schedule using RFC 5545 recurrence rules.
 
 ### Recurrence Options
 
-- **Repeat every** — interval (e.g., every 2 weeks)
+- **Frequency** — Daily, Weekly, Biweekly, Monthly, or Yearly
 - **On days** — specific weekdays (for weekly recurrence)
 - **Until** — end date for the recurrence
-- **Count** — maximum number of occurrences
+
+The web UI does not expose interval or occurrence-count controls.
 
 ### Editing Recurring Events
 
@@ -190,8 +185,8 @@ You can share entire calendars with other users or teams. Sharing applies to all
 
 ### Share with a User
 
-1. Click the settings icon next to the calendar name
-2. Click **Share**
+1. Select the calendar
+2. Click **Share** in the sidebar actions
 3. Search for the user
 4. Choose a permission level:
    - **Read Only** — can view events but not modify them
@@ -200,8 +195,8 @@ You can share entire calendars with other users or teams. Sharing applies to all
 
 ### Share with a Team
 
-1. Click the calendar settings icon
-2. Click **Share**
+1. Select the calendar
+2. Click **Share** in the sidebar actions
 3. Select a team
 4. Choose a permission level
 5. Click **Share**
@@ -219,14 +214,13 @@ Only the calendar owner can manage shares and delete the calendar.
 
 ### Import from iCalendar (.ics)
 
-DotNetCloud accepts iCalendar (RFC 5545) format files. Most calendar applications can export to this format.
+DotNetCloud accepts iCalendar (RFC 5545) text. Most calendar applications can export to this format.
 
 1. Go to **Calendar**
-2. Click **Import**
-3. Select the target calendar
-4. Paste or upload your `.ics` file content
-5. Review the import preview
-6. Click **Import**
+2. Select the target calendar
+3. Click **Import**
+4. Paste the `.ics` text into the text area
+5. Click **Import**
 
 ### Supported iCalendar Fields
 
@@ -244,10 +238,8 @@ DotNetCloud accepts iCalendar (RFC 5545) format files. Most calendar application
 ### Import Tips
 
 - You can import single events or entire calendars
-- Duplicate detection uses start time + title
 - All-day events are supported
 - Timezone information in the `.ics` file is respected
-- Use dry-run mode to preview before importing large files
 
 ---
 
@@ -256,17 +248,12 @@ DotNetCloud accepts iCalendar (RFC 5545) format files. Most calendar application
 ### Export Entire Calendar
 
 1. Go to **Calendar**
-2. Click the settings icon next to the calendar
-3. Click **Export**
+2. Select the calendar
+3. Click **Export iCal** in the sidebar actions
 4. All events download as an `.ics` file
 
-### Export a Single Event
-
-1. Open an event
-2. Click **Export as iCalendar**
-3. The event downloads as an `.ics` file
-
-Exported files use iCalendar RFC 5545 format, compatible with all major calendar applications.
+Exported files use iCalendar RFC 5545 format, compatible with all major calendar applications. Only
+whole-calendar export is exposed in the web UI; per-event export is available through the API.
 
 ---
 

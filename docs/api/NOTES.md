@@ -20,7 +20,7 @@ GET /api/v1/notes?folderId={id}&skip={n}&take={n}
 | `skip` | int | 0 | Pagination offset |
 | `take` | int | 50 | Page size |
 
-**Response:** Paginated array of `NoteDto`
+**Response:** Array of `NoteDto` in `data` (page with `skip`/`take`; no total count is returned)
 
 ---
 
@@ -119,7 +119,7 @@ DELETE /api/v1/notes/{noteId}
 
 Soft-deletes the note. Only the owner can delete.
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -135,7 +135,7 @@ GET /api/v1/notes/search?q={query}&skip={n}&take={n}
 | `skip` | int | 0 | Pagination offset |
 | `take` | int | 50 | Page size |
 
-**Response:** Paginated array of `NoteDto` ranked by relevance
+**Response:** Array of `NoteDto` in `data`, ranked by relevance
 
 ---
 
@@ -336,7 +336,7 @@ DELETE /api/v1/notes/folders/{folderId}
 
 Deletes the folder. Notes in the folder become unfiled (their `folderId` is set to null). Notes are **not** deleted.
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -363,11 +363,12 @@ POST /api/v1/notes/{noteId}/shares
 ```json
 {
   "userId": "...",
+  "teamId": null,
   "permission": "ReadWrite"
 }
 ```
 
-Notes can only be shared with individual users (team sharing is not supported).
+Provide either `userId` or `teamId` (not both). Team sharing is supported.
 
 **Permissions:** `ReadOnly`, `ReadWrite`
 
@@ -381,7 +382,7 @@ Notes can only be shared with individual users (team sharing is not supported).
 DELETE /api/v1/notes/shares/{shareId}
 ```
 
-**Response:** `204` No Content
+**Response:** `200` with `{ "success": true, "data": { "deleted": true } }`
 
 ---
 
@@ -450,4 +451,5 @@ DELETE /api/v1/notes/shares/{shareId}
 | `NOTE_NOT_FOUND` | 404 | Note does not exist or is not accessible |
 | `NOTE_VERSION_CONFLICT` | 409 | Note was modified by another user since last read |
 | `NOTE_FOLDER_NOT_FOUND` | 404 | Folder does not exist |
-| `NOTE_SHARE_NOT_FOUND` | 404 | Share does not exist |
+| `NOTE_VERSION_NOT_FOUND` | 404 | Requested note version does not exist |
+| `NOTE_UNSAFE_CONTENT` | 400 | Rendered content failed safety validation |

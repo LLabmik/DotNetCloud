@@ -2,7 +2,10 @@
 
 > **Purpose:** Establish standards for branching, committing, PRs, code review, and collaboration  
 > **Audience:** All developers, technical leads, maintainers  
-> **Last Updated:** 2026-03-02
+> **Last Updated:** 2026-12-01
+>
+> **Current branch model:** `main` plus short-lived `feature/*` / `fix/*` branches merged by pull
+> request. There is no `develop` branch; wherever this guide says `develop`, use `main`.
 
 ---
 
@@ -32,8 +35,9 @@ dotnetcloud/
 │   ├── Modules/                 # Feature modules (Files, Chat, etc.)
 │   ├── UI/                      # Web UI (Blazor)
 │   └── Clients/                 # Desktop/mobile clients
+│   └── CLI/                     # dotnetcloud CLI (setup/start/module/backup)
 ├── tests/                       # Test projects
-├── tools/                       # CLI and utilities
+├── tools/                       # Install and packaging scripts
 ├── docs/                        # Documentation
 ├── .github/                     # GitHub Actions workflows
 ├── .editorconfig                # Code style configuration
@@ -57,30 +61,21 @@ dotnetcloud/
 
 ### Git Flow Model
 
-We use a modified Git Flow approach for branch organization:
+Branches are short-lived and merge directly into `main` by pull request:
 
 ```
 main (production-ready)
-  ↓
-release/* (release branches)
-  ↓
-develop (integration branch)
-  ↓
-feature/* (feature branches)
-  ↓
-bugfix/* (bug fix branches)
-  ↓
-refactor/* (refactoring branches)
+  ↑
+feature/* / fix/* / refactor/*  (short-lived, one change each)
 ```
 
 ### Branch Naming Convention
 
-#### Main Branches
+#### Main Branch
 
-| Branch    | Purpose                             | Protection | Merge Strategy               |
-| --------- | ----------------------------------- | ---------- | ---------------------------- |
-| `main`    | Production-ready code               | Strict     | Squash merge from release/\* |
-| `develop` | Integration branch for next release | Moderate   | Squash merge from feature/\* |
+| Branch | Purpose               | Protection | Merge Strategy        |
+| ------ | --------------------- | ---------- | --------------------- |
+| `main` | Production-ready code | Strict     | Squash merge from PR  |
 
 #### Feature Branches
 
@@ -352,7 +347,7 @@ Migration guide: Replace "ICapabilityRequest" with "ICapabilityGrant" in your co
 
 3. **Fill PR Template**
 
-Use the template below (create `.github/pull_request_template.md`):
+Use the template below in the pull-request body:
 
 ```markdown
 ## Description
@@ -581,18 +576,15 @@ For significant changes to already-approved PR:
 ```
 
 tests/
-├── DotNetCloud.Core.Tests/ # Unit tests for core
-│ ├── Authorization/
-│ ├── Capabilities/
-│ └── Events/
-├── DotNetCloud.Integration.Tests/ # Integration tests (database)
-│ ├── Database/
-│ ├── Api/
-│ └── ModuleLoading/
-└── DotNetCloud.E2E.Tests/ # End-to-end tests (full stack)
-├── Authentication/
-├── FileUpload/
-└── UserWorkflows/
+├── DotNetCloud.Core.Tests/
+├── DotNetCloud.Core.Data.Tests/
+├── DotNetCloud.Core.Server.Tests/
+├── DotNetCloud.Modules.*.Tests/     # One per module
+├── DotNetCloud.Client.*.Tests/      # Core, SyncTray, Android
+├── DotNetCloud.UI.Shared.Tests/
+├── DotNetCloud.Integration.Tests/   # API/Database/Infrastructure
+├── DotNetCloud.Integration.Tests.PostgreSQL/
+└── DotNetCloud.Integration.Tests.SqlServer/
 
 ````
 
@@ -602,16 +594,16 @@ tests/
 # 1. Run all tests
 dotnet test
 
-# 2. Run integration tests against all databases
-dotnet test -- --Database:Provider=PostgreSQL
-dotnet test -- --Database:Provider=SqlServer
-dotnet test -- --Database:Provider=MariaDb
+# 2. Run integration tests
+dotnet test tests/DotNetCloud.Integration.Tests
+dotnet test tests/DotNetCloud.Integration.Tests.PostgreSQL
+dotnet test tests/DotNetCloud.Integration.Tests.SqlServer
 
 # 3. Build in Release mode
 dotnet build -c Release
 
-# 4. Check code coverage
-dotnet test /p:CollectCoverage=true
+# 4. Collect code coverage
+dotnet test --collect:"XPlat Code Coverage" --settings coverlet.runsettings
 
 # 5. Verify no warnings
 dotnet build /nologo /v:m  # Should not show warnings
@@ -879,15 +871,15 @@ Follow Semantic Versioning: `MAJOR.MINOR.PATCH[-PRERELEASE]`
 1. **Create release branch**
 
    ```bash
-   git checkout develop
-   git pull origin develop
-   git checkout -b release/v0.1.0
+   git checkout main
+   git pull origin main
+   git checkout -b release/v0.7.6
    ```
 
 2. **Update version**
-   - Update `Directory.Build.props`: `<Version>0.1.0</Version>`
-   - Update CHANGELOG.md
-   - Commit: `chore: bump version to 0.1.0`
+   - Update `Directory.Build.props`: `MajorVersion` / `MinorVersion` / `PatchVersion` / `PreReleaseVersion`
+   - Update the Android `ApplicationDisplayVersion`
+   - Commit: `chore: bump version to 0.7.6`
 
 3. **Test release build**
 
@@ -905,11 +897,11 @@ Follow Semantic Versioning: `MAJOR.MINOR.PATCH[-PRERELEASE]`
    - Tag: `git tag v0.1.0`
    - Push tag: `git push origin v0.1.0`
 
-6. **Merge release branch back to develop**
-   - Ensures develop has version bump
+6. **Tag the release**
+   - Annotated tag `vX.Y.Z` on `main`, pushed to `origin`
 
 7. **Create GitHub Release**
-   - Use release notes from CHANGELOG
+   - Use the release notes
    - Attach artifacts if applicable
 
 ---

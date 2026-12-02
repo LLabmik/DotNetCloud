@@ -14,10 +14,10 @@ This inventory lists the personal data (PII) the DotNetCloud platform stores, wh
 | --- | ---------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | 1   | Account identity | Email, display name, phone, birth date, locale, timezone           | `ApplicationUser` (`[core].[AspNetUsers]`), `UserDevice`                                     |
 | 2   | Authentication   | Password hash, MFA/TOTP secret, backup-code hashes, passkeys       | `ApplicationUser` password hash, `UserBackupCode`, `FidoCredential` (Identity / auth tables) |
-| 3   | Contacts         | Contact email, phone, address, birthday, notes, avatar             | Contacts module (`contacts` schema)                                                          |
-| 4   | Calendar         | Event titles/descriptions/locations (may contain personal data)    | Calendar module (`calendar` schema)                                                          |
-| 5   | Chat messages    | Message content, attachments, mentions (may contain personal data) | Chat module (`chat` schema)                                                                  |
-| 6   | Files & media    | User file names, contents, thumbnails, EXIF metadata               | Files module (`files` schema) + object storage; Photos module (`photos` schema)              |
+| 3   | Contacts         | Contact email, phone, address, birthday, notes, avatar             | Contacts module (`core` schema; required module)                                             |
+| 4   | Calendar         | Event titles/descriptions/locations (may contain personal data)    | Calendar module (`core` schema; required module)                                             |
+| 5   | Chat messages    | Message content, attachments, mentions (may contain personal data) | Chat module (`core` schema; required module)                                                 |
+| 6   | Files & media    | User file names, contents, thumbnails, EXIF metadata               | Files module (`core` schema; required module) + object storage; Photos (`photos` schema)      |
 | 7   | Geolocation      | Photo EXIF GPS latitude/longitude                                  | Photos module (`photos` schema) via `ExifMetadataExtractor`                                  |
 | 8   | Email accounts   | IMAP/SMTP credentials (encrypted), email bodies/attachments        | Email module (`email` schema), `EmailCredentialEncryptionService`                            |
 | 9   | Device & session | Device tokens, push tokens, IP-derived metadata                    | `UserDevice` (`[core].[UserDevices]`)                                                        |
@@ -40,7 +40,7 @@ Generated from the scanner's P6 check (`Entities/`, `DTOs/`, `Models/`). The tab
 | Chat `Message`                      | Message content, attachments                       | Communication                                  | User-controlled; message retention per module settings       | No (in transit TLS)                                   | Message delete + account deletion                                |
 | Files `FileNode`                    | File name, content                                 | Storage and sync                               | User-controlled; trash retention (`core.TrashRetentionDays`) | No (at-rest storage)                                  | Trash purge + account deletion                                   |
 | Photos `Photo` / `PhotoMetadata`    | EXIF GPS `Latitude`/`Longitude`                    | Photo library and geolocation features         | User-controlled                                              | No                                                    | Photo delete + account deletion                                  |
-| Email `EmailAccount`                | Email address, credentials                         | Email access                                   | User-controlled                                              | Yes (`EmailCredentialEncryptionService`, AES-256-GCM) | Account delete                                                   |
+| Email `EmailAccount`                | Email address, credentials                         | Email access                                   | User-controlled                                              | Yes (`EmailCredentialEncryptionService`, ASP.NET Core Data Protection) | Account delete        |
 | Audit `AuditLog`                    | `CallerUserId`, `CallerRoles`                      | Attributable audit trail (SOC 2 CC4)           | `core.AuditLogRetentionDays` (default 365 days)              | No                                                    | `AuditLogPurgeHostedService` daily purge                         |
 
 ---
@@ -62,8 +62,8 @@ Generated from the scanner's P6 check (`Entities/`, `DTOs/`, `Models/`). The tab
    flows; trash is permanently purged after `core.TrashRetentionDays`.
 3. **Audit purge:** `AuditLogPurgeHostedService` removes audit rows older than the retention
    window **daily**; the purge count is logged (the purge itself is auditable).
-4. **Backup tapes:** encrypted backups (see `docs/admin/BACKUP.md`) are the only place data
-   persists past deletion; backup retention is configured by the operator.
+4. **Backup tapes:** backups (see `docs/admin/BACKUP.md`) are the only place data persists past
+   deletion; encrypt backups off-site and configure retention as the operator.
 
 ### Data-subject requests (DSAR)
 
@@ -90,7 +90,7 @@ Generated from the scanner's P6 check (`Entities/`, `DTOs/`, `Models/`). The tab
 | Calendar CalDAV  | Event PII              | TLS in transit; export/import audited                                                                     |
 | Chat             | Message content        | TLS in transit; `HtmlSanitizer` on rendered HTML; message ops audited                                     |
 | Photos EXIF      | GPS geolocation        | EXIF extracted into `PhotoMetadata`; `ExifMetadataExtractor` strips/stores GPS deliberately               |
-| Email            | Email credentials/body | Credentials AES-256-GCM encrypted; TLS to mail servers gated by config                                    |
+| Email            | Email credentials/body | Credentials protected with ASP.NET Core Data Protection; TLS to mail servers gated by config              |
 | Audit            | Caller id + roles      | Audit rows contain no message content or email bodies; purged on retention                                |
 
 ---

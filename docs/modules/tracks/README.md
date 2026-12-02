@@ -1,15 +1,19 @@
 # DotNetCloud Tracks Module
 
 > **Module ID:** `dotnetcloud.tracks`
-> **Version:** 1.0.0
-> **Status:** Implemented (Phase 4)
+> **Version:** 2.0.2
+> **Status:** Implemented (Phase 4; rewritten as the v2 product/work-item model)
 > **License:** AGPL-3.0
+
+> **⚠️ Terminology:** this overview retains some pre-2.0 *board*/*card* wording. The current API and
+> model are documented in [`REST_API.md`](REST_API.md): Organization → Product → Swimlane, with
+> work items (Epic → Feature → Item).
 
 ---
 
 ## Overview
 
-The Tracks module provides project management and kanban boards for DotNetCloud organizations. It supports multi-board workspaces, drag-and-drop card management, sprint planning with velocity tracking, time tracking with timers, planning poker estimation, card dependencies, checklists, labels, comments, file attachments, bulk operations, board/card templates, team-based access control, analytics dashboards, and real-time collaboration via SignalR.
+The Tracks module provides product and project planning for DotNetCloud organizations. Products own swimlanes (statuses), members, labels, goals, milestones, custom fields and work items. Work items form an Epic → Feature → Item hierarchy with sub-items; sprints are epic-scoped. The module also provides time tracking, planning poker, dependencies, checklists, comments, attachments, automation/recurring rules, reviews, teams, analytics and real-time collaboration.
 
 ## Key Features
 
@@ -38,22 +42,26 @@ The Tracks module provides project management and kanban boards for DotNetCloud 
 
 ## Architecture
 
-The Tracks module follows the DotNetCloud module architecture pattern with three projects:
+The Tracks module follows the DotNetCloud module architecture pattern with seven projects:
 
 ```
 src/Modules/Tracks/
-├── DotNetCloud.Modules.Tracks/          # Core domain models, DTOs, interfaces, events
-├── DotNetCloud.Modules.Tracks.Data/     # EF Core context, entity configs, service implementations
-└── DotNetCloud.Modules.Tracks.Host/     # ASP.NET Core host: REST controllers, gRPC services, SignalR hub
+├── DotNetCloud.Modules.Tracks/                # Core domain models, DTOs, interfaces, events
+├── DotNetCloud.Modules.Tracks.Data/           # EF Core context, entity configs, services
+├── DotNetCloud.Modules.Tracks.Data.SqlServer/ # SQL Server migrations
+├── DotNetCloud.Modules.Tracks.Host/           # REST controllers, gRPC services
+├── DotNetCloud.Modules.Tracks.Shared/         # Contracts shared by host and UI
+├── DotNetCloud.Modules.Tracks.Web/            # Blazor WebAssembly UI
+└── DotNetCloud.Modules.Tracks.Web.Services/   # Browser-side services
 ```
 
 ### Module Manifest
 
 The `TracksModuleManifest` declares:
 
-- **Required Capabilities:** `INotificationService`, `IUserDirectory`, `ICurrentUserContext`, `IAuditLogger`, `IRealtimeBroadcaster`
-- **Published Events:** `BoardCreatedEvent`, `BoardDeletedEvent`, `CardCreatedEvent`, `CardMovedEvent`, `CardUpdatedEvent`, `CardDeletedEvent`, `CardAssignedEvent`, `CardCommentAddedEvent`, `SprintStartedEvent`, `SprintCompletedEvent`, `PokerSessionStartedEvent`, `PokerSessionRevealedEvent`, `PokerSessionCompletedEvent`
-- **Subscribed Events:** `FileDeletedEvent` (from Files module — for attachment cleanup)
+- **Required Capabilities:** `IAuditLogger`, `IUserDirectory`, `INotificationService`, `IOrganizationDirectory`, `IRealtimeBroadcaster`
+- **Published Events:** `ProductCreatedEvent`, `ProductDeletedEvent`, `WorkItemCreatedEvent`, `WorkItemUpdatedEvent`, `WorkItemMovedEvent`, `WorkItemDeletedEvent`, `WorkItemAssignedEvent`, `WorkItemCommentAddedEvent`, `WorkItemCommentDeletedEvent`, `SprintStartedEvent`, `SprintCompletedEvent`, `PokerSessionStartedEvent`, `PokerSessionRevealedEvent`, `PokerSessionCompletedEvent`, `TeamCreatedEvent`, `TeamDeletedEvent`, `MilestoneReachedEvent`
+- **Subscribed Events:** none
 
 ### Data Flow
 
@@ -93,48 +101,35 @@ Client → REST API / gRPC → Service Layer → EF Core → Database
 
 ## Controllers
 
-| Controller                 | Route                                    | Endpoints    | Description                                          |
-| -------------------------- | ---------------------------------------- | ------------ | ---------------------------------------------------- |
-| `BoardsController`         | `api/v1/boards`                          | 18           | Board CRUD, members, labels, activity, import/export |
-| `SwimlanesController`      | `api/v1/boards/{boardId}/swimlanes`      | 5            | Swimlane CRUD and reorder                            |
-| `CardsController`          | `api/v1`                                 | 11           | Card CRUD, move, assign, labels, activity            |
-| `SprintsController`        | `api/v1/boards/{boardId}/sprints`        | 9            | Sprint lifecycle, card assignment                    |
-| `CommentsController`       | `api/v1/cards/{cardId}/comments`         | 4            | Comment CRUD                                         |
-| `ChecklistsController`     | `api/v1/cards/{cardId}/checklists`       | 6            | Checklist CRUD and item management                   |
-| `DependenciesController`   | `api/v1/cards/{cardId}/dependencies`     | 3            | Dependency add/remove/list                           |
-| `TimeEntriesController`    | `api/v1/cards/{cardId}`                  | 5            | Time entries and start/stop timer                    |
-| `AttachmentsController`    | `api/v1/cards/{cardId}/attachments`      | 3            | Attachment list/add/delete                           |
-| `PokerController`          | `api/v1`                                 | 7            | Planning poker sessions, voting, reveal              |
-| `TeamsController`          | `api/v1/teams`                           | 10           | Team CRUD, member management, team boards            |
-| `AnalyticsController`      | `api/v1`                                 | 4            | Board/team analytics, sprint reports, velocity       |
-| `BulkOperationsController` | `api/v1/boards/{boardId}/bulk`           | 4            | Bulk move/assign/label/archive                       |
-| `BoardTemplatesController` | `api/v1/tracks/board-templates`          | 5            | Board template management                            |
-| `CardTemplatesController`  | `api/v1/boards/{boardId}/card-templates` | 4            | Card template management                             |
-|                            |                                          | **88 total** |                                                      |
+The module currently exposes **34 controllers / 194 routes** (Products, Swimlanes, WorkItems,
+Sprints, Comments, Checklists, Dependencies, TimeEntries, Attachments, Poker, Reviews, Goals,
+Milestones, Teams, Templates, Analytics, Automation, RecurringRules, CustomFields, CustomViews,
+Guests, ShareLinks, Webhooks, Activity, Widget and more). The complete route inventory is in
+[`REST_API.md`](REST_API.md); the old board/card controller list has been removed.
 
 ## Authorization Model
 
 Tracks uses a two-tier authorization model:
 
-### Board Roles
+### Product Roles
 
-| Role       | Permissions                                                        |
-| ---------- | ------------------------------------------------------------------ |
-| **Owner**  | Full control: delete board, transfer ownership, manage all members |
-| **Admin**  | Manage members, swimlanes, labels, sprints; edit all cards         |
-| **Member** | Create/edit own cards, add comments, manage checklists             |
-| **Viewer** | Read-only access to board, swimlanes, and cards                    |
+| Role       | Permissions                                                       |
+| ---------- | ----------------------------------------------------------------- |
+| **Owner**  | Full control: delete product, transfer ownership, manage members  |
+| **Admin**  | Manage members, swimlanes, labels, sprints; edit all work items   |
+| **Member** | Create/edit own work items, add comments, manage checklists       |
+| **Viewer** | Read-only access to product, swimlanes and work items             |
 
 ### Team Roles
 
-| Role        | Permissions                                              |
-| ----------- | -------------------------------------------------------- |
-| **Owner**   | Full team control, manage all boards, promote managers   |
-| **Manager** | Create boards, manage team members (below manager level) |
-| **Member**  | Access team boards, create cards on assigned boards      |
-| **Guest**   | Read-only access to team boards                          |
+| Role        | Permissions                                               |
+| ----------- | --------------------------------------------------------- |
+| **Owner**   | Full team control, manage all products, promote managers  |
+| **Manager** | Create products, manage team members (below manager level) |
+| **Member**  | Access team products, create work items                   |
+| **Guest**   | Read-only access to team products                         |
 
-Board membership takes precedence over team membership. A user's effective board role is the higher of their direct board role and their mapped team role.
+Product membership takes precedence over team membership. A user's effective product role is the higher of their direct product role and their mapped team role.
 
 ## Database Support
 
@@ -149,44 +144,27 @@ The `TracksModule` class implements `IModuleLifecycle`:
 
 | Phase          | Action                                                                     |
 | -------------- | -------------------------------------------------------------------------- |
-| **Initialize** | Resolve `IEventBus`, subscribe event handlers for board/card/sprint events |
+| **Initialize** | Resolve `IEventBus`, subscribe event handlers for product/work-item/sprint events |
 | **Start**      | Set running state, start due date reminder background service              |
 | **Stop**       | Unsubscribe event handlers, stop background services                       |
 | **Dispose**    | Release resources                                                          |
 
 ## Enums
 
-| Enum                   | Values                                                                  | Description                 |
-| ---------------------- | ----------------------------------------------------------------------- | --------------------------- |
-| `BoardMemberRole`      | `Owner`, `Admin`, `Member`, `Viewer`                                    | Board-level permission      |
-| `TracksTeamMemberRole` | `Owner`, `Manager`, `Member`, `Guest`                                   | Team-level permission       |
-| `CardPriority`         | `None`, `Low`, `Medium`, `High`, `Urgent`                               | Card urgency level          |
-| `SprintStatus`         | `Planning`, `Active`, `Completed`                                       | Sprint lifecycle state      |
-| `PokerSessionStatus`   | `Voting`, `Revealed`, `Accepted`                                        | Poker session state         |
-| `ActivityType`         | `Created`, `Updated`, `Deleted`, `Moved`, `Assigned`, `Commented`, etc. | Activity log classification |
-| `DependencyType`       | `BlockedBy`, `Blocks`, `RelatedTo`                                      | Card relationship type      |
+The current enums live with the domain model (work-item type, status, priority, sprint state, poker
+state, activity type, dependency type). See `src/Modules/Tracks/DotNetCloud.Modules.Tracks` and
+[`REST_API.md`](REST_API.md) for current values; the pre-2.0 `BoardMemberRole`/`CardPriority` table
+has been removed.
 
 ## gRPC Services
 
-The Tracks module exposes 11 gRPC RPCs for inter-module communication:
-
-| RPC                 | Description                                  |
-| ------------------- | -------------------------------------------- |
-| `GetBoard`          | Retrieve board by ID                         |
-| `ListBoards`        | List boards for the current user             |
-| `CreateBoard`       | Create a new board                           |
-| `CreateCard`        | Create a card in a swimlane                  |
-| `MoveCard`          | Move a card to a different swimlane/position |
-| `GetSprint`         | Retrieve sprint by ID                        |
-| `StartSprint`       | Begin a sprint                               |
-| `CompleteSprint`    | Complete a sprint                            |
-| `SubmitPokerVote`   | Submit a planning poker vote                 |
-| `CreateTimeEntry`   | Log a time entry                             |
-| `GetBoardAnalytics` | Retrieve board analytics                     |
+`tracks_service.proto` declares **147 RPCs** covering products, work items, swimlanes, sprints and
+the supporting collaboration features. The pre-2.0 eleven-RPC board/card surface no longer exists.
 
 ## Related Documentation
 
-- [REST API Reference](API.md)
+- [REST API Reference (current)](REST_API.md)
+- [Legacy boards/cards API (historical)](API.md)
 - [User Guide](../../user/TRACKS.md)
 - [User Guide (legacy, in this directory)](USER_GUIDE.md)
 - [Chat ↔ Tracks Integration](../CHAT_TRACKS_INTEGRATION.md)

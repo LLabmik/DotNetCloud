@@ -39,7 +39,7 @@ DotNetCloud gives you full control of your data by running your own cloud server
 | 🔍 **Search**           | Full-text search across all modules                                                                                                    | ✅ Phase 8 | [Search](docs/user/SEARCH.md)                     |
 | 🤖 **AI Assistant**     | LLM-powered assistant via Ollama (local) or Claude/OpenAI (cloud)                                                                      | ✅ Phase 9 | [AI Assistant](docs/user/AI_ASSISTANT.md)         |
 | ℹ️ **About**            | Server info, licenses, credits, module manifest viewer                                                                                 | ✅ Phase 9 | —                                                 |
-| 🔒 **E2EE**             | Optional zero-knowledge encryption                                                                                                     | Phase 10   | —                                                 |
+| 🔒 **E2EE**             | Optional zero-knowledge encryption                                                                                                     | 🔜 Future (Phase 10) | —                                                 |
 
 ### Roadmap
 
@@ -117,9 +117,9 @@ For a one-command IIS reverse-proxy install, see the [Windows + IIS Install Guid
 ### Docker
 
 ```sh
-dotnetcloud setup --docker
 docker compose up -d
 ```
+The container entrypoint runs first-time setup automatically. Use `docker compose logs -f dotnetcloud` to follow startup.
 
 ---
 
@@ -251,11 +251,9 @@ graph TB
             BookmarksLogic --- BookmarksDB
         end
 
-        subgraph SearchM["🔍 Search Module"]
+        subgraph SearchM["🔍 Search (core capability)"]
             direction TB
             SearchLogic["Full-Text Search<br/>Cross-Module Index"]
-            SearchDB[("Search DB<br/><small>search.*</small>")]
-            SearchLogic --- SearchDB
         end
 
         subgraph AIM["🤖 AI Module"]
@@ -300,7 +298,6 @@ graph TB
     RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> VideoLogic
     RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> EmailLogic
     RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> BookmarksLogic
-    RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> SearchLogic
     RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> AILogic
     RESTAPI -- "gRPC<br/><small>Unix Socket / Named Pipe</small>" --> AboutLogic
 
@@ -312,8 +309,7 @@ graph TB
     SignalR -. "WebRTC Signaling" .-> LiveKit
 
     %% ── Desktop Sync Detail ──────────────────────────────────
-    Desktop -. "IPC" .-> SyncService["🔄 Sync Service<br/><small>Background Daemon<br/>Windows Service / systemd</small>"]
-    SyncService -- "REST API<br/>Chunked Upload" --> RESTAPI
+    Desktop -- "REST API<br/>Chunked Upload" --> RESTAPI
 
     %% ── Styling ──────────────────────────────────────────────
     classDef clientNode fill:#4a90d9,stroke:#2c5f8a,color:#fff
@@ -323,11 +319,11 @@ graph TB
     classDef managedNode fill:#95a5a6,stroke:#7f8c8d,color:#fff
     classDef infraNode fill:#1abc9c,stroke:#148f77,color:#fff
 
-    class BlazorUI,Desktop,Android,BrowserExt,CLI,SyncService clientNode
-    class Supervisor,AuthServer,Identity,SignalR,PushNotif,CapSystem,EventBus,RESTAPI coreNode
+    class BlazorUI,Desktop,Android,BrowserExt,CLI clientNode
+    class Supervisor,AuthServer,Identity,SignalR,PushNotif,CapSystem,EventBus,RESTAPI,SearchLogic coreNode
     class Serilog,OTel,HealthChecks,SecurityMW infraNode
-    class FilesLogic,FilesWOPI,ChatLogic,CalLogic,ConLogic,NotesLogic,TracksLogic,PhotosLogic,MusicLogic,VideoLogic,EmailLogic,BookmarksLogic,SearchLogic,AILogic,AboutLogic moduleNode
-    class CoreDB,FilesDB,ChatDB,CalDB,ConDB,NotesDB,TracksDB,PhotosDB,MusicDB,VideoDB,EmailDB,BookmarksDB,SearchDB,AIDB dbNode
+    class FilesLogic,FilesWOPI,ChatLogic,CalLogic,ConLogic,NotesLogic,TracksLogic,PhotosLogic,MusicLogic,VideoLogic,EmailLogic,BookmarksLogic,AILogic,AboutLogic moduleNode
+    class CoreDB,FilesDB,ChatDB,CalDB,ConDB,NotesDB,TracksDB,PhotosDB,MusicDB,VideoDB,EmailDB,BookmarksDB,AIDB dbNode
     class Collabora,LiveKit managedNode
 ```
 
@@ -366,7 +362,7 @@ For full details, see the [Architecture Document](docs/architecture/ARCHITECTURE
 
 The sync client keeps your files synchronized between your devices and your DotNetCloud server.
 
-- **Background sync service** — Runs as a Windows Service or systemd unit, syncs even when you're logged out
+- **Background sync** — The Avalonia tray app hosts the sync engine in-process and keeps syncing while it runs
 - **Tray app** — Shows sync status, folder selection, account settings
 - **Multi-user** — Multiple OS users on the same machine each get fully isolated sync (independent credentials, sync folders, and selective-sync settings). Single-account per OS user install today; multi-account planned.
 - **Chunked, resumable uploads** — Large files sync efficiently; interrupted transfers resume automatically
@@ -412,13 +408,7 @@ dotnet test DotNetCloud.Modules.slnf
 
 ## Migrating from NextCloud
 
-DotNetCloud includes a migration tool to import your data from an existing NextCloud instance:
-
-```sh
-dotnetcloud migrate --from nextcloud --data-dir /var/www/nextcloud
-```
-
-Imports users, files, calendars, contacts, and bookmarks.
+NextCloud migration is **planned but not yet implemented**. The current `dotnetcloud migrate` command only applies EF Core database migrations; there is no `--from nextcloud` importer yet.
 
 ---
 

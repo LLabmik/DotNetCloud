@@ -44,13 +44,9 @@ When a version is deprecated, responses include an `api-deprecated-versions` hea
 
 ### Rate Limiting
 
-All endpoints are rate-limited. Rate limit status is returned in response headers:
-
-| Header | Description |
-|---|---|
-| `X-RateLimit-Limit` | Maximum requests per window |
-| `X-RateLimit-Remaining` | Remaining requests in current window |
-| `X-RateLimit-Reset` | UTC timestamp when the window resets |
+All endpoints are rate-limited. A rejected request returns `429 Too Many Requests` with `Retry-After`
+and `X-RateLimit-Remaining: 0`. The API does not currently emit `X-RateLimit-Limit` or
+`X-RateLimit-Reset` headers on successful responses.
 
 ---
 
@@ -61,7 +57,7 @@ Base path: `/api/v1/core/auth`
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `POST` | `/register` | None | Register a new user account |
-| `POST` | `/login` | None | Log in with email and password |
+| `POST` | `/login` | None | Log in with username and password (optional `totpCode`) |
 | `POST` | `/logout` | Bearer | Log out and revoke tokens |
 | `POST` | `/refresh` | None | Refresh an access token |
 | `GET` | `/user` | Bearer | Get the current authenticated user's profile |
@@ -76,11 +72,14 @@ Register a new user account.
 
 ```json
 {
+  "username": "jane.doe",
   "email": "user@example.com",
   "password": "SecureP@ssw0rd!",
   "displayName": "Jane Doe"
 }
 ```
+
+`username` and `password` are required; `email` is optional.
 
 **Success Response (200):**
 
@@ -89,23 +88,27 @@ Register a new user account.
   "success": true,
   "data": {
     "userId": "550e8400-e29b-41d4-a716-446655440000",
-    "email": "user@example.com"
+    "email": "user@example.com",
+    "requiresEmailConfirmation": false
   }
 }
 ```
 
 ### POST `/login`
 
-Authenticate with email and password.
+Authenticate with username and password.
 
 **Request Body:**
 
 ```json
 {
-  "email": "user@example.com",
-  "password": "SecureP@ssw0rd!"
+  "username": "jane.doe",
+  "password": "SecureP@ssw0rd!",
+  "totpCode": "123456"
 }
 ```
+
+`totpCode` is optional; supply it when MFA is enabled (see the MFA flow below).
 
 **Success Response (200):**
 
@@ -113,13 +116,19 @@ Authenticate with email and password.
 {
   "success": true,
   "data": {
-    "accessToken": "eyJhbGciOi...",
-    "refreshToken": "dGhpcyBpcyBh...",
-    "expiresIn": 3600,
-    "userId": "550e8400-e29b-41d4-a716-446655440000"
+    "userId": "550e8400-e29b-41d4-a716-446655440000",
+    "displayName": "Jane Doe",
+    "accessToken": "",
+    "refreshToken": "",
+    "expiresIn": 0,
+    "tokenType": "Bearer"
   }
 }
 ```
+
+> **Tokens come from OpenIddict.** The login endpoint validates credentials and returns identity
+> information; the `accessToken`/`refreshToken` fields are placeholders. Obtain real tokens from
+> `POST /connect/token` (authorization code + PKCE, or refresh token grant).
 
 **MFA Required (202):**
 
@@ -148,7 +157,9 @@ Revoke the current user's tokens. Requires a valid Bearer token.
 
 ### POST `/refresh`
 
-Refresh an expired access token.
+Validate a refresh token. This endpoint checks that the token exists and is still valid, then returns
+an empty token pair; real rotation happens at `POST /connect/token` with
+`grant_type=refresh_token`.
 
 **Request Body:**
 
@@ -164,9 +175,10 @@ Refresh an expired access token.
 {
   "success": true,
   "data": {
-    "accessToken": "eyJhbGciOi...",
-    "refreshToken": "bmV3IHJlZnJl...",
-    "expiresIn": 3600
+    "accessToken": "",
+    "refreshToken": "",
+    "expiresIn": 0,
+    "tokenType": "Bearer"
   }
 }
 ```
@@ -182,11 +194,16 @@ Get the current authenticated user's profile.
   "success": true,
   "data": {
     "userId": "550e8400-e29b-41d4-a716-446655440000",
+    "username": "jane.doe",
     "email": "user@example.com",
     "displayName": "Jane Doe",
+    "avatarUrl": null,
     "locale": "en-US",
     "timezone": "America/New_York",
-    "isActive": true
+    "roles": ["User"],
+    "isMfaEnabled": false,
+    "createdAt": "2026-01-15T10:00:00Z",
+    "lastLoginAt": "2026-12-01T08:30:00Z"
   }
 }
 ```
@@ -288,14 +305,21 @@ Base path: `/api/v1/core/users`
 ```json
 {
   "success": true,
-  "data": [
-    {
-      "userId": "550e8400-e29b-41d4-a716-446655440000",
-      "email": "user@example.com",
-      "displayName": "Jane Doe",
-      "isActive": true
-    }
-  ],
+  "data": {
+    "items": [
+      {
+        "userId": "550e8400-e29b-41d4-a716-446655440000",
+        "username": "jane.doe",
+        "email": "user@example.com",
+        "displayName": "Jane Doe",
+        "isActive": true
+      }
+    ],
+    "totalCount": 42,
+    "page": 1,
+    "pageSize": 25,
+    "totalPages": 2
+  },
   "pagination": {
     "page": 1,
     "pageSize": 25,
@@ -388,7 +412,7 @@ These are standard OAuth2/OIDC protocol endpoints managed by OpenIddict.
 |---|---|---|
 | `GET` | `/.well-known/openid-configuration` | OIDC discovery document |
 | `POST` | `/connect/token` | Token endpoint (authorization code, refresh, client credentials) |
-| `POST` | `/connect/authorize` | Authorization endpoint |
+| `GET`/`POST` | `/connect/authorize` | Authorization endpoint |
 | `POST` | `/connect/logout` | Logout endpoint |
 | `POST` | `/connect/revoke` | Token revocation |
 | `GET` | `/connect/userinfo` | UserInfo endpoint |
@@ -406,6 +430,9 @@ DotNetCloud uses SignalR for real-time communication. The hub endpoint is:
 wss://your-domain.com/hubs/core
 ```
 
+Chat messages use a separate hub at `/hubs/chat` (`ChatHub`); `/hubs/core` carries presence and call
+signaling.
+
 ### Connection
 
 Clients connect with a valid Bearer token:
@@ -421,9 +448,7 @@ const connection = new signalR.HubConnectionBuilder()
 
 | Event | Direction | Description |
 |---|---|---|
-| `Notification` | Server → Client | General notification broadcast |
-| `PresenceUpdate` | Server → Client | User online/offline status change |
-| `ModuleEvent` | Server → Client | Module-specific event broadcast |
+| `UserPresence` | Server → Client | User online/offline status change (`{ userId, status, timestamp }`) |
 
 ---
 

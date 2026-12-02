@@ -128,7 +128,7 @@ dotnet publish src/Clients/DotNetCloud.Client.Android/DotNetCloud.Client.Android
 
 | Property                    | Format                       | Example       |
 | --------------------------- | ---------------------------- | ------------- |
-| `ApplicationDisplayVersion` | `major.minor.patch[-suffix]` | `0.1.0-alpha` |
+| `ApplicationDisplayVersion` | `major.minor.patch[-suffix]` | `0.7.4` |
 | `ApplicationVersion`        | Auto-incrementing integer    | `1`, `2`, `3` |
 
 Increment `ApplicationVersion` for every upload to Google Play.
@@ -170,9 +170,9 @@ RepoType: git
 Repo: https://github.com/LLabmik/DotNetCloud.git
 
 Builds:
-  - versionName: 0.1.0-alpha
+  - versionName: 0.7.4
     versionCode: 1
-    commit: v0.1.0-alpha
+    commit: v0.7.4
     subdir: src/Clients/DotNetCloud.Client.Android
     sudo:
       - apt-get update
@@ -191,7 +191,7 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.1.0-alpha
+CurrentVersion: 0.7.4
 CurrentVersionCode: 1
 ```
 
@@ -231,13 +231,15 @@ For users who prefer sideloading or organizations using MDM (Mobile Device Manag
 
 ### Download from GitHub Releases
 
-Each tagged release on [GitHub](https://github.com/LLabmik/DotNetCloud/releases) includes signed APK artifacts:
+The release workflow currently does **not** build or upload Android APKs. Build them locally with the
+signing steps above (or add an Android job to CI) and publish them yourself:
 
 | File                                    | Description                                                           |
 | --------------------------------------- | --------------------------------------------------------------------- |
 | `DotNetCloud-v{version}-googleplay.apk` | Google Play flavor (`net.dotnetcloud.client`)                         |
 | `DotNetCloud-v{version}-fdroid.apk`     | F-Droid flavor (`net.dotnetcloud.client.fdroid`, no proprietary deps) |
-| `checksums-sha256.txt`                  | SHA-256 checksums for verification                                    |
+
+GitHub release assets use per-file `.sha256` sidecars rather than a combined `checksums-sha256.txt`.
 
 ### Installing a Direct APK
 
@@ -245,11 +247,11 @@ Each tagged release on [GitHub](https://github.com/LLabmik/DotNetCloud/releases)
 2. **Verify the checksum** (recommended):
    ```powershell
    # Windows
-   Get-FileHash -Algorithm SHA256 "DotNetCloud-v0.1.0-alpha-googleplay.apk" | Format-List
+   Get-FileHash -Algorithm SHA256 "DotNetCloud-v0.7.4-googleplay.apk" | Format-List
    ```
    ```bash
    # Linux / macOS
-   sha256sum DotNetCloud-v0.1.0-alpha-googleplay.apk
+   sha256sum DotNetCloud-v0.7.4-googleplay.apk
    ```
    Compare the output with the value in `checksums-sha256.txt`.
 3. **Enable sideloading** on the Android device:
@@ -335,7 +337,7 @@ Before each release:
 - Update `ApplicationDisplayVersion` in the `.csproj`
 - Increment `ApplicationVersion` integer
 - Update `CurrentVersion` and `CurrentVersionCode` in F-Droid metadata
-- Tag the release commit: `git tag v0.1.0-alpha`
+- Tag the release commit: `git tag v0.7.4`
 - Build both flavors and verify signing
 - Generate checksums for direct APK distribution
 

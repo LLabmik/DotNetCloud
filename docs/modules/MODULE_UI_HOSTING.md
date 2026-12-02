@@ -7,7 +7,8 @@ How a (non-required) DotNetCloud module ships its own web UI, and how the core f
 > rejects it.
 >
 > **Reference implementation:** `src/Modules/Example` — `manifest.json` (`ui` block, consent scopes),
-> `DotNetCloud.Modules.Example.Host/wwwroot` (the page and the bridge) and `Host/Ui/ExampleNotesApi.cs`
+> `DotNetCloud.Modules.Example.Web` (the framed page) and the SDK bridge at
+> `src/SDK/DotNetCloud.Modules.Sdk/wwwroot/dncModuleBridge.js`
 > (the assertion-authenticated JSON API the page calls).
 
 ---

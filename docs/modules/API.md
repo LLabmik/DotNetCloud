@@ -2,7 +2,11 @@
 
 > **Base URL:** `/api/v1/files`  
 > **Authentication:** All endpoints require authentication unless noted otherwise.  
-> **Response Format:** Standard DotNetCloud envelope (see [Response Format](../../api/RESPONSE_FORMAT.md))
+> **Response Format:** Standard DotNetCloud envelope (see [Response Format](../api/RESPONSE_FORMAT.md))
+>
+> **Caller identity:** the examples below include a legacy `?userId={guid}` query parameter. Current
+> controllers derive the caller from the bearer token (`[Authorize]` + claims); `userId` is ignored on
+> most endpoints and only accepted by the Bulk, Tag, Version and Comment controllers.
 
 ---
 
@@ -701,7 +705,7 @@ Returns deduplication savings, total storage used, and chunk statistics.
 ### Access Public Share
 
 ```
-GET /api/v1/files/public-share/{linkToken}?password={optional}
+GET /api/v1/files/public/shares/{token}?password={optional}
 ```
 
 **No authentication required.** Returns the shared file/folder metadata if the link is valid.
@@ -709,7 +713,7 @@ GET /api/v1/files/public-share/{linkToken}?password={optional}
 ### Download from Public Share
 
 ```
-GET /api/v1/files/public-share/{linkToken}/download?password={optional}
+GET /api/v1/files/public/shares/{token}/download?password={optional}
 ```
 
 **No authentication required.** Returns the file content stream.
@@ -734,14 +738,14 @@ All endpoints return errors in the standard envelope format:
 
 | Code | HTTP Status | Description |
 |---|---|---|
-| `not_found` | 404 | File, folder, or resource not found |
+| `FILES_NODE_NOT_FOUND` | 404 | File, folder, or resource not found |
 | `FILES_QUOTA_EXCEEDED` | 400 | User's storage quota would be exceeded |
-| `FILES_NAME_CONFLICT` | 400 | A file/folder with the same name already exists in the target |
-| `FILES_PERMISSION_DENIED` | 403 | Caller lacks permission for the operation |
+| `FILES_DUPLICATE_NAME` | 409 | A file/folder with the same name already exists in the target |
 | `FILES_SHARE_EXPIRED` | 410 | Public link has expired |
 | `FILES_SHARE_DOWNLOAD_LIMIT` | 410 | Public link download limit reached |
-| `FILES_SHARE_PASSWORD_REQUIRED` | 401 | Public link requires a password |
-| `FILES_UPLOAD_SESSION_EXPIRED` | 410 | Upload session has expired |
+| `FILES_INVALID_SHARE_PASSWORD` | 401 | Public link password is missing or wrong |
+| `FILES_SESSION_NOT_FOUND` | 404 | Upload session does not exist |
+| `FILES_SESSION_NOT_ACTIVE` | 409 | Upload session is no longer active |
 | `FILES_CHUNK_HASH_MISMATCH` | 400 | Uploaded chunk hash does not match expected hash |
 
 ---
@@ -760,13 +764,15 @@ GET /api/v1/files/config
 
 ```json
 {
-  "maxUploadSizeBytes": 16106127360
+  "maxUploadSizeBytes": 21474836480,
+  "maxZipSizeBytes": 21474836480
 }
 ```
 
 | Field | Type | Description |
 |---|---|---|
-| `maxUploadSizeBytes` | `long` | Maximum allowed file size in bytes (default: 15 GB) |
+| `maxUploadSizeBytes` | `long` | Maximum allowed file size in bytes (default: 20 GiB) |
+| `maxZipSizeBytes` | `long` | Maximum extracted size for a ZIP upload (default: 20 GiB) |
 
 The web UI calls this endpoint on page load to enforce size validation before uploading.
 

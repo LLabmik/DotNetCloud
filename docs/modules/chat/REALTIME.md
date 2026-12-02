@@ -2,14 +2,16 @@
 
 ## Overview
 
-The Chat module uses DotNetCloud's SignalR hub (`CoreHub`) for real-time communication. Chat events are broadcast through the `IRealtimeBroadcaster` capability interface, which the core server provides to process-isolated modules. Clients connect to the hub and receive events without polling.
+The Chat module uses its own SignalR hub (`ChatHub`, mapped at `/hubs/chat`) for real-time communication. Chat events are broadcast through the `IRealtimeBroadcaster` capability interface, which the core server provides to process-isolated modules. Clients connect to the hub and receive events without polling.
+
+The core hub at `/hubs/core` remains in use for presence and call signalling.
 
 ## Connection
 
 ### Hub Endpoint
 
 ```
-wss://{server}/hubs/core
+wss://{server}/hubs/chat
 ```
 
 ### Authentication
@@ -17,7 +19,7 @@ wss://{server}/hubs/core
 Bearer token authentication via query string:
 
 ```
-wss://{server}/hubs/core?access_token={jwt}
+wss://{server}/hubs/chat?access_token={jwt}
 ```
 
 ### Auto-Reconnect

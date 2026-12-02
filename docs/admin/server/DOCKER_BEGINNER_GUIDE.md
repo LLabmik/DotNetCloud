@@ -130,7 +130,7 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ConnectionStrings__DefaultConnection=Host=db;Database=dotnetcloud;Username=dotnetcloud;Password=changeme
-      - Files__StorageRoot=/data/files
+      - Files__StoragePath=/data/storage
       - Serilog__FilePath=/data/logs/dotnetcloud-.log
     volumes:
       - dotnetcloud-data:/data       # Your files and logs
@@ -201,16 +201,8 @@ The wizard will ask you for:
 
 Once setup finishes, DotNetCloud is ready to use.
 
-> **Tip:** For automated/scripted deployments, you can skip the interactive wizard:
-> ```bash
-> docker exec -it dotnetcloud dotnetcloud setup \
->   --admin-username admin \
->   --admin-email admin@example.com \
->   --admin-password "YourStr0ng!Password" \
->   --org-name "My Cloud" \
->   --modules files,chat \
->   --no-interactive
-> ```
+> **Tip:** `dotnetcloud setup` is interactive and accepts only `--beginner` / `--migrate-only`.
+> For automation, pre-seed `/etc/dotnetcloud/config.json` (mounted into the container).
 
 ---
 

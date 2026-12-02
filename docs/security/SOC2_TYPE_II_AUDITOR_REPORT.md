@@ -39,16 +39,18 @@ tiers), and the persisted audit trail.
 Key components:
 
 - **Identity & access:** OpenIddict OAuth2/OIDC with PKCE, TOTP MFA + backup codes, account
-  lockout, 12-char/3-of-4 password policy, session-timeout setting, capability-tier authorization.
+  lockout, 8-character password policy requiring all four character classes, capability-tier
+  authorization. The seeded `core.SessionTimeout` setting is not currently read by the auth stack;
+  cookie lifetime is 24 hours.
 - **Audit trail:** every security-relevant operation (login, MFA change, admin action, module
   create/update/delete/share/export/import) is written to `[core].[AuditLogs]` with caller
   attribution and retained per `core.AuditLogRetentionDays` (default 365), purged daily.
-- **Encryption:** TLS in transit; AES-256-GCM for email credentials and client token stores;
-  PBKDF2 password hashing; data-protection keys shared across processes.
+- **Encryption:** TLS in transit; ASP.NET Core Data Protection for email credentials and client
+  token stores; framework-default password hashing; data-protection keys shared across processes.
 - **Change management:** CI runs build + tests + dependency audit; `TreatWarningsAsErrors`;
   code review required.
-- **Availability:** health endpoints `/health/live` and `/health/ready`, scheduled encrypted
-  backups, resource monitoring.
+- **Availability:** health endpoints `/health/live` and `/health/ready`, scheduled backups
+  (backup encryption is applied by the operator), resource monitoring.
 
 See `docs/security/SECURITY_MODEL.md` for the full system description and
 `docs/architecture/ARCHITECTURE.md` for the technical architecture.
@@ -92,8 +94,8 @@ These are documented design decisions. The auditor reviews whether each remains 
 2. **Video `nosniff`:** `X-Content-Type-Options: nosniff` is removed for the video streaming
    endpoint to permit codec probing. Accepted; only affects media streams.
 3. **Suppressed NuGet advisories:** AngleSharp mXSS (`GHSA-pgww-w46g-26qg`) and
-   Microsoft.OpenApi (`GHSA-v5pm-xwqc-g5wc`) are suppressed with **dated** compensating
-   controls in `Directory.Build.props` (review date 2026-11-18).
+   Microsoft.Build.Tasks.Git (`GHSA-23fw-v26w-5fgq`) are suppressed with **dated** compensating
+   controls in `Directory.Build.props` (review date 2026-12-09).
 4. **Rate limiting** is permissive (self-hosted trust model).
 5. **Centralized DSAR controller** (aggregated export/delete) is not yet implemented;
    DSARs are fulfilled via per-module export/delete flows (documented in the PII inventory).

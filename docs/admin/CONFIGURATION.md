@@ -19,29 +19,35 @@ The `IFileStorageEngine` stores file chunks on the local file system. Configure 
 ```json
 {
   "Files": {
-    "StorageRoot": "/var/lib/dotnetcloud/files"
+    "StoragePath": "/var/lib/dotnetcloud/storage"
   }
 }
 ```
 
-| Platform | Default                           |
-| -------- | --------------------------------- |
-| Linux    | `/var/lib/dotnetcloud/files`      |
-| Windows  | `%ProgramData%\DotNetCloud\files` |
+| Platform | Default                             |
+| -------- | ----------------------------------- |
+| Linux    | `/var/lib/dotnetcloud/storage`      |
+| Windows  | `%ProgramData%\DotNetCloud\storage` |
+| Docker   | `/data/storage`                     |
+
+`Files:StoragePath` is the input key. The server derives `Files:Storage:RootPath` from it, and storage
+consumers read that derived key.
 
 ### Directory Structure
 
 The storage engine uses a content-addressable layout based on chunk hashes:
 
 ```
-{StorageRoot}/
-├── ab/
-│   └── abcdef1234...    (chunk file)
-├── cd/
-│   └── cdef5678...      (chunk file)
+{StoragePath}/
+├── chunks/
+│   └── ab/cd/
+│       └── <sha256>          (chunk file)
+├── files/
+│   └── ab/cd/
+│       └── <sha256>          (whole-file blob)
 └── .thumbnails/
     └── ab/
-        └── {id}_256.jpg (cached thumbnail)
+        └── {id}_256.jpg      (cached thumbnail)
 ```
 
 ### Storage Permissions
@@ -73,10 +79,12 @@ there is no upload UI, and the service never deletes or rewrites anything in it.
 
 Resolution order in the Files module:
 
-1. `Files:DefaultUserContent:RootPath` (explicit setting — **required on Windows**; `DOTNETCLOUD_DATA_DIR`
-   is a Linux-only environment variable).
+1. `Files:DefaultUserContent:RootPath` (explicit override).
 2. `{DOTNETCLOUD_DATA_DIR}/default-user-content`.
 3. `{ContentRoot}/default-user-content` (development only).
+
+`DOTNETCLOUD_DATA_DIR` is read on both Linux and Windows; the Windows installer sets it to
+`C:\ProgramData\DotNetCloud`.
 
 The path actually in use is shown on **Admin → Files → Default User Content**.
 
@@ -523,5 +531,5 @@ GET /health
 
 - [Collabora Administration](COLLABORA.md)
 - [Backup & Restore](BACKUP.md)
-- [Module Overview](../modules/README.md)
+- [Files Module Architecture](../modules/ARCHITECTURE.md)
 - [REST API Reference](../modules/API.md)

@@ -55,7 +55,7 @@ The DotNetCloud sync client keeps a folder on your computer automatically synchr
 ## Connecting Your Account
 
 1. **Right-click the tray icon** → click **"Settings..."**
-2. Click **"Add Account"**
+2. Click **"Connect"**
 3. Enter your DotNetCloud server URL:
    - Standard: `https://cloud.example.com`
    - With custom port: `https://cloud.example.com:5443/`
@@ -107,10 +107,10 @@ Your sync folder works like any other folder on your computer:
 
 You don't have to sync everything. To choose which folders to sync:
 
-1. Open **Settings** → **Sync** tab
-2. Click **"Select Folders..."**
+1. Open **Settings** → **Accounts** tab
+2. Click **"Choose Folders"** on the sync folder row
 3. Uncheck folders you don't want on this computer
-4. Click **Apply**
+4. Confirm
 
 Unchecked folders remain on the server but are not downloaded locally.
 
@@ -151,11 +151,8 @@ If you and someone else edit the same file at the same time, a **conflict** occu
 
 ## Multiple Accounts
 
-You can connect to multiple DotNetCloud servers:
-
-1. Open **Settings** → **Accounts** tab
-2. Click **"Add Account"** for each additional server
-3. Each account syncs to its own folder
+The client supports **one account per OS user profile** today. The Accounts tab shows the connected
+server and a **Connect** action; a second account is not supported in the same profile.
 
 ---
 
@@ -172,14 +169,8 @@ If sync is using too much bandwidth:
 
 ## Notifications
 
-The sync client shows desktop notifications for:
-
-- **Sync completed** — after a sync pass finishes
-- **Conflict detected** — when a file conflict occurs
-- **Error** — when sync encounters a problem
-- **Quota warning** — when your storage is getting full
-
-Configure which notifications you receive in **Settings** → **General** → **Notifications**.
+The client shows desktop notifications for sync results, conflicts and errors. The General tab only
+offers a **Mute chat notifications** toggle; per-notification configuration is not available.
 
 ---
 
