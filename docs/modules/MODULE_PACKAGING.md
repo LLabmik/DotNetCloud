@@ -1,7 +1,7 @@
 # `.dncpkg` module packaging
 
 > **Status:** implemented 2026-11-07 (phase B1); packer folded into the CLI 2026-11-26 ┬╖ **Tool:**
-> `dotnetcloud module pack` in `src/Cli/DotNetCloud.CLI`; the format code is
+> `dotnetcloud module pack` in `src/CLI/DotNetCloud.CLI`; the format code is
 > `src/Core/DotNetCloud.Core.Packaging` ┬╖ **Plan:** `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md`
 > ┬º4.6, ┬º4.10, B1
 > **Audience:** module authors, store operators, and anyone implementing the installer (B3)
@@ -65,7 +65,7 @@ The **packer** is a verb of the platform CLI:
   verification pipeline — no EF, no ASP.NET — and `DotNetCloud.Core` holds
   `ModuleManifestLoader`/`ModuleCompatibility`, so the packer validates and writes a package with
   exactly the code the server installs with.
-- `src/Cli/DotNetCloud.CLI/Commands/Module*Command.cs` wraps those libraries as
+- `src/CLI/DotNetCloud.CLI/Commands/Module*Command.cs` wraps those libraries as
   `dotnetcloud module pack|inspect|keygen|feed`, next to `module verify`, which it extends with the
   packer's `--signature`, `--key`, `--key-file` and `--allow-unverified` options. There is no
   separate tool to install and no second distribution channel.

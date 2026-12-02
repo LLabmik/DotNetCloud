@@ -2,7 +2,11 @@
 
 > **Purpose:** Configure Docker for containerized local development and multi-database testing  
 > **Audience:** Developers, DevOps engineers, QA  
-> **Last Updated:** 2026-03-02
+> **Last Updated:** 2026-12-01
+>
+> **Repository note:** the committed `docker-compose.yml` names the database service **`db`**
+> (container `dotnetcloud-db`) and the app service `dotnetcloud`. Some older snippets below still say
+> `postgres`; substitute `db`.
 
 ---
 
@@ -120,52 +124,39 @@ Docker Compose allows you to define and run multi-container applications. For Do
 Create a file at the repository root: `docker-compose.yml`
 
 ```yaml
-version: "3.8"
-
 services:
-  # PostgreSQL Database
-  postgres:
+  db:
     image: postgres:16-alpine
-    container_name: dotnetcloud-postgres
+    container_name: dotnetcloud-db
     environment:
       POSTGRES_USER: dotnetcloud
-      POSTGRES_PASSWORD: postgres_dev_local_123
-      POSTGRES_DB: dotnetcloud_dev
+      POSTGRES_PASSWORD: dotnetcloud_dev_password
+      POSTGRES_DB: dotnetcloud
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dotnetcloud -d dotnetcloud_dev"]
+      test: ["CMD-SHELL", "pg_isready -U dotnetcloud -d dotnetcloud"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  # SQL Server Database
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: dotnetcloud-sqlserver
+    profiles: ["sqlserver"]
     environment:
-      SA_PASSWORD: "SqlServer2022!Local"
-      MSSQL_SA_PASSWORD: "SqlServer2022!Local"
+      MSSQL_SA_PASSWORD: "DotNetCloud_Dev_123!"
       ACCEPT_EULA: "Y"
     ports:
       - "1433:1433"
     volumes:
-      - sqlserver_data:/var/opt/mssql
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'SqlServer2022!Local' -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+      - sqlserver-data:/var/opt/mssql
 
 volumes:
-  postgres_data:
-  sqlserver_data:
+  postgres-data:
+  sqlserver-data:
 ```
 
 ### Create Development Override File (Optional)
@@ -261,41 +252,19 @@ docker compose exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -
 
 ## Application Container Setup
 
-### Create Dockerfile
+### Use the In-Repo Dockerfile
 
-Create a `Dockerfile` in the project root for the DotNetCloud API:
+The repository already contains a multi-stage `Dockerfile` and an entrypoint script:
 
-```dockerfile
-# Build stage
-FROM mcr.microsoft.com/dotnet/sdk:10 AS build
-WORKDIR /build
+- Restores from `DotNetCloud.CI.slnf` and publishes to `/app/publish`
+- Exposes **8080** (HTTP) and **5443** (HTTPS)
+- Runs `/app/entrypoint.sh`, which performs first-time setup when needed
 
-# Copy solution and projects
-COPY DotNetCloud.sln .
-COPY src/ src/
+Use it directly instead of maintaining a separate development Dockerfile:
 
-# Restore dependencies
-RUN dotnet restore
-
-# Build application
-RUN dotnet build -c Release --no-restore
-
-# Publish stage
-FROM mcr.microsoft.com/dotnet/aspnet:10 AS runtime
-WORKDIR /app
-
-# Copy published artifacts
-COPY --from=build /build/src/Core/DotNetCloud.Core.Server/bin/Release/net10.0/publish .
-
-# Expose port
-EXPOSE 5000
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD dotnet /app/HealthCheckTool.dll || exit 1
-
-# Run application
-ENTRYPOINT ["dotnet", "DotNetCloud.Core.Server.dll"]
+```bash
+docker compose up -d
+docker compose logs -f dotnetcloud
 ```
 
 ### Build Docker Image
@@ -313,21 +282,22 @@ docker build -t dotnetcloud:dev-$(date +%s) .
 Add to `docker-compose.yml`:
 
 ```yaml
-app:
+dotnetcloud:
   build:
     context: .
     dockerfile: Dockerfile
-  container_name: dotnetcloud-app
+  container_name: dotnetcloud-server
   depends_on:
-    postgres:
+    db:
       condition: service_healthy
   environment:
-    ConnectionStrings__PostgreSQL: "Server=postgres;Port=5432;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=postgres_dev_local_123;"
+    ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=dotnetcloud;Username=dotnetcloud;Password=dotnetcloud_dev_password"
     Database__Provider: "PostgreSQL"
     ASPNETCORE_ENVIRONMENT: "Development"
-    ASPNETCORE_URLS: "http://+:5000"
+    ASPNETCORE_URLS: "http://+:8080"
   ports:
-    - "5000:5000"
+    - "8080:8080"
+    - "5443:5443"
   volumes:
     - ./src:/app/src # Hot reload (if supported)
   healthcheck:
@@ -347,7 +317,7 @@ docker compose up -d
 docker compose ps
 
 # View application logs
-docker compose logs -f app
+docker compose logs -f dotnetcloud
 ```
 
 ---
@@ -359,8 +329,8 @@ docker compose logs -f app
 This is the recommended setup for development:
 
 ```bash
-# Terminal 1: Start databases only
-docker compose up -d postgres  # or sqlserver
+# Terminal 1: Start the database only
+docker compose up -d db  # add --profile sqlserver and sqlserver for SQL Server
 
 # Verify health
 docker compose ps
@@ -387,13 +357,11 @@ docker compose logs -f app
 
 ```bash
 # Ensure databases are running
-docker compose up -d postgres sqlserver
+docker compose --profile sqlserver up -d db sqlserver
 
-# Run tests against PostgreSQL
-dotnet test -- --Database:Provider=PostgreSQL
-
-# Run tests against SQL Server
-dotnet test -- --Database:Provider=SqlServer
+# Run the provider-specific integration suites
+dotnet test tests/DotNetCloud.Integration.Tests.PostgreSQL
+dotnet test tests/DotNetCloud.Integration.Tests.SqlServer
 
 # Stop databases
 docker compose down
@@ -407,7 +375,7 @@ docker compose down
 
 Create a test matrix to verify all three databases:
 
-#### CI/CD Pipeline Example (`.github/workflows/test.yml`)
+#### CI/CD Pipeline Example (`.github/workflows/build-test.yml`)
 
 ```yaml
 name: Multi-Database Tests

@@ -16,16 +16,15 @@ DotNetCloud Contacts lets you store and manage your contacts, organize them into
 
 1. Open **Contacts** from the left sidebar
 2. Click **New Contact**
-3. Fill in the contact details:
+3. Fill in the contact form:
    - **Display Name** (required)
-   - **First Name**, **Last Name**, **Middle Name**
-   - **Organization**, **Department**, **Job Title**
-   - **Email addresses** — add multiple with labels (Work, Home, Other)
-   - **Phone numbers** — add multiple with labels (Mobile, Work, Home, Fax, Other)
-   - **Addresses** — street, city, region, postal code, country
-   - **Birthday**, **Anniversary**
-   - **Website**, **Notes**
+   - **First Name**, **Last Name**
+   - **Organization**, **Job Title**
+   - **Primary Email**, **Primary Phone**
 4. Click **Save**
+
+The form exposes these seven fields. Other vCard fields (addresses, birthday, multiple emails/phones,
+notes) are supported by the API and CardDAV but are not editable in the web form yet.
 
 ### Editing a Contact
 
@@ -49,30 +48,8 @@ Use the **search bar** to find contacts by name, email, phone number, or organiz
 
 Groups help you organize contacts into logical collections (e.g., "Family", "Work", "Board Members").
 
-### Creating a Group
-
-1. In the Contacts sidebar, click **New Group**
-2. Enter a group name
-3. Click **Create**
-
-### Adding Contacts to a Group
-
-1. Open a contact
-2. Select the group(s) to add the contact to
-3. Save the contact
-
-Or:
-
-1. Open a group
-2. Click **Add Members**
-3. Select contacts to add
-
-### Removing Contacts from a Group
-
-1. Open the group
-2. Click the remove button next to the contact
-
-Removing a contact from a group does not delete the contact.
+The web UI lists groups with their member counts. Creating groups and adding or removing members is
+available through the API and CardDAV, not through the Contacts page yet.
 
 ---
 
@@ -114,11 +91,8 @@ Only the contact owner can manage shares and delete the contact.
 
 DotNetCloud accepts vCard 3.0 format files. Most contact applications (Google Contacts, Apple Contacts, Outlook, Thunderbird) can export to this format.
 
-1. Go to **Contacts**
-2. Click **Import**
-3. Paste or upload your `.vcf` file content
-4. Review the import preview (dry-run)
-5. Click **Import** to save the contacts
+The web UI does not expose an Import control yet. Use `POST /api/v1/contacts/import` with a JSON body
+of the form `{ "vCardData": "BEGIN:VCARD..." }`.
 
 ### Supported vCard Fields
 
@@ -137,28 +111,16 @@ DotNetCloud accepts vCard 3.0 format files. Most contact applications (Google Co
 
 ### Import Tips
 
-- You can import a single vCard or a file containing multiple vCards
-- The system detects duplicates by primary email address
-- Use **dry-run mode** first to check for errors before importing large files
-- If a vCard contains a `PHOTO` property, the avatar is automatically imported and saved to the contact
+- You can import a single vCard or multiple vCards in one payload
+- If a vCard contains a `PHOTO` property, the avatar is imported and saved to the contact
 
 ---
 
 ## Exporting Contacts
 
-### Export All Contacts
-
-1. Go to **Contacts**
-2. Click **Export**
-3. All your contacts download as a combined `.vcf` file
-
-### Export a Single Contact
-
-1. Open a contact
-2. Click **Export as vCard**
-3. The contact downloads as a `.vcf` file
-
-Exported vCards use version 3.0 format compatible with all major contact applications. If a contact has an avatar, it is included in the vCard as a `PHOTO` property.
+The web UI does not expose an Export control yet. Use `GET /api/v1/contacts/export` for all contacts
+as a combined `.vcf` file. Exported vCards use version 3.0 format; a contact avatar is included as a
+`PHOTO` property.
 
 ---
 
@@ -191,26 +153,9 @@ You can add a profile photo to any contact.
 
 ## Contact Attachments
 
-You can attach files to a contact for reference (documents, contracts, business cards, etc.).
-
-### Adding an Attachment
-
-1. Open a contact
-2. Scroll to the **Attachments** section
-3. Click **Add Attachment**
-4. Select a file (maximum 25 MB)
-5. Optionally add a description
-
-### Viewing Attachments
-
-Attachments are listed in the contact detail view with file name, size, and date. Click an attachment to download it.
-
-### Removing an Attachment
-
-1. Open the contact
-2. In the **Attachments** section, click the delete button next to the attachment
-
-Only the contact owner can add or remove attachments.
+Contact attachments (maximum 10 MB each) are available through the API
+(`POST /api/v1/contacts/{contactId}/attachments`), but the Contacts page does not expose an
+attachment section yet.
 
 ---
 

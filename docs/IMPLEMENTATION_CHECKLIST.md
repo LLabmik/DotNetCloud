@@ -8,6 +8,28 @@
 
 ---
 
+## Recent Work — Documentation truth pass (2026-12-01, `update/docs`)
+
+Every reference document plus the top-level project docs were compared against the current code and
+corrected.
+
+- ✓ **Reference docs reviewed** — `docs/{architecture,api,admin,user,modules,clients,development,security,guides}`,
+  `README.md`, `CLAUDE.md` and `docs/README.md`.
+- ✓ **Stale claims fixed (~200)** — `Files:StoragePath` and the derived `Files:Storage:RootPath`; the
+  all-interfaces Kestrel default; `AccessTokenLifetimeMinutes`/`RefreshTokenLifetimeDays`; the real
+  `setup`/`backup`/`component` flags; PostgreSQL+SQL Server only; API payloads, status codes and error
+  codes; Tracks v2 product/work-item routes; Chat/RPC/route counts and manifest events; SyncTray's
+  Connect/Choose Folders flow and `~/synctray` default; Search as a core capability; password policy,
+  Data Protection (not AES-GCM), unencrypted backups, 14 modules and the current advisory suppressions.
+- ✓ **Docs added/reclassified** — new `docs/modules/tracks/REST_API.md`; the legacy boards/cards
+  `docs/modules/tracks/API.md` and `USER_GUIDE.md` are marked historical; stale planning records are
+  marked historical rather than rewritten.
+- ✓ **Links** — every relative Markdown link in `docs/` resolves (0 missing).
+- ☐ **Not changed** — historical plan/handoff documents still record their original environments and
+  deployment topology.
+
+---
+
 ## Recent Work — Email module: icon, navigation, auto-refresh, sync cadence, folders, timestamps (2026-12-01, `fix/email-module`)
 
 Implementation of `docs/EMAIL_MODULE_FIXES_PLAN.md` (v1.3). Unit-verified; the live click-through and the

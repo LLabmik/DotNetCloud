@@ -227,9 +227,9 @@ a load error instead of a silently missing capability.
 | `manifestVersion`            | yes      | `2` for anything non-required. `1` is only accepted for legacy bundled modules and is not a target for new work.               |
 | `id`                         | yes      | Lowercase reverse-DNS, dot-separated, and it must match the module's directory name.                                           |
 | `name`, `version`            | yes      | Display name; semantic version.                                                                                               |
-| `publisher`                  | for v2   | `id` is required when the block is present; `url` must be absolute `https:`.                                                   |
+| `publisher`                  | no (recommended) | `id` is required when the block is present; `url` must be absolute `https:`.                                            |
 | `moduleApiVersion`           | no       | Only `1` exists today; any other value is rejected.                                                                            |
-| `minCoreVersion`             | yes      | Enforced at start; an incompatible module is recorded as `Failed` with the reason instead of being spawned.                     |
+| `minCoreVersion`             | no (recommended) | Validated and enforced when present; an incompatible module is recorded as `Failed` instead of being spawned.         |
 | `maxCoreVersion`             | no       | Upper compatibility bound.                                                                                                     |
 | `dataStore`                  | yes\*    | `"isolated"` (own schema + principal) or `"none"` (settings/files only). \*Required modules must **not** declare it.           |
 | `handlesUserErasure`         | yes\*    | Must be `true` when `dataStore != "none"` or you declare consent scopes. \*Otherwise optional.                                 |
@@ -446,7 +446,7 @@ public async Task InitializeAsync(ModuleInitializationContext context, Cancellat
     // on IDncModuleApi, and a denied capability throws — degrade explicitly.
     try
     {
-        await _api.LogAuditAsync(new DncAuditEntry { Action = "started" }, cancellationToken);
+        await _api.LogAuditAsync(AuditAction.Update, "module", moduleId, "started", cancellationToken);
     }
     catch (ModuleApiException ex) when (ex.ErrorCode == ErrorCodes.CapabilityNotGranted)
     {
@@ -568,11 +568,13 @@ Operators grant through the admin UI (`/admin/modules`) or the admin API — the
 module grant` CLI command:
 
 ```
-GET    /api/v1/core/admin/modules/{moduleId}/capabilities
 POST   /api/v1/core/admin/modules/{moduleId}/capabilities/{capability}/grant
 POST   /api/v1/core/admin/modules/{moduleId}/capabilities/{capability}/reject
 DELETE /api/v1/core/admin/modules/{moduleId}/capabilities/{capability}
 ```
+
+The capability list comes from `GET /api/v1/core/admin/modules/{moduleId}`; there is no separate
+`GET .../capabilities` route.
 
 Every grant and revocation is audited and invalidates the 60-second grant cache, so a new grant takes
 effect without restarting the module.
@@ -612,7 +614,7 @@ The event bus is **two things** and they must not be confused:
 
 | Bus                                        | Scope               | What it does                                                                |
 | ------------------------------------------ | ------------------- | --------------------------------------------------------------------------- |
-| `IDncModuleApi.PublishEventAsync`          | Core (cross-module) | Publishes an event type your manifest declares. The core fans it out.       |
+| `IDncModuleApi.PublishEventAsync`          | Core (cross-module) | Publishes one of the two whitelisted event types (module-scoped call).      |
 | `IEventBus` in your host                    | Your process only   | Local fan-out between your components, and the hook the SDK bridges use     |
 
 The `IEventBus` the host registers (`InProcessEventBus`) never crosses the process boundary. If you
@@ -633,19 +635,19 @@ public record ItemDeletedEvent(Guid ItemId, Guid DeletedByUserId) : IEvent;
 
 ### Publishing Events
 
-Publish through the core API, with the acting user's assertion attached automatically:
+Publish through the core API:
 
 ```csharp
-await _api.PublishEventAsync(new DncEvent
-{
-    EventType = nameof(ItemCreatedEvent),
-    PayloadJson = JsonSerializer.Serialize(new ItemCreatedEvent(item.Id, item.Title, userId)),
-}, cancellationToken);
+await _api.PublishEventAsync(
+    nameof(ItemCreatedEvent),
+    JsonSerializer.Serialize(new ItemCreatedEvent(item.Id, item.Title, userId)),
+    cancellationToken);
 ```
 
-The event type must be declared in `events.publishes`. An undeclared type is rejected with
-`MODULE_EVENT_REJECTED` and audited, so this fails loudly rather than silently broadcasting
-something nobody approved.
+Only `ReminderTriggeredEvent` and `ShareExpiringEvent` are currently accepted by the core event
+inbox. The call must be **module-scoped**: the SDK attaches the ambient user assertion by default, and
+a user-scoped publish is rejected. An undeclared or non-whitelisted type fails with
+`MODULE_EVENT_REJECTED` and is audited.
 
 ### Subscribing within your own process
 

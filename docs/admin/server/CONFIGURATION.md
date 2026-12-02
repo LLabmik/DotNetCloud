@@ -1,7 +1,7 @@
 # DotNetCloud Server — Configuration Reference
 
 > **Last Updated:** 2026-05-07  
-> **Applies To:** DotNetCloud 1.0.x  
+> **Applies To:** DotNetCloud 0.7.x  
 > **Audience:** System administrators
 
 ---
@@ -102,15 +102,8 @@ export Kestrel__HttpPort=8080
 
 ### MariaDB
 
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Server=localhost;Port=3306;Database=dotnetcloud;User=dotnetcloud;Password=your-password"
-  }
-}
-```
-
-> **Note:** MariaDB support requires the Pomelo EF Core provider, which may lag behind .NET releases.
+MariaDB is **not supported**. The `DatabaseProvider` enum and the setup wizard offer only PostgreSQL
+and SQL Server.
 
 ---
 
@@ -140,16 +133,17 @@ export Kestrel__HttpPort=8080
 | `MaxRequestBodySize`          | `52428800` (50 MB)    | Max request body size. Set to `0` for unlimited (recommended when using chunked uploads). |
 | `RequestHeaderTimeoutSeconds` | `30`                  | Timeout for receiving request headers                                                     |
 | `KeepAliveTimeoutSeconds`     | `120`                 | Keep-alive connection timeout                                                             |
-| `ListenAddresses`             | `[]` (localhost only) | Additional listen addresses. Example: `["0.0.0.0"]` for all interfaces.                   |
+| `ListenAddresses`             | `[]` (all interfaces) | Empty binds every interface (`ListenAnyIP`). Set `["127.0.0.1"]` to restrict to loopback.   |
 
-### Listening on All Interfaces
+### Restricting to Loopback
 
-By default, Kestrel listens only on `127.0.0.1` (localhost). To accept external connections directly (without a reverse proxy):
+By default, Kestrel listens on **all interfaces** (`ListenAnyIP`). To restrict it to loopback (for
+example when a reverse proxy is the only entry point):
 
 ```json
 {
   "Kestrel": {
-    "ListenAddresses": ["0.0.0.0"]
+    "ListenAddresses": ["127.0.0.1"]
   }
 }
 ```
@@ -168,11 +162,14 @@ When running without a reverse proxy:
 {
   "Kestrel": {
     "EnableHttps": true,
-    "CertificatePath": "/etc/letsencrypt/live/cloud.example.com/fullchain.pem",
-    "CertificateKeyPath": "/etc/letsencrypt/live/cloud.example.com/privkey.pem"
+    "CertificatePath": "/etc/letsencrypt/live/cloud.example.com/fullchain.pfx",
+    "CertificatePassword": "pfx-password"
   }
 }
 ```
+
+Direct Kestrel hosting expects a PFX file (path + password). To use PEM files from Let's Encrypt,
+convert them first: `openssl pkcs12 -export -out fullchain.pfx -inkey privkey.pem -in fullchain.pem`.
 
 ### Setup Wizard HTTPS Modes (System Installs)
 
@@ -194,7 +191,7 @@ When you run `dotnetcloud setup`, HTTPS mode choices are persisted in `/etc/dotn
 {
   "enableHttps": true,
   "useSelfSignedTls": true,
-  "selfSignedTlsHost": "mint22",
+  "selfSignedTlsHost": "cloud.example.com",
   "tlsCertificatePath": "/etc/dotnetcloud/certs/dotnetcloud-selfsigned.pfx"
 }
 ```
@@ -223,37 +220,24 @@ Behavior:
 ```json
 {
   "Auth": {
-    "AccessTokenLifetime": 3600,
-    "RefreshTokenLifetime": 604800
+    "AccessTokenLifetimeMinutes": 60,
+    "RefreshTokenLifetimeDays": 14
   }
 }
 ```
 
-| Setting                | Default           | Description                       |
-| ---------------------- | ----------------- | --------------------------------- |
-| `AccessTokenLifetime`  | `3600` (1 hour)   | Access token validity in seconds  |
-| `RefreshTokenLifetime` | `604800` (7 days) | Refresh token validity in seconds |
+| Setting                        | Default   | Description                        |
+| ------------------------------ | --------- | ---------------------------------- |
+| `AccessTokenLifetimeMinutes`   | `60`      | Access token validity in minutes   |
+| `RefreshTokenLifetimeDays`     | `7`       | Refresh token validity in days (`appsettings.json` ships `14`) |
 
 Token signing keys are managed by OpenIddict. In development, ephemeral keys are used. In production, keys are persisted in the database automatically.
 
 ### External OAuth2 Providers
 
-To enable "Sign in with Google/GitHub/etc.", configure external providers in `appsettings.Production.json`:
-
-```json
-{
-  "Authentication": {
-    "Google": {
-      "ClientId": "your-google-client-id",
-      "ClientSecret": "your-google-client-secret"
-    },
-    "GitHub": {
-      "ClientId": "your-github-client-id",
-      "ClientSecret": "your-github-client-secret"
-    }
-  }
-}
-```
+External identity providers are **not implemented yet**. There are no `Authentication:Google` /
+`Authentication:GitHub` configuration sections or handlers in the codebase; the external-login
+endpoints are placeholders.
 
 ### Built-In OIDC Client Seeding (First-Party Desktop)
 
@@ -342,7 +326,7 @@ Lock down CORS to your domain:
     "Enabled": true,
     "GlobalPermitLimit": 100,
     "GlobalWindowSeconds": 60,
-    "AuthenticatedPermitLimit": 200,
+    "AuthenticatedPermitLimit": 10000,
     "AuthenticatedWindowSeconds": 60,
     "IncludeHeaders": true,
     "QueueLimit": 0,
@@ -356,7 +340,7 @@ Lock down CORS to your domain:
 | `Enabled`                  | `true`  | Enable rate limiting                                          |
 | `GlobalPermitLimit`        | `100`   | Max requests per window (anonymous)                           |
 | `GlobalWindowSeconds`      | `60`    | Window size in seconds                                        |
-| `AuthenticatedPermitLimit` | `200`   | Max requests per window (authenticated)                       |
+| `AuthenticatedPermitLimit` | `10000` | Max requests per window (authenticated)                       |
 | `IncludeHeaders`           | `true`  | Include `X-RateLimit-*` headers in responses                  |
 | `QueueLimit`               | `0`     | Requests to queue when limit reached (0 = reject immediately) |
 | `ModuleLimits`             | `{}`    | Per-module overrides                                          |
@@ -389,10 +373,10 @@ Lock down CORS to your domain:
   "SignalR": {
     "HubPath": "/hubs/core",
     "KeepAliveIntervalSeconds": 15,
-    "ClientTimeoutSeconds": 30,
+    "ClientTimeoutSeconds": 300,
     "HandshakeTimeoutSeconds": 15,
     "MaximumParallelInvocationsPerClient": 10,
-    "MaximumReceiveMessageSize": 32768,
+    "MaximumReceiveMessageSize": 524288,
     "MaxConnections": 0,
     "EnableDetailedErrors": false,
     "WebSocketKeepAliveSeconds": 30,
@@ -408,8 +392,8 @@ Lock down CORS to your domain:
 | -------------------------------- | --------------- | -------------------------------------------------- |
 | `HubPath`                        | `/hubs/core`    | URL path for the SignalR hub                       |
 | `KeepAliveIntervalSeconds`       | `15`            | Server-side keep-alive ping interval               |
-| `ClientTimeoutSeconds`           | `30`            | Disconnect client after this period of silence     |
-| `MaximumReceiveMessageSize`      | `32768` (32 KB) | Max message size from clients                      |
+| `ClientTimeoutSeconds`           | `300`           | Disconnect client after this period of silence     |
+| `MaximumReceiveMessageSize`      | `524288` (512 KB) | Max message size from clients                    |
 | `MaxConnections`                 | `0` (unlimited) | Max concurrent WebSocket connections               |
 | `EnableDetailedErrors`           | `false`         | Send detailed error messages to clients (dev only) |
 | `PresenceCleanupIntervalSeconds` | `60`            | How often to clean up stale presence entries       |
@@ -422,7 +406,7 @@ Lock down CORS to your domain:
 {
   "Serilog": {
     "ConsoleMinimumLevel": "Information",
-    "FileMinimumLevel": "Warning",
+    "FileMinimumLevel": "Information",
     "FilePath": "logs/dotnetcloud-.log",
     "RollingDaily": true,
     "RetainedFileCountLimit": 31,
@@ -437,7 +421,7 @@ Lock down CORS to your domain:
 | Setting                  | Default                 | Description                                 |
 | ------------------------ | ----------------------- | ------------------------------------------- |
 | `ConsoleMinimumLevel`    | `Information`           | Minimum level for console output            |
-| `FileMinimumLevel`       | `Warning`               | Minimum level for file output               |
+| `FileMinimumLevel`       | `Information`           | Minimum level for file output               |
 | `FilePath`               | `logs/dotnetcloud-.log` | Log file path (date appended automatically) |
 | `RollingDaily`           | `true`                  | Create a new log file each day              |
 | `RetainedFileCountLimit` | `31`                    | Keep 31 days of log files                   |
@@ -482,7 +466,7 @@ Lock down CORS to your domain:
 {
   "Telemetry": {
     "ServiceName": "DotNetCloud",
-    "ServiceVersion": "1.0.0",
+    "ServiceVersion": "0.7.5",
     "EnableMetrics": true,
     "EnableTracing": true,
     "EnableConsoleExporter": false,
@@ -576,7 +560,7 @@ When Collabora is enabled, the Content-Security-Policy must allow framing from t
 
 ## System Settings (Admin Dashboard)
 
-System settings are managed through the Admin Dashboard at `/admin/settings` or via the REST API at `PUT /api/v1/core/admin/settings/{key}`. They are stored in the database and persist across server restarts.
+System settings are managed through the Admin Dashboard at `/admin/settings` or via the REST API at `PUT /api/v1/core/admin/settings/{module}/{key}`. They are stored in the database and persist across server restarts.
 
 All core system settings belong to the `dotnetcloud.core` module.
 
@@ -598,7 +582,7 @@ When enabled, self-registration is disabled and only administrators can create u
 **Setting it via API:**
 
 ```bash
-curl -X PUT "https://localhost:15443/api/v1/core/admin/settings/dotnetcloud.core/ClosedSystemEnabled" \
+curl -X PUT "https://localhost:5443/api/v1/core/admin/settings/dotnetcloud.core/ClosedSystemEnabled" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value": "true", "description": "Disable self-registration"}'
@@ -642,7 +626,7 @@ When enabled, new self-registered accounts become **trial accounts** with the fo
 **Setting it via API:**
 
 ```bash
-curl -X PUT "https://localhost:15443/api/v1/core/admin/settings/dotnetcloud.core/DemoModeEnabled" \
+curl -X PUT "https://localhost:5443/api/v1/core/admin/settings/dotnetcloud.core/DemoModeEnabled" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value": "true", "description": "Enable trial accounts"}'
@@ -657,7 +641,7 @@ The `DemoAccountCleanupService` runs every hour and deletes demo accounts older 
 The cleanup service reports to the `IBackgroundServiceTracker`. Check its status via:
 
 ```bash
-curl "https://localhost:15443/api/v1/core/admin/health" \
+curl "https://localhost:5443/api/v1/core/admin/health" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -672,7 +656,7 @@ See [Files Module Configuration](../CONFIGURATION.md) for the complete reference
 ```json
 {
   "Files": {
-    "StorageRoot": "/var/lib/dotnetcloud/files",
+    "StoragePath": "/var/lib/dotnetcloud/storage",
     "Quota": {
       "DefaultQuotaBytes": 10737418240,
       "WarnAtPercent": 80.0,
@@ -744,11 +728,9 @@ Key settings for the Video module:
 
 | Setting                       | Type   | Default                          | Description                                                                                                                                                                                                 |
 | ----------------------------- | ------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Video:Enrichment:TmdbApiKey` | string | (enabled by default via env var) | TMDB API v3 key for movie metadata and poster art lookup. DotNetCloud ships with a default project key; set to empty to disable enrichment. To use your own, register at https://www.themoviedb.org/signup. |
+| `Video:Enrichment:TmdbApiKey` | string | `""` (disabled) | TMDB API v3 key for movie metadata and poster art lookup. Enrichment is **off until a key is set**. Register at https://www.themoviedb.org/signup. |
 
-The Video module uses [TMDB](https://www.themoviedb.org/) (The Movie Database) to automatically fetch movie posters, descriptions, ratings, genres, and release dates. Enrichment runs in the background after library scans. A default API key is provided by the installer so no configuration is needed — TMDB enrichment works out of the box.
-
-To disable TMDB enrichment, set `Video__Enrichment__TmdbApiKey` to an empty string in the environment.
+The Video module uses [TMDB](https://www.themoviedb.org/) (The Movie Database) to automatically fetch movie posters, descriptions, ratings, genres, and release dates. Enrichment runs in the background after library scans, but only when `Video:Enrichment:TmdbApiKey` is set. No default key ships with the installer.
 
 ---
 
@@ -763,7 +745,7 @@ Quick reference for the most common settings configured via environment variable
 | `ConnectionStrings__DefaultConnection` | `Host=...`                      | Database connection string                                       |
 | `Kestrel__HttpPort`                    | `5080`                          | HTTP port                                                        |
 | `Kestrel__EnableHttps`                 | `false`                         | Disable HTTPS (when behind reverse proxy)                        |
-| `Files__StorageRoot`                   | `/data/files`                   | File storage directory                                           |
+| `Files__StoragePath`                   | `/data/storage`                 | File storage directory                                           |
 | `Serilog__FilePath`                    | `/var/log/dotnetcloud/dnc-.log` | Log file path                                                    |
 | `Serilog__FileMinimumLevel`            | `Information`                   | File log level                                                   |
 | `Telemetry__EnablePrometheusExporter`  | `true`                          | Enable Prometheus metrics                                        |
@@ -771,7 +753,7 @@ Quick reference for the most common settings configured via environment variable
 | `Cors__AllowedOrigins__0`              | `https://cloud.example.com`     | First allowed CORS origin                                        |
 | `Files__Collabora__Enabled`            | `true`                          | Enable Collabora                                                 |
 | `Files__Collabora__ServerUrl`          | `https://collabora:9980`        | Collabora server URL                                             |
-| `Video__Enrichment__TmdbApiKey`        | (auto-configured)               | TMDB API key. Set to empty to disable movie metadata enrichment. |
+| `Video__Enrichment__TmdbApiKey`        | `""` (disabled)                 | TMDB API key. Enrichment stays off until set.                    |
 
 ---
 

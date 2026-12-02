@@ -20,7 +20,7 @@ Both must be backed up together and restored together for a consistent state.
 | Component            | Location                                                             | Contains                                                                     |
 | -------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | **Database**         | PostgreSQL / SQL Server                                              | `files.*` schema (file_nodes, file_versions, file_chunks, file_shares, etc.) |
-| **File storage**     | `{StorageRoot}` directory                                            | Binary chunk files, thumbnails                                               |
+| **File storage**     | `{Files:StoragePath}` directory                                      | Binary chunk files, thumbnails                                               |
 | **Configuration**    | `/etc/dotnetcloud/config.json`                                       | Database connection string, ports, TLS mode, module list                      |
 | **TLS material**     | `/etc/dotnetcloud/certs/`                                            | `dotnetcloud-selfsigned.pfx` (server), `.pem` (Collabora), `dotnetcloud-root-ca.crt` |
 | **Runtime env**      | `/etc/dotnetcloud/env`                                               | Collabora/WOPI settings (public origin, discovery/proxy URLs, signing key)    |
@@ -280,7 +280,7 @@ Copy the entire storage root directory:
 
 ```bash
 # Linux
-rsync -a /var/lib/dotnetcloud/files/ /backup/files-storage/
+rsync -a /var/lib/dotnetcloud/storage/ /backup/files-storage/
 ```
 
 ```powershell
@@ -467,8 +467,8 @@ SqlPackage /Action:Import /TargetConnectionString:"..." /SourceFile:"D:\Backup\f
 
 ```bash
 # Linux
-rsync -a /backup/files-storage/ /var/lib/dotnetcloud/files/
-chown -R dotnetcloud:dotnetcloud /var/lib/dotnetcloud/files/
+rsync -a /backup/files-storage/ /var/lib/dotnetcloud/storage/
+chown -R dotnetcloud:dotnetcloud /var/lib/dotnetcloud/storage/
 ```
 
 ```powershell
@@ -506,7 +506,7 @@ sudo dotnetcloud backup schedule --interval daily
 ```
 
 This prints the scheduler configuration. The server's `BackupHostedService` can also run scheduled
-backups when `Backup:EnableAutoBackup` is enabled in Admin → Backup Settings.
+backups when `Backup:Enabled` is set in Admin → Backup Settings.
 
 ### Using cron (Linux)
 
@@ -590,7 +590,7 @@ Get-ChildItem "D:\Backup\dotnetcloud-*.zip" | Where-Object { $_.LastWriteTime -l
 
 > If the **whole OS** is rebuilt, also install PostgreSQL (same major version), the .NET runtime,
 > `pigz`, and `coolwsd` if Collabora is used. Keep the hostname unchanged: the self-signed certificate's
-> SAN is `mint22` (plus localhost/loopback). Changing the hostname requires `dotnetcloud cert-renew`.
+> SAN is the hostname configured during setup (plus localhost/loopback). Changing the hostname requires `dotnetcloud cert-renew`.
 
 ### Partial Data Loss (Storage Only)
 
@@ -628,4 +628,4 @@ After any restore operation, verify data integrity:
 
 - [Admin Configuration](CONFIGURATION.md)
 - [Collabora Administration](COLLABORA.md)
-- [Architecture](../../modules/files/ARCHITECTURE.md)
+- [Files Module Architecture](../modules/ARCHITECTURE.md)

@@ -2,84 +2,57 @@
 
 ## Current State
 
-The project has three separate role-like systems, none fully implemented and none connected to each other.
+There are three role mechanisms. They are connected: Identity roles gate the system administrator, the `Permissions.Role` table holds the well-known organization roles, and `OrganizationMember.RoleIds` records which organization roles each member holds.
 
 ### System 1: ASP.NET Core Identity Roles
 
 Stored in the standard `AspNetRoles` table via `ApplicationRole : IdentityRole<Guid>`.
 
 **What exists:**
-- A single role named `"Administrator"` created by `AdminSeeder` (`src/Core/DotNetCloud.Core.Server/Initialization/AdminSeeder.cs:125-148`)
-- Only the initial admin user (ben.kimball) is assigned to it via `UserManager.AddToRoleAsync` (line 114)
-- No other user ever receives this or any other Identity role
-
-**How it's used for authorization:**
-- `PermissionAuthorizationHandler` (`src/Core/DotNetCloud.Core.Auth/Authorization/PermissionAuthorizationHandler.cs:24-25`) has a hardcoded check: if the required permission is `"admin"` and the user `IsInRole("Administrator")`, the requirement succeeds
-- `UserManagementController.IsAdmin()` (lines 372-379) checks five different conditions including `IsInRole("Administrator")`
-- `AuthSessionController` (line 109) checks `IsInRoleAsync(user, "Administrator")` to allow redirect to `/admin` paths
-- `DotNetCloudClaimsTransformation` (`src/Core/DotNetCloud.Core.Auth/Security/DotNetCloudClaimsTransformation.cs:83-84`) adds Identity roles as `ClaimTypes.Role` claims on each request
-
-**What's missing:**
-- No API endpoint to add or remove Identity roles from users
-- No UI for managing roles (UserEdit.razor edits only DisplayName, Locale, Timezone, StorageQuota)
-- No default role assigned on registration (`AuthService.RegisterAsync` never calls `AddToRoleAsync`)
-- The `"dnc:perm"` claim type is checked in multiple places but never written by any code
+- The `Administrator` system role (`SystemRoleNames.Administrator`) is created by `AdminSeeder` and assigned to the initial admin user.
+- `PermissionAuthorizationHandler` accepts the `admin` permission for members of `Administrator`.
+- `UserManagementController` exposes `PUT api/v1/core/users/{userId}/roles` and `DELETE api/v1/core/users/{userId}/roles/{roleName}` for system-role assignment.
+- `DotNetCloudClaimsTransformation` projects Identity roles into `ClaimTypes.Role` claims on each request.
 
 ### System 2: Permissions.Role Table
 
 Stored in its own table (distinct from `AspNetRoles`) via `DotNetCloud.Core.Data.Entities.Permissions.Role`.
 
 **What exists:**
-- 4 roles seeded by `DbInitializer.SeedDefaultRolesAsync` (`src/Core/DotNetCloud.Core.Data/Initialization/DbInitializer.cs:176-224`): Administrator, User, Guest, Moderator — all with random GUIDs (`Guid.NewGuid()`)
-- 38 fine-grained permissions seeded by `SeedDefaultPermissionsAsync` (lines 244-333): `core.admin`, `files.upload`, `chat.send`, `calendar.create`, etc.
-- `RolePermission` junction table defined and configured — but **never populated** with any data
-- `CoreDbContext` uses `public new DbSet<Role> Roles` (line 131) which shadows Identity's `Roles` property
-
-**What's missing:**
-- No code anywhere queries this table at runtime
-- No service, manager, or store exists for `Permissions.Role`
-- The `RolePermission` associations are never created
-- No UI or API references these entities
+- `DbInitializer.SeedDefaultRolesAsync` seeds the three well-known organization roles from `OrgRoleIds`: **Org Admin**, **Org Manager** and **Org Member**. The GUIDs are fixed, not random.
+- `OrgRoleIds` (`src/Core/DotNetCloud.Core/Authorization/OrgRoleIds.cs`) is the single source of truth for the GUIDs, display names and hierarchy order.
+- `OrgRoleChecker` (`src/Core/DotNetCloud.Core/Authorization/OrgRoleChecker.cs`) provides stateless admin/manager/member checks.
+- `RolePermission` is mapped but not populated; `SeedDefaultPermissionsAsync` is currently commented out in `DbInitializer`.
 
 ### System 3: Organization-Scoped RoleIds
 
 Stored as a JSON array in `OrganizationMember.RoleIds` (and `TeamMember.RoleIds`).
 
 **What exists:**
-- `OrganizationMember.RoleIds` is `ICollection<Guid>`, serialized to JSON (`jsonb` in PostgreSQL, `nvarchar(max)` in SQL Server)
-- JSON conversion configured in `OrganizationMemberConfiguration` (lines 30-40) with a `ValueComparer`
-- Identical setup duplicated in `TeamMemberConfiguration` (lines 30-40)
-- Two well-known GUIDs hardcoded in two places:
-  - `CalendarService.HasManagerOrAboveRole()` (lines 227-236): checks for Manager (`a1b2c3d4-0001-4000-8000-000000000001`) or Admin (`a1b2c3d4-0002-4000-8000-000000000001`)
-  - `CalendarEventService.HasManagerOrAboveRole()` (lines 457-463): exact duplicate of the same logic
-- These GUIDs are referenced in tests (`OrganizationCalendarAuthorizationTests` lines 33-35)
+- `OrganizationMember.RoleIds` is `ICollection<Guid>`, serialized to JSON (`jsonb` in PostgreSQL, `nvarchar(max)` in SQL Server) with a `ValueComparer`.
+- `OrganizationMemberDto` exposes `RoleIds` and `RoleNames`; `AddOrganizationMemberDto` and `SetOrgMemberRolesDto` accept role IDs.
+- `OrganizationsController` (`api/v1/core/admin/organizations`) exposes `PUT {id}/members/{userId}/roles` (replace all) and `DELETE {id}/members/{userId}/roles/{roleId}` (remove one, preserving at least Org Member).
+- `IOrganizationDirectory` exposes `HasOrgRoleAsync`, `HasManagerOrAboveRoleAsync` and `GetUserRoleIdsAsync`; `OrganizationDirectoryService` implements them from the membership row.
+- New members default to `OrgRoleIds.OrgMember`; removing the last role restores Org Member.
+- Calendar organization authorization uses `OrgRoleChecker` through the organization directory.
 
-**What's missing:**
-- The well-known GUIDs are **never seeded** into any database table — the `DbInitializer` uses `Guid.NewGuid()` and the hardcoded GUIDs in CalendarService reference nothing
-- `OrganizationMemberDto` drops `RoleIds` entirely — roles are invisible in the API
-- `AddOrganizationMemberDto` has no `RoleIds` field — can't specify roles when adding a member
-- `OrganizationsController.AddMemberAsync` creates members with empty `RoleIds`
-- No API endpoint exists to manage org member roles
-- No UI exists to view or assign org roles
-- `IOrganizationDirectory` has no role-querying methods
-- No `OrgRoleIds` constants class exists
+**Limits:**
+- The gRPC `GrpcOrganizationDirectory` does not expose the role-query methods: `HasOrgRoleAsync`/`HasManagerOrAboveRoleAsync` fail closed and `GetUserRoleIdsAsync` returns empty.
 
-### Summary of the Mess
+### Summary
 
 ```
 AspNetRoles                Permissions.Role           OrganizationMember.RoleIds
 ┌─────────────────┐        ┌─────────────────┐        ┌──────────────────────────┐
-│ "Administrator"  │        │ Administrator   │        │ GUIDs in JSON column     │
-│ (used at runtime)│        │ User            │        │ a1b2c3d4-0001 (Manager)  │
-│                  │        │ Guest           │        │ a1b2c3d4-0002 (Admin)    │
-│ Only 1 user      │        │ Moderator       │        │                          │
-│ has it           │        │                 │        │ Never seeded             │
-│                  │        │ Never queried   │        │ Not in DTOs/API/UI       │
-│ No UI to manage  │        │ No FK to users  │        │ No FK to anything        │
+│ "Administrator"  │        │ Org Admin       │        │ Well-known OrgRoleIds     │
+│ (system role)    │        │ Org Manager     │        │ seeded, in DTOs/API/UI    │
+│ managed via      │        │ Org Member      │        │ PUT/DELETE role endpoints │
+│ /users/{id}/roles│        │ seeded by        │        │ default = Org Member      │
+│                  │        │ DbInitializer    │        │                          │
 └─────────────────┘        └─────────────────┘        └──────────────────────────┘
 ```
 
-## Target Design
+## Role Model (implemented)
 
 ### Role Hierarchy
 

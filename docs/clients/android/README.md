@@ -1,10 +1,10 @@
 # DotNetCloud Android Client
 
 > **App ID:** `net.dotnetcloud.client` (Google Play) / `net.dotnetcloud.client.fdroid` (F-Droid)
-> **Version:** 0.1.0-alpha
+> **Version:** 0.7.4
 > **Framework:** .NET MAUI (net10.0-android)
 > **Min SDK:** Android 8.0 (API 26)
-> **Target SDK:** Android 14 (API 35)
+> **Target SDK:** Android 15 (API 35)
 
 ---
 
@@ -147,7 +147,7 @@ AppShell (flyout drawer — no bottom tab bar)
 | ---------------- | ------------------------------------------------------ |
 | **Client ID**    | `dotnetcloud-mobile`                                   |
 | **Redirect URI** | `net.dotnetcloud.client://oauth2redirect`              |
-| **Scopes**       | `openid profile offline_access files:read files:write` |
+| **Scopes**       | `openid profile email offline_access files:read files:write` |
 | **Flow**         | Authorization Code with PKCE                           |
 
 ### Login Flow
@@ -161,7 +161,7 @@ AppShell (flyout drawer — no bottom tab bar)
 7. `MauiOAuth2Service` exchanges the authorization code for tokens.
 8. Tokens are stored securely via `ISecureTokenStore`.
 9. Server connection metadata is saved to `IServerConnectionStore`.
-10. App navigates to `//Main/ChannelList`.
+10. App navigates to `//ChannelList`.
 
 ### Token Storage
 
@@ -260,10 +260,10 @@ Release APK available for sideloading from the project's distribution page.
 | Package                               | Version | Purpose                |
 | ------------------------------------- | ------- | ---------------------- |
 | `Microsoft.Maui.Controls`             | 10.0    | UI framework           |
-| `CommunityToolkit.Mvvm`               | 8.4.0   | MVVM source generators |
-| `Microsoft.AspNetCore.SignalR.Client` | 10.0.0  | Real-time messaging    |
-| `Microsoft.Extensions.Http`           | 10.0.0  | HTTP client factory    |
-| `sqlite-net-pcl`                      | 1.9.172 | Local message cache    |
+| `CommunityToolkit.Mvvm`               | 8.4.2   | MVVM source generators |
+| `Microsoft.AspNetCore.SignalR.Client` | 10.0.14 | Real-time messaging    |
+| `Microsoft.Extensions.Http`           | 10.0.14 | HTTP client factory    |
+| `sqlite-net-pcl`                      | 1.11.285| Local message cache    |
 
 ## Test Coverage
 

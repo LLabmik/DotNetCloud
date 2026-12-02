@@ -90,7 +90,7 @@ Content-addressed chunk storage. Identical chunks are stored once across all use
 | ------------------ | ---------- | ---------------------------------------------- |
 | `Id`               | `Guid`     | Primary key                                    |
 | `ChunkHash`        | `string`   | SHA-256 hash (unique deduplication key)        |
-| `Size`             | `int`      | Chunk size in bytes (max 4 MB)                 |
+| `Size`             | `int`      | Chunk size in bytes (default 4 MB, max 16 MB)  |
 | `StoragePath`      | `string`   | Disk storage path                              |
 | `ReferenceCount`   | `int`      | Number of file versions referencing this chunk |
 | `CreatedAt`        | `DateTime` | First stored                                   |
@@ -141,19 +141,20 @@ When a folder is trashed:
 
 ## Chunking Strategy
 
-Files are split into fixed-size chunks for efficient transfer and storage:
+Files are split into content-defined chunks for efficient transfer and storage. The client targets a
+4 MB average chunk size (512 KB minimum, 16 MB maximum); the server rejects chunks above 16 MB.
 
 ### Chunk Parameters
 
-| Parameter          | Value                    |
-| ------------------ | ------------------------ |
-| **Chunk size**     | 4 MB (4,194,304 bytes)   |
-| **Hash algorithm** | SHA-256                  |
-| **Last chunk**     | May be smaller than 4 MB |
+| Parameter          | Value                                  |
+| ------------------ | -------------------------------------- |
+| **Chunk size**     | 4 MB average (512 KB – 16 MB)          |
+| **Hash algorithm** | SHA-256                                |
+| **Last chunk**     | May be smaller than the target size    |
 
 ### Chunking Process
 
-1. **Split:** File is divided into sequential 4 MB chunks
+1. **Split:** File is divided into sequential chunks (4 MB target)
 2. **Hash:** Each chunk is hashed with SHA-256
 3. **Manifest:** Ordered list of chunk hashes represents the file
 4. **Dedup check:** Server reports which chunks it already has

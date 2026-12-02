@@ -18,7 +18,7 @@ src/Modules/Chat/
 │   ├── Configuration/                   # EF Core entity configurations
 │   └── Services/                        # Service implementations (ChannelService, etc.)
 └── DotNetCloud.Modules.Chat.Host/       # Host: REST API controllers, gRPC, health checks
-    ├── Controllers/                     # ChatController, AnnouncementController
+    ├── Controllers/                     # ChatController, ChatControllerBase
     ├── Services/                        # gRPC services, health check, InProcessEventBus
     └── Protos/                          # gRPC proto definitions
 ```

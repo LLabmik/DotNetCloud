@@ -1,7 +1,7 @@
 # DotNetCloud Server — Upgrade Guide
 
 > **Last Updated:** 2026-03-03  
-> **Applies To:** DotNetCloud 1.0.x  
+> **Applies To:** DotNetCloud 0.7.x  
 > **Audience:** System administrators
 
 ---
@@ -37,12 +37,12 @@
 
    ```bash
    # Linux
-   sudo tar -czf /backup/files-pre-upgrade.tar.gz /var/lib/dotnetcloud/files
+   sudo tar -czf /backup/files-pre-upgrade.tar.gz /var/lib/dotnetcloud/storage
    ```
 
    ```powershell
    # Windows
-   Compress-Archive -Path "C:\DotNetCloud\data\files" -DestinationPath "D:\Backup\files-pre-upgrade.zip"
+   Compress-Archive -Path "C:\DotNetCloud\data\storage" -DestinationPath "D:\Backup\files-pre-upgrade.zip"
    ```
 
 4. **Back up configuration**
@@ -390,9 +390,9 @@ DotNetCloud follows semantic versioning (`MAJOR.MINOR.PATCH`):
 
 | Version Change            | Meaning                           | Database Migrations       | Config Changes                  |
 | ------------------------- | --------------------------------- | ------------------------- | ------------------------------- |
-| **Patch** (1.0.0 → 1.0.1) | Bug fixes only                    | None                      | None                            |
-| **Minor** (1.0.x → 1.1.0) | New features, backward-compatible | Possible (additive)       | New optional settings           |
-| **Major** (1.x → 2.0.0)   | Breaking changes                  | Likely (may alter schema) | Settings may be renamed/removed |
+| **Patch** (0.7.0 → 0.7.1) | Bug fixes only                    | None                      | None                            |
+| **Minor** (0.7.x → 0.8.0) | New features, backward-compatible | Possible (additive)       | New optional settings           |
+| **Major** (0.x → 1.0.0)   | Breaking changes                  | Likely (may alter schema) | Settings may be renamed/removed |
 
 ### Upgrade Path
 
@@ -402,15 +402,15 @@ DotNetCloud follows semantic versioning (`MAJOR.MINOR.PATCH`):
 
 ### Skipping Versions
 
-- **Patch versions:** Can be skipped safely (1.0.0 → 1.0.5)
-- **Minor versions:** Can be skipped safely (1.0.x → 1.3.0) — all intermediate migrations are applied
-- **Major versions:** Must upgrade sequentially (1.x → 2.x → 3.x) — do not skip major versions
+- **Patch versions:** Can be skipped safely (0.7.0 → 0.7.5)
+- **Minor versions:** Can be skipped safely (0.7.x → 0.9.0) — all intermediate migrations are applied
+- **Major versions:** Must upgrade sequentially (0.x → 1.x → 2.x) — do not skip major versions
 
 ### .NET Runtime Compatibility
 
 | DotNetCloud Version | Required .NET Runtime |
 | ------------------- | --------------------- |
-| 1.0.x               | .NET 10               |
+| 0.7.x               | .NET 10               |
 
 When a new DotNetCloud major version requires a newer .NET runtime, the release notes will include .NET upgrade instructions.
 

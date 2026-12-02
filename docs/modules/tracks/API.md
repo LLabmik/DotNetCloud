@@ -1,5 +1,9 @@
-# Tracks Module — REST API Reference
+# Tracks Module — REST API Reference (legacy boards/cards model)
 
+> **⚠️ Historical reference.** This page documents the pre-2.0 boards/cards API and no longer matches
+> the code. The current API (products, swimlanes, work items, epic-scoped sprints) is in
+> [`REST_API.md`](REST_API.md).
+>
 > Base URL: `/api/v1`
 > Authentication: Bearer token required on all endpoints (`[Authorize]`)
 

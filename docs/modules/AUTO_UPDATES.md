@@ -81,7 +81,7 @@ DTOs are shared between server and clients via the `DotNetCloud.Core` package re
 
 **DI Registration:**
 ```csharp
-// In SupervisorServiceExtensions.cs
+// In Core.Server/Program.cs
 services.AddSingleton<IUpdateService, GitHubUpdateService>();
 ```
 

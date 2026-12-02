@@ -1,7 +1,7 @@
 # DotNetCloud Server — Installation Guide
 
 > **Last Updated:** 2026-03-07  
-> **Applies To:** DotNetCloud 1.0.x  
+> **Applies To:** DotNetCloud 0.7.x  
 > **Audience:** System administrators, self-hosters
 
 ---
@@ -32,7 +32,7 @@ DotNetCloud is a self-hosted cloud platform built on .NET 10. It runs as a Kestr
 | **Core Server**  | ASP.NET Core web server — REST API, SignalR, Blazor UI, module management |
 | **CLI Tool**     | `dotnetcloud` command-line interface for administration                   |
 | **Module Hosts** | Separate processes for each module (Files, Chat, etc.)                    |
-| **Database**     | PostgreSQL (recommended), SQL Server, or MariaDB                          |
+| **Database**     | PostgreSQL (recommended) or SQL Server                                    |
 
 ### Deployment Architecture
 
@@ -50,7 +50,7 @@ DotNetCloud is a self-hosted cloud platform built on .NET 10. It runs as a Kestr
        └── [Example Module Host]  ← gRPC / Unix socket
        │
        ▼
-[Database]       ←  PostgreSQL / SQL Server / MariaDB
+[Database]       ←  PostgreSQL / SQL Server
 ```
 
 ---
@@ -66,7 +66,7 @@ DotNetCloud is a self-hosted cloud platform built on .NET 10. It runs as a Kestr
 | **Disk**     | 10 GB (OS + application) + storage for user files                       |
 | **OS**       | Ubuntu 22.04+, Debian 12+, RHEL 9+, Windows Server 2019+, Windows 10/11 |
 | **.NET**     | .NET 10 Runtime (installed automatically by packages)                   |
-| **Database** | PostgreSQL 14+, SQL Server 2019+, or MariaDB 10.6+                      |
+| **Database** | PostgreSQL 14+ or SQL Server 2019+                                      |
 
 ### Recommended (50–100 users)
 
@@ -159,7 +159,7 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin dotnetcloud
 
 # Create directories
 sudo mkdir -p /opt/dotnetcloud
-sudo mkdir -p /var/lib/dotnetcloud/files
+sudo mkdir -p /var/lib/dotnetcloud/storage
 sudo mkdir -p /var/lib/dotnetcloud/default-user-content/{Documents,Photos,Music,Templates,Videos}
 sudo mkdir -p /var/log/dotnetcloud
 sudo mkdir -p /etc/dotnetcloud
@@ -175,7 +175,7 @@ sudo chown -R dotnetcloud:dotnetcloud /etc/dotnetcloud
 
 ```bash
 # Download the latest release (replace VERSION with actual version)
-VERSION="1.0.0"
+VERSION="0.7.5"
 wget "https://github.com/LLabmik/DotNetCloud/releases/download/v${VERSION}/dotnetcloud-${VERSION}-linux-x64.tar.gz" \
   -O /tmp/dotnetcloud.tar.gz
 
@@ -238,7 +238,7 @@ Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
 Environment=ConnectionStrings__DefaultConnection=Host=localhost;Database=dotnetcloud;Username=dotnetcloud;Password=your-secure-password-here
 
 # File storage
-Environment=Files__StorageRoot=/var/lib/dotnetcloud/files
+Environment=Files__StoragePath=/var/lib/dotnetcloud/storage
 
 # Logging
 Environment=Serilog__FilePath=/var/log/dotnetcloud/dotnetcloud-.log
@@ -282,16 +282,11 @@ sudo journalctl -u dotnetcloud -f
 #### Step 7: Run Initial Setup
 
 ```bash
-sudo -u dotnetcloud dotnetcloud setup \
-  --db-provider postgresql \
-  --connection-string "Host=localhost;Database=dotnetcloud;Username=dotnetcloud;Password=your-secure-password-here"
-```
-
-Or run interactively:
-
-```bash
 sudo -u dotnetcloud dotnetcloud setup
 ```
+
+`setup` is interactive and accepts only `--beginner` and `--migrate-only`; it writes
+`/etc/dotnetcloud/config.json`.
 
 The wizard will prompt for:
 
@@ -351,12 +346,13 @@ After installation, the directory layout follows FHS conventions:
     └── example/
 
 /etc/dotnetcloud/
-├── appsettings.Production.json   # Your configuration overrides
-└── dotnetcloud.conf              # CLI configuration
+├── config.json                   # Server + CLI configuration (written by setup)
+└── appsettings.Production.json   # Optional manual overrides
 
 /var/lib/dotnetcloud/
-├── files/                  # File storage root
-│   ├── ab/                 # Content-addressable chunks
+├── storage/                # File storage root
+│   ├── chunks/             # Content-addressable chunks
+│   ├── files/              # Whole-file blobs
 │   └── .thumbnails/        # Thumbnail cache
 ├── default-user-content/   # Starter tree copied into each new account
 │   ├── Documents/
@@ -469,11 +465,11 @@ For detailed IIS-specific guidance, see [WINDOWS_IIS_INSTALL_GUIDE.md](WINDOWS_I
 New-Item -ItemType Directory -Path "C:\DotNetCloud" -Force
 New-Item -ItemType Directory -Path "C:\DotNetCloud\server" -Force
 New-Item -ItemType Directory -Path "C:\DotNetCloud\cli" -Force
-New-Item -ItemType Directory -Path "C:\DotNetCloud\data\files" -Force
+New-Item -ItemType Directory -Path "C:\DotNetCloud\data\storage" -Force
 New-Item -ItemType Directory -Path "C:\DotNetCloud\logs" -Force
 
 # Download latest release
-$Version = "1.0.0"
+$Version = "0.7.5"
 Invoke-WebRequest "https://github.com/LLabmik/DotNetCloud/releases/download/v${Version}/dotnetcloud-${Version}-win-x64.zip" `
   -OutFile "$env:TEMP\dotnetcloud.zip"
 
@@ -524,7 +520,7 @@ Create `C:\DotNetCloud\server\appsettings.Production.json`:
     "FilePath": "C:\\DotNetCloud\\logs\\dotnetcloud-.log"
   },
   "Files": {
-    "StorageRoot": "C:\\DotNetCloud\\data\\files"
+    "StoragePath": "C:\\DotNetCloud\\data\\storage"
   }
 }
 ```
@@ -642,7 +638,7 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ConnectionStrings__DefaultConnection=Host=db;Database=dotnetcloud;Username=dotnetcloud;Password=changeme
-      - Files__StorageRoot=/data/files
+      - Files__StoragePath=/data/storage
       - Serilog__FilePath=/data/logs/dotnetcloud-.log
     volumes:
       - dotnetcloud-data:/data
@@ -713,7 +709,7 @@ docker exec -it dotnetcloud dotnetcloud setup
 ### The Wizard Steps
 
 1. **Database Configuration**
-   - Select provider: PostgreSQL, SQL Server, or MariaDB
+   - Select provider: PostgreSQL or SQL Server
    - Enter connection string
    - Test connection
    - Run database migrations (creates all tables)
@@ -744,24 +740,14 @@ docker exec -it dotnetcloud dotnetcloud setup
    - Or configure an external Collabora server URL
 
 7. **Save Configuration**
-   - Writes configuration to `appsettings.Production.json` (or environment variables)
+   - Writes `/etc/dotnetcloud/config.json` (read by both the server and the CLI)
    - Seeds the database with default roles, permissions, and settings
 
 ### Non-Interactive Mode
 
-For automated deployments:
-
-```bash
-dotnetcloud setup \
-  --db-provider postgresql \
-  --connection-string "Host=localhost;Database=dotnetcloud;Username=dotnetcloud;Password=secret" \
-  --admin-username admin \
-  --admin-email admin@example.com \
-  --admin-password "YourStr0ng!Password" \
-  --org-name "My Organization" \
-  --modules files,chat \
-  --no-interactive
-```
+`dotnetcloud setup` is interactive. It accepts only `--beginner` and `--migrate-only`; there are no
+flags for provider, connection string, admin account or modules. For automation, pre-seed
+`/etc/dotnetcloud/config.json` before starting the service.
 
 ---
 
@@ -1007,17 +993,20 @@ For small deployments without a reverse proxy, configure Kestrel directly:
   "Kestrel": {
     "EnableHttps": true,
     "HttpsPort": 443,
-    "CertificatePath": "/etc/letsencrypt/live/cloud.example.com/fullchain.pem",
-    "CertificateKeyPath": "/etc/letsencrypt/live/cloud.example.com/privkey.pem"
+    "CertificatePath": "/etc/letsencrypt/live/cloud.example.com/fullchain.pfx",
+    "CertificatePassword": "pfx-password"
   }
 }
 ```
+
+Direct Kestrel hosting expects a PFX file. Convert Let's Encrypt PEM files with
+`openssl pkcs12 -export -out fullchain.pfx -inkey privkey.pem -in fullchain.pem`.
 
 ### Private Testing TLS (Self-Signed, No Public Exposure)
 
 If you choose **Private testing (self-signed)** in the setup wizard:
 
-1. Enter a private hostname or LAN IP (for example `mint22` or `192.168.0.14`).
+1. Enter a private hostname or LAN IP (for example `cloud.local` or `192.0.2.10`).
 2. The wizard generates a self-signed PFX certificate.
 3. DotNetCloud binds HTTPS using that generated certificate.
 
@@ -1127,7 +1116,7 @@ systemctl status dotnetcloud.service --no-pager
 4. Verify liveness endpoint (HTTPS):
 
 ```bash
-curl -kfsS https://localhost:15443/health/live
+curl -kfsS https://localhost:5443/health/live
 ```
 
 Expected result:
@@ -1178,7 +1167,7 @@ Database:  Connected (PostgreSQL 16.2)
 Modules:
   files    Running  v1.0.0
   chat     Running  v1.0.0
-  example  Running  v1.0.0
+  example  Running  v1.1.2
 ```
 
 ### Service Logs
@@ -1230,8 +1219,7 @@ After a successful installation:
 
 ```bash
 # Re-run setup to apply migrations
-dotnetcloud setup --db-provider postgresql \
-  --connection-string "Host=localhost;Database=dotnetcloud;Username=dotnetcloud;Password=secret"
+dotnetcloud setup --migrate-only
 ```
 
 ### Module Won't Load

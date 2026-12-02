@@ -1,102 +1,110 @@
 # Tracks — User Guide
 
-> **Last Updated:** 2026-08-27
+> **Last Updated:** 2026-12-01
 
 ---
 
 ## Welcome
 
-DotNetCloud Tracks is a project management tool with Kanban boards, sprints, and team collaboration. Use it to organize work visually, track progress, and plan iterations.
+DotNetCloud Tracks is a product and project planning tool. An **organization** owns **products**;
+each product has **swimlanes** (statuses) and a hierarchy of **work items** — **Epic → Feature →
+Item**, with sub-items below that. Sprints are scoped to an epic.
+
+> **Terminology:** older sections of this guide still say *board* or *card*; those now mean
+> **product** and **work item**.
 
 ---
 
 ## Getting Started
 
-### Creating Your First Board
+### Creating Your First Product
 
 1. Open **Tracks** from the sidebar
-2. Click **New Board**
-3. Enter a board name and optional description
-4. Choose visibility: **Public** (all organization members can see) or **Private** (invite only)
-5. Click **Create**
+2. Click **+ New Product**
+3. Enter a product name and optional description
+4. Click **Create Product**
 
-Your board starts with no columns. Add columns like "To Do", "In Progress", and "Done" to define your workflow.
+The product starts with default swimlanes. Open **Product settings** to add, rename or reorder
+swimlanes (for example "To Do", "In Progress", "Done").
 
 ---
 
-## Boards
+## Products
 
-### Managing Swimlanes (Columns)
+### Managing Swimlanes (Statuses)
 
-- **Add a swimlane:** click **+ Add Swimlane** at the right edge of the board
-- **Rename a swimlane:** click the swimlane title and edit inline
-- **Reorder swimlanes:** drag a swimlane header to a new position
-- **Delete a swimlane:** open the swimlane menu → Delete (cards are not deleted, they become unassigned)
+- **Add a swimlane:** use the product's swimlane controls
+- **Rename a swimlane:** open the swimlane menu and rename
+- **Reorder swimlanes:** drag a swimlane header, or use `PUT api/v1/swimlanes/reorder`
+- **Delete a swimlane:** open the swimlane menu → Delete (work items are not deleted)
+- **Transitions:** a product can restrict which swimlanes an item may move to
 
-### Board Members
+### Product Members
 
-Access **Board Settings → Members** to manage who can see and edit the board.
+Open **Product settings → Members** to manage access.
 
-| Role       | Can View | Can Edit Cards | Can Manage Swimlanes | Can Manage Members | Can Delete Board |
-| ---------- | -------- | -------------- | -------------------- | ------------------ | ---------------- |
-| **Owner**  | ✓        | ✓              | ✓                    | ✓                  | ✓                |
-| **Admin**  | ✓        | ✓              | ✓                    | ✓                  | ✗                |
-| **Member** | ✓        | ✓              | ✗                    | ✗                  | ✗                |
-| **Viewer** | ✓        | ✗              | ✗                    | ✗                  | ✗                |
+| Role       | Can View | Can Edit Work Items | Can Manage Swimlanes | Can Manage Members | Can Delete Product |
+| ---------- | -------- | ------------------- | -------------------- | ------------------ | ------------------ |
+| **Owner**  | ✓        | ✓                   | ✓                    | ✓                  | ✓                  |
+| **Admin**  | ✓        | ✓                   | ✓                    | ✓                  | ✗                  |
+| **Member** | ✓        | ✓                   | ✗                    | ✗                  | ✗                  |
+| **Viewer** | ✓        | ✗                   | ✗                    | ✗                  | ✗                  |
 
-### Board Labels
+### Product Labels
 
-Create color-coded labels for categorizing cards:
+Create color-coded labels for categorizing work items:
 
-1. Go to **Board Settings → Labels**
+1. Open **Product settings → Labels**
 2. Click **Create Label**
 3. Choose a color and name (e.g., "Bug", "Feature", "Urgent")
-4. Apply labels to cards from the card detail view
+4. Apply labels from the work-item detail panel
 
 ### Transfer Ownership
 
-Board owners can transfer ownership to another member via **Board Settings → Transfer Ownership**.
+Product owners can transfer ownership to another member from **Product settings**.
 
 ### Import / Export
 
-- **Export:** download a board as JSON, including all swimlanes, cards, labels, and members
-- **Import:** upload a JSON file to create a new board from exported data
+- **Export:** download the product's work items as CSV (`GET api/v1/products/{productId}/work-items/export`)
+- **Import:** import work items from CSV (`POST api/v1/products/{productId}/work-items/import`)
+- There is no JSON board round-trip; templates are managed through the product/item template API
 
 ---
 
-## Cards
+## Work Items
 
-### Creating Cards
+### Creating Work Items
 
-1. Click **+ Add card** at the bottom of any swimlane
-2. Enter a title and press **Enter**
-3. Click the card to open the detail view for adding description, assignees, labels, due date, and more
+1. Use the add control in a swimlane and choose **Epic**, **Feature** or **Item**
+2. Enter a title and confirm
+3. Open the item to add a description, assignees, labels, due date, priority and more
 
-### Card Detail View
+### Work Item Detail View
 
 | Field             | Description                                            |
 | ----------------- | ------------------------------------------------------ |
-| **Title**         | Card name, displayed on the board                      |
+| **Title**         | Item name, displayed on the board                      |
 | **Description**   | Rich text (Markdown) description                       |
-| **Assignees**     | One or more users responsible for the card             |
+| **Assignees**     | One or more users responsible for the item             |
 | **Labels**        | Color tags for categorization                          |
 | **Due Date**      | Deadline with optional reminder notification           |
 | **Priority**      | None, Low, Medium, High, or Urgent                     |
 | **Checklists**    | Task lists with progress tracking                      |
-| **Comments**      | Discussion thread on the card                          |
+| **Comments**      | Discussion thread on the item                          |
 | **Attachments**   | Files linked from the Files module                     |
-| **Dependencies**  | Links to other cards this card blocks or is blocked by |
+| **Dependencies**  | Links to other items this item blocks or is blocked by |
 | **Time Tracking** | Logged time entries and live timer                     |
-| **Activity**      | History of all changes to the card                     |
+| **Activity**      | History of all changes to the item                     |
 
-### Moving Cards
+### Moving Work Items
 
-- **Drag and drop** a card between swimlanes
-- **Card menu → Move** to select a target swimlane and position
+- **Drag and drop** an item between swimlanes
+- Use the item menu → **Move** to select a target swimlane/parent
 
-### Archiving Cards
+### Archiving Work Items
 
-Archived cards are hidden from the board but not deleted. Use **Card menu → Archive** or the bulk archive operation.
+Deleting an item moves it to the product trash, where it can be restored or permanently deleted.
+Use **Product settings → Trash** for the product-level trash actions.
 
 ---
 
@@ -152,22 +160,22 @@ Tracks automatically detects and prevents circular dependencies (A blocks B bloc
 
 ## Sprints
 
-Sprints are time-boxed iterations for boards using agile methodology.
+Sprints are time-boxed iterations scoped to an **epic**.
 
 ### Sprint Lifecycle
 
-1. **Create Sprint:** set a name, start date, and end date
-2. **Add Cards:** assign cards from the backlog to the sprint
-3. **Start Sprint:** activates the sprint (only one sprint can be active per board)
-4. **Work:** move cards through swimlanes as work progresses
-5. **Complete Sprint:** ends the sprint; unfinished cards can be moved to the next sprint
+1. **Create Sprint:** open the epic and set a name, start date and end date
+2. **Add Work Items:** assign items from the epic backlog
+3. **Start Sprint:** activates the sprint (one active sprint per epic)
+4. **Work:** move items through swimlanes as work progresses
+5. **Complete Sprint:** ends the sprint; unfinished items can move to the next sprint
 
 ### Sprint Reports
 
-After completing a sprint, view the sprint report:
+After completing a sprint, view the sprint report (or read it through the analytics API):
 
-- **Completed cards** — cards that reached the "Done" state
-- **Incomplete cards** — cards that were not finished
+- **Completed items** — items that reached the "Done" state
+- **Incomplete items** — items that were not finished
 - **Velocity** — story points completed per sprint
 - **Burndown** — remaining work over time
 
@@ -229,30 +237,25 @@ A user's direct board role (if any) takes precedence over their team role.
 
 ## Bulk Operations
 
-Perform batch actions on multiple cards after selecting them:
+Perform batch actions on multiple work items after selecting them:
 
-| Operation        | Description                              |
-| ---------------- | ---------------------------------------- |
-| **Bulk Move**    | Move selected cards to a target swimlane |
-| **Bulk Assign**  | Assign a user to multiple cards          |
-| **Bulk Label**   | Apply a label to multiple cards          |
-| **Bulk Archive** | Archive multiple cards at once           |
+| Operation        | Description                                   |
+| ---------------- | --------------------------------------------- |
+| **Bulk Move**    | Move selected work items to a target swimlane |
+| **Bulk Assign**  | Assign a user to multiple work items          |
+| **Bulk Label**   | Apply a label to multiple work items          |
+| **Bulk Archive** | Archive multiple work items at once           |
 
 ---
 
 ## Templates
 
-### Board Templates
+Product templates and item templates exist in the backend (`product-templates`, `item-templates`),
+but the web UI does not expose save/apply template actions yet. Use the API:
 
-1. Open the board menu → **Save as Template**
-2. The template captures swimlanes, labels, and board settings (not cards)
-3. Create new boards from the template via **New Board → From Template**
-
-### Card Templates
-
-1. Open a card menu → **Save as Template**
-2. The template captures title, description, checklists, and labels
-3. When creating a new card, choose **From Template** to pre-fill fields
+- `POST api/v1/products/{productId}/save-as-template`
+- `POST api/v1/product-templates/{templateId}/create-product`
+- `POST api/v1/item-templates/{templateId}/create-item`
 
 ---
 
@@ -300,13 +303,13 @@ Organization-level metrics across all team boards:
 
 Tracks sends notifications for key events:
 
-| Event                    | Notified Users              |
-| ------------------------ | --------------------------- |
-| Assigned to card         | The assigned user           |
-| Comment on your card     | Card assignees and watchers |
-| Due date approaching     | Card assignees              |
-| Sprint started/completed | All board members           |
-| Added to board/team      | The added user              |
+| Event                    | Notified Users                |
+| ------------------------ | ----------------------------- |
+| Assigned to work item    | The assigned user             |
+| Comment on your work item| Item assignees and watchers   |
+| Due date approaching     | Item assignees                |
+| Sprint started/completed | All product members           |
+| Added to product/team    | The added user                |
 
 Notifications appear in the DotNetCloud notification panel.
 
@@ -314,18 +317,18 @@ Notifications appear in the DotNetCloud notification panel.
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action                       |
-| -------- | ---------------------------- |
-| `N`      | New card in focused list     |
-| `E`      | Edit focused card            |
-| `M`      | Move focused card            |
-| `L`      | Add label to focused card    |
-| `D`      | Set due date on focused card |
-| `Esc`    | Close card detail view       |
+| Shortcut      | Action                          |
+| ------------- | ------------------------------- |
+| `N`           | New work item in the focused list |
+| `/`           | Focus search                    |
+| `?`           | Show the shortcuts dialog       |
+| `Ctrl+Enter`  | Submit the open form            |
+| `←` / `→`     | Move between columns            |
+| `Esc`         | Close the detail panel          |
 
 ---
 
 ## Related Guides
 
-- [Search](SEARCH.md) — find cards and content across modules
+- [Search](SEARCH.md) — find work items and content across modules
 - [Getting Started](GETTING_STARTED.md) — general platform basics

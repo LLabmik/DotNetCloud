@@ -98,12 +98,13 @@ Client                          Server
   │                               │── Validate credentials (Identity)
   │                               │── Check account lockout
   │                               │── Check MFA requirement
-  │                               │── Generate access + refresh tokens
-  │  200 { accessToken,           │
-  │        refreshToken,          │
-  │        expiresIn, userId }    │
+  │  200 { userId, displayName,   │
+  │        tokenType: "Bearer" }  │
   │◄───────────────────────────── │
 ```
+
+Login validates credentials and returns identity only. Obtain real tokens from
+`POST /connect/token` (authorization code + PKCE, or refresh token grant).
 
 ### Flow (With MFA)
 
@@ -118,21 +119,24 @@ Client                          Server
   │  202 { code: "MFA_REQUIRED" } │
   │◄───────────────────────────── │
   │                               │
-  │  POST /api/v1/core/auth/mfa/totp/verify
-  │  { code: "123456" }
+  │  POST /api/v1/core/auth/login
+  │  { username, password, totpCode }
   │─────────────────────────────► │
   │                               │── Verify TOTP code
-  │  200 { verified }             │
+  │  200 { userId, displayName }  │
   │◄───────────────────────────── │
 ```
+
+Complete MFA by re-posting `/login` with `totpCode`. The `/mfa/totp/verify` endpoint is used to
+**enable** TOTP for an authenticated user, not to complete a login challenge.
 
 ### Error Responses
 
 | Code                  | HTTP Status | Cause                                   |
 | --------------------- | ----------- | --------------------------------------- |
-| `INVALID_CREDENTIALS` | 401         | Wrong username or password              |
-| `MFA_REQUIRED`        | 202         | Valid credentials but MFA step required |
-| `AUTH_ACCOUNT_LOCKED` | 401         | Too many failed attempts                |
+| `INVALID_CREDENTIALS`       | 401 | Wrong username/password, disabled or locked account, or invalid TOTP |
+| `MFA_REQUIRED`              | 202 | Valid credentials but a TOTP code is required |
+| `PASSWORD_CHANGE_REQUIRED`  | 403 | Closed-system account must change password first |
 
 ---
 
@@ -189,7 +193,7 @@ Codes are shown **once** and stored as SHA-256 hashes in the database.
 | Token             | Lifetime                      | Storage                                         |
 | ----------------- | ----------------------------- | ----------------------------------------------- |
 | **Access Token**  | Short-lived (default: 1 hour) | Client memory or `Authorization: Bearer` header |
-| **Refresh Token** | Long-lived (default: 14 days) | Client secure storage                           |
+| **Refresh Token** | Long-lived (default: 7 days; shipped config sets 14) | Client secure storage      |
 | **ID Token**      | Short-lived                   | Client (OIDC identity claims)                   |
 
 ### First-Party Desktop OAuth Client (Auto-Registered)
@@ -216,13 +220,14 @@ Client                          Server
   │  { refreshToken }
   │─────────────────────────────► │
   │                               │── Validate refresh token
-  │                               │── Issue new access token
-  │                               │── Rotate refresh token
-  │  200 { accessToken,           │
-  │        refreshToken,          │
-  │        expiresIn }            │
+  │  200 { accessToken: "",      │
+  │        refreshToken: "",      │
+  │        expiresIn: 0 }         │
   │◄───────────────────────────── │
 ```
+
+This endpoint validates only. Rotate tokens at `POST /connect/token` with
+`grant_type=refresh_token`.
 
 ### Token Revocation
 

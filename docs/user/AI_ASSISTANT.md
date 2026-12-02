@@ -31,15 +31,10 @@ Your conversations are private. Only you can see your chat history.
 3. Type your message in the text area at the bottom and press **Enter** (or click the send button)
 4. The assistant will respond in real time with a streaming response
 
-### Selecting a Model
+### Model Selection
 
-Use the model dropdown at the top of the sidebar to choose which AI model to use. Different models have different strengths:
-
-- **Smaller models** (7B–8B) respond faster and use fewer resources
-- **Larger models** (30B–70B+) produce higher-quality responses but are slower
-- Your administrator configures which models are available
-
-The selected model applies to new conversations. Each conversation remembers the model it was created with.
+The model is configured by your administrator and is shown at the top of the sidebar. It cannot be
+changed from the assistant UI.
 
 ### Switching Between Conversations
 
@@ -49,15 +44,15 @@ Conversations are sorted with the most recently updated at the top. Each entry s
 
 ### Renaming a Conversation
 
-1. **Double-click** the conversation title in the sidebar
+1. Click the **pencil** button next to the conversation title in the sidebar
 2. An editable text field appears
 3. Type the new name
 4. Press **Enter** to save, or click elsewhere to confirm
 
 ### Deleting a Conversation
 
-1. Hover over a conversation in the sidebar
-2. Click the **✕** button that appears on the right
+1. Click the **delete** icon next to the conversation
+2. Confirm with **Delete** (or cancel)
 3. The conversation is removed from your list
 
 > **Note:** Deleted conversations are soft-deleted. An administrator can recover them if needed.

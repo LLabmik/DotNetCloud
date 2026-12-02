@@ -24,8 +24,9 @@ The AI module is discovered automatically via its `manifest.json` (v2). No manua
 | Capability | Purpose |
 |---|---|
 | `IAuditLogger` | Log AI operations for compliance and debugging |
+| `IModuleSettings` | Read and write module-scoped settings |
 
-That is the only core capability the module declares. Conversations live in the module's own isolated
+The module declares both capabilities listed above. Conversations live in the module's own isolated
 schema, provider settings come from the module settings plane, and the module raises no cross-module
 events. If the capability cannot be granted, the module will not start — check the module's capability
 grant on the admin page.

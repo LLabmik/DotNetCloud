@@ -44,15 +44,22 @@ dotnet test
 
 This discovers and runs all test projects in the solution:
 
-| Test Project                        | Description                                                     | Test Count |
-| ----------------------------------- | --------------------------------------------------------------- | ---------- |
-| `DotNetCloud.Core.Tests`            | Core abstractions, capabilities, events, modules, authorization | 108        |
-| `DotNetCloud.Core.Data.Tests`       | Database models, naming strategies, DbContext                   | varies     |
-| `DotNetCloud.Core.Server.Tests`     | Server middleware, gRPC, process supervisor, observability      | varies     |
-| `DotNetCloud.Core.Auth.Tests`       | Authentication integration tests                                | 18         |
-| `DotNetCloud.CLI.Tests`             | CLI commands, configuration, console output                     | 66         |
-| `DotNetCloud.Modules.Example.Tests` | Example module lifecycle, events, manifest                      | 51         |
-| `DotNetCloud.Integration.Tests`     | Multi-database integration tests (requires Docker)              | varies     |
+The full set lives under `tests/` (30 projects). Key ones:
+
+| Test Project | Description |
+| --- | --- |
+| `DotNetCloud.Core.Tests` | Core abstractions, capabilities, events, modules, authorization |
+| `DotNetCloud.Core.Data.Tests` | Database models, naming strategies, DbContext |
+| `DotNetCloud.Core.Server.Tests` | Server middleware, gRPC, process supervisor, observability |
+| `DotNetCloud.Core.Auth.Tests` | Authentication |
+| `DotNetCloud.Core.Search.Tests` | Search query/parser/providers |
+| `DotNetCloud.Core.Packaging.Tests` | `.dncpkg` packaging and signing |
+| `DotNetCloud.CLI.Tests` | CLI commands and configuration |
+| `DotNetCloud.Modules.*.Tests` | One suite per module (About, AI, Bookmarks, Calendar, Chat, Contacts, Email, Example, Files, Music, Notes, Photos, Tracks, Video) |
+| `DotNetCloud.Modules.Sdk.Tests` | Module SDK and widget assets |
+| `DotNetCloud.Client.Core.Tests` / `Client.SyncTray.Tests` / `Client.Android.Tests` | Client libraries and apps |
+| `DotNetCloud.UI.Shared.Tests` | Shared Blazor components |
+| `DotNetCloud.Integration.Tests` (+ `.PostgreSQL` / `.SqlServer`) | Multi-database integration tests |
 
 ---
 
@@ -74,7 +81,7 @@ dotnet test --filter "FullyQualifiedName~CallerContext"
 dotnet test --filter "ClassName=DotNetCloud.Core.Tests.Authorization.CallerContextTests"
 
 # Run a specific test method
-dotnet test --filter "FullyQualifiedName~CallerContextTests.Constructor_WithValidParameters_SetsProperties"
+dotnet test --filter "FullyQualifiedName~CallerContextTests.Constructor_WithValidParameters_CreatesContext"
 ```
 
 Run with detailed output:

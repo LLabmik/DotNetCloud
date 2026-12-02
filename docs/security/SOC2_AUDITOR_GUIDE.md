@@ -56,7 +56,7 @@ dotnet test DotNetCloud.CI.slnf -c Release --no-build
 dotnet list package --vulnerable --include-transitive
 dotnet list package --deprecated
 
-# 4. Enumerate the audited inventory (must be 15 modules + clients/UI/CLI)
+# 4. Enumerate the audited inventory (must be 14 modules + clients/UI/CLI)
 rg --files -g 'manifest.json' src/Modules
 rg --files -g '*.csproj' src/Modules src/Core src/Clients src/UI src/CLI
 ```
@@ -69,7 +69,8 @@ Compare your outputs to the artifacts the operator provided. Discrepancies are a
 
 ### CC4 — Monitoring activities (audit trail)
 
-- **Control:** every security-relevant operation is written to the `AuditLog` table (and a Serilog file mirror).
+- **Control:** every security-relevant operation is written to the `AuditLog` table. A separate
+  `logs/audit-sync-.log` file captures file/sync activity, but it is not a mirror of the audit table.
 - **Verify:**
   1. Query the production database: `SELECT COUNT(*) FROM [core].[AuditLogs];` (SQL Server) or `core.audit_logs` (PostgreSQL). Non-zero and growing is expected.
   2. Confirm attribution fields exist: `CallerType`, `CallerUserId`, `ModuleId`, `Action`, `EntityType`, `EntityId`, `TimestampUtc`.
@@ -79,7 +80,7 @@ Compare your outputs to the artifacts the operator provided. Discrepancies are a
 
 ### CC6 — Logical access
 
-- **Verify:** OpenIddict + PKCE enforcement (`RequirePkce = true`), capability-tier authorization, TOTP MFA (`MfaService`, `Otp.NET`), account lockout, 12/3-of-4 password policy, session-timeout setting, TLS validation (no unconditional `DangerousAcceptAnyServerCertificateValidator`).
+- **Verify:** OpenIddict + PKCE enforcement (`options.RequireProofKeyForCodeExchange()`), capability-tier authorization, TOTP MFA (`MfaService`, ASP.NET Core Identity TOTP), account lockout, 8-character all-four-class password policy, TLS validation (only loopback/CLI hits are expected). The seeded `core.SessionTimeout` value is not currently enforced; the cookie lifetime is 24 hours.
 - **Evidence:** source references in `src/Core/DotNetCloud.Core.Auth`, `src/Core/DotNetCloud.Core.Server/Controllers`, and the scanner's weak-crypto/TLS findings (expect only env-gated hits).
 
 ### CC7 / CC8 — System operations & change management
@@ -132,7 +133,7 @@ These are documented design decisions to review, not necessarily findings:
 
 - Blazor CSP is strict: only `wasm-unsafe-eval` is used; the app's static inline scripts are hash allow-listed in `CspPolicy.cs` and dynamic inline handlers use Blazor `@onclick`/JS interop. `object-src` is `'none'`.
 - Video streaming removes `X-Content-Type-Options: nosniff` for codec probing.
-- Two NuGet advisories are suppressed with dated compensating controls (AngleSharp mXSS, Microsoft.OpenApi) pending upstream releases.
+- Two NuGet advisories are suppressed with dated compensating controls (AngleSharp mXSS, Microsoft.Build.Tasks.Git) pending upstream releases.
 - Rate limiting is permissive (self-hosted trust model).
 
 Confirm each is still valid at the time of your review.

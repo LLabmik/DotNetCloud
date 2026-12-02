@@ -1,8 +1,10 @@
 # Tracks Module — User Guide
 
-> **Note:** The canonical user guide now lives at [docs/user/TRACKS.md](../../user/TRACKS.md). This file is retained for reference.
+> **⚠️ Legacy guide.** The canonical user guide is [docs/user/TRACKS.md](../../user/TRACKS.md).
+> This page still uses the pre-2.0 boards/cards vocabulary; the current model is
+> Organization → Product → Swimlane + work items. See [REST_API.md](REST_API.md) for the current API.
 >
-> DotNetCloud Tracks: Kanban boards, sprint planning, and project management
+> DotNetCloud Tracks: product planning, sprint planning, and project management
 
 ---
 
@@ -41,7 +43,7 @@ Your board starts with no swimlanes. Add columns like "To Do", "In Progress", an
 
 - **Add a swimlane:** Click **+ Add Swimlane** at the right edge of the board
 - **Rename a swimlane:** Click on the swimlane title and edit inline
-- **Reorder swimlanes:** Drag a swimlane header to a new position, or use the API `PUT /api/v1/boards/{boardId}/swimlanes/reorder`
+- **Reorder swimlanes:** Drag a swimlane header to a new position, or use the API `PUT /api/v1/swimlanes/reorder`
 - **Delete a swimlane:** Open the swimlane menu → Delete (cards are not deleted, they become unassigned)
 
 ### Board Members

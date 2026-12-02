@@ -1,8 +1,12 @@
 # PostgreSQL Migration Verification
 
+> **Historical record.** This documents the original verification run. The migration id, table count,
+> schema notes and package versions below may not match the current code; use
+> `src/Core/DotNetCloud.Core.Data/Migrations` as the source of truth.
+>
 > **Document Version:** 1.0  
 > **Created:** 2026-03-02  
-> **Migration:** `20260302195528_InitialCreate`  
+> **Migration:** `20260305105532_InitialCreate` (current first migration)  
 > **Purpose:** Verify PostgreSQL migration completeness against Phase 0.2 requirements
 
 ---

@@ -45,7 +45,7 @@ DotNetCloud.Client.Core           (shared library)
 DotNetCloud.Client.SyncTray       (Avalonia tray app)
 ├── Views/                        Settings window, Add Account dialog
 ├── ViewModels/                   MVVM view models
-├── Notifications/                Windows balloon tip (current) / Linux libnotify
+├── Notifications/                Windows toast / Linux libnotify
 ├── Startup/                      OS integration (autostart + launcher)
 ├── TrayIconManager.cs            Tray icon + context menu
 ├── App.axaml.cs
@@ -53,8 +53,7 @@ DotNetCloud.Client.SyncTray       (Avalonia tray app)
 ```
 
 Current status note:
-- The Windows desktop notification path currently uses `Shell_NotifyIcon` balloon notifications.
-- Phase 2.9 chat follow-up work is planned to migrate Windows notifications to toast notifications and add grouped notifications plus quick reply support.
+- Windows notifications use toast notifications (`ToastNotificationManager`, AUMID `DotNetCloud.SyncTray`).
 
 ---
 
@@ -91,7 +90,7 @@ Desktop client installers are published as versioned GitHub Release assets:
 
 - `dotnetcloud-desktop-client-linux-x64-<version>.tar.gz`
 - `dotnetcloud-desktop-client-win-x64-<version>.zip`
-- `dotnetcloud-sync-tray-win-x64-<version>.msix`
+- `dotnetcloud-sync-tray-win-x64-<version>.msix` (only with `-BuildMsix`; not published by CI)
 
 ---
 
@@ -101,4 +100,4 @@ Desktop client installers are published as versioned GitHub Release assets:
 - [TraySync Build + Verification Walkthrough](TRAYSYNC_VERIFICATION_WALKTHROUGH.md)
 - [Sync Protocol Details](SYNC_PROTOCOL.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
-- [Files Module Sync Architecture](../../modules/files/SYNC.md)
+- [Files Module Sync Architecture](../../modules/SYNC.md)

@@ -18,6 +18,7 @@ Use the sidebar to switch between:
 - **Library** — series first, then standalone videos
 - **Series** — browse by series
 - **Favorites** — videos you've starred
+- **Collections** — group videos into your own collections
 - **Library Settings** — configure and scan your library
 
 Use the **search bar** to find specific titles. Cards show thumbnails, title, duration, file size, and resolution.

@@ -1,7 +1,7 @@
 # Core Abstractions & Interfaces
 
-> **Document Version:** 1.0  
-> **Last Updated:** 2026-03-02  
+> **Document Version:** 1.1  
+> **Last Updated:** 2026-12-01  
 > **Scope:** Capability System, Module System, Event System, and Authorization  
 > **Audience:** Module developers, core contributors
 
@@ -49,8 +49,16 @@ Capabilities are organized into four tiers, each representing an approval sensit
 ```csharp
 public interface IUserDirectory : ICapabilityInterface
 {
-    /// Get basic, non-sensitive user information
-    Task<UserDto?> GetUserAsync(Guid userId, CancellationToken cancellationToken);
+    Task<Guid?> FindUserIdByUsernameAsync(string username, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyDictionary<Guid, string>> GetDisplayNamesAsync(
+        IEnumerable<Guid> userIds, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyDictionary<Guid, string>> GetAvatarUrlsAsync(
+        IEnumerable<Guid> userIds, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<UserSearchResult>> SearchUsersAsync(
+        string searchTerm, int maxResults = 20, CancellationToken cancellationToken = default);
 }
 ```
 
@@ -65,15 +73,34 @@ public interface IUserDirectory : ICapabilityInterface
 **Use Case:** Moderate-risk operations that access user data or system resources. Granted after an administrator reviews the module's source code and requirements.
 
 ```csharp
+public enum StorageScope
+{
+    Module, // Shared by every user of the module
+    User,   // Requires a verified user assertion on the call
+}
+
 public interface IStorageProvider : ICapabilityInterface
 {
-    /// Upload a file to storage
-    Task UploadAsync(string path, Stream content, CancellationToken cancellationToken);
-    
-    /// Download a file from storage
-    Task<Stream> DownloadAsync(string path, CancellationToken cancellationToken);
+    Task<bool> ExistsAsync(StorageScope scope, string container, string path,
+        CancellationToken cancellationToken = default);
+
+    Task<Stream?> OpenReadAsync(StorageScope scope, string container, string path,
+        CancellationToken cancellationToken = default);
+
+    Task<long> WriteAsync(StorageScope scope, string container, string path, Stream content,
+        CancellationToken cancellationToken = default);
+
+    Task DeleteAsync(StorageScope scope, string container, string path,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StorageObjectInfo>> ListAsync(StorageScope scope, string container,
+        string prefix = "", CancellationToken cancellationToken = default);
 }
 ```
+
+Paths are always relative to the caller's namespace. The core composes the full location from the
+verified module identity and, for `StorageScope.User`, the verified acting user; a module never
+passes an absolute path, module id or user id.
 
 #### Privileged Tier
 
@@ -85,13 +112,10 @@ public interface IStorageProvider : ICapabilityInterface
 **Use Case:** Highly sensitive operations that affect system integrity or user accounts. Granted only after thorough security review and for trusted modules.
 
 ```csharp
+// IUserManager is a marker capability. Privileged account operations are
+// exposed as gRPC RPCs owned by the core, not as methods on this interface.
 public interface IUserManager : ICapabilityInterface
 {
-    /// Create a new user account
-    Task<UserDto> CreateUserAsync(CreateUserDto dto, CancellationToken cancellationToken);
-    
-    /// Disable a user account
-    Task DisableUserAsync(Guid userId, CancellationToken cancellationToken);
 }
 ```
 
@@ -152,15 +176,16 @@ To create a new capability:
 namespace DotNetCloud.Core.Capabilities;
 
 /// <summary>
-/// Provides file storage operations for modules.
-/// Tier: Restricted
+/// Provides module-scoped object storage. Tier: Restricted
 /// </summary>
 public interface IStorageProvider : ICapabilityInterface
 {
-    /// <summary>
-    /// Uploads a file to the storage system.
-    /// </summary>
-    Task UploadAsync(string path, Stream content, CancellationToken cancellationToken);
+    Task<long> WriteAsync(
+        StorageScope scope,
+        string container,
+        string path,
+        Stream content,
+        CancellationToken cancellationToken = default);
 }
 ```
 
@@ -171,7 +196,12 @@ namespace DotNetCloud.Core.Services;
 
 public class StorageProvider : IStorageProvider
 {
-    public async Task UploadAsync(string path, Stream content, CancellationToken cancellationToken)
+    public async Task<long> WriteAsync(
+        StorageScope scope,
+        string container,
+        string path,
+        Stream content,
+        CancellationToken cancellationToken)
     {
         // Implementation
     }
@@ -229,14 +259,14 @@ The module system is DotNetCloud's plugin framework. Modules are self-contained,
 ```
 
 #### Phase 1: Discovery
-- File system scanning finds module assemblies
-- Module manifest is located and validated
+- The core scans installed module manifests and their data-store metadata
+- Each manifest is validated against the manifest rules
 - Capability requirements are checked against system grants
 
 #### Phase 2: Loading
-- Module assembly is loaded into memory
-- Dependency injection container is configured
-- Module instance is created
+- `ProcessSupervisor` launches the module host as a separate process
+- The host configures its own dependency injection container
+- The host connects back to the core over its Unix socket or Named Pipe
 
 #### Phase 3: Initialization (InitializeAsync)
 - Module validates its environment
@@ -436,7 +466,7 @@ The event system enables loose coupling between modules through a publish/subscr
 - **Loose Coupling:** Publishers don't know about subscribers; subscribers don't know about publishers
 - **Event-Driven:** Module communication flows through domain events
 - **Eventual Consistency:** Events provide eventual consistency across the system
-- **Audit Trail:** All events are stored for replay, debugging, and compliance
+- **Observability:** Handlers run in-process and publish/subscribe activity is logged, but events are not persisted for replay (see the future `IEventStore` note below)
 - **Capability-Aware:** Subscriptions respect capability tiers
 
 ### Event Contract
@@ -563,8 +593,12 @@ public class UserCreatedEventHandler : IEventHandler<UserCreatedEvent>
             // Send welcome notification
             await _notifications.SendAsync(
                 @event.UserId,
-                "Welcome",
-                $"Welcome to DotNetCloud, {@event.DisplayName}!",
+                new NotificationDto
+                {
+                    Type = NotificationType.Info,
+                    Title = "Welcome",
+                    Message = $"Welcome to DotNetCloud, {@event.DisplayName}!"
+                },
                 cancellationToken);
         }
         catch (Exception ex)
@@ -621,31 +655,27 @@ public async Task InitializeAsync(ModuleInitializationContext context, Cancellat
 }
 ```
 
-### Event Bus Interface
+### Event Bus Interfaces
+
+`DotNetCloud.Core.Capabilities.IEventBus` is an **empty marker** in the Public capability tier. The functional contract is the separate `DotNetCloud.Core.Events.IEventBus`:
 
 ```csharp
-/// <summary>
-/// Core event bus for publish/subscribe communication.
-/// </summary>
+// Capability marker — Public tier, granted automatically
 public interface IEventBus : ICapabilityInterface
 {
-    /// <summary>
-    /// Publish an event to all subscribers.
-    /// </summary>
-    Task PublishAsync<TEvent>(TEvent @event, CallerContext caller, CancellationToken cancellationToken = default)
-        where TEvent : IEvent;
-    
-    /// <summary>
-    /// Subscribe a handler to an event type.
-    /// </summary>
-    Task SubscribeAsync<TEvent>(IEventHandler<TEvent> handler, CancellationToken cancellationToken = default)
-        where TEvent : IEvent;
-    
-    /// <summary>
-    /// Unsubscribe a handler from an event type.
-    /// </summary>
-    Task UnsubscribeAsync<TEvent>(IEventHandler<TEvent> handler, CancellationToken cancellationToken = default)
-        where TEvent : IEvent;
+}
+
+// Functional contract — DotNetCloud.Core.Events
+public interface IEventBus
+{
+    Task PublishAsync<TEvent>(TEvent @event, CallerContext caller,
+        CancellationToken cancellationToken = default) where TEvent : IEvent;
+
+    Task SubscribeAsync<TEvent>(IEventHandler<TEvent> handler,
+        CancellationToken cancellationToken = default) where TEvent : IEvent;
+
+    Task UnsubscribeAsync<TEvent>(IEventHandler<TEvent> handler,
+        CancellationToken cancellationToken = default) where TEvent : IEvent;
 }
 ```
 
@@ -820,8 +850,15 @@ public class MessageSentEventHandler : IEventHandler<MessageSentEvent>
     public async Task HandleAsync(MessageSentEvent @event, CancellationToken cancellationToken)
     {
         // Notify room members that a message was sent
-        await _notifications.BroadcastAsync($"room:{@event.ChatRoomId}", 
-            new { @event.SenderId, @event.Content }, cancellationToken);
+        await _notifications.SendToManyAsync(
+            roomMemberIds,
+            new NotificationDto
+            {
+                Type = NotificationType.Mention,
+                Title = "New message",
+                Message = @event.Content
+            },
+            cancellationToken);
     }
 }
 
@@ -989,12 +1026,12 @@ public class ChatService
 ## Related Documentation
 
 - [Architecture Overview](./ARCHITECTURE.md)
-- [Module Development Guide](./MODULE_DEVELOPMENT.md)
-- [API Design Standards](./API_DESIGN.md)
-- [Event System Reference](./EVENT_SYSTEM.md)
+- [Module Development Guide](../guides/MODULE_DEVELOPMENT.md)
+- [API Response Format](../api/RESPONSE_FORMAT.md)
+- [API Error Handling](../api/ERROR_HANDLING.md)
 
 ---
 
-**Last Updated:** 2026-03-02  
+**Last Updated:** 2026-12-01  
 **Author:** DotNetCloud Team  
 **License:** AGPL-3.0

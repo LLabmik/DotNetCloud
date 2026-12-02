@@ -15,13 +15,13 @@ The PIM (Personal Information Management) suite includes three modules:
 | **Calendar** | `dotnetcloud.calendar` | Calendars and events with CalDAV sync             |
 | **Notes**    | `dotnetcloud.notes`    | Markdown notes with folders, tags, and versioning |
 
-All three modules follow the standard DotNetCloud module architecture (separate Core, Data, and Host projects) and use the shared `CoreDbContext` for persistence.
+Each module has its own DbContext (`ContactsDbContext`, `CalendarDbContext`, `NotesDbContext`). Because they are required modules, their tables live in the shared `core` schema.
 
 ---
 
 ## Module Registration
 
-PIM modules are discovered automatically via `ProjectReference` from `DotNetCloud.Core.Server`. No manual registration is required. Each module declares a manifest with its required capabilities and published/subscribed events.
+PIM modules are discovered from their `manifest.json` and launched as child processes by the supervisor. No manual registration is required. Each module declares a manifest with its required capabilities and published/subscribed events.
 
 ### Required Core Capabilities
 
@@ -41,7 +41,7 @@ If any required capability is unavailable, the module will not start. Check logs
 
 ## Database
 
-All three modules store data in the shared `CoreDbContext`. No separate databases or connection strings are needed.
+All three modules use their own DbContext but share the core database and `core` schema (they are required modules). No separate connection strings are needed.
 
 ### Supported Providers
 
@@ -87,8 +87,8 @@ The PIM modules currently use sensible defaults and do not require module-specif
 
 | Section                    | Purpose                          |
 | -------------------------- | -------------------------------- |
-| `ConnectionStrings:CoreDb` | Database for all PIM data        |
-| `OpenIddict`               | Authentication for API endpoints |
+| `ConnectionStrings:DefaultConnection` | Database for all PIM data        |
+| `Auth`                                | Authentication and token settings |
 | `Serilog`                  | Structured logging               |
 | `OpenTelemetry`            | Metrics and tracing              |
 
@@ -123,8 +123,8 @@ These options may be added in future releases to make current defaults configura
 Contact avatars and attachments are stored on disk. The storage location is resolved in the following order:
 
 1. `Contacts:StoragePath` in `appsettings.json`
-2. `DOTNETCLOUD_DATA_DIR` environment variable (files stored under `contacts/` subdirectory)
-3. Default: `./data` (relative to the working directory)
+2. `DOTNETCLOUD_DATA_DIR` environment variable (files stored under `storage/contacts`)
+3. Default: `{working directory}/storage/contacts`
 
 **File size limits:**
 

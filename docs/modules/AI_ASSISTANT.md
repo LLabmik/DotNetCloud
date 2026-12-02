@@ -1,7 +1,7 @@
 # DotNetCloud AI Assistant Module
 
 > **Module ID:** `dotnetcloud.ai`  
-> **Version:** 2.0.0  
+> **Version:** 2.0.4  
 > **Status:** Sandboxed module (Track C) — process-isolated, own data store, module-hosted UI  
 > **License:** AGPL-3.0-or-later
 
@@ -9,7 +9,7 @@
 
 ## Overview
 
-The AI Assistant module provides LLM-powered conversational AI within DotNetCloud. Users can have multi-turn chat conversations with large language models, with full conversation history and streaming responses. The module supports local inference via Ollama (privacy-first, no data leaves the network) and cloud providers (OpenAI, Anthropic).
+The AI Assistant module provides LLM-powered conversational AI within DotNetCloud. Users can have multi-turn chat conversations with large language models, with full conversation history and streaming responses. The current implementation talks to an **Ollama-compatible endpoint** (local or LAN). Cloud-provider clients (OpenAI, Anthropic) are not implemented yet.
 
 ## Key Features
 
@@ -17,7 +17,7 @@ The AI Assistant module provides LLM-powered conversational AI within DotNetClou
 |---|---|
 | **Multi-Turn Chat** | Persistent conversations with full message history |
 | **Streaming Responses** | Token-by-token streaming via Server-Sent Events for real-time feedback |
-| **Multiple Providers** | Ollama (local), OpenAI (cloud), Anthropic (cloud) |
+| **Provider** | Ollama-compatible endpoint configured by the administrator |
 | **Model Selection** | Per-conversation model choice from available models |
 | **Conversation Management** | Create, rename (double-click), delete, list conversations |
 | **Per-User Isolation** | All conversations are private — users only see their own chats, and the acting user always comes from the core-signed assertion |
@@ -32,22 +32,21 @@ The AI Assistant module provides LLM-powered conversational AI within DotNetClou
 
 ## Architecture
 
-The AI module follows the standard DotNetCloud module architecture with three projects:
+The AI module follows the standard DotNetCloud module architecture with six projects:
 
 ```
 src/Modules/AI/
-├── DotNetCloud.Modules.AI/            # Domain contracts: models, service interfaces, events, lifecycle
-│   ├── Models/                        # Conversation, ConversationMessage entities
-│   ├── Services/                      # IAiChatService, IOllamaClient, IAiSettingsProvider
-│   └── Events/                        # ConversationCreatedEvent, ConversationMessageEvent
-├── DotNetCloud.Modules.AI.Data/       # Implementation: EF Core, service implementations
-│   ├── Configuration/                 # Entity type configurations
-│   └── Services/                      # AiChatService, OllamaClient
-├── DotNetCloud.Modules.AI.Host/       # Sandboxed host: gRPC + REST + its own wwwroot UI
-│   ├── Controllers/                   # AiChatController (REST API)
-│   ├── Services/                      # AiHealthCheck, AiSettingsProvider, AiUserErasureHandler
-│   └── wwwroot/                       # index.html + assets/ (app) and widget/ (Home card)
-└── manifest.json                      # Manifest v2 (isolated store, erasure, UI + widget)
+├── DotNetCloud.Modules.AI/                # Domain contracts: models, service interfaces, lifecycle
+│   ├── Models/                            # Conversation, ConversationMessage entities
+│   └── Services/                          # IAiChatService, IOllamaClient, IAiSettingsProvider
+├── DotNetCloud.Modules.AI.Data/           # EF Core, AiDbContext, service implementations
+├── DotNetCloud.Modules.AI.Data.SqlServer/ # SQL Server migrations
+├── DotNetCloud.Modules.AI.Host/           # Sandboxed host: gRPC + REST
+│   ├── Controllers/                       # AiChatController (REST API)
+│   └── Services/                          # AiHealthCheck, AiSettingsProvider, AiUserErasureHandler
+├── DotNetCloud.Modules.AI.Web/            # Module UI (Blazor WebAssembly)
+├── DotNetCloud.Modules.AI.Web.Services/   # Browser-side services
+└── manifest.json                          # Manifest v2 (isolated store, erasure, UI + widget)
 ```
 
 ### Process Isolation
@@ -77,18 +76,18 @@ opens the core database.
 
 ## API Reference
 
-Base route: `/api/ai`
+Base route: `/api/v1/ai`
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/ai/conversations` | Create a new conversation (title, model, system prompt) |
-| `GET` | `/api/ai/conversations` | List all conversations for the authenticated user |
-| `GET` | `/api/ai/conversations/{id}` | Get a conversation with all messages |
-| `DELETE` | `/api/ai/conversations/{id}` | Soft-delete a conversation |
-| `POST` | `/api/ai/conversations/{id}/messages` | Send a message and get a full response |
-| `POST` | `/api/ai/conversations/{id}/messages/stream` | Send a message and get a streaming SSE response |
-| `GET` | `/api/ai/models` | List available models from the configured provider |
-| `GET` | `/api/ai/health/ollama` | Health check for Ollama connectivity |
+| `POST` | `/api/v1/ai/conversations` | Create a new conversation (title, model, system prompt) |
+| `GET` | `/api/v1/ai/conversations` | List all conversations for the authenticated user |
+| `GET` | `/api/v1/ai/conversations/{id}` | Get a conversation with all messages |
+| `DELETE` | `/api/v1/ai/conversations/{id}` | Soft-delete a conversation |
+| `POST` | `/api/v1/ai/conversations/{id}/messages` | Send a message and get a full response |
+| `POST` | `/api/v1/ai/conversations/{id}/messages/stream` | Send a message and get a streaming SSE response |
+| `GET` | `/api/v1/ai/models` | List available models from the configured provider |
+| `GET` | `/api/v1/ai/health/ollama` | Health check for Ollama connectivity |
 
 ### Streaming Response Format
 
@@ -106,10 +105,7 @@ data: [DONE]
 
 ## Events
 
-| Event | Payload | Published When |
-|---|---|---|
-| `ConversationCreatedEvent` | `ConversationId`, `OwnerId`, `Model` | New conversation created |
-| `ConversationMessageEvent` | `ConversationId`, `OwnerId`, `Role`, `TokenCount` | Message added to a conversation |
+The manifest declares no published or subscribed events (`"publishes": [], "subscribes": []`).
 
 ## Required Capabilities
 
@@ -118,6 +114,7 @@ data: [DONE]
 | Capability | Usage |
 |---|---|
 | `IAuditLogger` | Audit AI operations |
+| `IModuleSettings` | Read and write module-scoped settings |
 
 ## Cross-Module Integration (not implemented)
 

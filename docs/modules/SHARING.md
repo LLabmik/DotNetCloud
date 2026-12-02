@@ -86,7 +86,7 @@ When a folder is shared, the permission level applies to all files and subfolder
 
 ### Link Token
 
-Each public link receives a cryptographically random token (URL-safe, 32 characters). The link URL format is:
+Each public link receives a cryptographically random token (32 bytes of entropy, rendered as a 43-character URL-safe Base64 string). The link URL format is:
 
 ```
 https://cloud.example.com/api/v1/files/public/{linkToken}

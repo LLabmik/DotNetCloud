@@ -55,7 +55,7 @@ Direct messages (DMs) are private conversations between you and one or more peop
 2. Select the person (or people, for a group DM) to message
 3. The conversation opens in the message view
 
-Direct messages are private between participants. You can **block** a user — a blocked user cannot send you messages or call you.
+Direct messages are private between participants. You can **block calls** from a user — their calls are silently rejected, but they can still send you messages.
 
 ---
 

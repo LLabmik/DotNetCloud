@@ -100,7 +100,7 @@ report (conflict - Ben - 2025-07-14).docx  ← local version
    - Export the cert from the server (or download the `.crt` file from your admin)
    - Double-click the `.crt` file → **Install Certificate** → **Local Machine** → "Place all certificates in the following store" → **Trusted Root Certification Authorities**
 2. **Linux:** Copy the `.crt` to `/usr/local/share/ca-certificates/` and run `sudo update-ca-certificates`
-3. After installing the cert, restart the sync service and try Add Account again
+3. After installing the cert, restart SyncTray and try **Connect** again
 
 ### SyncTray Crashes on Startup
 
@@ -156,9 +156,9 @@ tail -50 ~/.local/share/DotNetCloud/logs/sync-tray*.log
 
 Right-click the tray icon → the tooltip shows:
 
-- Current state (idle, syncing, paused, error, offline)
-- Number of files pending sync
-- Storage quota usage
+- Current state (up to date, syncing, error) and account count
+- Upload/download counts for the current pass
+- Virtual-file (VFS) counts when enabled, plus unread chat messages
 
 ### Force Full Resync
 
@@ -166,7 +166,7 @@ If sync state becomes inconsistent:
 
 1. Close SyncTray
 2. Delete the SQLite state database for the affected context:
-   - **Windows:** `%LOCALAPPDATA%\DotNetCloud\Sync\{contextId}\state.db` (also `-wal` and `-shm` files)
+   - **Windows:** `%ProgramData%\DotNetCloud\Sync\{contextId}\state.db` when that location is writable, otherwise `%LOCALAPPDATA%\DotNetCloud\Sync\{contextId}\state.db` (also `-wal` and `-shm` files)
    - **Linux:** `~/.local/share/DotNetCloud/Sync/{contextId}/state.db`
 3. Restart SyncTray
 4. The next sync pass will do a full reconciliation
@@ -218,7 +218,7 @@ A: Yes, as long as the DotNetCloud server is reachable via HTTPS.
 
 **Q: How much bandwidth does sync use?**
 
-A: Only changed chunks (4 MB each) are transferred. Identical content is deduplicated. You can set bandwidth limits in Settings.
+A: Only changed chunks are transferred (4 MB target, 16 MB maximum). Identical content is deduplicated. You can set bandwidth limits in Settings.
 
 **Q: Can I pause sync temporarily?**
 
@@ -226,4 +226,4 @@ A: Yes. Right-click the tray icon → **"Pause syncing"**. Changes are queued lo
 
 **Q: What file types are not synced?**
 
-A: All file types are synced. There is no file type filtering. System files, hidden files, and temporary files are synced unless excluded via selective sync.
+A: Sync has a built-in ignore list (for example `.DS_Store`, `Thumbs.db`, `*.tmp`, `~$*`, `.git/` and `node_modules/`). You can add your own patterns in the **Ignored Files** tab or with `.syncignore`.

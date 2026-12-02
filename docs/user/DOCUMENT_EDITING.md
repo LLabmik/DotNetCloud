@@ -27,7 +27,7 @@ Your administrator may configure additional or fewer supported types.
 
 1. Navigate to the file in your **Files** browser
 2. Click the file to open the preview
-3. If the file type supports editing, click **"Edit in Collabora"**
+3. If the file type supports editing, click **"Open in Editor"**
 4. The document opens in a full-featured editor within your browser
 
 If the file type is not supported for online editing, the standard download/preview appears instead.

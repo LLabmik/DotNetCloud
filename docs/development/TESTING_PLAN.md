@@ -1,15 +1,19 @@
-# Client Testing Plan — Windows Machine
+# Client Testing Plan — Windows Machine (historical)
+
+> **Historical planning record.** The machine names and URLs below were placeholders for an early
+> verification run and do not describe the current environment. The SyncService projects listed later
+> in this file no longer exist; SyncTray hosts sync in-process.
 
 **Created:** 2026-03-12
-**Machine:** `Windows11-TestDNC`
-**Server:** `https://mint22:15443/`
-**Status:** Not Started
+**Machine:** `windows-client`
+**Server:** `https://cloud.example.com/`
+**Status:** Superseded
 
 ---
 
 ## Prerequisites
 
-- ☐ Server running at `https://mint22:15443/`
+- ☐ Server running at `https://cloud.example.com/`
 - ☐ Test account exists (or register one)
 - ☐ Sync folder configured at `C:\Users\benk\Documents\synctray`
 - ☐ Full test suite passing (baseline)

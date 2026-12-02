@@ -6,7 +6,7 @@
 
 ## Overview
 
-DotNetCloud uses a **module-isolated architecture** where each feature module runs as a separate OS process and communicates **only with the core** over gRPC. In v0.7.0 that transport is cleartext HTTP/2 (h2c) over a supervisor-assigned **loopback TCP port**; per-module Unix sockets / Named Pipes are planned (phase A4). Modules never call each other. This document describes the trust boundaries, threat model, and data flow for the entire platform.
+DotNetCloud uses a **module-isolated architecture** where each feature module runs as a separate OS process and communicates **only with the core** over gRPC. The default transport is a per-module Unix socket (Linux) or Named Pipe (Windows); loopback TCP is opt-in via `Modules:Transport=Tcp`. Modules never call each other. This document describes the trust boundaries, threat model, and data flow for the entire platform.
 
 ---
 
@@ -97,9 +97,9 @@ User → Login → OpenIddict Server ──► Access Token (JWT, 60 min)
 
 | Data Type         | Protection             | Mechanism                                                                       |
 | ----------------- | ---------------------- | ------------------------------------------------------------------------------- |
-| Passwords         | Hashed (one-way)       | ASP.NET Core Identity PasswordHasher — PBKDF2 with HMAC-SHA256, 100K iterations |
-| OAuth tokens      | AES-256-GCM encrypted  | `EncryptedFileTokenStore` with unique nonce per operation                       |
-| Email credentials | AES-256-GCM encrypted  | `EmailCredentialEncryptionService`                                              |
+| Passwords         | Hashed (one-way)       | ASP.NET Core Identity PasswordHasher — framework defaults                      |
+| OAuth tokens      | Data Protection        | `EncryptedFileTokenStore` (ASP.NET Core Data Protection)                       |
+| Email credentials | Data Protection        | `EmailCredentialEncryptionService` (ASP.NET Core Data Protection)              |
 | Files at rest     | Filesystem storage     | Outside web root; access mediated through Files module                          |
 | WOPI tokens       | HMAC-SHA256 signed     | Token bound to specific user + file + action; timing-safe comparison            |
 | TLS               | Certificate validation | Strict validation except development environments                               |
@@ -134,7 +134,6 @@ User → Login → OpenIddict Server ──► Access Token (JWT, 60 min)
 
 - Module process isolation (separate OS processes)
 - systemd security hardening (NoNewPrivileges, ProtectSystem, ProtectHome, PrivateTmp)
-- Loopback-only module listener; per-module sockets/pipes planned (phase A4)
 - No shared memory or IPC bypassing gRPC
 
 ---

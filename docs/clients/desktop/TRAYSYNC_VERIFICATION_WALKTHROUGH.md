@@ -8,24 +8,24 @@ This guide walks you through building, installing, and validating DotNetCloud de
 
 ## Test Topology
 
-- **DotNetCloud server:** `mint22`
-- **Linux client:** `mint-dnc-client`
-- **Windows client:** `Windows11-TestDNC`
-- **Server URL used in examples:** `https://mint22.kimball.home:5443`
+- **DotNetCloud server:** `cloud.example.com`
+- **Linux client:** `linux-client`
+- **Windows client:** `windows-client`
+- **Server URL used in examples:** `https://cloud.example.com:5443`
 
 ## What You Will Validate
 
 - ✓ Linux SyncTray installer install
 - ✓ Windows SyncTray installer install
-- ✓ Both clients connect to `mint22`
-- ✓ Server-mediated bidirectional file sync: `mint-dnc-client` <-> `mint22` <-> `Windows11-TestDNC` (no direct client-to-client sync)
+- ✓ Both clients connect to the server
+- ✓ Server-mediated bidirectional file sync: `linux-client` <-> server <-> `windows-client` (no direct client-to-client sync)
 - ✓ Conflict handling, delete propagation, and offline/reconnect behavior
 - ✓ Upgrade from one client version to a newer one
 
 ## Prerequisites
 
-- Network connectivity from both clients to `mint22.kimball.home:5443`
-- DotNetCloud account credentials for `mint22`
+- Network connectivity from both clients to `cloud.example.com:5443`
+- DotNetCloud account credentials for each client
 - Desktop session available on each client to run tray app
 - Access to GitHub Releases for downloading installer bundles
 
@@ -59,13 +59,13 @@ Use this when you want to test installers before creating a GitHub tag/release.
 - `artifacts/installers/dotnetcloud-desktop-client-linux-x64-0.1.0-alpha-local.1.tar.gz.sha256`
 - `artifacts/installers/dotnetcloud-desktop-client-win-x64-0.1.0-alpha-local.1.zip.sha256`
 
-Copy these artifacts to `mint-dnc-client` and `Windows11-TestDNC`, then continue with install steps below.
+Copy these artifacts to the Linux and Windows test machines, then continue with install steps below.
 
-## 1) Install on Linux (`mint-dnc-client`)
+## 1) Install on Linux (`linux-client`)
 
-Run all commands on `mint-dnc-client`.
+Run all commands on the Linux test machine.
 
-If `mint-dnc-client` has multiple OS users, repeat install + account setup per user session.
+If the machine has multiple OS users, repeat install + account setup per user session.
 
 ### 1.1 Download + extract installer bundle
 
@@ -100,11 +100,11 @@ X-GNOME-Autostart-enabled=true
 EOF
 ```
 
-## 2) Install on Windows (`Windows11-TestDNC`)
+## 2) Install on Windows (`windows-client`)
 
-Run all commands in **PowerShell** on `Windows11-TestDNC`.
+Run all commands in **PowerShell** on the Windows test machine.
 
-If `Windows11-TestDNC` has multiple OS users, each user must perform installation/account setup from their own Windows login.
+If the machine has multiple OS users, each user must perform installation/account setup from their own Windows login.
 
 ### 2.1 Download + extract installer bundle
 
@@ -128,67 +128,66 @@ Set-Location ".\dotnetcloud-desktop-client-win-x64-<VERSION>"
 
 ## 3) First-Time Account Connection (Both Clients)
 
-Perform on both `mint-dnc-client` and `Windows11-TestDNC`:
+Perform on both `linux-client` and `windows-client`:
 
 1. Launch SyncTray.
-2. Open tray menu -> `Settings...` -> `Add Account`.
-3. Enter server URL: `https://mint22.kimball.home:5443`.
+2. Open tray menu -> `Settings...` -> **Connect**.
+3. Enter server URL: `https://cloud.example.com:5443`.
 4. Complete browser login.
 5. Choose local sync root:
-   - Linux: `~/DotNetCloud/mint22`
-   - Windows: `%USERPROFILE%\DotNetCloud\mint22`
-6. Save and wait for initial sync.
+   - Linux: `~/synctray`
+   - Windows: `%USERPROFILE%\synctray`
+6. Finish the sign-in dialog and wait for initial sync.
 
 ## 4) Pre-Flight Health Checks
 
-### Linux (`mint-dnc-client`)
+### Linux (`linux-client`)
 
 ```bash
-systemctl is-active dotnetcloud-sync
-ls -l /run/dotnetcloud/sync.sock
-curl -k -I https://mint22.kimball.home:5443
+pgrep -af dotnetcloud-sync-tray
+curl -k -I https://cloud.example.com:5443
 ```
 
-### Windows (`Windows11-TestDNC`)
+### Windows (`windows-client`)
 
 ```powershell
-Get-Service DotNetCloudSync
-Test-NetConnection mint22.kimball.home -Port 5443
+Get-Process dotnetcloud-sync-tray
+Test-NetConnection cloud.example.com -Port 5443
 ```
 
 ## 5) Cross-Machine Verification Matrix
 
-Use the same synced folder path on each machine (for example, `DotNetCloud/mint22/Verification`).
+Use the same synced folder path on each machine (for example, `synctray/Verification`).
 
 ### 5.1 Create -> Propagate
 
-1. On `mint-dnc-client`, create `linux-create.txt` with unique text.
+1. On `linux-client`, create `linux-create.txt` with unique text.
 2. Confirm file appears on server view.
-3. Confirm file appears on `Windows11-TestDNC` with identical contents.
+3. Confirm file appears on `windows-client` with identical contents.
 
 ### 5.2 Modify -> Propagate
 
-1. On `Windows11-TestDNC`, edit `linux-create.txt`.
+1. On `windows-client`, edit `linux-create.txt`.
 2. Confirm updated content on server.
-3. Confirm updated content on `mint-dnc-client`.
+3. Confirm updated content on `linux-client`.
 
 ### 5.3 Delete -> Propagate
 
-1. On `mint-dnc-client`, delete `linux-create.txt`.
+1. On `linux-client`, delete `linux-create.txt`.
 2. Confirm delete reaches server (or server trash behavior).
-3. Confirm deletion on `Windows11-TestDNC`.
+3. Confirm deletion on `windows-client`.
 
 ### 5.4 Folder Rename
 
-1. On `Windows11-TestDNC`, rename `Verification` to `Verification-Renamed`.
+1. On `windows-client`, rename `Verification` to `Verification-Renamed`.
 2. Confirm rename reflected on server.
-3. Confirm renamed folder on `mint-dnc-client`.
+3. Confirm renamed folder on `linux-client`.
 
 ### 5.5 Large File Transfer
 
-1. Create a test file (for example, 500 MB to 1 GB) on `mint-dnc-client`.
+1. Create a test file (for example, 500 MB to 1 GB) on `linux-client`.
 2. Confirm upload completion.
-3. Confirm successful download on `Windows11-TestDNC`.
+3. Confirm successful download on `windows-client`.
 4. Compare hashes (`sha256sum` or `Get-FileHash`).
 
 ### 5.6 Conflict Scenario
@@ -211,11 +210,11 @@ Record each test as you run it:
 
 | Test | Initiator | Expected | Actual | Result |
 |---|---|---|---|---|
-| Create -> Propagate | mint-dnc-client | File appears on server + Windows11-TestDNC |  | ☐ Pass / ☐ Fail |
-| Modify -> Propagate | Windows11-TestDNC | Updated content appears on server + mint-dnc-client |  | ☐ Pass / ☐ Fail |
-| Delete -> Propagate | mint-dnc-client | Delete reflected on server + Windows11-TestDNC |  | ☐ Pass / ☐ Fail |
-| Folder Rename | Windows11-TestDNC | Rename reflected everywhere |  | ☐ Pass / ☐ Fail |
-| Large File | mint-dnc-client | File transfers and hash matches |  | ☐ Pass / ☐ Fail |
+| Create -> Propagate | linux-client | File appears on server + windows-client |  | ☐ Pass / ☐ Fail |
+| Modify -> Propagate | windows-client | Updated content appears on server + linux-client |  | ☐ Pass / ☐ Fail |
+| Delete -> Propagate | linux-client | Delete reflected on server + windows-client |  | ☐ Pass / ☐ Fail |
+| Folder Rename | windows-client | Rename reflected everywhere |  | ☐ Pass / ☐ Fail |
+| Large File | linux-client | File transfers and hash matches |  | ☐ Pass / ☐ Fail |
 | Conflict | both | Conflict copy created and no data loss |  | ☐ Pass / ☐ Fail |
 | Offline/Reconnect | either | Pending ops sync after reconnection |  | ☐ Pass / ☐ Fail |
 
@@ -249,20 +248,20 @@ sudo ./uninstall.sh
 
 ## 9) Upgrade Validation (Future Version Support)
 
-### Linux (`mint-dnc-client`)
+### Linux (`linux-client`)
 
 1. Install version `A` and complete baseline sync checks.
 2. Download version `B` (`B > A`) installer archive.
 3. Run `sudo ./install.sh` from the version `B` extracted folder.
-4. Verify `dotnetcloud-sync` restarts and account configuration remains intact.
+4. Verify the new `dotnetcloud-sync-tray` process starts and account configuration remains intact.
 
-### Windows (`Windows11-TestDNC`)
+### Windows (`windows-client`)
 
 1. Install version `A` and complete baseline sync checks.
 2. Download version `B` (`B > A`) installer zip.
 3. Run `Install-DesktopClient.ps1` from the version `B` extracted folder (elevated PowerShell).
 4. Verify tray launches normally and account configuration remains intact.
-5. Verify new file changes still sync to `mint22` and `mint-dnc-client`.
+5. Verify new file changes still sync to the server and `linux-client`.
 
 ## Notes
 
@@ -270,4 +269,4 @@ sudo ./uninstall.sh
 - Installer filenames are versioned:
   - `dotnetcloud-desktop-client-linux-x64-<version>.tar.gz`
   - `dotnetcloud-desktop-client-win-x64-<version>.zip`
-- If `mint22` uses a self-signed TLS cert, browser/API trust warnings may appear until CA trust is configured on each client.
+- If the server uses a self-signed TLS certificate, browser/API trust warnings may appear until CA trust is configured on each client.

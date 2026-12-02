@@ -27,14 +27,8 @@ DotNetCloud Files lets you store, organize, and share files from your web browse
 
 ### Upload Progress
 
-The upload progress panel shows:
-
-- Per-file progress bar
-- Upload speed
-- Estimated time remaining
-- Pause/resume and cancel buttons per file
-
-You can minimize the progress panel and continue browsing while files upload.
+The upload progress panel shows a per-file progress bar with pause/resume and cancel buttons. It is a
+modal panel and must be dismissed before you continue browsing.
 
 ### Paste Image Upload
 
@@ -72,7 +66,7 @@ Click column headers in list view to sort by:
 
 ### Searching
 
-Use the **search bar** in the toolbar to find files by name. Results are paginated and searchable across all your files and folders.
+Use the **global search bar** in the top navigation (`Ctrl+K`) to find files by name. Results are paginated and searchable across all your files and folders.
 
 ---
 
@@ -130,7 +124,7 @@ Copied files share the same storage as the original (deduplication), so copies d
 ### Delete
 
 1. Select one or more files/folders
-2. Click **Delete** (or press the Delete key)
+2. Click **Delete**
 3. Items are moved to the **Trash** (not permanently deleted)
 
 ---
@@ -298,7 +292,6 @@ Your admin may set a storage limit for your account. Check your usage:
 | --------- | --------------------------------- |
 | `←` / `→` | Navigate between files in preview |
 | `Escape`  | Close preview                     |
-| `Delete`  | Move selected items to trash      |
 | `Ctrl+K`  | Open global search                |
 
 ---

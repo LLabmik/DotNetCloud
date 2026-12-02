@@ -111,7 +111,7 @@ largest indexes reclaims it without shrinking the file.
 
 | Data                              | Retention                                  | Where it is enforced                     |
 | --------------------------------- | ------------------------------------------ | ---------------------------------------- |
-| `dbo.AuditLogs`                   | `core.AuditLogRetentionDays` (default 365) | `AuditLogPurgeHostedService` — daily     |
+| `core.AuditLogs`                  | `core.AuditLogRetentionDays` (default 365) | `AuditLogPurgeHostedService` — daily     |
 | `core.OpenIddictTokens` (expired) | deleted once expired                       | `ExpiredTokenPurgeHostedService` — daily |
 | `core.UploadSessions` (finished)  | row deleted 7 days after `ExpiresAt`       | `UploadSessionCleanupService` — hourly   |
 | Orphaned file chunks              | `ReferenceCount = 0` and unreferenced      | `UploadSessionCleanupService` — hourly   |

@@ -25,7 +25,7 @@ DotNetCloud supports two database engines for flexibility and portability:
 | Database | Platform | Use Case | Provider |
 |----------|----------|----------|----------|
 | **PostgreSQL** | Linux, macOS, Windows | Primary (recommended) | Npgsql |
-| **SQL Server** | Windows, Linux, Docker | Enterprise | System.Data.SqlClient |
+| **SQL Server** | Windows, Linux, Docker | Enterprise | Microsoft.Data.SqlClient |
 
 ### Development Workflow
 
@@ -279,10 +279,10 @@ Store connection strings in `appsettings.json` or `appsettings.Development.json`
 ```json
 {
   "ConnectionStrings": {
-    "PostgreSQL": "Server=localhost;Port=5432;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=dotnetcloud_dev_password;",
-    "SqlServer": "Server=localhost\\SQLEXPRESS;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=DotNetCloud2024!Dev;MultipleActiveResultSets=True;"
+    "DefaultConnection": "Host=localhost;Port=5432;Database=dotnetcloud_dev;Username=dotnetcloud;Password=dotnetcloud_dev_password"
   },
   "Database": {
+    "Provider": "PostgreSQL"
   }
 }
 ```
@@ -291,11 +291,11 @@ Store connection strings in `appsettings.json` or `appsettings.Development.json`
 
 ```bash
 # Linux/macOS
-export ConnectionStrings__PostgreSQL="Server=localhost;Port=5432;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=dotnetcloud_dev_password;"
+export ConnectionStrings__DefaultConnection="Host=localhost;Port=5432;Database=dotnetcloud_dev;Username=dotnetcloud;Password=dotnetcloud_dev_password"
 export Database__Provider="PostgreSQL"
 
 # Windows PowerShell
-$env:ConnectionStrings__PostgreSQL="Server=localhost;Port=5432;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=dotnetcloud_dev_password;"
+$env:ConnectionStrings__DefaultConnection="Host=localhost;Port=5432;Database=dotnetcloud_dev;Username=dotnetcloud;Password=dotnetcloud_dev_password"
 $env:Database__Provider="PostgreSQL"
 ```
 
@@ -308,7 +308,7 @@ Use `dotnet user-secrets` to store sensitive connection strings:
 dotnet user-secrets init
 
 # Set connection strings
-dotnet user-secrets set "ConnectionStrings:PostgreSQL" "Server=localhost;Port=5432;Database=dotnetcloud_dev;User Id=dotnetcloud;Password=dotnetcloud_dev_password;"
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Port=5432;Database=dotnetcloud_dev;Username=dotnetcloud;Password=dotnetcloud_dev_password"
 dotnet user-secrets set "Database:Provider" "PostgreSQL"
 
 # View secrets
@@ -335,22 +335,20 @@ using (var scope = app.Services.CreateScope())
 ### Manual Migration
 
 ```bash
-# Create migration
-dotnet ef migrations add InitialCreate
+# PostgreSQL — CoreDbContext
+dotnet ef migrations add <Name> --project src/Core/DotNetCloud.Core.Data --context CoreDbContext
+dotnet ef database update --project src/Core/DotNetCloud.Core.Data --context CoreDbContext
 
-# Apply pending migrations
-dotnet ef database update
+# SQL Server — separate migration assembly
+dotnet ef migrations add <Name>_SqlServer --project src/Core/DotNetCloud.Core.Data.SqlServer --output-dir Migrations
 
-# View applied migrations
-dotnet ef migrations list
-
-# Remove last unapplied migration
-dotnet ef migrations remove
-
-# Reset database (for development only!)
-dotnet ef database drop --force
-dotnet ef database update
+# View / remove / reset
+dotnet ef migrations list --project src/Core/DotNetCloud.Core.Data --context CoreDbContext
+dotnet ef migrations remove --project src/Core/DotNetCloud.Core.Data --context CoreDbContext
+dotnet ef database drop --force --project src/Core/DotNetCloud.Core.Data --context CoreDbContext
 ```
+
+Each module also has its own DbContext/migrations (`FilesDbContext`, `ChatDbContext`, `ContactsDbContext`, …); pass the matching `--project` and `--context`.
 
 ### Seeding Sample Data
 
@@ -400,12 +398,13 @@ using (var scope = app.Services.CreateScope())
 ### Running Tests Against Different Databases
 
 ```bash
-# Test with PostgreSQL
-dotnet test --configuration Release -- --Database:Provider=PostgreSQL
+# The integration suite picks its provider from the container fixture
+# (or DOTNETCLOUD_TEST_SQLSERVER_CONNECTION_STRING when SQL Server is installed).
+dotnet test tests/DotNetCloud.Integration.Tests --configuration Release
 
-# Test with SQL Server
-dotnet test --configuration Release -- --Database:Provider=SqlServer
-
+# Dedicated provider suites
+dotnet test tests/DotNetCloud.Integration.Tests.PostgreSQL
+dotnet test tests/DotNetCloud.Integration.Tests.SqlServer
 ```
 
 ### Test Fixture Configuration

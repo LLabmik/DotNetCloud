@@ -186,36 +186,20 @@ Client                              Server
 
 ## Local State Database Schema
 
-SQLite database, one per sync context.
+SQLite database, one per sync context, managed by EF Core (`LocalStateDbContext`). The current
+tables are:
 
-### `local_files` Table
+| DbSet | Purpose |
+|---|---|
+| `FileRecords` | Per-file sync state and hashes |
+| `PendingOperations` | Queued upload/download/delete work |
+| `FailedOperations` | Operations that exhausted retries |
+| `Checkpoints` | Sync cursor / last-known server state |
+| `ActiveUploadSessions` | Resumable upload sessions |
+| `ConflictRecords` | Detected conflicts awaiting resolution |
+| `SyncFolderRules` | Selective-sync include/exclude rules |
 
-| Column | Type | Description |
-|---|---|---|
-| `relative_path` | TEXT PK | Path relative to sync root |
-| `content_hash` | TEXT | SHA-256 of file content |
-| `last_modified_utc` | TEXT | ISO 8601 timestamp |
-| `sync_state` | TEXT | `Synced`, `PendingUpload`, `PendingDownload`, `Conflict` |
-| `server_node_id` | TEXT | Server-side node GUID |
-
-### `pending_operations` Table
-
-| Column | Type | Description |
-|---|---|---|
-| `id` | INTEGER PK | Auto-increment ID |
-| `operation_type` | TEXT | `Upload`, `Download`, `Delete`, `Move` |
-| `relative_path` | TEXT | Target path |
-| `server_node_id` | TEXT | Server node ID |
-| `created_at` | TEXT | When queued |
-| `retry_count` | INTEGER | Retry attempts |
-| `last_error` | TEXT | Last error message |
-
-### `sync_cursor` Table
-
-| Column | Type | Description |
-|---|---|---|
-| `key` | TEXT PK | Cursor key (e.g., "last_sync") |
-| `value` | TEXT | ISO 8601 timestamp |
+The sync cursor is a row in `Checkpoints`, not a key/value table.
 
 ---
 

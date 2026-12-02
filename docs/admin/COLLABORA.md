@@ -61,7 +61,7 @@ DotNetCloud can manage a local Collabora CODE instance automatically. The CLI in
 
 The CLI (`dotnetcloud start`) reads `config.json` and sets environment variables:
 
-- `ServerUrl` = public origin (e.g., `https://mint22:5443`) — discovery URLs rewrite to this
+- `ServerUrl` = public origin (e.g., `https://cloud.example.com`) — discovery URLs rewrite to this
 - `ProxyUpstreamUrl` = `https://localhost:9980` — internal coolwsd target for the YARP proxy
 - `WopiBaseUrl` = same public origin — Collabora uses this for WOPI callbacks
 
@@ -233,7 +233,9 @@ Or on Linux:
 openssl rand -base64 48
 ```
 
-If `TokenSigningKey` is empty, DotNetCloud generates one automatically on startup and stores it in the database. This works for single-instance deployments but not for load-balanced setups.
+`TokenSigningKey` is **mandatory in Production** (at least 32 characters). The server throws on startup
+when it is empty; in non-Production environments it falls back to an ephemeral in-process key, so
+existing WOPI tokens stop working after a restart.
 
 ---
 
@@ -256,7 +258,7 @@ The proxy maps these URL spaces from the DotNetCloud port to coolwsd on `localho
 
 | Setting            | Value                                       | Purpose                           |
 | ------------------ | ------------------------------------------- | --------------------------------- |
-| `ServerUrl`        | Public origin (e.g., `https://mint22:5443`) | Discovery URLs rewrite to this    |
+| `ServerUrl`        | Public origin (e.g., `https://cloud.example.com`) | Discovery URLs rewrite to this    |
 | `ProxyUpstreamUrl` | `https://localhost:9980`                    | Internal proxy target             |
 | `AllowInsecureTls` | `true`                                      | Accept coolwsd's self-signed cert |
 
@@ -426,4 +428,4 @@ GET /health
 
 - [WOPI Integration Details](../modules/WOPI.md)
 - [Admin Configuration](CONFIGURATION.md)
-- [Reverse Proxy Setup](../../development/REVERSE_PROXY.md)
+- [Reverse Proxy Setup](../development/REVERSE_PROXY.md)

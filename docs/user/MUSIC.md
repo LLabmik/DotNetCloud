@@ -8,7 +8,7 @@
 
 DotNetCloud Music lets you browse, play, and manage your music library directly from your browser. Stream your personal music collection anywhere.
 
-Use the sidebar to switch between **Library**, **Artists**, **Albums**, **Genres**, **Playlists**, **Favorites**, **Recently Played**, and **Library Settings**.
+Use the sidebar to switch between **Library**, **Artists**, **Albums**, **Genres**, **Playlists**, **Favorites**, **Recently Played**, **Folders**, and **Library Settings**.
 
 ---
 
