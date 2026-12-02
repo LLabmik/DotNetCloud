@@ -127,6 +127,10 @@ runtime:
 Measured on the first-party modules after both fixes: **42–51 MB** for a two-RID package, against
 60–70 MB before, and 115 MB for the Photos module, whose UI is the largest.
 
+A Blazor Server module publishes no WebAssembly payload; an Interactive Auto module still carries
+its `.Web.Client` half. The pre-compression and dependency rules above apply to any static output
+the host actually publishes.
+
 ---
 
 ## 2. Determinism

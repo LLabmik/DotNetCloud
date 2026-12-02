@@ -3,7 +3,7 @@
 > **Purpose:** Guide for building DotNetCloud modules
 > **Audience:** First-party and third-party module developers
 > **Status:** Current for manifest v2 / the module sandbox
-> **Last Updated:** 2026-11-27 (adds the installed-SDK starting point, the development loop, publishing and the compatibility promise)
+> **Last Updated:** 2026-12-01 (adds the hard module requirements: C#/Blazor, dual database engines and no Node.js toolchain)
 
 ---
 
@@ -60,6 +60,21 @@ What the sandbox gives a module:
   from the store.
 - **No module-to-module calls.** Anything shared goes through the core (an API, an event, or the
   search index).
+
+### Hard requirements
+
+These apply to every non-required module, first-party or third-party.
+
+| Area     | Requirement                                                                                                                                                                                                                                  |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Language | **C# on .NET 10 only.** No F#, VB or another language in a module project.                                                                                                                                                                    |
+| UI       | **Blazor only.** Interactive Auto is the recommended default; Blazor Server and Blazor WebAssembly are supported. A module may be headless. A JS/TS SPA or any non-Blazor UI is not a module UI.                                               |
+| Database | A module with `dataStore: "isolated"` **must run on both PostgreSQL and SQL Server**: one model, two migration sets, provider chosen from `module.json`. A single-engine data module is not complete.                                        |
+| Toolchain | **No Node.js/npm.** No `node`, `npm`, `npx`, `yarn`, `pnpm`, `bun`, `package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb` or `node_modules`; no npm-based formatter, linter or bundler. Use `dotnet format`, .NET analyzers and .NET tools.                                 |
+
+The UI and database rules are checked in review; packaging and install rules are in
+[`../modules/MODULE_PACKAGING.md`](../modules/MODULE_PACKAGING.md) and
+[`../modules/MODULE_STORE.md`](../modules/MODULE_STORE.md).
 
 ### Where the detail lives
 
@@ -158,7 +173,8 @@ src/Modules/MyModule/
 │   ├── Protos/
 │   ├── Services/
 │   └── wwwroot/                                # the published UI lands here
-├── DotNetCloud.Modules.MyModule.Web/           # Blazor WebAssembly UI (Razor components only)
+├── DotNetCloud.Modules.MyModule.Web/           # Blazor UI (Auto, Server or WASM)
+├── DotNetCloud.Modules.MyModule.Web.Client/    # WebAssembly half for Interactive Auto (optional)
 └── DotNetCloud.Modules.MyModule.Web.Services/  # browser-side services (API client), unit-testable
 ```
 
@@ -166,8 +182,9 @@ src/Modules/MyModule/
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | Core logic       | `DotNetCloud.Core` (the SDK: interfaces, DTOs, events)                                       |
 | Data             | `DotNetCloud.Core.Data` (naming strategy, `ModuleSchemaInitializer`)                         |
-| Host             | Core + Data + the SDK, plus its own `.Web` project (which publishes the UI into `wwwroot`)     |
-| `.Web`           | `DotNetCloud.Core`, `DotNetCloud.UI.Shared`, `DotNetCloud.Modules.Sdk.Web`, `.Web.Services`   |
+| Host             | Core + Data + the SDK, plus its own `.Web` project (WASM publishes into `wwwroot`; Server/Auto map Razor components) |
+| `.Web`           | `DotNetCloud.Core`, `DotNetCloud.UI.Shared`, `DotNetCloud.Modules.Sdk.Web`, `.Web.Services`, and `.Web.Client` for Auto |
+| `.Web.Client`    | `.Web.Services`, `DotNetCloud.Modules.Sdk.Web`, `DotNetCloud.UI.Shared`; browser-only, never the server payload |
 | `.Web.Services`  | `DotNetCloud.Modules.Sdk.Web` only — plain C#, no Razor, so it can be tested in a normal test project |
 
 **The host must not reference another module, and the core must never reference the host.** If you
@@ -726,8 +743,13 @@ Call `ModuleSchemaInitializer` (or `Database.MigrateAsync`) at startup, **with r
 that is briefly unavailable must not crash-loop the module. Keep the module running in a degraded
 state and let the next start retry.
 
-Ship migrations for both engines: `DotNetCloud.Modules.MyModule.Data` (PostgreSQL) and
-`DotNetCloud.Modules.MyModule.Data.SqlServer`, exactly as the bundled modules do.
+Ship migrations for **both** engines: `DotNetCloud.Modules.MyModule.Data` (PostgreSQL) and
+`DotNetCloud.Modules.MyModule.Data.SqlServer`, exactly as the bundled modules do. Both are required
+for every `dataStore: "isolated"` module — a module that works on only one engine is not complete.
+The host reads `databaseProvider` from `module.json` and registers both `UseNpgsql` and
+`UseSqlServer`; the SQL Server migrations assembly is named explicitly. Before a release, apply both
+migration sets from scratch and exercise the module on a real PostgreSQL instance and a real SQL
+Server instance.
 
 ### What you do not get
 
@@ -820,7 +842,21 @@ Browser → https://<host>/apps/dotnetcloud.mymodule/anything
         → http://<module endpoint>/anything
 ```
 
-### Project shape
+### Blazor modes
+
+A module UI is Blazor. Choose one mode per module; **Interactive Auto is the recommended default**:
+
+| Mode                                  | Projects                                                    | Host wiring                                                                                              |
+| ------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Interactive Auto (recommended)        | `.Web` components + `.Web.Client` WebAssembly half          | `AddRazorComponents().AddInteractiveServerComponents().AddInteractiveWebAssemblyComponents()`; map both |
+| Blazor Server                         | `.Web` Razor components                                     | `AddRazorComponents().AddInteractiveServerComponents()`; map the interactive server render mode          |
+| Blazor WebAssembly                    | `.Web` (`Microsoft.NET.Sdk.BlazorWebAssembly`)              | host references `.Web`, publishes it into `wwwroot`, serves it with `UseStaticFiles()`                    |
+| Headless                              | none                                                        | no `ui` block                                                                                            |
+
+Every mode is served by the module's own process and framed at `/apps/{moduleId}/`; the core never
+mounts module components into its own Blazor tree.
+
+### WebAssembly project shape
 
 - `DotNetCloud.Modules.MyModule.Web` — a Blazor WebAssembly project (`Microsoft.NET.Sdk.BlazorWebAssembly`).
 - `DotNetCloud.Modules.MyModule.Web.Services` — plain C# **API client** so it can be unit tested
@@ -843,6 +879,19 @@ The three JS files are linked from the SDK, never copied — a conversion that v
 The host `ProjectReference`s the `.Web` project, so `dotnet publish` puts the compiled UI into the
 host's `wwwroot` and `app.UseStaticFiles()` serves it. There is no `UseBlazorFrameworkFiles` here —
 that maps a *client* project from a *server* project, which is not this shape.
+
+### Server and Interactive Auto
+
+These modes map Razor components in the module host instead of publishing a static WebAssembly app.
+Register `AddRazorComponents()`, add the interactive server components (and, for Auto, the
+WebAssembly components from `.Web.Client`), and map the matching render modes at `/`. The frame
+ticket and user assertion still come from the core proxy; the proxy must forward the circuit's
+SignalR/WebSocket traffic, so prove the framed circuit with `dotnetcloud module dev` before release.
+If a platform release cannot proxy the circuit, use Blazor WebAssembly for that module.
+
+For both server-interactive modes, link the SDK's bridge scripts before the Blazor script
+(`_framework/blazor.web.js` for Interactive Auto, `_framework/blazor.server.js` for Blazor Server)
+in the host page. Do not copy them.
 
 ### Navigation and widgets
 
@@ -1064,6 +1113,8 @@ converted modules all follow this split.
 4. **Erasure** — `EraseUserData` leaves zero rows for that user and removes consent rows.
 5. **Denied paths** — `CAP_NOT_GRANTED` and `MODULE_CONSENT_REQUIRED` are handled, not
    swallowed.
+6. **Both database engines** — the same tests or integration script pass against PostgreSQL and SQL
+   Server, and both migration sets apply from scratch. A one-engine result is not a pass.
 
 Test naming: `MethodName_Condition_ExpectedResult`, arrange-act-assert.
 
@@ -1105,7 +1156,7 @@ read end to end.
 | Domain + lifecycle      | `src/Modules/Example/DotNetCloud.Modules.Example/`                           |
 | DbContext + migrations  | `src/Modules/Example/DotNetCloud.Modules.Example.Data{,.SqlServer}/`         |
 | Host wiring             | `src/Modules/Example/DotNetCloud.Modules.Example.Host/Program.cs`            |
-| UI (Blazor WASM)        | `src/Modules/Example/DotNetCloud.Modules.Example.Web/`                       |
+| UI (Blazor)             | `src/Modules/Example/DotNetCloud.Modules.Example.Web/`                       |
 | UI API client           | `src/Modules/Example/DotNetCloud.Modules.Example.Web.Services/`              |
 | Tests                   | `tests/DotNetCloud.Modules.Example.Tests/`                                   |
 

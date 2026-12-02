@@ -9,7 +9,8 @@ How a (non-required) DotNetCloud module ships its own web UI, and how the core f
 > **Reference implementation:** `src/Modules/Example` — `manifest.json` (`ui` block, consent scopes),
 > `DotNetCloud.Modules.Example.Web` (the framed page) and the SDK bridge at
 > `src/SDK/DotNetCloud.Modules.Sdk/wwwroot/dncModuleBridge.js`
-> (the assertion-authenticated JSON API the page calls).
+> (the assertion-authenticated JSON API the page calls). The Example is a Blazor WebAssembly UI;
+> Server and Interactive Auto modules follow the same framing and bridge rules.
 
 ---
 
@@ -83,6 +84,22 @@ Consequences:
   hitting that cap — the in-core full-bleed allow-list matched layout classes that live *inside* an
   iframe and can therefore never match from the shell (found 2026-11-09).
 
+### Blazor modes
+
+A module UI is Blazor. Interactive Auto is the recommended default; Blazor Server and Blazor
+WebAssembly are supported, and a module may be headless.
+
+| Mode               | What the module serves                                             | Proxy requirement                                      |
+| ------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
+| Blazor WebAssembly | Static published UI; the bridge attaches the frame ticket          | Ordinary HTTP only                                     |
+| Blazor Server      | Razor components over a SignalR circuit                            | `/apps/<moduleId>/` must forward WebSocket/SignalR    |
+| Interactive Auto   | Server-rendered first paint plus a WebAssembly half (`.Web.Client`) | HTTP plus WebSocket/SignalR                            |
+
+The opaque-origin rules below apply to every mode. For Server and Interactive Auto, load the bridge
+before the Blazor script (`blazor.web.js` for Auto, `blazor.server.js` for Server) and prove the
+framed circuit with `dotnetcloud module dev`; if a platform release cannot proxy the circuit, use
+Blazor WebAssembly for that module.
+
 ---
 
 ## 3. Bring the bridge
@@ -104,7 +121,7 @@ Copy `dncModuleBridge.js` from the SDK package (`contentFiles/any/any/wwwroot/`)
 </script>
 ```
 
-No npm, no bundler: it is a plain static asset.
+No npm, no Node.js toolchain, no bundler: it is a plain static asset.
 
 ### Things to design for
 
