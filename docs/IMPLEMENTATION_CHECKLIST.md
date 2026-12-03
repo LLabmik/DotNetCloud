@@ -8,6 +8,35 @@
 
 ---
 
+## Recent Work — Shared-mount video 404: accounts missing default organization membership (2026-12-03, `fix/ferg-video-issues`)
+
+**Symptom:** every `GET /api/v1/videos/{id}/stream` and `/download` for an account returned `404`, while the video library
+page and thumbnails rendered normally.
+
+- ✓ **Log diagnosis** — `Failed to reconstruct video file … FileNode with ID … was not found`. That id is not a
+  `core.FileNodes` row: it is a virtual `core.MountedNodeEntries` node inside the `Movies` admin shared folder
+  (`/mnt/movies`), so resolution runs through `DownloadService.TryDownloadMountedFileAsync` →
+  `IShareAccessMembershipResolver` → `GetGroupsForUser`.
+- ✓ **Root cause** — the affected account (and one other) had **no `OrganizationMembers` row**. `Groups`/`GroupMembers` are
+  empty by design; the built-in "All Users" group is derived from *active organization membership*, so `GetGroupsForUser`
+  returned zero groups, the `All Users` grant on the shared folder was not applied, and Files failed closed → `404`. The
+  media file itself is intact (size on `/mnt/movies` matches `canonical_videos.SizeBytes`).
+- ✓ **Code fix** — new `IOrganizationMembershipProvisioner` (`Core.Auth`): `AuthService.RegisterAsync` adds each new
+  account to the default organization (best-effort), and `Program.InitializeDatabaseAsync` runs a convergence backfill for
+  existing accounts on every start. Deliberately inactive memberships are never reactivated.
+- ✓ **Tests** — `OrganizationMembershipProvisionerTests` (default membership, already-member, inactive not reactivated,
+  no organization, backfill + idempotency) plus `AuthServiceTests.RegisterAsync_ValidRequest_AddsNewUserToDefaultOrganization`
+  (registration actually calls the provisioner) and `…WhenOrganizationMembershipFails_StillReturnsSuccess` (best-effort);
+  `Core.Auth.Tests` 187/187.
+- ✓ **Verified live** — deploy logged `Organization membership backfill: added 2 active user(s)`; both accounts now
+  resolve the `All Users` group that is granted on `Movies` (`/mnt/movies`).
+- ✓ **Second defect — admin organization members panel returned `500`.** `OrganizationsController.ListMembersAsync` joined
+  `_db.OrganizationMembers` against `UserManager.Users`; `CoreDbContext` is registered **transient**, so the join spanned
+  two context instances and EF threw *Cannot use multiple context instances within a single query execution*. The join
+  now uses `_db.Users` (same context), matching `ListNonMembersAsync`; `OrganizationsControllerTests` (2 tests) pins it.
+
+---
+
 ## Recent Work — Documentation truth pass (2026-12-01, `update/docs`)
 
 Every reference document plus the top-level project docs were compared against the current code and

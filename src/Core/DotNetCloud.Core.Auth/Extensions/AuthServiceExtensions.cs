@@ -300,6 +300,7 @@ public static class AuthServiceExtensions
         services.AddScoped<IAccountCredentialInvalidator, AccountCredentialInvalidator>();
         services.AddScoped<IAdminSettingsService, AdminSettingsService>();
         services.AddScoped<IUserSettingsService, UserSettingsService>();
+        services.AddScoped<IOrganizationMembershipProvisioner, OrganizationMembershipProvisioner>();
 
         // -----------------------------------------------------------------
         // Capability implementations

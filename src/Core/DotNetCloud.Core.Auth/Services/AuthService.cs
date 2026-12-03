@@ -31,6 +31,7 @@ public sealed class AuthService : IAuthService
     private readonly ITransactionalEmailSender _emailSender;
     private readonly SmtpOptions _smtpOptions;
     private readonly IServiceProvider _serviceProvider;
+    private readonly IOrganizationMembershipProvisioner _organizationMembershipProvisioner;
     private readonly ILogger<AuthService> _logger;
 
     /// <summary>
@@ -45,6 +46,7 @@ public sealed class AuthService : IAuthService
         IOptions<SmtpOptions> smtpOptions,
         IServiceProvider serviceProvider,
         IAccountCredentialInvalidator credentialInvalidator,
+        IOrganizationMembershipProvisioner organizationMembershipProvisioner,
         ILogger<AuthService> logger)
     {
         _userManager = userManager;
@@ -55,6 +57,7 @@ public sealed class AuthService : IAuthService
         _smtpOptions = smtpOptions.Value;
         _serviceProvider = serviceProvider;
         _credentialInvalidator = credentialInvalidator;
+        _organizationMembershipProvisioner = organizationMembershipProvisioner;
         _logger = logger;
     }
 
@@ -143,6 +146,23 @@ public sealed class AuthService : IAuthService
         if (isDemoUser)
         {
             await SetDemoUserQuotaAsync(user.Id, caller);
+        }
+
+        // Join the default organization so the built-in "All Users" group resolves for the new
+        // account. Admin shared-folder grants (media libraries, shared folders) are attached to
+        // that group; without a membership the Files module fails closed and stream/download
+        // requests 404. Best-effort: registration must succeed even if the directory tables are
+        // unavailable, and the start-up convergence step backfills anything missed.
+        try
+        {
+            await _organizationMembershipProvisioner.EnsureDefaultOrganizationMembershipAsync(user.Id);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to add user {UserId} to the default organization; the start-up backfill will retry.",
+                user.Id);
         }
 
         // Signal account creation so the core can provision administrator-managed default content.

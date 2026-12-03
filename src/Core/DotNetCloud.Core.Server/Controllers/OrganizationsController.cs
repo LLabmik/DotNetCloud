@@ -186,7 +186,10 @@ public class OrganizationsController : ControllerBase
 
         var members = await _db.OrganizationMembers
             .Where(om => om.OrganizationId == id && om.IsActive)
-            .Join(_userManager.Users, om => om.UserId, u => u.Id, (om, u) => new
+            // Join the identity table through _db, not _userManager.Users: CoreDbContext is
+            // registered transient, so UserManager holds a different context instance and
+            // EF core throws "Cannot use multiple context instances within a single query execution".
+            .Join(_db.Users, om => om.UserId, u => u.Id, (om, u) => new
             {
                 u.Id,
                 Username = u.UserName!,
