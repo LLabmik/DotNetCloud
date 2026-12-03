@@ -2278,6 +2278,35 @@ which were confirmed intact (4 admin shares, 34 849 mounted-node entries). `Core
 
 ---
 
+### Step: video-shared-mount-org-membership-2026-12-03 - Shared-mount video 404 (accounts missing default organization membership)
+
+**Status:** completed ✅
+**Duration:** ~1.5 hours
+**Description:** `GET /api/v1/videos/{id}/stream` and `/download` answered `404` for accounts whose video libraries come
+from mounted admin shared folders, even though the media files were present on disk.
+
+**Deliverables:**
+
+- ✓ Log diagnosis: `NotFoundException: FileNode with ID … was not found` from `DownloadService.DownloadCurrentAsync`
+- ✓ Root cause: no `OrganizationMembers` row → `GetGroupsForUser` returns no groups → the built-in "All Users" grant is not
+  applied → Files fails closed with `404`
+- ✓ `IOrganizationMembershipProvisioner` + `OrganizationMembershipProvisioner` (`Core.Auth`), one short-lived context per operation
+- ✓ `AuthService.RegisterAsync` joins the default organization (best-effort; registration never fails on directory errors)
+- ✓ `Program.InitializeDatabaseAsync` start-up backfill for existing active accounts (idempotent; inactive memberships untouched)
+- ✓ `OrganizationMembershipProvisionerTests` (5 tests) + `AuthServiceTests` registration wiring (`AddsNewUserToDefaultOrganization`, `WhenOrganizationMembershipFails_StillReturnsSuccess`); `Core.Auth.Tests` 187/187
+- ✓ Deployed and verified: the backfill added the two missing accounts and `All Users` now resolves for them
+- ✓ **Admin organization members panel `500`** — `ListMembersAsync` joined `_db.OrganizationMembers` against
+  `UserManager.Users`; `CoreDbContext` is transient, so the query spanned two context instances (*Cannot use multiple
+  context instances within a single query execution*). Join moved to `_db.Users`; `OrganizationsControllerTests` pins it
+
+**Dependencies:** `third-party-module-manifest-publication-2026-11-13` (fail-closed share access)
+**Blocking Issues:** None
+**Notes:** Admin shared-folder access is granted to the built-in "All Users" group, whose membership is derived from active
+organization membership rather than `GroupMembers`. Any account outside the default organization is therefore denied every
+shared folder — the registration path now prevents new orphans and the start-up sweep repairs existing ones.
+
+---
+
 ### Step: phase-2.1 - Chat Core Abstractions & Data Models
 
 **Status:** completed ✅

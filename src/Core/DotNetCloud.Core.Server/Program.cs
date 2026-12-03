@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using DotNetCloud.Core.Auth.Extensions;
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Services;
 using DotNetCloud.Core.Data.Extensions;
@@ -178,6 +179,28 @@ public class Program
 
                 var oidcClientSeeder = scope.ServiceProvider.GetRequiredService<OidcClientSeeder>();
                 await oidcClientSeeder.SeedAsync();
+
+                // Convergence: every active identity account must belong to the default organization,
+                // otherwise the built-in "All Users" group does not resolve and admin shared-folder
+                // grants (media libraries, shared folders) are denied — stream/download endpoints then
+                // answer 404. Accounts created before auto-join existed are repaired here on each start.
+                try
+                {
+                    var membershipProvisioner =
+                        scope.ServiceProvider.GetRequiredService<IOrganizationMembershipProvisioner>();
+                    var backfilled = await membershipProvisioner.BackfillActiveUsersAsync();
+                    if (backfilled > 0)
+                    {
+                        logger.LogInformation(
+                            "Added {Count} existing user(s) to the default organization.", backfilled);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(
+                        ex,
+                        "Organization membership backfill failed; it will run again on the next start.");
+                }
 
                 // Only migrate modules that are installed. Module schemas are created
                 // lazily — when a module is first installed, its EF migrations are applied.

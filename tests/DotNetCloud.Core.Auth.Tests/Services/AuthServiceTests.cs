@@ -26,6 +26,7 @@ public class AuthServiceTests
     private Mock<ITransactionalEmailSender> _emailSenderMock = null!;
     private IOptions<SmtpOptions> _smtpOptions = null!;
     private Mock<IServiceProvider> _serviceProviderMock = null!;
+    private Mock<IOrganizationMembershipProvisioner> _organizationMembershipMock = null!;
     private Mock<ILogger<AuthService>> _loggerMock = null!;
     private AuthService _service = null!;
     private static readonly CallerContext SystemCaller =
@@ -57,6 +58,7 @@ public class AuthServiceTests
         _emailSenderMock = new Mock<ITransactionalEmailSender>();
         _smtpOptions = Options.Create(new SmtpOptions());
         _serviceProviderMock = new Mock<IServiceProvider>();
+        _organizationMembershipMock = new Mock<IOrganizationMembershipProvisioner>();
 
         // By default, return null (setting not found) so existing tests use normal flow
         _adminSettingsMock
@@ -72,6 +74,7 @@ public class AuthServiceTests
             _smtpOptions,
             _serviceProviderMock.Object,
             new Mock<IAccountCredentialInvalidator>().Object,
+            _organizationMembershipMock.Object,
             _loggerMock.Object);
     }
 
@@ -108,6 +111,68 @@ public class AuthServiceTests
         Assert.AreEqual(request.Email, response.Email);
         Assert.AreEqual("testuser", createdUser?.UserName, "Created user should use the requested username");
         Assert.IsFalse(response.RequiresEmailConfirmation);
+    }
+
+    [TestMethod]
+    public async Task RegisterAsync_ValidRequest_AddsNewUserToDefaultOrganization()
+    {
+        // Arrange
+        var request = new RegisterRequest
+        {
+            Username = "newuser",
+            Email = "newuser@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "New User",
+        };
+
+        ApplicationUser? createdUser = null;
+        _userManagerMock
+            .Setup(m => m.CreateAsync(It.IsAny<ApplicationUser>(), request.Password))
+            .ReturnsAsync(IdentityResult.Success)
+            .Callback<ApplicationUser, string>((u, _) =>
+            {
+                u.Id = Guid.CreateVersion7();
+                createdUser = u;
+            });
+
+        // Act
+        await _service.RegisterAsync(request, SystemCaller);
+
+        // Assert — without this the account is invisible to the built-in "All Users" group and every
+        // admin shared folder is denied (video/music stream and download answer 404).
+        Assert.IsNotNull(createdUser);
+        _organizationMembershipMock.Verify(
+            m => m.EnsureDefaultOrganizationMembershipAsync(createdUser.Id, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task RegisterAsync_WhenOrganizationMembershipFails_StillReturnsSuccess()
+    {
+        // Arrange — a directory failure must never fail registration; the start-up sweep retries.
+        var request = new RegisterRequest
+        {
+            Username = "retryuser",
+            Email = "retry@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "Retry User",
+        };
+
+        _userManagerMock
+            .Setup(m => m.CreateAsync(It.IsAny<ApplicationUser>(), request.Password))
+            .ReturnsAsync(IdentityResult.Success)
+            .Callback<ApplicationUser, string>((u, _) => u.Id = Guid.CreateVersion7());
+
+        _organizationMembershipMock
+            .Setup(m => m.EnsureDefaultOrganizationMembershipAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("directory unavailable"));
+
+        // Act
+        var response = await _service.RegisterAsync(request, SystemCaller);
+
+        // Assert
+        Assert.AreNotEqual(Guid.Empty, response.UserId);
+        Assert.AreEqual(request.Email, response.Email);
     }
 
     [TestMethod]
