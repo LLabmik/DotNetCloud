@@ -478,6 +478,96 @@ public class RemoteModuleIndexStoreServiceTests
     // ---------------------------------------------------------------------
 
     /// <summary>Serves canned responses and records every request URL.</summary>
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_SignedRegistry_ReturnsApprovedKeys()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler);
+
+        var registry = await CreateService(handler).GetPublisherRegistryAsync();
+
+        Assert.IsNotNull(registry);
+        var approved = registry.FindApprovedKey(_fixture.PublisherKey.KeyId, _fixture.Now);
+        Assert.IsNotNull(approved);
+        Assert.AreEqual("example-org", approved.PublisherId);
+        Assert.IsFalse(approved.PublisherVerified);
+        Assert.IsFalse(approved.PublisherOfficial);
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_RegistrySignedByUntrustedKey_ReturnsNull()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler, signingKey: Ed25519Signature.GenerateKeyPair("not-pinned"));
+
+        Assert.IsNull(await CreateService(handler).GetPublisherRegistryAsync());
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_NoRegistryPublished_ReturnsNull()
+    {
+        var handler = new StubHttpHandler();
+
+        Assert.IsNull(await CreateService(handler).GetPublisherRegistryAsync());
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_TamperedRegistry_KeepsTheCachedCopy()
+    {
+        var handler = new StubHttpHandler();
+        var original = _fixture.PublishRegistry(handler);
+        var service = CreateService(handler);
+        var first = await service.GetPublisherRegistryAsync();
+        Assert.IsNotNull(first);
+
+        // Same signature, different bytes: verification must fail and the cache must survive.
+        handler.Map(
+            RemoteIndexFixture.RegistryUrl,
+            original.Concat(" "u8.ToArray()).ToArray());
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        var second = await service.GetPublisherRegistryAsync();
+
+        Assert.IsNotNull(second);
+        Assert.AreEqual(first.GeneratedAt, second.GeneratedAt);
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_OlderGeneratedAt_IsRejectedAndCacheKept()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler, generatedAt: _fixture.Now);
+        var service = CreateService(handler);
+        var first = await service.GetPublisherRegistryAsync();
+        Assert.IsNotNull(first);
+
+        _fixture.PublishRegistry(handler, generatedAt: _fixture.Now.AddHours(-2));
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        var second = await service.GetPublisherRegistryAsync();
+
+        Assert.IsNotNull(second);
+        Assert.AreEqual(first.GeneratedAt, second.GeneratedAt);
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_NewerGeneratedAt_ReplacesTheCache()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler, generatedAt: _fixture.Now);
+        var service = CreateService(handler);
+        await service.GetPublisherRegistryAsync();
+
+        var newer = _fixture.Now.AddMinutes(5);
+        _fixture.PublishRegistry(handler, generatedAt: newer);
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        var second = await service.GetPublisherRegistryAsync();
+
+        Assert.IsNotNull(second);
+        Assert.AreEqual(newer, second.GeneratedAt);
+    }
+
     private sealed class StubHttpHandler : HttpMessageHandler
     {
         private readonly Dictionary<string, byte[]> _responses = new(StringComparer.Ordinal);
@@ -533,6 +623,8 @@ public class RemoteModuleIndexStoreServiceTests
     private sealed class RemoteIndexFixture : IDisposable
     {
         public const string MirrorUrl = "https://mirror.test/index/v1/index.json";
+
+        public const string RegistryUrl = "https://store.test/publishers.json";
 
         public const string SecondIndexUrl = "https://second.test/index/v1/index.json";
 
@@ -628,17 +720,72 @@ public class RemoteModuleIndexStoreServiceTests
             return indexBytes;
         }
 
+        /// <summary>Publishes the publisher registry (and its signature) on the stub.</summary>
+        public byte[] PublishRegistry(
+            StubHttpHandler handler,
+            DateTimeOffset? generatedAt = null,
+            bool revoked = false,
+            ModuleSigningKeyPair? signingKey = null)
+        {
+            var bytes = Encoding.UTF8.GetBytes(BuildRegistryJson(generatedAt ?? Now, revoked));
+            var signature = SignatureFor(bytes, signingKey ?? StoreKey, "publishers.json");
+
+            handler.Map(RegistryUrl, bytes);
+            handler.Map(RegistryUrl + ModulePackageFormat.SignatureExtension, Serialize(signature));
+
+            return bytes;
+        }
+
+        private string BuildRegistryJson(DateTimeOffset generatedAt, bool revoked)
+        {
+            var keyRevocation = revoked
+                ? $@",
+                          ""revokedAt"": ""{generatedAt:O}"",
+                          ""revokedReason"": ""test revocation"""
+                : string.Empty;
+
+            var revokedKeys = revoked
+                ? $@",
+                  ""revokedKeys"": [
+                    {{ ""keyId"": ""{PublisherKey.KeyId}"", ""revokedAt"": ""{generatedAt:O}"", ""reason"": ""test revocation"" }}
+                  ]"
+                : string.Empty;
+
+            return $@"{{
+                  ""schemaVersion"": 1,
+                  ""generatedAt"": ""{generatedAt:O}"",
+                  ""publishers"": [
+                    {{
+                      ""id"": ""example-org"",
+                      ""name"": ""Example Org"",
+                      ""url"": ""https://example.org"",
+                      ""verified"": false,
+                      ""official"": false,
+                      ""keys"": [
+                        {{
+                          ""keyId"": ""{PublisherKey.KeyId}"",
+                          ""publicKey"": ""{PublisherKey.PublicKey}"",
+                          ""validFrom"": null,
+                          ""validTo"": null{keyRevocation}
+                        }}
+                      ]
+                    }}
+                  ]{revokedKeys}
+                }}";
+        }
+
         private static byte[] Serialize(ModulePackageSignatureFile signature) =>
             Encoding.UTF8.GetBytes(ModulePackageSigner.Serialize(signature));
 
-        private static ModulePackageSignatureFile SignatureFor(byte[] bytes, ModuleSigningKeyPair key)
+        private static ModulePackageSignatureFile SignatureFor(
+            byte[] bytes, ModuleSigningKeyPair key, string fileName = "index.json")
         {
             var digest = SHA256.HashData(bytes);
 
             return new ModulePackageSignatureFile
             {
                 KeyId = key.KeyId,
-                File = "index.json",
+                File = fileName,
                 Sha256 = Convert.ToHexStringLower(digest),
                 Signature = Ed25519Signature.Sign(digest, key.PrivateKey),
             };

@@ -55,13 +55,60 @@ public class ModulePackageInstallerTests
                 .Options,
             new PostgreSqlNamingStrategy());
 
-    private ModuleStoreOptions CreateStoreOptions(bool allowUnverified = true) => new()
+    private ModuleStoreOptions CreateStoreOptions(
+        bool allowUnverified = true,
+        IReadOnlyDictionary<string, string>? trustedKeys = null) => new()
     {
         LocalFeedPath = _fixture.FeedDirectory,
         AllowUnverified = allowUnverified,
-        TrustedKeys = new Dictionary<string, string>(_fixture.TrustedKeys, StringComparer.Ordinal),
+        TrustedKeys = new Dictionary<string, string>(
+            trustedKeys ?? _fixture.TrustedKeys, StringComparer.Ordinal),
         HealthCheckTimeout = TimeSpan.FromSeconds(1),
     };
+
+    private static ModuleStorePublisherRegistry CreateRegistry(
+        ModuleSigningKeyPair key,
+        bool revoked = false,
+        string? reason = null,
+        DateTimeOffset? validFrom = null,
+        DateTimeOffset? validTo = null,
+        bool verified = false,
+        bool official = false) => new()
+        {
+            GeneratedAt = DateTimeOffset.UtcNow,
+            Publishers =
+            [
+                new ModuleStorePublisherEntry
+                {
+                    Id = "example-org",
+                    Name = "Example Org",
+                    Verified = verified,
+                    Official = official,
+                    Keys =
+                    [
+                        new ModuleStorePublisherKey
+                        {
+                            KeyId = key.KeyId,
+                            PublicKey = key.PublicKey,
+                            ValidFrom = validFrom,
+                            ValidTo = validTo,
+                        },
+                    ],
+                },
+            ],
+            RevokedKeys = revoked
+                ? [new ModuleStoreRevokedKey { KeyId = key.KeyId, RevokedAt = DateTimeOffset.UtcNow, Reason = reason }]
+                : [],
+        };
+
+    private static IModuleStoreService CreateStoreWithRegistry(ModuleStorePublisherRegistry? registry)
+    {
+        var store = new Mock<IModuleStoreService>();
+        store
+            .Setup(service => service.GetPublisherRegistryAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(registry);
+        return store.Object;
+    }
 
     private ModulePackageInstaller CreateInstaller(
         CoreDbContext db,
@@ -194,6 +241,182 @@ public class ModulePackageInstallerTests
         Assert.IsTrue(review.IsSigned);
         Assert.IsFalse(review.IsSignedByTrustedKey);
         Assert.IsTrue(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureUntrustedKey));
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreApprovedKey_TrustsSignatureWithoutLocalPin()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(publisherKey)),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>())).InspectAsync(package);
+
+        Assert.IsTrue(review.IsValid);
+        Assert.IsTrue(review.IsSignedByTrustedKey);
+        Assert.AreEqual("store-approved", review.TrustSource);
+        Assert.AreEqual("publisher-key", review.KeyId);
+        Assert.AreEqual(ModuleStoreTrustTiers.Community, review.TrustTier);
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreApprovalDisabled_ReportsUntrustedKey()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        var options = CreateStoreOptions(trustedKeys: new Dictionary<string, string>());
+        options.TrustStoreApprovedKeys = false;
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(publisherKey)),
+            storeOptions: options).InspectAsync(package);
+
+        Assert.IsFalse(review.IsSignedByTrustedKey);
+        Assert.AreEqual("none", review.TrustSource);
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_NoSignedRegistry_ReportsUntrustedKey()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(registry: null),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>())).InspectAsync(package);
+
+        Assert.IsTrue(review.IsStructurallyValid, "an untrusted key is a trust issue, not a structural failure");
+        Assert.IsFalse(review.IsSignedByTrustedKey, "no registry means no store approval");
+        Assert.AreEqual("none", review.TrustSource);
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreRevokedKey_IsBlockingEvenWhenLocallyPinned()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("revoked-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        var pinned = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [publisherKey.KeyId] = publisherKey.PublicKey,
+        };
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(publisherKey, revoked: true, reason: "key compromise")),
+            storeOptions: CreateStoreOptions(trustedKeys: pinned)).InspectAsync(package);
+
+        Assert.IsFalse(review.IsStructurallyValid, "a revoked key is a blocking failure, not a trust downgrade");
+        Assert.IsFalse(review.IsSignedByTrustedKey);
+        Assert.IsTrue(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureKeyRevoked));
+        Assert.IsFalse(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureUntrustedKey));
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_StoreRevokedKey_FailsEvenWithUnverifiedOverride()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("revoked-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var installer = CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(publisherKey, revoked: true, reason: "key compromise")),
+            storeOptions: CreateStoreOptions(allowUnverified: true, trustedKeys: new Dictionary<string, string>()));
+
+        var review = await installer.InspectAsync(package);
+        var result = await installer.InstallAsync(Request(package, review, allowUnverified: true));
+
+        Assert.IsFalse(result.Success);
+        Assert.IsTrue(result.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureKeyRevoked));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_fixture.ModulesRoot, PackageInstallerFixture.ModuleId)));
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreKeyOutsideValidity_RefusesEvenWhenPinned()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("expired-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        var pinned = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [publisherKey.KeyId] = publisherKey.PublicKey,
+        };
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(
+                publisherKey, validTo: DateTimeOffset.UtcNow.AddDays(-1))),
+            storeOptions: CreateStoreOptions(trustedKeys: pinned)).InspectAsync(package);
+
+        Assert.IsTrue(review.IsStructurallyValid, "a validity-window failure is a trust issue, not structural");
+        Assert.IsFalse(review.IsSignedByTrustedKey, "a key past validTo cannot verify, even when pinned");
+        Assert.AreEqual("none", review.TrustSource);
+        Assert.IsTrue(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureKeyOutsideValidity));
+        Assert.IsFalse(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureKeyRevoked));
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreKeyNotYetValid_RefusesVerification()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("future-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(
+                publisherKey, validFrom: DateTimeOffset.UtcNow.AddDays(1))),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>())).InspectAsync(package);
+
+        Assert.IsFalse(review.IsSignedByTrustedKey);
+        Assert.IsTrue(review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignatureKeyOutsideValidity));
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreApprovedOfficialPublisher_ReportsOfficialTier()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("official-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(
+                publisherKey, verified: true, official: true)),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>())).InspectAsync(package);
+
+        Assert.IsTrue(review.IsSignedByTrustedKey);
+        Assert.AreEqual(
+            ModuleStoreTrustTiers.Official,
+            review.TrustTier,
+            "the tier comes from the registry's publisher flags when there is no catalogue entry");
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_StoreApprovedCommunityPublisher_ReportsCommunityTier()
+    {
+        var publisherKey = Ed25519Signature.GenerateKeyPair("community-key");
+        var package = await _fixture.CreatePackageAsync(signWith: publisherKey);
+
+        await using var db = CreateContext();
+        var review = await CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(CreateRegistry(publisherKey, verified: false, official: false)),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>())).InspectAsync(package);
+
+        Assert.IsTrue(review.IsSignedByTrustedKey);
+        Assert.AreEqual(ModuleStoreTrustTiers.Community, review.TrustTier);
     }
 
     [TestMethod]

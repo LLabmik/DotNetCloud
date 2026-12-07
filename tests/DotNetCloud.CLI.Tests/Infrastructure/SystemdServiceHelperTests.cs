@@ -163,6 +163,9 @@ public class SystemdServiceHelperTests
         Assert.IsTrue(rwpLine.Contains("/var/log/dotnetcloud"), "Must include log dir");
         Assert.IsTrue(rwpLine.Contains("/run/dotnetcloud"), "Must include run dir");
         Assert.IsTrue(rwpLine.Contains("/etc/dotnetcloud"), "Must include config dir");
+        Assert.IsTrue(
+            rwpLine.Contains("/opt/dotnetcloud/modules"),
+            "Must include the modules dir: admin-UI installs stage under modules/.staging");
     }
 
     [TestMethod]

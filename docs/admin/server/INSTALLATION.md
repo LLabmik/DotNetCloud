@@ -247,7 +247,7 @@ Environment=Serilog__FilePath=/var/log/dotnetcloud/dotnetcloud-.log
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/dotnetcloud /var/log/dotnetcloud /etc/dotnetcloud
+ReadWritePaths=/var/lib/dotnetcloud /var/log/dotnetcloud /etc/dotnetcloud /opt/dotnetcloud/server/logs /opt/dotnetcloud/modules
 PrivateTmp=yes
 PrivateDevices=yes
 

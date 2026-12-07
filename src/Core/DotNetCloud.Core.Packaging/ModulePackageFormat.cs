@@ -240,6 +240,18 @@ public static class PackageIssueCodes
     /// <summary>The signature was made by a key id that is not trusted.</summary>
     public const string SignatureUntrustedKey = "SIGNATURE_UNTRUSTED_KEY";
 
+    /// <summary>
+    /// The store lists the signing key outside its validity window (before <c>validFrom</c> or after
+    /// <c>validTo</c>), so the key cannot verify a package.
+    /// </summary>
+    public const string SignatureKeyOutsideValidity = "SIGNATURE_KEY_OUTSIDE_VALIDITY";
+
+    /// <summary>
+    /// The signature was made by a key that this server or the module store has withdrawn.
+    /// Revocation is a blocking failure: it cannot be bypassed with an unverified override.
+    /// </summary>
+    public const string SignatureKeyRevoked = "SIGNATURE_KEY_REVOKED";
+
     /// <summary>The package hash does not match the hash covered by the signature.</summary>
     public const string HashMismatch = "SIGNATURE_HASH_MISMATCH";
 

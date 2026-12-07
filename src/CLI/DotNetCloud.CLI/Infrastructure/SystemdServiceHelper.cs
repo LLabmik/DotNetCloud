@@ -117,7 +117,7 @@ internal static class SystemdServiceHelper
             NoNewPrivileges=true
             ProtectSystem=strict
             ProtectHome=true
-            ReadWritePaths={DataDir} {LogDir} {RunDir} {ConfigDir}
+            ReadWritePaths={DataDir} {LogDir} {RunDir} {ConfigDir} {InstallDir}/modules
             PrivateTmp=true
             """
             : "";

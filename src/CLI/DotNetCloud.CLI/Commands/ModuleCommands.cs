@@ -39,6 +39,8 @@ internal static class ModuleCommands
         command.Subcommands.Add(CreateRestart());
         command.Subcommands.Add(CreateInstall());
         command.Subcommands.Add(CreateVerify());
+        command.Subcommands.Add(ModuleStoreTrustCommand.CreateCheck());
+        command.Subcommands.Add(ModuleStoreTrustCommand.CreateList());
         command.Subcommands.Add(CreateInfo());
         command.Subcommands.Add(CreateRollback());
         command.Subcommands.Add(CreateUninstall());

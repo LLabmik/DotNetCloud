@@ -69,6 +69,13 @@ public class ModulePackageReviewDto
     public string? KeyId { get; set; }
 
     /// <summary>
+    /// Gets or sets where the signature trust came from: <c>pinned</c> when the key is in this
+    /// server's <c>Modules:Store:TrustedKeys</c>, <c>store-approved</c> when the store's signed
+    /// publisher registry vouches for it, or <c>none</c> when the key is untrusted.
+    /// </summary>
+    public string TrustSource { get; set; } = "none";
+
+    /// <summary>
     /// Gets or sets the store trust tier for this package: <c>official</c>,
     /// <c>verified-publisher</c>, <c>community</c> or <c>unverified</c>. Derived by the store when the
     /// package comes from the catalogue, and by this server (untrusted key → unverified, otherwise

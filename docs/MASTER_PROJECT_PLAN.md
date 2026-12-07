@@ -22,6 +22,21 @@
 
 ---
 
+> **Store-delegated publisher trust (2026-12-06, `feat/store-approved-publisher-keys`):** the pinned store
+> key now vouches for publisher keys through a signed registry. `publishers.json` is fetched beside the index,
+> its detached `.sig` must verify with `Modules:Store:TrustedKeys`, and its `generatedAt` is replay-checked and
+> cached like the index. `Modules:Store:TrustStoreApprovedKeys` (default **true**) lets a key the registry approves
+> verify a package without a local pin, so self-hosted instances an operator does not control can install
+> third-party modules without copying base64 into configuration. Revocation (`revokedKeys` / key `revokedAt`)
+> is blocking (`SIGNATURE_KEY_REVOKED`), cannot be bypassed with `--allow-unverified`, and wins over a local pin;
+> a registry that cannot be fetched or verified fails closed to locally pinned keys. `dotnetcloud module
+> trust-check <key-id>` and `module trust-list` report the store's verdict, and the review exposes
+> `TrustSource` (`pinned` / `store-approved` / `none`). Core, CLI and admin UI are implemented and tested
+> (47 packaging tests); the store must publish `publishers.json.sig` plus `revokedKeys` before instances see
+> approvals — see the store-side handoff prompt in `docs/modules/MODULE_STORE.md` §1.
+
+---
+
 > **Database growth (2026-11-25, `chore/db-cleanup`): the 58.7 GB was a transaction log, not data.** Live audit of the
 > production `DotNetCloud` database: `.mdf` 995 MB / `.ldf` **57,736 MB**, recovery model `FULL`,
 > `log_reuse_wait_desc = LOG_BACKUP`, and only full (`D`) backups in `msdb.dbo.backupset` — the log had never truncated.

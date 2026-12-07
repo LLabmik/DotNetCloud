@@ -52,6 +52,18 @@ public sealed class ModuleStoreOptions
     public string[] Mirrors { get; set; } = [];
 
     /// <summary>
+    /// The published publisher registry (for example
+    /// <c>https://modules.dotnetcloud.net/publishers.json</c>). When unset, <c>publishers.json</c>
+    /// beside <see cref="IndexUrl"/> is used.
+    /// </summary>
+    /// <remarks>
+    /// The registry is only trusted through its detached <c>.sig</c>, verified against
+    /// <see cref="TrustedKeys"/> — the same pinned keys that sign the catalogue. An unsigned or
+    /// unverifiable registry is ignored, and installs fall back to locally pinned keys.
+    /// </remarks>
+    public string? PublishersUrl { get; set; }
+
+    /// <summary>
     /// Where the fetched index and downloaded packages are cached. Relative paths resolve against
     /// the application base directory; when unset, <c>store-cache</c> is created under
     /// <c>DOTNETCLOUD_DATA_DIR</c> (falling back to the application base directory when that is
@@ -104,6 +116,20 @@ public sealed class ModuleStoreOptions
     /// audited.
     /// </summary>
     public bool AllowUnverified { get; set; }
+
+    /// <summary>
+    /// Whether a key the store's <em>signed</em> publisher registry approves may verify a package
+    /// without a local pin. Default <see langword="true"/> so a self-hosted instance installs a
+    /// third-party module the same way it installs a first-party one.
+    /// </summary>
+    /// <remarks>
+    /// The trust chain stays anchored: the registry signature must verify against
+    /// <see cref="TrustedKeys"/>, and a key the registry revokes is refused even when it is also
+    /// pinned here. Set this to <see langword="false"/> to require an explicit local pin for every
+    /// publisher key; when the registry cannot be fetched or verified the behaviour is always the
+    /// pinned-keys-only rule.
+    /// </remarks>
+    public bool TrustStoreApprovedKeys { get; set; } = true;
 
     /// <summary>
     /// Trusted signing keys, keyed by key id: <c>{ "store-2026": "&lt;base64 32-byte public key&gt;" }</c>.

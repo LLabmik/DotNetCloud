@@ -45,6 +45,7 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
     [
         PackageIssueCodes.SignatureMissing,
         PackageIssueCodes.SignatureUntrustedKey,
+        PackageIssueCodes.SignatureKeyOutsideValidity,
     ];
 
     private readonly CoreDbContext _dbContext;
@@ -119,19 +120,88 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         }
 
         var trustedKeys = _storeOptions.Value.GetEffectiveTrustedKeys();
+        var locallyRevoked = new HashSet<string>(
+            _storeOptions.Value.RevokedKeyIds ?? [], StringComparer.Ordinal);
+
+        // The signing key is read straight from the detached signature so the publisher registry is
+        // only consulted when it can change the outcome.
+        var signatureKeyId = TryReadSignatureKeyId(fullPath, signaturePath);
+        var publisherRegistry = await GetPublisherRegistryForAsync(signatureKeyId, cancellationToken);
+
+        var isRevokedByStore = publisherRegistry is not null
+            && signatureKeyId is not null
+            && publisherRegistry.IsKeyRevoked(signatureKeyId);
+        var isRevoked = signatureKeyId is not null
+            && (locallyRevoked.Contains(signatureKeyId) || isRevokedByStore);
+
+        var now = DateTimeOffset.UtcNow;
+
+        // A key the store lists outside its validity window cannot verify a package, even when an
+        // operator pinned it locally.
+        var isOutsideValidity = signatureKeyId is not null
+            && publisherRegistry is not null
+            && publisherRegistry.IsKeyListed(signatureKeyId)
+            && !isRevoked
+            && publisherRegistry.FindApprovedKey(signatureKeyId, now) is null;
+
+        // A store-approved key is used only when store approval is enabled, the key is not pinned (a
+        // pin already verifies) and not revoked (revocation always wins).
+        var storeApproved = _storeOptions.Value.TrustStoreApprovedKeys
+            && !isRevoked
+            && signatureKeyId is not null
+            && !trustedKeys.ContainsKey(signatureKeyId)
+            ? publisherRegistry?.FindApprovedKey(signatureKeyId, now)
+            : null;
+
+        var verificationKeys = new Dictionary<string, string>(trustedKeys, StringComparer.Ordinal);
+        if ((isRevoked || isOutsideValidity) && signatureKeyId is not null)
+        {
+            // A revoked or out-of-window key must not verify, even when it is still pinned locally.
+            verificationKeys.Remove(signatureKeyId);
+        }
+
+        if (storeApproved is not null)
+        {
+            verificationKeys[storeApproved.KeyId] = storeApproved.PublicKey;
+        }
 
         // Inspection always runs the strict policy: the review reports whether the package would
         // install without an explicit unverified override.
         var verification = await ModulePackageVerifier.VerifyAsync(
             fullPath,
             signaturePath,
-            new ModulePackageVerificationOptions { TrustedKeys = trustedKeys },
+            new ModulePackageVerificationOptions { TrustedKeys = verificationKeys },
             cancellationToken);
 
         var manifest = await ModulePackageManifest.TryReadAsync(fullPath, cancellationToken);
 
         var issues = verification.Issues.Select(MapIssue).ToList();
         var warnings = verification.Warnings.Select(MapIssue).ToList();
+
+        if (isRevoked && signatureKeyId is not null)
+        {
+            // Revocation is a blocking failure, not a trust downgrade: it must not be bypassed with
+            // --allow-unverified. The untrusted-key issue is replaced so the review reports one
+            // reason rather than two contradictory ones.
+            issues.RemoveAll(issue =>
+                string.Equals(issue.Code, PackageIssueCodes.SignatureUntrustedKey, StringComparison.Ordinal));
+            issues.Add(new ModulePackageIssueDto
+            {
+                Code = PackageIssueCodes.SignatureKeyRevoked,
+                Message = DescribeRevocation(signatureKeyId, publisherRegistry, locallyRevoked),
+            });
+        }
+        else if (isOutsideValidity && signatureKeyId is not null)
+        {
+            issues.RemoveAll(issue =>
+                string.Equals(issue.Code, PackageIssueCodes.SignatureUntrustedKey, StringComparison.Ordinal));
+            issues.Add(new ModulePackageIssueDto
+            {
+                Code = PackageIssueCodes.SignatureKeyOutsideValidity,
+                Message = $"The store lists signing key '{signatureKeyId}' outside its validity window, "
+                    + "so it cannot verify a package.",
+            });
+        }
 
         // Scope-catalog and erasure-contract rules live in ModuleManifestLoader (F18), so they are
         // not repeated here: a package cannot be verified if the core loader would refuse its
@@ -196,15 +266,32 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         }
 
         var isSigned = verification.KeyId is not null;
+        var isTrustedByPin = isSigned && trustedKeys.ContainsKey(verification.KeyId!);
         var isTrusted = isSigned
-            && trustedKeys.ContainsKey(verification.KeyId!);
+            && !isRevoked
+            && !isOutsideValidity
+            && (isTrustedByPin || storeApproved is not null);
+        var trustSource = !isTrusted
+            ? "none"
+            : storeApproved is not null
+                ? "store-approved"
+                : "pinned";
 
         // Store trust is derived, in this order: an untrusted signature means unverified whatever any
-        // catalogue says; otherwise the catalogue's own derived tier applies; a package from a file or
-        // a local feed (no catalogue entry) is community at best.
+        // catalogue says; otherwise the catalogue's own derived tier applies; a store-approved key
+        // with no catalogue entry is tiered from the registry's publisher flags; a local pin with no
+        // catalogue entry is community at best.
+        var registryTier = storeApproved is null
+            ? (ModuleStoreTrustTier?)null
+            : storeApproved.PublisherOfficial
+                ? ModuleStoreTrustTier.Official
+                : storeApproved.PublisherVerified
+                    ? ModuleStoreTrustTier.VerifiedPublisher
+                    : ModuleStoreTrustTier.Community;
+
         var trustTier = !isTrusted
             ? ModuleStoreTrustTier.Unverified
-            : storeListing?.TrustTier ?? ModuleStoreTrustTier.Community;
+            : storeListing?.TrustTier ?? registryTier ?? ModuleStoreTrustTier.Community;
 
         return new ModulePackageReviewDto
         {
@@ -220,6 +307,7 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             IsSigned = isSigned,
             IsSignedByTrustedKey = isTrusted,
             KeyId = verification.KeyId,
+            TrustSource = trustSource,
             TrustTier = trustTier.ToWireValue(),
             Sha256 = verification.Sha256,
             SizeBytes = new FileInfo(fullPath).Length,
@@ -1084,6 +1172,81 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
     /// <summary>What the configured store says about a version, when it lists one.</summary>
     private sealed record StoreListing(bool Yanked, string? YankReason, ModuleStoreTrustTier TrustTier);
+
+    /// <summary>
+    /// Returns the store's signed publisher registry when a signature key is present. The registry is
+    /// consulted for revocations even when store approval is disabled; only <em>granting</em> trust
+    /// depends on <c>Modules:Store:TrustStoreApprovedKeys</c>.
+    /// </summary>
+    /// <remarks>
+    /// Any failure returns <see langword="null"/>, so the caller falls back to locally pinned keys
+    /// only. "No answer" is never "trust everything".
+    /// </remarks>
+    private async Task<ModuleStorePublisherRegistry?> GetPublisherRegistryForAsync(
+        string? keyId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(keyId))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await _store.GetPublisherRegistryAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is ModulePackageException or IOException
+                                       or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning(
+                "The store publisher registry could not be read; only locally pinned keys apply: {Error}",
+                LogSanitizer.Sanitize(ex.Message));
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the signing key id from a detached signature without verifying it. The verifier repeats
+    /// the full check later; this is only used to decide whether the publisher registry is relevant.
+    /// </summary>
+    private static string? TryReadSignatureKeyId(string packagePath, string? signaturePath)
+    {
+        var path = signaturePath ?? ModulePackageFormat.GetSignaturePath(packagePath);
+
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var document = JsonSerializer.Deserialize<ModulePackageSignatureFile>(
+                File.ReadAllText(path), ModulePackageSigner.SignatureSerializerOptions);
+
+            return string.IsNullOrWhiteSpace(document?.KeyId) ? null : document.KeyId.Trim();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string DescribeRevocation(
+        string keyId,
+        ModuleStorePublisherRegistry? registry,
+        HashSet<string> locallyRevoked)
+    {
+        if (registry?.IsKeyRevoked(keyId) == true)
+        {
+            var reason = registry.GetRevocationReason(keyId);
+            return $"The signing key '{keyId}' has been withdrawn by the module store"
+                + (string.IsNullOrWhiteSpace(reason) ? "." : $": {reason}");
+        }
+
+        return locallyRevoked.Contains(keyId)
+            ? $"The signing key '{keyId}' is revoked in Modules:Store:RevokedKeyIds."
+            : $"The signing key '{keyId}' has been withdrawn.";
+    }
 
     private async Task AuditAsync(
         AuditAction action,

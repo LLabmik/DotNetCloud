@@ -208,6 +208,10 @@ public class ModuleStoreSettingsProviderTests
             string? version = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult<ModuleStoreResolution?>(null);
+
+        public Task<ModuleStorePublisherRegistry?> GetPublisherRegistryAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<ModuleStorePublisherRegistry?>(null);
     }
 
     private sealed class TestDbContextFactory : IDbContextFactory

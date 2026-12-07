@@ -91,6 +91,19 @@ public interface IModuleStoreService
         string moduleId,
         string? version = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the store's signed publisher registry, the document that says which publisher keys
+    /// the store approves and which it has withdrawn.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// The verified registry, or <see langword="null"/> when the source publishes none or it cannot
+    /// be fetched and verified. Callers must treat <see langword="null"/> as "no store approval":
+    /// only locally pinned keys may verify a package.
+    /// </returns>
+    Task<ModuleStorePublisherRegistry?> GetPublisherRegistryAsync(
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>

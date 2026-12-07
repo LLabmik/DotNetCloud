@@ -640,6 +640,13 @@ install_dotnetcloud() {
     $SUDO chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$INSTALL_DIR"
     $SUDO chmod 755 "$INSTALL_DIR"
 
+    # Hidden module-install roots: a hardened service stages admin-UI installs under
+    # modules/.staging and retains rollback copies under modules/.previous, so both must
+    # be writable by the service account (root-run CLI installs otherwise own them).
+    $SUDO mkdir -p "${INSTALL_DIR}/modules/.staging" "${INSTALL_DIR}/modules/.previous" || true
+    $SUDO chown -R "${SERVICE_USER}:${SERVICE_GROUP}" \
+        "${INSTALL_DIR}/modules/.staging" "${INSTALL_DIR}/modules/.previous" || true
+
     # Ensure server binary is executable (permissions may be lost if archive
     # was built on Windows or transferred through a non-Unix-aware tool)
     if [[ -f "${INSTALL_DIR}/server/DotNetCloud.Core.Server" ]]; then
@@ -700,7 +707,7 @@ TimeoutStopSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=${DATA_DIR} ${LOG_DIR} ${RUN_DIR} ${CONFIG_DIR} ${INSTALL_DIR}/server/logs
+ReadWritePaths=${DATA_DIR} ${LOG_DIR} ${RUN_DIR} ${CONFIG_DIR} ${INSTALL_DIR}/server/logs ${INSTALL_DIR}/modules
 PrivateTmp=true
 
 # Environment
