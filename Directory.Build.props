@@ -47,7 +47,10 @@
   <PropertyGroup>
     <MajorVersion>0</MajorVersion>
     <MinorVersion>7</MinorVersion>
-    <PatchVersion>5</PatchVersion>
+    <!-- 0.7.6 is the first line whose IDncModuleApi ships the team directory and the file
+         delete/create-folder operations, and every module built against DotNetCloudSdkVersion 0.7.6
+         declares minCoreVersion 0.7.6. Bumping the patch here is what makes that contract real. -->
+    <PatchVersion>6</PatchVersion>
     <PreReleaseVersion></PreReleaseVersion>
     <Version>$(MajorVersion).$(MinorVersion).$(PatchVersion)</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
