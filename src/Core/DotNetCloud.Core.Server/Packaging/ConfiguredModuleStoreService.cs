@@ -66,6 +66,14 @@ public sealed class ConfiguredModuleStoreService : IModuleStoreService
         return await store.ResolveAsync(moduleId, version, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
+    public async Task<ModuleStorePublisherRegistry?> GetPublisherRegistryAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var store = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        return await store.GetPublisherRegistryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Rebuilds the underlying client when the effective source changed since the last operation.
     /// </summary>

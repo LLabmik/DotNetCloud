@@ -52,6 +52,15 @@ public sealed class LocalModuleFeedStoreService : IModuleStoreService
     public string SourceId => ResolveFeedDirectory();
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// A local feed has no store to vouch for publisher keys, so it publishes no approval registry:
+    /// packages from it are accepted only when a key is pinned locally.
+    /// </remarks>
+    public Task<ModuleStorePublisherRegistry?> GetPublisherRegistryAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<ModuleStorePublisherRegistry?>(null);
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<ModuleStorePackage>> ListPackagesAsync(
         CancellationToken cancellationToken = default)
     {

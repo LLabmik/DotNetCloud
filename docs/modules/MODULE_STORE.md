@@ -44,6 +44,46 @@ only adds *acquisition* (fetch, cache, download), never trust of its own.
 - Index entries are validated before use: schema version 1, semver versions, 64-hex SHA-256, sane
   sizes, no duplicate `<id>@<version>`, and ids/versions that are safe path segments.
 
+### The signed publisher registry
+
+The catalogue says *which key id* signed a version; it does not carry the publisher's **public key**.
+That key comes from the store's publisher registry (`publishers.json` beside the index, or
+`Modules:Store:PublishersUrl`), which the store signs with the same key as the catalogue
+(`publishers.json.sig`).
+
+```
+pinned store key → signed index + signed publisher registry → publisher key → package .sig
+```
+
+- The registry is accepted only when its detached signature verifies against
+  `Modules:Store:TrustedKeys` and the served bytes match the signed SHA-256. Its `generatedAt` is
+  replay-checked exactly like the index, and the verified copy is cached for `IndexCacheTtl`.
+- `Modules:Store:TrustStoreApprovedKeys` (default **true**) makes the keys the registry lists —
+  inside their `validFrom`/`validTo` window — count as trusted. This is what lets an instance an
+  operator does not control install a third-party module without hand-copying a key into
+  configuration.
+- **The signature's `file` must be `publishers.json`**, and key validity is enforced even for locally
+  pinned keys: a key listed before `validFrom` or after `validTo` cannot verify a package and is
+  reported as `SIGNATURE_KEY_OUTSIDE_VALIDITY`.
+- The trust tier follows the registry's publisher flags (`official` / `verified-publisher` /
+  community) when the catalogue has no entry for the version.
+- **Revocation wins.** A key in `revokedKeys`, or a publisher key entry with `revokedAt`, is refused
+  even when it is also pinned in `Modules:Store:TrustedKeys`. The review fails with the blocking
+  `SIGNATURE_KEY_REVOKED` issue, which `--allow-unverified` cannot bypass. Revocation is enforced
+  whenever the registry can be fetched, including when `TrustStoreApprovedKeys` is `false`; the local
+  `Modules:Store:RevokedKeyIds` list keeps working when the store is unreachable.
+- **Fail closed.** If the registry cannot be fetched or verified, nothing is store-approved: only
+  locally pinned keys verify packages, and an unpinned key is untrusted as before.
+- Set `TrustStoreApprovedKeys` to `false` to require a local pin for every publisher key; keys the
+  registry lists then only matter for revocation.
+
+Inspect the store's answer without installing anything:
+
+```bash
+dotnetcloud module trust-check net-llabmik-2026   # APPROVED / REVOKED / NOT APPROVED
+dotnetcloud module trust-list                     # every key the registry lists
+```
+
 ## 2. The install state machine
 
 Every entry point (CLI and admin API) runs the same sequence. Nothing is written until step 5, and a
@@ -77,7 +117,13 @@ data store.
 ### Unverified installs (sideload)
 
 A package is only installed without an explicit override when its detached signature verifies against
-a key id in `Modules:Store:TrustedKeys`. Otherwise:
+one of:
+
+- a key id in `Modules:Store:TrustedKeys` (a local pin), or
+- a publisher key the store's **signed** registry approves, when
+  `Modules:Store:TrustStoreApprovedKeys` is `true` (the default).
+
+Otherwise:
 
 - the CLI refuses unless `--allow-unverified` is passed (it prints the package SHA-256 first);
 - the admin UI refuses unless the "not verified by a key this server trusts" box is ticked;
@@ -96,7 +142,7 @@ asking for confirmation.
 | `official`           | Signed by the DotNetCloud project's publisher key — the project itself publishes it       |
 | `verified-publisher` | Registered publisher whose identity the store has verified                                 |
 | `community`          | Registered publisher, published after review, identity not verified by the store          |
-| `unverified`         | Not signed by a key this server pins — sideload only, with an explicit override           |
+| `unverified`         | Not signed by a key this server pins or the store's signed registry approves — sideload only, with an explicit override |
 
 `unverified` is never published in a catalogue; this server derives it from its own signature check.
 A file or local-feed package that passes the key check is `community`, because there is no store
@@ -146,8 +192,10 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
       "DownloadBaseUrl": null,
       "DownloadOrigins": [],
       "AllowIndexRollback": false,
+      "PublishersUrl": null,
       "LocalFeedPath": "/srv/dotnetcloud/store-feed",
       "AllowUnverified": false,
+      "TrustStoreApprovedKeys": true,
       "HealthCheckTimeout": "00:00:30",
       "KeepPreviousVersion": true,
       "TrustedKeys": {
@@ -169,15 +217,20 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
 | `DownloadBaseUrl`     | the index origin                                | Base for relative `downloadUrl` values (`https://modules.dotnetcloud.net/`).                                    |
 | `DownloadOrigins`     | `[]`                                            | Extra origins an absolute `downloadUrl` may use. Same-origin is always allowed.                                  |
 | `AllowIndexRollback`  | `false`                                         | Accept an index older than the cached one (deliberate store rollback only).                                       |
+| `PublishersUrl`       | `publishers.json` beside the index              | Store-signed publisher registry. Must be absolute `https`; its `.sig` must verify against `TrustedKeys`.          |
 | `LocalFeedPath`       | `store-feed` (sibling of the modules directory) | Feed directory used by `--from-feed` without an argument, `module verify` and the admin catalogue.               |
 | `AllowUnverified`     | `false`                                         | Whether this server **permits** unverified installs at all. Even when true, each install must opt in explicitly. |
+| `TrustStoreApprovedKeys` | `true`                                       | Trust publisher keys the store's signed registry approves. Revocation is enforced even when this is `false`.     |
 | `TrustedKeys`         | `{}`                                            | Key id → base64 public key. Keys are only trusted from configuration, never from a feed or an index.             |
 | `RevokedKeyIds`       | `[]`                                            | Key ids that must never verify again (rotation after compromise).                                                |
 | `HealthCheckTimeout`  | 30 s                                            | How long a fresh install has to become healthy before it is rolled back.                                         |
 | `KeepPreviousVersion` | `true`                                          | Retain the replaced version for `module rollback`.                                                               |
 
-The trusted key list is the whole trust root: a feed and an index are data, so keys they carry are
-ignored. Pin both the store index key and every publisher key you intend to accept.
+The configured key list is the only anchor of trust: a feed and an index are data, so keys they carry
+are never trusted on their own. Pin the store's signing key(s); publisher keys are then verified
+through the store's signed publisher registry (see §1). Pin a publisher key as well when you want that
+publisher to keep working if the store is unreachable, or set `TrustStoreApprovedKeys` to `false` to
+require local pins for every publisher.
 
 ### Setting the store URL in Admin Settings
 
@@ -208,12 +261,26 @@ the current id is pinned.
 
 An index signed by either verifies, so servers do not have to move in lock-step with the store.
 `RevokedKeyIds` wins over `TrustedKeys`, so a compromised key can be disabled without deleting its
-entry. Drop the previous id once the overlap release has shipped. The store-side procedure (key
-generation, secret storage, offline backup, rotation, compromise response) is
+entry. Drop the previous id once the overlap release has shipped.
+
+Publisher keys rotate without a server release: add the new key to the registry, keep the old one
+listed while packages are re-signed, then move the old id to `revokedKeys` with a reason. Every
+instance picks the change up on its next registry refresh (at most `IndexCacheTtl`, default one hour)
+and refuses the old key from then on — including instances that pinned it. The store-side procedure
+(key generation, secret storage, offline backup, rotation, compromise response) is
 `DotNetCloud-ModuleStore/docs/KEY_MANAGEMENT.md`.
 
 ### Prerequisites on the host
 
+- **`/opt/dotnetcloud/modules` must be writable by the service account.** The hardened systemd unit
+  (`ProtectSystem=strict`) only permits the paths in `ReadWritePaths`; an install started from the
+  admin UI stages under `modules/.staging` and fails with `Read-only file system` when the unit lists
+  only `server/logs`. `tools/install.sh` and `dotnetcloud setup` now include the modules directory;
+  an existing unit written before 2026-12-07 needs the path added by hand (`systemctl daemon-reload`
+  afterwards). `modules/.staging` and `modules/.previous` themselves must also be owned by the
+  service account — a root-run CLI install creates them `root:root`, after which an admin-UI install
+  fails with `Access to the path ... is denied` (`scripts/deploy.sh` and the installer now fix the
+  ownership on every run). CLI installs are unaffected either way because they run outside the unit.
 - **PostgreSQL `CREATEROLE`.** Installing a package whose manifest declares `dataStore: "isolated"`
   provisions a per-module principal, which needs the app role to hold `CREATEROLE`:
   `ALTER ROLE "<app-role>" CREATEROLE;` as a superuser, then restart the server. Without it the

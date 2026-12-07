@@ -107,7 +107,9 @@ public class CommandStructureTests
         CollectionAssert.Contains(subNames, "feed");
         CollectionAssert.Contains(subNames, "dev");
         CollectionAssert.Contains(subNames, "log");
-        Assert.AreEqual(15, command.Subcommands.Count);
+        CollectionAssert.Contains(subNames, "trust-check");
+        CollectionAssert.Contains(subNames, "trust-list");
+        Assert.AreEqual(17, command.Subcommands.Count);
     }
 
     [TestMethod]

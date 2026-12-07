@@ -52,6 +52,8 @@ public partial class Store : ComponentBase
     {
         null => "unknown",
         { IsSigned: false } => "unsigned",
+        { IsSignedByTrustedKey: true } when string.Equals(_review.TrustSource, "store-approved", StringComparison.Ordinal)
+            => $"signed ({_review.KeyId}) · store-approved",
         { IsSignedByTrustedKey: true } => $"signed ({_review.KeyId})",
         _ => $"untrusted key ({_review.KeyId})",
     };

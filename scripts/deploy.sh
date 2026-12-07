@@ -1248,6 +1248,11 @@ for module in "${PUBLISHED_MODULES[@]}"; do
 done
 # Ensure the container dirs themselves are owned correctly (cheap, non-recursive).
 chown "$SERVICE_USER:$SERVICE_USER" "$CLI_INSTALL_ROOT" "$DEPLOY_DIR" "$MODULES_DIR" 2>/dev/null || true
+# The hidden install roots must be writable by the service account: CLI installs run as
+# root and create them root-owned, after which an admin-UI install fails with
+# "Access to the path .../.staging/<id> is denied".
+mkdir -p "$MODULES_DIR/.staging" "$MODULES_DIR/.previous" 2>/dev/null || true
+chown -R "$SERVICE_USER:$SERVICE_USER" "$MODULES_DIR/.staging" "$MODULES_DIR/.previous" 2>/dev/null || true
 # Ensure the server log dir exists and is writable (Serilog writes logs/ relative
 # to the server working directory).
 mkdir -p "$DEPLOY_DIR/logs"
