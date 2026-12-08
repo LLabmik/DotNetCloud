@@ -115,9 +115,13 @@ public static class MusicServiceRegistration
         // Register MusicDbContext for Blazor Server interactive rendering
         services.AddDbContextFactory<MusicDbContext>(options =>
             ModuleDbContextConfiguration.Configure(options, provider, connectionString, "DotNetCloud.Modules.Music.Data.SqlServer"));
+        // The DI factory above is a singleton, so the options must also be singleton: a scoped
+        // IDbContextOptionsConfiguration cannot be resolved from the root provider, and a shell
+        // service that injects the factory (through the layout's playback state) fails otherwise.
         services.AddDbContext<MusicDbContext>(options =>
             ModuleDbContextConfiguration.Configure(options, provider, connectionString, "DotNetCloud.Modules.Music.Data.SqlServer"),
-            ServiceLifetime.Transient);
+            ServiceLifetime.Transient,
+            ServiceLifetime.Singleton);
 
         // Business services
         services.AddScoped<ArtistService>();

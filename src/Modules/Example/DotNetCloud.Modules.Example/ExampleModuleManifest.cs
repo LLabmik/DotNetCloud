@@ -16,7 +16,7 @@ public sealed class ExampleModuleManifest : IModuleManifest
     public string Name => "Example";
 
     /// <inheritdoc />
-    public string Version => "1.1.1";
+    public string Version => "1.1.2";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]

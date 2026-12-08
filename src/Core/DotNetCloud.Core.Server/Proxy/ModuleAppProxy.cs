@@ -584,7 +584,14 @@ internal static class ModuleAppResponsePolicy
     internal const string PreflightAllowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 
     /// <summary>Request headers a module UI may send from its frame.</summary>
-    internal const string PreflightAllowedHeaders = "Content-Type, Accept, " + ModuleAppProxy.FrameTicketHeader;
+    /// <remarks>
+    /// The SignalR client adds <c>X-SignalR-User-Agent</c> and <c>X-Requested-With: XMLHttpRequest</c> to
+    /// its negotiate request. Without both in this list the browser's preflight for a module-hosted hub
+    /// is refused, and every framed module hub fails to connect before it starts.
+    /// </remarks>
+    internal const string PreflightAllowedHeaders =
+        "Content-Type, Accept, " + ModuleAppProxy.FrameTicketHeader
+        + ", X-SignalR-User-Agent, X-Requested-With";
 
     /// <summary>How long a browser may cache the preflight answer.</summary>
     internal const string PreflightMaxAgeSeconds = "600";

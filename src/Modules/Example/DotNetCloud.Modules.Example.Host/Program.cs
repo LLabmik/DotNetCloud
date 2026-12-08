@@ -209,8 +209,14 @@ public static partial class Program
         app.MapHealthChecks("/health");
 
         // Liveness/version probe for operators. Deliberately NOT "/", which belongs to the module's
-        // own UI document (UseDefaultFiles serves wwwroot/index.html there).
-        app.MapGet("/api/info", () => Results.Ok(new { module = "dotnetcloud.example", version = "1.1.0", status = "running" }));
+        // own UI document (UseDefaultFiles serves wwwroot/index.html there). The version comes from
+        // the manifest so it can never drift from the packaged manifest.json again.
+        app.MapGet("/api/info", () => Results.Ok(new
+        {
+            module = "dotnetcloud.example",
+            version = new ExampleModuleManifest().Version,
+            status = "running"
+        }));
 
         await app.RunAsync();
     }

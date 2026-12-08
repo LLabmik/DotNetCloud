@@ -85,6 +85,9 @@ public static class AuthServiceExtensions
         .AddEntityFrameworkStores<CoreDbContext>()
         .AddDefaultTokenProviders();
 
+        // Development escape hatch for local http:// instances; production stays Secure-always.
+        var allowInsecureCookies = config.GetValue("Security:AllowInsecureCookies", false);
+
         services.ConfigureApplicationCookie(options =>
         {
             // Blazor UI login route lives under /auth/login, not the Identity default /Account/Login.
@@ -102,7 +105,9 @@ public static class AuthServiceExtensions
             options.Cookie.Name = ".AspNetCore.Identity.Application";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
-            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            options.Cookie.SecurePolicy = allowInsecureCookies
+                ? CookieSecurePolicy.SameAsRequest
+                : CookieSecurePolicy.Always;
             options.Cookie.IsEssential = true;
         });
 

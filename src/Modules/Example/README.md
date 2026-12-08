@@ -57,7 +57,7 @@ public sealed class ExampleModuleManifest : IModuleManifest
 {
     public string Id => "dotnetcloud.example";
     public string Name => "Example";
-    public string Version => "1.1.0";
+    public string Version => "1.1.2";
     public IReadOnlyCollection<string> RequiredCapabilities => new[]
     {
         nameof(INotificationService),
