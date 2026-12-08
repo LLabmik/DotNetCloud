@@ -19,11 +19,12 @@
 9. [Telemetry (OpenTelemetry)](#telemetry-opentelemetry)
 10. [API Versioning](#api-versioning)
 11. [Security Headers](#security-headers)
-12. [System Settings (Admin Dashboard)](#system-settings-admin-dashboard)
-13. [Files Module](#files-module)
-14. [Chat Module](#chat-module)
-15. [Video Module](#video-module)
-16. [Environment Variable Reference](#environment-variable-reference)
+12. [Security Cookies (Development Only)](#security-cookies-development-only)
+13. [System Settings (Admin Dashboard)](#system-settings-admin-dashboard)
+14. [Files Module](#files-module)
+15. [Chat Module](#chat-module)
+16. [Video Module](#video-module)
+17. [Environment Variable Reference](#environment-variable-reference)
 
 ---
 
@@ -558,6 +559,37 @@ When Collabora is enabled, the Content-Security-Policy must allow framing from t
 
 ---
 
+## Security Cookies (Development Only)
+
+```json
+{
+  "Security": {
+    "AllowInsecureCookies": false
+  }
+}
+```
+
+By default both the Identity application cookie and the antiforgery cookie are issued with
+`CookieSecurePolicy.Always`, so the browser only ever sends them over HTTPS. A local instance served over
+plain `http://` cannot sign in under that policy: the browser drops the cookie, and Blazor's
+`<AntiforgeryToken>` component throws because it refuses to render a Secure-only token for a non-HTTPS
+request.
+
+`Security:AllowInsecureCookies` relaxes **both** cookies to `CookieSecurePolicy.SameAsRequest`:
+
+| Value               | Identity cookie | Antiforgery cookie | Intended use                                                                                                                                                 |
+| ------------------- | --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `false` (**default**) | `Always`        | `Always`           | Every deployment. Behind a reverse proxy TLS is terminated at the proxy, but the app still sees `https`, so the cookies stay `Secure`.                       |
+| `true`              | `SameAsRequest` | `SameAsRequest`    | Local development over plain `http://` only. `appsettings.Development.json` sets this so `dotnet run` on `http://localhost:5080` can sign in.                |
+
+> ⚠️ **Never enable this in a production deployment.** With it on, a cookie issued over HTTP is sent
+> without the `Secure` flag and can be captured on the wire. Application Insights/HTTP logging will not
+> warn you — the downgrade is silent.
+
+Environment variable equivalent: `Security__AllowInsecureCookies=true`.
+
+---
+
 ## System Settings (Admin Dashboard)
 
 System settings are managed through the Admin Dashboard at `/admin/settings` or via the REST API at `PUT /api/v1/core/admin/settings/{module}/{key}`. They are stored in the database and persist across server restarts.
@@ -750,6 +782,7 @@ Quick reference for the most common settings configured via environment variable
 | `Serilog__FileMinimumLevel`            | `Information`                   | File log level                                                   |
 | `Telemetry__EnablePrometheusExporter`  | `true`                          | Enable Prometheus metrics                                        |
 | `RateLimiting__Enabled`                | `true`                          | Enable rate limiting                                             |
+| `Security__AllowInsecureCookies`       | `false`                         | Allow `SameAsRequest` cookies for a plain-http dev instance. Never `true` in production. |
 | `Cors__AllowedOrigins__0`              | `https://cloud.example.com`     | First allowed CORS origin                                        |
 | `Files__Collabora__Enabled`            | `true`                          | Enable Collabora                                                 |
 | `Files__Collabora__ServerUrl`          | `https://collabora:9980`        | Collabora server URL                                             |

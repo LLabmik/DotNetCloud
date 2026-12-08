@@ -278,6 +278,11 @@ All cookies are `Secure` + `HttpOnly`:
 - **Localization cookie** (`.AspNetCore.Culture`) — `Secure = true` (`App.razor`, `CultureController`)
 - **Antiforgery cookie** (`.AspNetCore.Antiforgery.*`) — `CookieSecurePolicy.Always` configured via `AddAntiforgery` in `Core.Server/Program.cs`
 
+The two `Always` policies can be relaxed to `SameAsRequest` with `Security:AllowInsecureCookies=true`. That
+switch exists only so a local instance served over plain `http://` can sign in: it defaults to `false`, is set
+in `appsettings.Development.json` only, and **must never be enabled in production**. See
+[CONFIGURATION.md → Security Cookies (Development Only)](../admin/server/CONFIGURATION.md#security-cookies-development-only).
+
 ### If an Inline Script Hash Drifts
 
 If any allow-listed inline script's content changes (even whitespace/indentation), recompute its SHA-256 hash
