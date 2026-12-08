@@ -176,7 +176,8 @@ public class RemoteModuleIndexStoreServiceTests
         var requestsAfterFirst = handler.Requests.Count;
         await service.ListPackagesAsync();
 
-        Assert.AreEqual(2, requestsAfterFirst, "index + signature are fetched once");
+        // index + signature, plus the registry pair consulted for store-key revocation.
+        Assert.IsGreaterThanOrEqualTo(2, requestsAfterFirst);
         Assert.AreEqual(requestsAfterFirst, handler.Requests.Count);
     }
 
@@ -490,7 +491,7 @@ public class RemoteModuleIndexStoreServiceTests
         var approved = registry.FindApprovedKey(_fixture.PublisherKey.KeyId, _fixture.Now);
         Assert.IsNotNull(approved);
         Assert.AreEqual("example-org", approved.PublisherId);
-        Assert.IsFalse(approved.PublisherVerified);
+        Assert.IsTrue(approved.PublisherVerified);
         Assert.IsFalse(approved.PublisherOfficial);
     }
 
@@ -566,6 +567,239 @@ public class RemoteModuleIndexStoreServiceTests
 
         Assert.IsNotNull(second);
         Assert.AreEqual(newer, second.GeneratedAt);
+    }
+
+    // ---------------------------------------------------------------------
+    // Cache integrity, store-key revocation and freshness (S-1, S-2, S-4)
+    // ---------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task ListPackagesAsync_TamperedIndexCache_IsRefusedAndDeleted()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler);
+        var options = _fixture.CreateOptions();
+
+        await CreateService(handler, options).ListPackagesAsync();
+
+        var indexPath = Path.Combine(_fixture.CachePath, "index", "index.json");
+        Assert.IsTrue(File.Exists(indexPath));
+
+        // The cache directory is inside the same-service-account boundary (S-1): a tampered copy
+        // must never be served, and there is no network to refetch from.
+        await File.WriteAllBytesAsync(indexPath, "tampered"u8.ToArray());
+        handler.Clear();
+
+        await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler, options).ListPackagesAsync());
+
+        Assert.IsFalse(File.Exists(indexPath), "a cache that fails verification must be deleted");
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_TamperedRegistryCache_IsRefusedAndDeleted()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler);
+        var options = _fixture.CreateOptions();
+
+        Assert.IsNotNull(await CreateService(handler, options).GetPublisherRegistryAsync());
+
+        var registryPath = Path.Combine(_fixture.CachePath, "index", "publishers.json");
+        Assert.IsTrue(File.Exists(registryPath));
+
+        await File.WriteAllBytesAsync(registryPath, "tampered"u8.ToArray());
+        handler.Clear();
+
+        Assert.IsNull(await CreateService(handler, options).GetPublisherRegistryAsync());
+        Assert.IsFalse(File.Exists(registryPath), "a registry cache that fails verification must be deleted");
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_CacheWithoutFormatVersion_IsDiscardedAndRefetched()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler);
+        var options = _fixture.CreateOptions();
+
+        await CreateService(handler, options).ListPackagesAsync();
+
+        var statePath = Path.Combine(_fixture.CachePath, "index", "state.json");
+        await File.WriteAllTextAsync(
+            statePath,
+            $$"""{"fetchedAtUtc":"{{_fixture.Now:O}}","generatedAtUtc":"{{_fixture.Now:O}}","sourceUrl":"{{IndexUrl}}"}""");
+
+        // An older build's cache has no signed bytes to re-verify; it is discarded, not trusted.
+        var packages = await CreateService(handler, options).ListPackagesAsync();
+
+        Assert.AreEqual(1, packages.Count);
+        StringAssert.Contains(await File.ReadAllTextAsync(statePath), "\"formatVersion\": 2");
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_RegistryRevokesIndexKey_IsRefusedAndNotCached()
+    {
+        var indexKey = Ed25519Signature.GenerateKeyPair("store-index-key");
+        var registryKey = Ed25519Signature.GenerateKeyPair("store-registry-key");
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler, indexKey: indexKey);
+        _fixture.PublishRegistry(
+            handler, revoked: true, revokedKeyId: indexKey.KeyId, signingKey: registryKey);
+
+        var options = _fixture.CreateOptions();
+        options.TrustedKeys[indexKey.KeyId] = indexKey.PublicKey;
+        options.TrustedKeys[registryKey.KeyId] = registryKey.PublicKey;
+
+        var error = await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler, options).ListPackagesAsync());
+
+        StringAssert.Contains(error.Message, "revoked");
+        StringAssert.Contains(error.Message, "TrustedKeys");
+        Assert.IsFalse(
+            File.Exists(Path.Combine(_fixture.CachePath, "index", "index.json")),
+            "an index the store revoked must never be cached");
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_RegistrySignedByIndexKeyRevokingItself_IsIgnored()
+    {
+        // A key cannot prove its own revocation.
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler);
+        _fixture.PublishRegistry(
+            handler, revoked: true, revokedKeyId: _fixture.StoreKey.KeyId, signingKey: _fixture.StoreKey);
+
+        var packages = await CreateService(handler).ListPackagesAsync();
+
+        Assert.AreEqual(1, packages.Count);
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_RevocationOnRefresh_DropsTheCachedIndex()
+    {
+        var indexKey = Ed25519Signature.GenerateKeyPair("store-index-key");
+        var registryKey = Ed25519Signature.GenerateKeyPair("store-registry-key");
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler, indexKey: indexKey);
+        _fixture.PublishRegistry(handler, signingKey: registryKey);
+
+        var options = _fixture.CreateOptions();
+        options.TrustedKeys[indexKey.KeyId] = indexKey.PublicKey;
+        options.TrustedKeys[registryKey.KeyId] = registryKey.PublicKey;
+
+        var service = CreateService(handler, options);
+        await service.ListPackagesAsync();
+
+        // The store publishes the revocation mid-run; one registry refresh must stop the catalogue.
+        _fixture.PublishRegistry(
+            handler,
+            generatedAt: _fixture.Now.AddMinutes(5),
+            revoked: true,
+            revokedKeyId: indexKey.KeyId,
+            signingKey: registryKey);
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        await service.GetPublisherRegistryAsync();
+
+        await Assert.ThrowsExactlyAsync<ModulePackageException>(() => service.ListPackagesAsync());
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_CachedIndexKeyRevoked_UsesTheCacheKeyIdAndRefuses()
+    {
+        var indexKey = Ed25519Signature.GenerateKeyPair("store-index-key");
+        var registryKey = Ed25519Signature.GenerateKeyPair("store-registry-key");
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler, indexKey: indexKey);
+        _fixture.PublishRegistry(handler, signingKey: registryKey);
+
+        var options = _fixture.CreateOptions();
+        options.TrustedKeys[indexKey.KeyId] = indexKey.PublicKey;
+        options.TrustedKeys[registryKey.KeyId] = registryKey.PublicKey;
+
+        // Prime the cache (registry does not revoke yet).
+        await CreateService(handler, options).ListPackagesAsync();
+
+        // A fresh process reads the cached index and must apply the same rule (S-2, cache path).
+        // The registry TTL must have expired, otherwise the cached (pre-revocation) registry is what
+        // a real instance would still be using.
+        _fixture.PublishRegistry(
+            handler,
+            generatedAt: _fixture.Now.AddMinutes(5),
+            revoked: true,
+            revokedKeyId: indexKey.KeyId,
+            signingKey: registryKey);
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler, options).ListPackagesAsync());
+
+        Assert.IsFalse(File.Exists(Path.Combine(_fixture.CachePath, "index", "index.json")));
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_ColdCacheOlderThanFloor_IsRefused()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler, generatedAt: _fixture.Now.AddDays(-2));
+
+        var options = _fixture.CreateOptions();
+        options.MinCatalogueGeneratedAt = _fixture.Now.AddDays(-1);
+
+        var error = await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler, options).ListPackagesAsync());
+
+        StringAssert.Contains(error.Message, "MinCatalogueGeneratedAt");
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_StalerThanMaxRegistryStaleAge_StopsStoreApproval()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler);
+
+        var options = _fixture.CreateOptions();
+        options.MaxRegistryStaleAge = TimeSpan.FromHours(1);
+
+        var service = CreateService(handler, options);
+        Assert.IsNotNull(await service.GetPublisherRegistryAsync());
+
+        handler.Clear();
+        _fixture.Time.Advance(TimeSpan.FromHours(2));
+
+        Assert.IsNull(
+            await service.GetPublisherRegistryAsync(),
+            "an unreachable store must not keep granting store-approved key trust forever");
+    }
+
+    [TestMethod]
+    public async Task ListPackagesAsync_IndexSignatureNamesAnotherFile_IsRefused()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishIndex(handler, signatureFileName: "publishers.json");
+
+        var error = await Assert.ThrowsExactlyAsync<ModulePackageException>(
+            () => CreateService(handler).ListPackagesAsync());
+
+        StringAssert.Contains(error.Message, "index.json");
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_OfficialButUnverified_IsRefused()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler, official: true, verified: false);
+
+        Assert.IsNull(await CreateService(handler).GetPublisherRegistryAsync());
+    }
+
+    [TestMethod]
+    public async Task GetPublisherRegistryAsync_KeyedUnverifiedPublisher_IsRefused()
+    {
+        var handler = new StubHttpHandler();
+        _fixture.PublishRegistry(handler, verified: false);
+
+        Assert.IsNull(await CreateService(handler).GetPublisherRegistryAsync());
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler
@@ -687,7 +921,8 @@ public class RemoteModuleIndexStoreServiceTests
             string? yankReason = null,
             string trustTier = "official",
             bool publisherOfficial = true,
-            string yankedSeverity = "security")
+            string yankedSeverity = "security",
+            string signatureFileName = "index.json")
         {
             var sha256 = sha256Override ?? PackageSha256;
             var size = sizeOverride ?? PackageBytes.Length;
@@ -705,7 +940,7 @@ public class RemoteModuleIndexStoreServiceTests
                 Ed25519Signature.Sign(Convert.FromHexString(sha256), PublisherKey.PrivateKey));
 
             var indexBytes = Encoding.UTF8.GetBytes(json);
-            var signature = SignatureFor(indexBytes, indexKey ?? StoreKey);
+            var signature = SignatureFor(indexBytes, indexKey ?? StoreKey, signatureFileName);
 
             handler.Map(indexUrl, indexBytes);
             handler.Map(indexUrl + ModulePackageFormat.SignatureExtension, Serialize(signature));
@@ -725,9 +960,13 @@ public class RemoteModuleIndexStoreServiceTests
             StubHttpHandler handler,
             DateTimeOffset? generatedAt = null,
             bool revoked = false,
-            ModuleSigningKeyPair? signingKey = null)
+            ModuleSigningKeyPair? signingKey = null,
+            string? revokedKeyId = null,
+            bool verified = true,
+            bool official = false)
         {
-            var bytes = Encoding.UTF8.GetBytes(BuildRegistryJson(generatedAt ?? Now, revoked));
+            var bytes = Encoding.UTF8.GetBytes(
+                BuildRegistryJson(generatedAt ?? Now, revoked, revokedKeyId, verified, official));
             var signature = SignatureFor(bytes, signingKey ?? StoreKey, "publishers.json");
 
             handler.Map(RegistryUrl, bytes);
@@ -736,7 +975,12 @@ public class RemoteModuleIndexStoreServiceTests
             return bytes;
         }
 
-        private string BuildRegistryJson(DateTimeOffset generatedAt, bool revoked)
+        private string BuildRegistryJson(
+            DateTimeOffset generatedAt,
+            bool revoked,
+            string? revokedKeyId,
+            bool verified,
+            bool official)
         {
             var keyRevocation = revoked
                 ? $@",
@@ -747,9 +991,12 @@ public class RemoteModuleIndexStoreServiceTests
             var revokedKeys = revoked
                 ? $@",
                   ""revokedKeys"": [
-                    {{ ""keyId"": ""{PublisherKey.KeyId}"", ""revokedAt"": ""{generatedAt:O}"", ""reason"": ""test revocation"" }}
+                    {{ ""keyId"": ""{revokedKeyId ?? PublisherKey.KeyId}"", ""revokedAt"": ""{generatedAt:O}"", ""reason"": ""test revocation"" }}
                   ]"
                 : string.Empty;
+
+            var verifiedJson = verified ? "true" : "false";
+            var officialJson = official ? "true" : "false";
 
             return $@"{{
                   ""schemaVersion"": 1,
@@ -759,8 +1006,8 @@ public class RemoteModuleIndexStoreServiceTests
                       ""id"": ""example-org"",
                       ""name"": ""Example Org"",
                       ""url"": ""https://example.org"",
-                      ""verified"": false,
-                      ""official"": false,
+                      ""verified"": {verifiedJson},
+                      ""official"": {officialJson},
                       ""keys"": [
                         {{
                           ""keyId"": ""{PublisherKey.KeyId}"",

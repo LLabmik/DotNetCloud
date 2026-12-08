@@ -178,6 +178,22 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         var issues = verification.Issues.Select(MapIssue).ToList();
         var warnings = verification.Warnings.Select(MapIssue).ToList();
 
+        // S-3: when the store registry vouches for the key, the key's owner must be the publisher the
+        // manifest declares. The store's own pipeline cannot produce a mismatch, so the file did not
+        // come through it — a blocking integrity failure, not a trust downgrade.
+        if (storeApproved is not null
+            && !string.IsNullOrWhiteSpace(manifest?.PublisherId)
+            && !string.Equals(storeApproved.PublisherId, manifest.PublisherId, StringComparison.Ordinal))
+        {
+            issues.Add(new ModulePackageIssueDto
+            {
+                Code = PackageIssueCodes.SignaturePublisherMismatch,
+                Message = $"The package declares publisher '{manifest.PublisherId}', but its signing key "
+                    + $"'{storeApproved.KeyId}' belongs to publisher '{storeApproved.PublisherId}' in the "
+                    + "store's signed registry.",
+            });
+        }
+
         if (isRevoked && signatureKeyId is not null)
         {
             // Revocation is a blocking failure, not a trust downgrade: it must not be bypassed with
@@ -291,7 +307,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
         var trustTier = !isTrusted
             ? ModuleStoreTrustTier.Unverified
-            : storeListing?.TrustTier ?? registryTier ?? ModuleStoreTrustTier.Community;
+            : storeApproved is not null
+                ? registryTier ?? storeListing?.TrustTier ?? ModuleStoreTrustTier.Community
+                : storeListing?.TrustTier ?? ModuleStoreTrustTier.Community;
 
         return new ModulePackageReviewDto
         {
@@ -309,6 +327,8 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             KeyId = verification.KeyId,
             TrustSource = trustSource,
             TrustTier = trustTier.ToWireValue(),
+            PublisherVerified = storeApproved?.PublisherVerified,
+            RegistryPublisherId = storeApproved?.PublisherId,
             Sha256 = verification.Sha256,
             SizeBytes = new FileInfo(fullPath).Length,
             EntryCount = verification.EntryCount,
@@ -555,6 +575,22 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             LogSanitizer.Sanitize(moduleId), LogSanitizer.Sanitize(version),
             LogSanitizer.Sanitize(review.KeyId ?? "none"), unverified);
 
+        // Keep the verified package beside the install so a later rollback can re-run the verifier
+        // (including revocation and validity checks) instead of trusting retained bytes (S-14).
+        // A copy that cannot be written only limits rollback; it must not fail the install.
+        try
+        {
+            ModuleRetainedPackages.Save(layout, moduleId, version, packagePath, request.SignaturePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ModulePackageException)
+        {
+            _logger.LogWarning(
+                "Could not retain the verified package for {ModuleId} {Version}; rollback to it will "
+                + "require a reinstall: {Error}",
+                LogSanitizer.Sanitize(moduleId), LogSanitizer.Sanitize(version),
+                LogSanitizer.Sanitize(ex.Message));
+        }
+
         // 4b. Seed the manifest's default settings before the module starts. A sandboxed module reads
         //     its configuration from the settings plane, so the defaults have to exist for the first
         //     request rather than appear after the next core restart. Additive only: an upgrade never
@@ -735,6 +771,21 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             };
         }
 
+        // S-14: re-verify the retained version before promoting it. Revocation is applied at install
+        // time only, so a key withdrawn after install, or tampered retained bytes, would otherwise be
+        // promoted by an administrator rollback.
+        var rollbackTrust = await VerifyRetainedVersionAsync(layout, moduleId, retained.Value, cancellationToken);
+        if (rollbackTrust.Error is not null)
+        {
+            return new ModuleInstallResultDto
+            {
+                Success = false,
+                ModuleId = moduleId,
+                Version = retained.Value.Version,
+                Error = rollbackTrust.Error,
+            };
+        }
+
         var existing = await _dbContext.InstalledModules
             .AsTracking()
             .FirstOrDefaultAsync(module => module.ModuleId == moduleId, cancellationToken);
@@ -829,6 +880,95 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             StoreTrustTier = retainedListing?.TrustTier.ToWireValue(),
             Started = started,
         };
+    }
+
+    /// <summary>
+    /// Re-verifies the retained version's package before an administrator rollback promotes it (S-14).
+    /// </summary>
+    /// <remarks>
+    /// Revocation and key-validity windows are evaluated at install time only, so a key withdrawn after
+    /// install would otherwise still be restored. The retained package is the verified artefact from
+    /// install; a retained tree without it cannot be re-verified and is refused with an actionable
+    /// message rather than promoted on trust.
+    /// </remarks>
+    /// <param name="layout">The install layout (retained-package root).</param>
+    /// <param name="moduleId">The module being rolled back.</param>
+    /// <param name="retained">The retained directory and version.</param>
+    /// <param name="cancellationToken">The token that abandons the check.</param>
+    /// <returns>Whether the retained version may be promoted, and why not when it may not.</returns>
+    private async Task<(bool Verified, string? Error)> VerifyRetainedVersionAsync(
+        ModuleInstallLayout layout,
+        string moduleId,
+        (string Directory, string Version) retained,
+        CancellationToken cancellationToken)
+    {
+        var receipt = TryReadReceipt(Path.Combine(retained.Directory, ReceiptFileName));
+
+        if (receipt is null)
+        {
+            return (false,
+                "The retained version has no install receipt, so its signature cannot be re-verified. "
+                + "Reinstall the version from the store to enable a verified rollback.");
+        }
+
+        if (receipt.Unverified)
+        {
+            // This install was explicitly unverified; there is no signature to re-check.
+            return (true, null);
+        }
+
+        var retainedPackage = ModuleRetainedPackages.Find(layout, moduleId, retained.Version);
+        if (retainedPackage is null)
+        {
+            return (false,
+                "The verified package for the retained version is no longer available, so it cannot be "
+                + "re-verified. Reinstall the version from the store to enable a verified rollback.");
+        }
+
+        var review = await InspectAsync(
+            retainedPackage.Value.PackagePath, retainedPackage.Value.SignaturePath, cancellationToken);
+
+        if (!review.IsSignedByTrustedKey)
+        {
+            var issue = review.Issues.FirstOrDefault();
+
+            return (false,
+                "Refusing to roll back: the retained package no longer verifies"
+                + (issue is null ? "." : $": {issue.Message}")
+                + (string.IsNullOrWhiteSpace(review.KeyId) ? string.Empty : $" (key '{review.KeyId}')"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(receipt.Sha256)
+            && !string.Equals(review.Sha256, receipt.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return (false,
+                "Refusing to roll back: the retained package's SHA-256 no longer matches the install receipt.");
+        }
+
+        var blocking = review.Issues.Where(issue => !TrustIssueCodes.Contains(issue.Code)).ToList();
+        if (blocking.Count > 0)
+        {
+            return (false, "Refusing to roll back: " + blocking[0].Message);
+        }
+
+        return (true, null);
+    }
+
+    private static InstallReceipt? TryReadReceipt(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(path), ReceiptJsonOptions);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

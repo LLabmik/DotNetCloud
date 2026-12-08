@@ -1,7 +1,17 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Text.Json;
+using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.DTOs;
+using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.Store;
+using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Services;
+using DotNetCloud.ModulePackaging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace DotNetCloud.Core.Server.Services;
 
@@ -14,6 +24,8 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
     private readonly ILogger<BackupService> _logger;
     private readonly IConfiguration _configuration;
     private readonly IDatabaseBackupTool _databaseBackupTool;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IOptions<ProcessSupervisorOptions> _supervisorOptions;
     private static readonly SemaphoreSlim _backupLock = new(1, 1);
 
     // Simple in-memory tracking of last backup status
@@ -25,14 +37,20 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
     /// <param name="logger">Logger for backup progress and failures.</param>
     /// <param name="configuration">Configuration used to resolve provider, connection string and data directory.</param>
     /// <param name="databaseBackupTool">Provider-native tool used for database dumps and restores.</param>
+    /// <param name="scopeFactory">Creates the scope used to re-verify restored store modules.</param>
+    /// <param name="supervisorOptions">Supervisor options, used to resolve the modules directory.</param>
     public BackupService(
         ILogger<BackupService> logger,
         IConfiguration configuration,
-        IDatabaseBackupTool databaseBackupTool)
+        IDatabaseBackupTool databaseBackupTool,
+        IServiceScopeFactory scopeFactory,
+        IOptions<ProcessSupervisorOptions> supervisorOptions)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _databaseBackupTool = databaseBackupTool ?? throw new ArgumentNullException(nameof(databaseBackupTool));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _supervisorOptions = supervisorOptions ?? throw new ArgumentNullException(nameof(supervisorOptions));
     }
 
     /// <inheritdoc />
@@ -135,6 +153,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             }
 
             // Restore database dump if present and requested
+            var restoredDatabase = false;
             var dumpFile = Path.Combine(restoreDir, "database.sql");
             if (options.RestoreDatabase && File.Exists(dumpFile))
             {
@@ -145,6 +164,14 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                     options.ConnectionString,
                     dumpFile,
                     cancellationToken);
+                restoredDatabase = true;
+            }
+
+            // S-15: a restored data directory is an unverified module-install path. Store-tier
+            // modules are held back and re-checked against their receipts before anything starts.
+            if (restoredDatabase)
+            {
+                await ReverifyRestoredStoreModulesAsync(cancellationToken);
             }
 
             _logger.LogInformation("Restore completed successfully from: {FilePath}", filePath);
@@ -192,6 +219,158 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
     // -----------------------------------------------------------------------
     // Internal implementation
     // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Holds every restored store-tier module back and re-verifies it against its install receipt and
+    /// retained package before it may start (S-15, D4).
+    /// </summary>
+    /// <remarks>
+    /// A restore copies module binaries back and rewrites <c>InstalledModules</c>, which is a complete
+    /// bypass of the signing chain: a tampered, stale or third-party backup could reintroduce a yanked
+    /// version or a revoked key's build. Rows are set to <see cref="ModuleInstallStatus.Disabled"/>
+    /// first (the supervisor starts <c>RestartPending</c> rows), then only modules whose retained
+    /// package still verifies are promoted back to <c>RestartPending</c>.
+    /// </remarks>
+    private async Task ReverifyRestoredStoreModulesAsync(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+        var installer = scope.ServiceProvider.GetRequiredService<IModulePackageInstaller>();
+        var layout = new ModuleInstallLayout(_supervisorOptions.Value);
+
+        var storeModules = await dbContext.InstalledModules
+            .AsTracking()
+            .Where(module => module.TrustTier == ModuleTrustTier.Store)
+            .ToListAsync(cancellationToken);
+
+        if (storeModules.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var module in storeModules)
+        {
+            module.Status = ModuleInstallStatus.Disabled;
+            module.UpdatedAt = DateTime.UtcNow;
+        }
+
+        // Persist the safe default before any verification so a crash mid-pass cannot start them.
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        var verifiedCount = 0;
+
+        foreach (var module in storeModules)
+        {
+            var (verified, reason) = await TryVerifyRestoredModuleAsync(
+                layout, installer, module, cancellationToken);
+
+            if (verified)
+            {
+                verifiedCount++;
+                module.Status = ModuleInstallStatus.RestartPending;
+                module.UpdatedAt = DateTime.UtcNow;
+
+                _logger.LogInformation(
+                    "Restored store module {ModuleId} {Version} re-verified; it will start.",
+                    module.ModuleId, module.Version);
+            }
+            else
+            {
+                module.Status = ModuleInstallStatus.Disabled;
+                module.SandboxStatus = ModuleSandboxStatus.Error;
+                module.UpdatedAt = DateTime.UtcNow;
+
+                _logger.LogWarning(
+                    "Restored store module {ModuleId} {Version} was not re-verified and stays stopped: {Reason}. "
+                    + "Reinstall it from the store to start it again.",
+                    module.ModuleId, module.Version, reason);
+            }
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation(
+            "{VerifiedCount} of {TotalCount} restored store module(s) re-verified.",
+            verifiedCount, storeModules.Count);
+    }
+
+    private static async Task<(bool Verified, string Reason)> TryVerifyRestoredModuleAsync(
+        ModuleInstallLayout layout,
+        IModulePackageInstaller installer,
+        InstalledModule module,
+        CancellationToken cancellationToken)
+    {
+        string moduleDirectory;
+
+        try
+        {
+            moduleDirectory = layout.GetModuleDirectory(module.ModuleId);
+        }
+        catch (ModulePackageException ex)
+        {
+            return (false, ex.Message);
+        }
+
+        var receiptPath = Path.Combine(moduleDirectory, ModulePackageInstaller.ReceiptFileName);
+        if (!File.Exists(receiptPath))
+        {
+            return (false, "the restored module has no install receipt");
+        }
+
+        bool unverified;
+        string? receiptSha256;
+
+        try
+        {
+            using var document = JsonDocument.Parse(
+                await File.ReadAllTextAsync(receiptPath, cancellationToken));
+            var root = document.RootElement;
+
+            unverified = root.TryGetProperty("unverified", out var unverifiedElement)
+                && unverifiedElement.ValueKind == JsonValueKind.True;
+            receiptSha256 = root.TryGetProperty("sha256", out var shaElement)
+                && shaElement.ValueKind == JsonValueKind.String
+                    ? shaElement.GetString()
+                    : null;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return (false, "the install receipt is unreadable");
+        }
+
+        if (unverified)
+        {
+            return (false, "the install was explicitly unverified");
+        }
+
+        var retained = ModuleRetainedPackages.Find(layout, module.ModuleId, module.Version);
+        if (retained is null)
+        {
+            return (false, "the verified package is not present in the restored data");
+        }
+
+        var review = await installer.InspectAsync(
+            retained.Value.PackagePath, retained.Value.SignaturePath, cancellationToken);
+
+        if (!review.IsSignedByTrustedKey)
+        {
+            return (false, "the package signature no longer verifies (revoked, expired or untrusted key)");
+        }
+
+        if (!string.IsNullOrWhiteSpace(receiptSha256)
+            && !string.Equals(review.Sha256, receiptSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "the package bytes do not match the install receipt");
+        }
+
+        if (!string.IsNullOrWhiteSpace(module.SignedByKeyId)
+            && !string.Equals(module.SignedByKeyId, review.KeyId, StringComparison.Ordinal))
+        {
+            return (false, "the retained package was signed by a different key than the install record");
+        }
+
+        return (true, "verified");
+    }
 
     private async Task<BackupResult> CreateBackupInternalAsync(
         string? outputPath,

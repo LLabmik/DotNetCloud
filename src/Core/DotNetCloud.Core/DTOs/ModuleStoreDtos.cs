@@ -83,6 +83,21 @@ public class ModulePackageReviewDto
     /// </summary>
     public string TrustTier { get; set; } = "unknown";
 
+    /// <summary>
+    /// Gets or sets whether the store has verified the publisher that owns the approving key, or
+    /// <see langword="null"/> when trust did not come from the store registry. This is deliberately
+    /// separate from <see cref="TrustSource"/>: "store-approved" means the store vouched for a key,
+    /// not that it verified the publisher's identity.
+    /// </summary>
+    public bool? PublisherVerified { get; set; }
+
+    /// <summary>
+    /// Gets or sets the publisher id the store registry associates with the approving key, when trust
+    /// came from the registry. A value that differs from <see cref="PublisherId"/> is reported as a
+    /// blocking integrity issue.
+    /// </summary>
+    public string? RegistryPublisherId { get; set; }
+
     /// <summary>Gets or sets the lower-case hex SHA-256 of the package bytes.</summary>
     public string? Sha256 { get; set; }
 

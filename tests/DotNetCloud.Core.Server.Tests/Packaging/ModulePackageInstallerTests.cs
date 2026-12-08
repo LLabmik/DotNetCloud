@@ -73,14 +73,15 @@ public class ModulePackageInstallerTests
         DateTimeOffset? validFrom = null,
         DateTimeOffset? validTo = null,
         bool verified = false,
-        bool official = false) => new()
+        bool official = false,
+        string publisherId = "example-org") => new()
         {
             GeneratedAt = DateTimeOffset.UtcNow,
             Publishers =
             [
                 new ModuleStorePublisherEntry
                 {
-                    Id = "example-org",
+                    Id = publisherId,
                     Name = "Example Org",
                     Verified = verified,
                     Official = official,
@@ -854,6 +855,113 @@ public class ModulePackageInstallerTests
 
         var live = Path.Combine(_fixture.ModulesRoot, PackageInstallerFixture.ModuleId);
         Assert.AreEqual("1.0.0", ModulePackageManifest.TryReadFile(Path.Combine(live, "manifest.json"))?.Version);
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_RegistryKeyOwnerDiffersFromManifestPublisher_ReportsBlockingMismatch()
+    {
+        var package = await _fixture.CreatePackageAsync();
+
+        await using var db = CreateContext();
+
+        // The store approves the signing key, but under a different publisher than the manifest
+        // claims. The store's own pipeline cannot produce that (S-3).
+        var registry = CreateRegistry(
+            _fixture.KeyPair, verified: true, publisherId: "other-org");
+
+        var installer = CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(registry),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>(StringComparer.Ordinal)));
+
+        var review = await installer.InspectAsync(package);
+
+        Assert.IsTrue(review.IsSignedByTrustedKey);
+        Assert.AreEqual("store-approved", review.TrustSource);
+        Assert.AreEqual("other-org", review.RegistryPublisherId);
+        Assert.IsTrue(review.PublisherVerified);
+        Assert.IsFalse(review.IsValid);
+        Assert.IsTrue(
+            review.Issues.Any(issue => issue.Code == PackageIssueCodes.SignaturePublisherMismatch),
+            "a key owned by another publisher must be a blocking integrity failure");
+    }
+
+    [TestMethod]
+    public async Task InspectAsync_RegistryKeyOwnerMatchesManifestPublisher_IsAccepted()
+    {
+        var package = await _fixture.CreatePackageAsync();
+
+        await using var db = CreateContext();
+
+        var registry = CreateRegistry(_fixture.KeyPair, verified: true);
+
+        var installer = CreateInstaller(
+            db,
+            store: CreateStoreWithRegistry(registry),
+            storeOptions: CreateStoreOptions(trustedKeys: new Dictionary<string, string>(StringComparer.Ordinal)));
+
+        var review = await installer.InspectAsync(package);
+
+        Assert.IsTrue(review.IsValid, string.Join("; ", review.Issues.Select(issue => issue.Message)));
+        Assert.AreEqual("example-org", review.RegistryPublisherId);
+        Assert.IsTrue(review.PublisherVerified);
+    }
+
+    [TestMethod]
+    public async Task RollbackAsync_RetainedPackageDeleted_RefusesWithActionableError()
+    {
+        var first = await _fixture.CreatePackageAsync(version: "1.0.0");
+
+        await using var db = CreateContext();
+        var installer = CreateInstaller(db);
+
+        var firstReview = await installer.InspectAsync(first);
+        Assert.IsTrue((await installer.InstallAsync(Request(first, firstReview))).Success);
+
+        var second = await _fixture.CreatePackageAsync(version: "1.1.0");
+        var secondReview = await installer.InspectAsync(second);
+        Assert.IsTrue((await installer.InstallAsync(Request(second, secondReview))).Success);
+
+        var retained = Path.Combine(
+            _fixture.ModulesRoot, ".packages", PackageInstallerFixture.ModuleId, "1.0.0");
+        Assert.IsTrue(Directory.Exists(retained), "the install must retain the verified package");
+        Directory.Delete(retained, recursive: true);
+
+        var result = await installer.RollbackAsync(PackageInstallerFixture.ModuleId);
+
+        Assert.IsFalse(result.Success, "a retained version without its verified package must not be promoted");
+        StringAssert.Contains(result.Error ?? string.Empty, "Reinstall");
+    }
+
+    [TestMethod]
+    public async Task RollbackAsync_RetainedKeyRevoked_Refuses()
+    {
+        var first = await _fixture.CreatePackageAsync(version: "1.0.0");
+
+        await using var db = CreateContext();
+        var installer = CreateInstaller(db);
+
+        var firstReview = await installer.InspectAsync(first);
+        Assert.IsTrue((await installer.InstallAsync(Request(first, firstReview))).Success);
+
+        var second = await _fixture.CreatePackageAsync(version: "1.1.0");
+        var secondReview = await installer.InspectAsync(second);
+        Assert.IsTrue((await installer.InstallAsync(Request(second, secondReview))).Success);
+
+        // The key is revoked after both installs: rollback must re-run the verifier (S-14).
+        var revokedOptions = CreateStoreOptions(
+            trustedKeys: new Dictionary<string, string>(StringComparer.Ordinal));
+        revokedOptions.RevokedKeyIds = [_fixture.KeyPair.KeyId];
+
+        var restricted = CreateInstaller(db, storeOptions: revokedOptions);
+
+        var result = await restricted.RollbackAsync(PackageInstallerFixture.ModuleId);
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.Error ?? string.Empty, "no longer verifies");
+
+        var row = await db.InstalledModules.SingleAsync(m => m.ModuleId == PackageInstallerFixture.ModuleId);
+        Assert.AreEqual("1.1.0", row.Version);
     }
 
     [TestMethod]

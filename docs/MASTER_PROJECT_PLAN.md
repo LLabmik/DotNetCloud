@@ -37,6 +37,25 @@
 
 ---
 
+> **Signing-key trust-chain remediation (2026-12-08, `fix/store-trust-chain-remediation`):** closes findings
+> S-1…S-16 from `docs/security/SIGNING_KEY_TRUST_CHAIN_REVIEW.md` per
+> `docs/security/SIGNING_KEY_TRUST_CHAIN_REMEDIATION_PLAN.md`. Client: the cache now stores and re-verifies the
+> signed byte pairs (S-1); a verified registry signed by a **different** pinned key can revoke the index key,
+> re-applied on refresh and on cache read (S-2); `MinCatalogueGeneratedAt` and `MaxRegistryStaleAge` bound
+> replay and stale store approval, and a failed refresh no longer renews the cache clock (S-4); manifest
+> publisher is bound to the approving key (S-3); `index.json`/`publishers.json` signature `file` symmetry and
+> `official ⇒ verified` are enforced (S-5/S-6); pins are validated at startup (S-10); rollback re-verifies the
+> retained `.dncpkg` and restore holds store modules back until they verify (S-14/S-15); a scheduled
+> `store-catalogue-compat` workflow runs the client verifiers against the published artefacts (WS-J). Store:
+> mandatory `verified` for keyed publishers with a preserved corpus (WS-A), append-only key tombstones in the
+> validator/CI (WS-B), opsec scrub of the second key copy and internal hosts (WS-C), Publisher/Reviewer/Auditor
+> roles with server-side membership policies and two-person key approval (WS-L), and DB-driven registry
+> publication (`sign-registry.yml`, `Recorded → Publishing → Published | Failed`) with the signing key kept out
+> of the web app (WS-M). Client tests: 1,869 green; store tools/scanner/web suites green. `publishers.json` must
+> be re-signed by CI (or with `STORE_SIGNING_KEY`) before `validate`/`verify-publishers` go green on the branch.
+
+---
+
 > **Database growth (2026-11-25, `chore/db-cleanup`): the 58.7 GB was a transaction log, not data.** Live audit of the
 > production `DotNetCloud` database: `.mdf` 995 MB / `.ldf` **57,736 MB**, recovery model `FULL`,
 > `log_reuse_wait_desc = LOG_BACKUP`, and only full (`D`) backups in `msdb.dbo.backupset` — the log had never truncated.

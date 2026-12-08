@@ -129,7 +129,25 @@ public static class ModuleStorePublisherRegistryReader
                     $"The publisher registry lists publisher '{publisher.Id}' more than once.");
             }
 
-            foreach (var key in publisher.Keys ?? [])
+            // The store's own validator refuses `official` without `verified`; a document whose
+            // trust model calls that combination impossible must not be parsed here (S-6).
+            if (publisher.Official && !publisher.Verified)
+            {
+                throw new ModulePackageException(
+                    $"The publisher registry marks publisher '{publisher.Id}' official but not verified.");
+            }
+
+            // Mandatory `verified` (S-13, review §9): an unverified publisher may never contribute an
+            // approved key, because a store-approved key is fleet-wide trust.
+            var keys = publisher.Keys ?? [];
+            if (keys.Count > 0 && !publisher.Verified)
+            {
+                throw new ModulePackageException(
+                    $"The publisher registry lists signing keys for unverified publisher '{publisher.Id}'. "
+                    + "A key may only be published after the publisher's ownership proof is recorded.");
+            }
+
+            foreach (var key in keys)
             {
                 if (string.IsNullOrWhiteSpace(key.KeyId))
                 {

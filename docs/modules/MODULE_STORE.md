@@ -26,11 +26,19 @@ only adds *acquisition* (fetch, cache, download), never trust of its own.
   — or whose bytes do not match the signed SHA-256 — is rejected outright and nothing is cached.
 - The verified index is cached under `Modules:Store:CachePath` for `Modules:Store:IndexCacheTtl`
   (default one hour), so restarts do not refetch. A failed refresh keeps serving the cached copy and
-  logs a warning; it never breaks the admin store page. The cache is tied to the index URL that
+  logs a warning; it never breaks the admin store page, and it does **not** renew the cache clock, so
+  staleness keeps growing (see *Freshness and trust bounds*). The cache is tied to the index URL that
   produced it: changing the store URL (configuration or Admin Settings) discards the previous
   source's catalogue instead of serving it, so the new URL takes effect immediately.
-- An index whose `generatedAt` is **older** than the cached one is refused (replay protection). An
-  operator who deliberately wants to undo a publish sets `Modules:Store:AllowIndexRollback`.
+- **The cache stores the signed byte pairs** (`index.json` + `.sig`, `publishers.json` + `.sig`) and
+  their verifying key id, not a re-serialised model. Every cache read re-runs the same signature and
+  pin check as the network path; a tampered or unverifiable cache is deleted and the document is
+  refetched. This is what stops a writer inside the data directory (a module process runs as the
+  same service account) from injecting an approved key. A cache written by an older build is
+  discarded cleanly.
+- An index whose `generatedAt` is **older** than the higher of the cached value and
+  `Modules:Store:MinCatalogueGeneratedAt` is refused (replay protection), including on a cold cache.
+  An operator who deliberately wants to undo a publish sets `Modules:Store:AllowIndexRollback`.
 - A package is downloaded only when its `<id>/<version>` directory has no file with the published
   size and SHA-256. The download is size-capped, hashed after arrival, and compared with the signed
   index entry before it is moved into place.
@@ -43,6 +51,9 @@ only adds *acquisition* (fetch, cache, download), never trust of its own.
   cannot redirect installs to a third-party host.
 - Index entries are validated before use: schema version 1, semver versions, 64-hex SHA-256, sane
   sizes, no duplicate `<id>@<version>`, and ids/versions that are safe path segments.
+- A scheduled CI job (`store-catalogue-compat`) fetches the **published** index, registry and one real
+  package and runs these same verifiers against the pinned key, so a store-side signing mistake is a
+  red build rather than a support ticket.
 
 ### The signed publisher registry
 
@@ -57,14 +68,24 @@ pinned store key → signed index + signed publisher registry → publisher key 
 
 - The registry is accepted only when its detached signature verifies against
   `Modules:Store:TrustedKeys` and the served bytes match the signed SHA-256. Its `generatedAt` is
-  replay-checked exactly like the index, and the verified copy is cached for `IndexCacheTtl`.
+  replay-checked exactly like the index, and the verified byte pair is cached for `IndexCacheTtl` and
+  re-verified on every read.
 - `Modules:Store:TrustStoreApprovedKeys` (default **true**) makes the keys the registry lists —
   inside their `validFrom`/`validTo` window — count as trusted. This is what lets an instance an
   operator does not control install a third-party module without hand-copying a key into
   configuration.
-- **The signature's `file` must be `publishers.json`**, and key validity is enforced even for locally
-  pinned keys: a key listed before `validFrom` or after `validTo` cannot verify a package and is
-  reported as `SIGNATURE_KEY_OUTSIDE_VALIDITY`.
+- **`verified` is mandatory for a publisher that lists keys.** A registry that gives keys to an
+  unverified publisher is rejected (fail closed: no store approval at all), and `official` implies
+  `verified`. Store approval therefore means "signed by a publisher with an ownership proof", not
+  "signed by anyone with a store account". Local pins remain the only way to trust an unverified
+  key.
+- **The signature's `file` must be `publishers.json`** (and `index.json` for the catalogue), and key
+  validity is enforced even for locally pinned keys: a key listed before `validFrom` or after
+  `validTo` cannot verify a package and is reported as `SIGNATURE_KEY_OUTSIDE_VALIDITY`. That is a
+  *trust* failure like an untrusted key, so an explicit `--allow-unverified` plus
+  `Modules:Store:AllowUnverified` can still install it and record the install as unverified; only
+  `SIGNATURE_KEY_REVOKED` is unoverridable. A small clock-skew tolerance (5 minutes) is applied so a
+  host whose clock lags the store does not refuse a publish made at the edge of a window.
 - The trust tier follows the registry's publisher flags (`official` / `verified-publisher` /
   community) when the catalogue has no entry for the version.
 - **Revocation wins.** A key in `revokedKeys`, or a publisher key entry with `revokedAt`, is refused
@@ -72,6 +93,14 @@ pinned store key → signed index + signed publisher registry → publisher key 
   `SIGNATURE_KEY_REVOKED` issue, which `--allow-unverified` cannot bypass. Revocation is enforced
   whenever the registry can be fetched, including when `TrustStoreApprovedKeys` is `false`; the local
   `Modules:Store:RevokedKeyIds` list keeps working when the store is unreachable.
+- **A store signing key can be revoked through the registry.** When the verified registry is signed
+  by a **different** pinned key and lists the key that signed the index in `revokedKeys`, the index
+  is refused (and a cached one is dropped). A registry signed by the same key it revokes is ignored —
+  a key cannot prove its own revocation. This is one hop only: a revocation of the revoking key is
+  not resolved transitively. Registry unavailable ⇒ unchanged pinned-keys-only behaviour.
+- **Publisher identity is bound to the verifying key.** When trust came from the registry, the
+  manifest's `publisher.id` must match the publisher that owns the approving key; a mismatch is a
+  blocking `SIGNATURE_PUBLISHER_MISMATCH`, because the store's own pipeline cannot produce it.
 - **Fail closed.** If the registry cannot be fetched or verified, nothing is store-approved: only
   locally pinned keys verify packages, and an unpinned key is untrusted as before.
 - Set `TrustStoreApprovedKeys` to `false` to require a local pin for every publisher key; keys the
@@ -83,6 +112,25 @@ Inspect the store's answer without installing anything:
 dotnetcloud module trust-check net-llabmik-2026   # APPROVED / REVOKED / NOT APPROVED
 dotnetcloud module trust-list                     # every key the registry lists
 ```
+
+### Freshness and trust bounds
+
+Instances verify independently and the store has no push channel, so revocation is only as fast as
+the slowest instance. Two bounds keep that predictable:
+
+- **`Modules:Store:MinCatalogueGeneratedAt`** (nullable, default unset) is an absolute floor for both
+  the index and the registry. A signature-valid but older document is refused, including on a cold
+  cache — the case a new instance, a restored backup or a re-imaged host hits every time. Set it to
+  the newest publication you know is current and raise it as the store publishes; a legitimate publish
+  is always newer, so it never blocks one.
+- **`Modules:Store:MaxRegistryStaleAge`** (default 24 hours) bounds how long a cached registry keeps
+  granting store-approved key trust when the store cannot be reached. A failed refresh no longer renews
+  the cache clock, so once the cached registry is older than this, store approval stops until a fresh
+  registry arrives. Locally pinned keys keep working. Zero or negative disables the bound.
+
+The fleet revocation SLA is therefore: `IndexCacheTtl` (default 1 h, lower it for faster revocation) plus
+at most `MaxRegistryStaleAge` of tolerance when the store is unreachable. The window is measured from
+the last successful refresh, not from process start, and a failed refresh is logged once, not per call.
 
 ## 2. The install state machine
 
@@ -110,9 +158,26 @@ The version replaced by an install is kept, so `dotnetcloud module rollback <id>
 can restore it. A rollback refuses a version the store has **withdrawn** (`yanked.json`), because
 restoring a revoked build is exactly the failure mode F16 describes.
 
+The installer also retains the **verified `.dncpkg` and its `.sig`** for every installed version
+(`modules/.packages/<id>/<version>/`). Rollback re-runs the normal verifier against that retained
+package before promoting it, so a key revoked after install, an expired window, or tampered retained
+bytes refuse the rollback with an actionable error. A version installed without a retained package (an
+older install, or one whose package could not be copied) also refuses — reinstall it from the store to
+enable a verified rollback. An install that was explicitly unverified keeps its unverified receipt and
+is not re-checked.
+
 A rollback swaps binaries only. Modules must ship **expand/contract** database migrations so that the
 older binaries keep working against the newer schema; the installer never drops or rewinds a module's
 data store.
+
+### Restore
+
+A backup contains the modules directory and the `InstalledModules` rows, so restoring one would
+otherwise be an unverified install path. After a database restore, every store-tier module is held
+back (`Disabled`) and re-checked against its install receipt and retained package; only modules that
+still verify are promoted to `RestartPending` and started. A module whose package is missing, whose key
+was revoked, or whose bytes no longer match stays stopped and is reported in the log — reinstall it
+from the store to start it again. Unverified sideloads stay stopped after a restore.
 
 ### Unverified installs (sideload)
 
@@ -188,6 +253,8 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
       "Mirrors": [],
       "CachePath": "store-cache",
       "IndexCacheTtl": "01:00:00",
+      "MinCatalogueGeneratedAt": null,
+      "MaxRegistryStaleAge": "1.00:00:00",
       "DownloadTimeout": "00:01:00",
       "DownloadBaseUrl": null,
       "DownloadOrigins": [],
@@ -212,7 +279,9 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
 | `IndexUrl`            | _(unset)_                                       | Published store index. When set it **replaces** the local feed; must be `https` (loopback `http` for dev).        |
 | `Mirrors`             | `[]`                                            | Additional index URLs tried in order when `IndexUrl` cannot be fetched or verified.                              |
 | `CachePath`           | `{DOTNETCLOUD_DATA_DIR}/store-cache`            | Where the verified index and downloaded packages are cached. Beside the application only when the data directory is unset.                 |
-| `IndexCacheTtl`       | 1 hour                                          | How long a cached index is served before it is refetched.                                                        |
+| `IndexCacheTtl`       | 1 hour                                          | How long a cached index is served before it is refetched. Lower it for a shorter revocation delay.              |
+| `MinCatalogueGeneratedAt` | _(unset)_                                   | Absolute floor for an index/registry `generatedAt`, including on a cold cache. ISO-8601; raises as the store publishes. |
+| `MaxRegistryStaleAge` | 24 hours                                        | How long a cached registry keeps granting store-approved key trust while the store is unreachable. 0 disables.  |
 | `DownloadTimeout`     | 60 s                                            | Per-request timeout for index and package downloads.                                                             |
 | `DownloadBaseUrl`     | the index origin                                | Base for relative `downloadUrl` values (`https://modules.dotnetcloud.net/`).                                    |
 | `DownloadOrigins`     | `[]`                                            | Extra origins an absolute `downloadUrl` may use. Same-origin is always allowed.                                  |

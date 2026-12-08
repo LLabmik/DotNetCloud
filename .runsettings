@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <RunSettings>
   <RunConfiguration>
-    <!-- Exclude integration tests by default -->
-    <TestCaseFilter>TestCategory!=Integration</TestCaseFilter>
+    <!-- Exclude integration tests by default. LiveCatalogue needs network access and the published
+         store's pinned public key; the store-catalogue-compat workflow runs it explicitly. -->
+    <TestCaseFilter>TestCategory!=Integration&amp;TestCategory!=LiveCatalogue</TestCaseFilter>
   </RunConfiguration>
 
   <!-- Data collection settings (optional) -->

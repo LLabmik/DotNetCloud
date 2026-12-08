@@ -1,8 +1,11 @@
 using System.IO.Compression;
 using DotNetCloud.Core.DTOs;
+using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Services;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace DotNetCloud.Core.Server.Tests.Services;
 
@@ -39,10 +42,18 @@ public class BackupServiceTests
     }
 
     private static BackupService CreateService()
-        => new(
+    {
+        // These tests exercise backup path handling, not restore; an empty provider supplies the
+        // scope factory the constructor needs.
+        var services = new ServiceCollection().BuildServiceProvider();
+
+        return new(
             NullLogger<BackupService>.Instance,
             new ConfigurationBuilder().Build(),
-            new DatabaseBackupTool(NullLogger<DatabaseBackupTool>.Instance));
+            new DatabaseBackupTool(NullLogger<DatabaseBackupTool>.Instance),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new ProcessSupervisorOptions()));
+    }
 
     private static BackupOptions FileOnlyOptions(string backupDirectory) => new()
     {

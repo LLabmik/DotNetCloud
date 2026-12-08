@@ -252,6 +252,13 @@ public static class PackageIssueCodes
     /// </summary>
     public const string SignatureKeyRevoked = "SIGNATURE_KEY_REVOKED";
 
+    /// <summary>
+    /// The store-approved signing key belongs to a different publisher than the one the package
+    /// manifest declares. The store's own pipeline cannot produce this, so the file did not come
+    /// through it; it is a blocking integrity failure.
+    /// </summary>
+    public const string SignaturePublisherMismatch = "SIGNATURE_PUBLISHER_MISMATCH";
+
     /// <summary>The package hash does not match the hash covered by the signature.</summary>
     public const string HashMismatch = "SIGNATURE_HASH_MISMATCH";
 

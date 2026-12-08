@@ -83,6 +83,29 @@ public sealed class ModuleStoreOptions
     public TimeSpan IndexCacheTtl { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// The oldest catalogue <c>generatedAt</c> this server will accept, including on a cold cache.
+    /// Default: <see langword="null" /> (no absolute floor; only the cached high-water mark applies).
+    /// </summary>
+    /// <remarks>
+    /// This closes the cold-start replay window: a validly signed but old index or registry is refused
+    /// even when there is no cached document to compare against. Set it to the time of the last
+    /// publication an operator knows is current and raise it as the store publishes; a legitimate
+    /// publish is always newer, so the floor never blocks one.
+    /// </remarks>
+    public DateTimeOffset? MinCatalogueGeneratedAt { get; set; }
+
+    /// <summary>
+    /// How long a cached publisher registry keeps granting store-approved key trust after the last
+    /// successful refresh. Default: 24 hours. Once exceeded, store approval stops until a fresh
+    /// registry is fetched; locally pinned keys keep working.
+    /// </summary>
+    /// <remarks>
+    /// A failed refresh no longer renews the cache timestamp, so an unreachable store cannot keep a
+    /// compromised publisher key productive indefinitely. A value of zero or less disables the bound.
+    /// </remarks>
+    public TimeSpan MaxRegistryStaleAge { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>
     /// Per-request timeout for the index and package downloads. Default: 60 seconds.
     /// </summary>
     public TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(60);
@@ -164,6 +187,58 @@ public sealed class ModuleStoreOptions
     /// </remarks>
     /// <returns>A shallow copy of these options.</returns>
     public ModuleStoreOptions Clone() => (ModuleStoreOptions)MemberwiseClone();
+
+    /// <summary>
+    /// Describes every configured pin that is not a well-formed Ed25519 public key.
+    /// </summary>
+    /// <remarks>
+    /// A truncated or mistyped pin currently fails closed with the same "signature does not verify"
+    /// message as an untrusted key, which sends an operator looking in the wrong place. Validating at
+    /// startup turns that into one actionable log line; the pin is still used (so verification keeps
+    /// failing closed) rather than silently dropped.
+    /// </remarks>
+    /// <returns>Human-readable problems, empty when every pin is well formed.</returns>
+    public IReadOnlyList<string> GetPinValidationProblems()
+    {
+        var problems = new List<string>();
+
+        foreach (var (keyId, publicKey) in TrustedKeys ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(keyId))
+            {
+                problems.Add("A pin has an empty key id.");
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(publicKey))
+            {
+                problems.Add($"Pin '{keyId}' has no public key.");
+                continue;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(publicKey.Trim());
+            }
+            catch (FormatException)
+            {
+                problems.Add(
+                    $"Pin '{keyId}' is not valid base64; it must be the base64 encoding of a 32-byte "
+                    + "Ed25519 public key.");
+                continue;
+            }
+
+            if (bytes.Length != Ed25519Signature.KeySizeBytes)
+            {
+                problems.Add(
+                    $"Pin '{keyId}' decodes to {bytes.Length} bytes; an Ed25519 public key is "
+                    + $"{Ed25519Signature.KeySizeBytes} bytes.");
+            }
+        }
+
+        return problems;
+    }
 
     /// <summary>
     /// The trusted keys with <see cref="RevokedKeyIds"/> removed.
