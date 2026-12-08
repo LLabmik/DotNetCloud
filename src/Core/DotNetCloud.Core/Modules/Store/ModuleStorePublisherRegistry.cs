@@ -196,9 +196,19 @@ public sealed class ModuleStorePublisherRegistry
         return approved.AsReadOnly();
     }
 
+    /// <summary>
+    /// The clock-skew tolerance applied to a key's validity window.
+    /// </summary>
+    /// <remarks>
+    /// Instance clocks are not authoritative and the store already allows slack when it validates a
+    /// detached signature (S-12). A publish made right at the edge of a window must not be refused by
+    /// a host whose clock is a few minutes behind, so the same bounded tolerance is applied here.
+    /// </remarks>
+    public static readonly TimeSpan ValidityClockSkew = TimeSpan.FromMinutes(5);
+
     private static bool IsWithinValidity(ModuleStorePublisherKey key, DateTimeOffset now) =>
-        (key.ValidFrom is null || key.ValidFrom <= now)
-        && (key.ValidTo is null || now < key.ValidTo);
+        (key.ValidFrom is null || key.ValidFrom - ValidityClockSkew <= now)
+        && (key.ValidTo is null || now < key.ValidTo + ValidityClockSkew);
 }
 
 /// <summary>One publisher and the signing keys the store associates with it.</summary>

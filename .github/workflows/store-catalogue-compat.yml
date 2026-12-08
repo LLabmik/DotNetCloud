@@ -1,0 +1,60 @@
+# =============================================================================
+# Store catalogue compatibility
+# =============================================================================
+# Fetches the PUBLISHED module store artefacts (index + signature, publisher
+# registry + signature, and one real package) and runs the client verifiers
+# against them. A store-side signing mistake — a rotated key not pinned, a
+# registry that no longer parses, a package whose bytes do not match — becomes
+# a red build instead of a support ticket (WS-J, review §8 item 6).
+#
+# Required repository variables (Settings → Secrets and variables → Actions →
+# Variables). Both values are public material, never a private key:
+#   STORE_SIGNING_KEY_ID      e.g. store-2027
+#   STORE_SIGNING_PUBLIC_KEY  base64 32-byte Ed25519 public key
+#
+# Optional: STORE_CATALOGUE_INDEX_URL to check a mirror or a staging catalogue.
+# =============================================================================
+
+name: Store catalogue compatibility
+
+on:
+  schedule:
+    # Daily, off the top of the hour so it does not pile onto other schedules.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: store-catalogue-compat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-published-catalogue:
+    name: Verify published catalogue
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: dotnet restore tests/DotNetCloud.Core.Server.Tests/DotNetCloud.Core.Server.Tests.csproj
+
+      - name: Verify published index, registry and package
+        env:
+          DOTNETCLOUD_LIVE_STORE_KEY_ID: ${{ vars.STORE_SIGNING_KEY_ID }}
+          DOTNETCLOUD_LIVE_STORE_PUBLIC_KEY: ${{ vars.STORE_SIGNING_PUBLIC_KEY }}
+          DOTNETCLOUD_LIVE_STORE_INDEX_URL: ${{ vars.STORE_CATALOGUE_INDEX_URL }}
+        run: >
+          dotnet test tests/DotNetCloud.Core.Server.Tests/DotNetCloud.Core.Server.Tests.csproj
+          --no-restore
+          --filter 'TestCategory=LiveCatalogue'
+          --logger 'console;verbosity=normal'

@@ -797,6 +797,18 @@ internal static class ModuleCommands
             : "unsigned";
         ConsoleOutput.WriteDetail("Signature", signature);
 
+        // Store approval and identity verification are different facts; show both so "trusted" is
+        // never read as "the store verified this publisher" (S-13).
+        ConsoleOutput.WriteDetail("Trust source", review.TrustSource);
+
+        if (review.RegistryPublisherId is not null)
+        {
+            ConsoleOutput.WriteDetail(
+                "Store publisher",
+                $"{review.RegistryPublisherId} "
+                + $"(identity {(review.PublisherVerified == true ? "verified by the store" : "NOT verified")})");
+        }
+
         if (review.IsAlreadyInstalled)
         {
             ConsoleOutput.WriteDetail("Installed", review.InstalledVersion ?? "(unknown)");

@@ -150,6 +150,9 @@ public static class ModuleStoreIndexReader
 {
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>The index file name the detached signature must name.</summary>
+    public const string FileName = "index.json";
+
     /// <summary>Reads a store index from raw bytes.</summary>
     /// <param name="indexBytes">The exact bytes that were signed.</param>
     /// <returns>The parsed index.</returns>
@@ -196,6 +199,14 @@ public static class ModuleStoreIndexReader
         {
             throw new ModulePackageException(
                 $"The store index signature uses unsupported algorithm '{signature.Algorithm}'.");
+        }
+
+        // Symmetry with the registry reader (S-5): the digest check already binds the bytes, but a
+        // signature that names a different document must never be accepted even if that ever changed.
+        if (!string.Equals(signature.File, FileName, StringComparison.Ordinal))
+        {
+            throw new ModulePackageException(
+                $"The store index signature is for '{signature.File}', not '{FileName}'.");
         }
 
         var digest = System.Security.Cryptography.SHA256.HashData(indexBytes);

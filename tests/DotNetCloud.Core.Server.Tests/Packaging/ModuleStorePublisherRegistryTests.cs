@@ -101,8 +101,8 @@ public class ModuleStorePublisherRegistryTests
             GeneratedAt = DateTimeOffset.UtcNow,
             Publishers =
             [
-                new ModuleStorePublisherEntry { Id = "example-org", Keys = [ToKey(key)] },
-                new ModuleStorePublisherEntry { Id = "other-org", Keys = [ToKey(key)] },
+                new ModuleStorePublisherEntry { Id = "example-org", Verified = true, Keys = [ToKey(key)] },
+                new ModuleStorePublisherEntry { Id = "other-org", Verified = true, Keys = [ToKey(key)] },
             ],
         });
 
@@ -110,6 +110,76 @@ public class ModuleStorePublisherRegistryTests
             ModuleStorePublisherRegistryReader.Parse(bytes));
 
         StringAssert.Contains(ex.Message, "more than once");
+    }
+
+    [TestMethod]
+    public void Parse_KeyedUnverifiedPublisher_Throws()
+    {
+        // S-13: an unverified publisher may never contribute an approved key.
+        var key = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var bytes = Serialize(new ModuleStorePublisherRegistry
+        {
+            GeneratedAt = DateTimeOffset.UtcNow,
+            Publishers =
+            [
+                new ModuleStorePublisherEntry { Id = "example-org", Verified = false, Keys = [ToKey(key)] },
+            ],
+        });
+
+        var ex = Assert.ThrowsExactly<ModulePackageException>(() =>
+            ModuleStorePublisherRegistryReader.Parse(bytes));
+
+        StringAssert.Contains(ex.Message, "unverified publisher");
+    }
+
+    [TestMethod]
+    public void Parse_OfficialButNotVerified_Throws()
+    {
+        var key = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var bytes = Serialize(new ModuleStorePublisherRegistry
+        {
+            GeneratedAt = DateTimeOffset.UtcNow,
+            Publishers =
+            [
+                new ModuleStorePublisherEntry { Id = "example-org", Official = true, Verified = false },
+            ],
+        });
+
+        var ex = Assert.ThrowsExactly<ModulePackageException>(() =>
+            ModuleStorePublisherRegistryReader.Parse(bytes));
+
+        StringAssert.Contains(ex.Message, "official");
+    }
+
+    [TestMethod]
+    public void FindApprovedKey_WithinClockSkewOfValidityStart_IsApproved()
+    {
+        // S-12: instance clocks are not authoritative; a publish at the edge of a window must not be
+        // refused by a host that is a few minutes behind.
+        var key = Ed25519Signature.GenerateKeyPair("publisher-key");
+        var registry = ModuleStorePublisherRegistryReader.Parse(Serialize(new ModuleStorePublisherRegistry
+        {
+            GeneratedAt = DateTimeOffset.UtcNow,
+            Publishers =
+            [
+                new ModuleStorePublisherEntry
+                {
+                    Id = "example-org",
+                    Verified = true,
+                    Keys =
+                    [
+                        new ModuleStorePublisherKey
+                        {
+                            KeyId = key.KeyId,
+                            PublicKey = key.PublicKey,
+                            ValidFrom = DateTimeOffset.UtcNow.AddMinutes(2),
+                        },
+                    ],
+                },
+            ],
+        }));
+
+        Assert.IsNotNull(registry.FindApprovedKey(key.KeyId, DateTimeOffset.UtcNow));
     }
 
     [TestMethod]
@@ -157,6 +227,7 @@ public class ModuleStorePublisherRegistryTests
                 new ModuleStorePublisherEntry
                 {
                     Id = "example-org",
+                    Verified = true,
                     Keys =
                     [
                         new ModuleStorePublisherKey
@@ -200,7 +271,7 @@ public class ModuleStorePublisherRegistryTests
                 {
                     Id = "example-org",
                     Name = "Example Org",
-                    Verified = false,
+                    Verified = true,
                     Official = false,
                     Keys = [ToKey(key)],
                 },

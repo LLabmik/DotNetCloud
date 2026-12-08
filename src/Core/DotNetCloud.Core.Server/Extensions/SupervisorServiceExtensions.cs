@@ -18,6 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DotNetCloud.Core.Server.Extensions;
 
@@ -165,7 +166,14 @@ internal static class SupervisorServiceExtensions
         // signed index (module store) without changing the installer or the admin API. The provider
         // layers the admin-editable store URL (SystemSettings) on top of that configuration and is
         // re-read at operation time, so saving a URL on /admin/settings needs no restart.
-        services.AddOptions<ModuleStoreOptions>().BindConfiguration(ModuleStoreOptions.SectionName);
+        services.AddOptions<ModuleStoreOptions>()
+            .BindConfiguration(ModuleStoreOptions.SectionName)
+            // Run the pin check once at startup: a mistyped pin otherwise only shows up as a
+            // generic "signature does not verify" on the first store operation (S-10).
+            .ValidateOnStart();
+        // Validate the pinned keys once at startup: a truncated or mistyped base64 pin otherwise
+        // fails closed with a generic "signature does not verify" message (S-10).
+        services.AddSingleton<IValidateOptions<ModuleStoreOptions>, ModuleStoreOptionsValidator>();
         services.AddHttpClient();
         services.AddSingleton(sp => new ModuleStoreSettingsProvider(
             sp.GetRequiredService<IDbContextFactory>(),

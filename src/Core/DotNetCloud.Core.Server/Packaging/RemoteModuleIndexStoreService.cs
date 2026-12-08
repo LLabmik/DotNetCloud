@@ -51,6 +51,19 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
     private const int MaxIndexBytes = 16 * 1024 * 1024;
     private const int MaxPublisherRegistryBytes = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// The on-disk cache format. Version 2 stores the exact signed byte pairs (document + detached
+    /// signature) and the verifying key id, so every cache read can re-run the same verification as
+    /// the network path; a cache written by an older build is discarded.
+    /// </summary>
+    private const int CacheFormatVersion = 2;
+
+    /// <summary>
+    /// How long a failed refresh waits before retrying, so a dead store is not hit on every call.
+    /// The cached document keeps being served while its own age keeps growing (freshness floor).
+    /// </summary>
+    private static readonly TimeSpan FailedRefreshRetryInterval = TimeSpan.FromMinutes(1);
+
     private static readonly JsonSerializerOptions StateJsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -68,8 +81,17 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
     private ModuleStoreIndex? _index;
     private Uri? _downloadBaseUri;
     private DateTimeOffset _indexCachedAtUtc;
+    private string? _indexKeyId;
+
     private ModuleStorePublisherRegistry? _publisherRegistry;
     private DateTimeOffset _publisherRegistryCachedAtUtc;
+    private string? _publisherRegistryKeyId;
+
+    private DateTimeOffset _indexRetryAfterUtc;
+    private DateTimeOffset _registryRetryAfterUtc;
+    private bool _staleRegistryWarningLogged;
+    private bool _selfRevocationLogged;
+    private readonly HashSet<string> _pinDriftWarned = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a new instance of the <see cref="RemoteModuleIndexStoreService"/> class.</summary>
     /// <param name="http">The HTTP client used for index and package downloads.</param>
@@ -222,35 +244,48 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 return _publisherRegistry;
             }
 
-            if (_publisherRegistry is null && await TryReadPublisherRegistryCacheAsync(cancellationToken) is { } cached)
+            // A failed refresh keeps the cached copy, but a dead host must not be hit on every call.
+            if (_publisherRegistry is not null && _time.GetUtcNow() < _registryRetryAfterUtc)
             {
-                _publisherRegistry = cached.Registry;
-                _publisherRegistryCachedAtUtc = cached.FetchedAtUtc;
+                return DropStoreApprovalWhenTooStale();
+            }
+
+            if (_publisherRegistry is null
+                && await TryReadPublisherRegistryCacheAsync(cancellationToken) is { } cached)
+            {
+                ApplyRegistryTrust(cached.Registry, cached.KeyId, cached.FetchedAtUtc);
+                ApplyIndexKeyRevocationOnRegistryChange();
 
                 if (!IsPublisherRegistryExpired())
                 {
-                    return _publisherRegistry;
+                    return DropStoreApprovalWhenTooStale();
                 }
             }
 
             try
             {
                 var fetched = await FetchPublisherRegistryAsync(cancellationToken);
-                _publisherRegistry = fetched.Registry;
-                _publisherRegistryCachedAtUtc = _time.GetUtcNow();
+                ApplyRegistryTrust(fetched.Registry, fetched.KeyId, _time.GetUtcNow());
+                _registryRetryAfterUtc = default;
 
                 await WritePublisherRegistryCacheAsync(fetched, cancellationToken);
+                ApplyIndexKeyRevocationOnRegistryChange();
+                WarnOnPinDrift(fetched.Registry);
+
                 return _publisherRegistry;
             }
             catch (Exception ex) when (IsTransportFailure(ex) && _publisherRegistry is not null)
             {
+                // Do NOT renew the timestamp: an unreachable store must not keep a stale trust
+                // decision alive forever (S-4). The age keeps growing and the store-approval
+                // ceiling below eventually applies.
                 _logger.LogWarning(
                     "Refreshing the store publisher registry failed; serving the cached copy generated "
                     + "{GeneratedAt:u}: {Error}",
                     _publisherRegistry.GeneratedAt, LogSanitizer.Sanitize(ex.Message));
 
-                _publisherRegistryCachedAtUtc = _time.GetUtcNow();
-                return _publisherRegistry;
+                _registryRetryAfterUtc = _time.GetUtcNow() + FailedRefreshRetryInterval;
+                return DropStoreApprovalWhenTooStale();
             }
             catch (Exception ex) when (IsTransportFailure(ex))
             {
@@ -267,6 +302,165 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         finally
         {
             _registryGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stops granting store-approved trust once the cached registry is older than
+    /// <see cref="ModuleStoreOptions.MaxRegistryStaleAge"/>, keeping local pins working.
+    /// </summary>
+    private ModuleStorePublisherRegistry? DropStoreApprovalWhenTooStale()
+    {
+        var maxAge = _options.MaxRegistryStaleAge;
+
+        if (_publisherRegistry is null || maxAge <= TimeSpan.Zero)
+        {
+            return _publisherRegistry;
+        }
+
+        var age = _time.GetUtcNow() - _publisherRegistryCachedAtUtc;
+        if (age <= maxAge)
+        {
+            return _publisherRegistry;
+        }
+
+        if (!_staleRegistryWarningLogged)
+        {
+            _staleRegistryWarningLogged = true;
+            _logger.LogWarning(
+                "The store publisher registry has not been refreshed for {Age} (limit {MaxAge}); "
+                + "store-approved keys are no longer trusted until the store answers again. Locally "
+                + "pinned keys are unaffected.",
+                age, maxAge);
+        }
+
+        _publisherRegistry = null;
+        _publisherRegistryKeyId = null;
+        return null;
+    }
+
+    private void ApplyRegistryTrust(
+        ModuleStorePublisherRegistry registry, string keyId, DateTimeOffset fetchedAtUtc)
+    {
+        _publisherRegistry = registry;
+        _publisherRegistryKeyId = keyId;
+        _publisherRegistryCachedAtUtc = fetchedAtUtc;
+        _staleRegistryWarningLogged = false;
+    }
+
+    /// <summary>
+    /// Enforces the store-key revocation rule (S-2): a registry signed by a <b>different</b> pinned
+    /// key may revoke the key that signed the index. A key cannot prove its own revocation.
+    /// </summary>
+    /// <param name="indexKeyId">The key id that signed the index.</param>
+    /// <param name="sourceUrl">The index source, named in the refusal.</param>
+    /// <param name="cancellationToken">The token that abandons the check.</param>
+    /// <exception cref="ModulePackageException">The verified registry revokes the index key.</exception>
+    private async Task EnsureIndexKeyNotRevokedAsync(
+        string indexKeyId, string sourceUrl, CancellationToken cancellationToken)
+    {
+        // Ordering: the index has already verified; the registry URL comes from configuration, not
+        // from the index, so fetching it here cannot recurse through index parsing.
+        var registry = await GetPublisherRegistryAsync(cancellationToken);
+
+        if (registry is null || _publisherRegistryKeyId is null)
+        {
+            // Registry unavailable or unverifiable: behaviour is exactly the pinned-keys-only rule.
+            return;
+        }
+
+        if (string.Equals(_publisherRegistryKeyId, indexKeyId, StringComparison.Ordinal))
+        {
+            if (!_selfRevocationLogged)
+            {
+                _selfRevocationLogged = true;
+                _logger.LogInformation(
+                    "The store publisher registry is signed by '{KeyId}' and was not checked for a "
+                    + "revocation of that same key; a key cannot prove its own revocation.",
+                    LogSanitizer.Sanitize(indexKeyId));
+            }
+
+            return;
+        }
+
+        if (!registry.IsKeyRevoked(indexKeyId))
+        {
+            return;
+        }
+
+        var reason = registry.GetRevocationReason(indexKeyId);
+
+        throw new ModulePackageException(
+            $"The store index from {sourceUrl} is signed by '{indexKeyId}', which the store has revoked "
+            + $"(registry signed by '{_publisherRegistryKeyId}'"
+            + (string.IsNullOrWhiteSpace(reason) ? ")." : $": {reason}).")
+            + " Pin the new store key in Modules:Store:TrustedKeys and remove the revoked key.");
+    }
+
+    /// <summary>
+    /// Re-evaluates the in-memory index when the registry changes, so a revocation published
+    /// mid-run takes effect within one registry refresh instead of waiting for the index TTL.
+    /// </summary>
+    private void ApplyIndexKeyRevocationOnRegistryChange()
+    {
+        if (_index is null
+            || _indexKeyId is null
+            || _publisherRegistry is null
+            || _publisherRegistryKeyId is null
+            || string.Equals(_publisherRegistryKeyId, _indexKeyId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!_publisherRegistry.IsKeyRevoked(_indexKeyId))
+        {
+            return;
+        }
+
+        _logger.LogWarning(
+            "The store has revoked the key that signed the cached index ('{IndexKeyId}', registry "
+            + "signed by '{RegistryKeyId}'); the catalogue is dropped and will be refused until a "
+            + "valid index arrives.",
+            LogSanitizer.Sanitize(_indexKeyId), LogSanitizer.Sanitize(_publisherRegistryKeyId));
+
+        _index = null;
+        _downloadBaseUri = null;
+        _indexKeyId = null;
+        _indexCachedAtUtc = default;
+        DeleteIndexCacheFiles();
+    }
+
+    /// <summary>
+    /// Logs once per key id when a locally pinned public key differs from the registry entry the
+    /// store publishes for that id (S-10): a truncated pin otherwise fails with a generic message.
+    /// </summary>
+    private void WarnOnPinDrift(ModuleStorePublisherRegistry registry)
+    {
+        foreach (var (keyId, pinnedKey) in _options.GetEffectiveTrustedKeys())
+        {
+            if (_pinDriftWarned.Contains(keyId))
+            {
+                continue;
+            }
+
+            foreach (var publisher in registry.Publishers ?? [])
+            {
+                foreach (var key in publisher.Keys ?? [])
+                {
+                    if (!string.Equals(key.KeyId, keyId, StringComparison.Ordinal)
+                        || string.Equals(key.PublicKey?.Trim(), pinnedKey, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    _pinDriftWarned.Add(keyId);
+                    _logger.LogWarning(
+                        "The pinned public key for '{KeyId}' differs from the key the store publishes "
+                        + "for that id. Verification fails closed; re-copy the key from the store if the "
+                        + "pin is stale.",
+                        LogSanitizer.Sanitize(keyId));
+                }
+            }
         }
     }
 
@@ -313,11 +507,18 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 return _index;
             }
 
+            // A failed refresh keeps the cached copy, but a dead host must not be hit on every call.
+            if (_index is not null && _time.GetUtcNow() < _indexRetryAfterUtc)
+            {
+                return _index;
+            }
+
             if (_index is null && await TryReadCacheAsync(cancellationToken) is { } cached)
             {
                 _index = cached.Index;
                 _downloadBaseUri = cached.DownloadBaseUri;
                 _indexCachedAtUtc = cached.FetchedAtUtc;
+                _indexKeyId = cached.KeyId;
 
                 if (!IsIndexExpired())
                 {
@@ -326,9 +527,16 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
             }
 
             var fetched = await FetchAsync(cancellationToken);
+
+            // The index verified; before it is used, apply the store-key revocation rule against the
+            // verified registry (S-2). An unavailable registry means the pinned-keys-only rule.
+            await EnsureIndexKeyNotRevokedAsync(fetched.KeyId, fetched.SourceUrl, cancellationToken);
+
             _index = fetched.Index;
             _downloadBaseUri = fetched.DownloadBaseUri;
+            _indexKeyId = fetched.KeyId;
             _indexCachedAtUtc = _time.GetUtcNow();
+            _indexRetryAfterUtc = default;
 
             await WriteCacheAsync(fetched, cancellationToken);
             return _index;
@@ -336,12 +544,12 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         catch (Exception ex) when (IsTransportFailure(ex) && _index is not null)
         {
             // A refresh failure never breaks the store page: the last verified index keeps being
-            // served, and the clock is pushed forward so a dead host is not hit on every call.
+            // served, but its timestamp is NOT renewed, so staleness keeps growing (S-4).
             _logger.LogWarning(
                 "Refreshing the module store index failed; serving the cached copy generated {GeneratedAt:u}: {Error}",
                 _index.GeneratedAt, LogSanitizer.Sanitize(ex.Message));
 
-            _indexCachedAtUtc = _time.GetUtcNow();
+            _indexRetryAfterUtc = _time.GetUtcNow() + FailedRefreshRetryInterval;
             return _index;
         }
         finally
@@ -350,8 +558,7 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         }
     }
 
-    private async Task<(ModuleStoreIndex Index, Uri DownloadBaseUri, string SourceUrl)> FetchAsync(
-        CancellationToken cancellationToken)
+    private async Task<FetchedIndex> FetchAsync(CancellationToken cancellationToken)
     {
         var candidates = GetIndexUrls();
         var errors = new List<string>();
@@ -374,7 +581,13 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                     "Module store index verified with key {KeyId}: {PackageCount} package(s), generated {GeneratedAt:u}",
                     LogSanitizer.Sanitize(keyId), index.Packages.Count, index.GeneratedAt);
 
-                return (index, GetDownloadBaseUri(candidate), candidate.AbsoluteUri);
+                return new FetchedIndex(
+                    index,
+                    indexBytes,
+                    signatureBytes,
+                    GetDownloadBaseUri(candidate),
+                    candidate.AbsoluteUri,
+                    keyId);
             }
             catch (Exception ex) when (IsTransportFailure(ex))
             {
@@ -425,22 +638,31 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
 
     private void EnsureNoReplay(ModuleStoreIndex index, Uri source)
     {
-        if (_options.AllowIndexRollback || _index is null)
+        if (_options.AllowIndexRollback)
         {
             return;
         }
 
-        if (index.GeneratedAt < _index.GeneratedAt)
+        // The floor is max(cached high-water mark, configured floor). On a cold cache only the
+        // configured floor applies, which closes the "validly signed old document" window (S-4).
+        var floor = _index?.GeneratedAt;
+
+        if (_options.MinCatalogueGeneratedAt is { } configured
+            && (floor is null || configured > floor))
+        {
+            floor = configured;
+        }
+
+        if (floor is { } minimum && index.GeneratedAt < minimum)
         {
             throw new ModulePackageException(
-                $"The index at {source} reports generatedAt {index.GeneratedAt:u}, older than the verified "
-                + $"cached index ({_index.GeneratedAt:u}). Refusing a possible replay; set "
-                + "Modules:Store:AllowIndexRollback to accept a deliberate rollback.");
+                $"The index at {source} reports generatedAt {index.GeneratedAt:u}, older than {minimum:u} "
+                + "(the cached high-water mark or Modules:Store:MinCatalogueGeneratedAt). Refusing a "
+                + "possible replay; a legitimate publish is always newer.");
         }
     }
 
-    private async Task<(ModuleStorePublisherRegistry Registry, string SourceUrl)> FetchPublisherRegistryAsync(
-        CancellationToken cancellationToken)
+    private async Task<FetchedRegistry> FetchPublisherRegistryAsync(CancellationToken cancellationToken)
     {
         var candidates = GetPublisherRegistryUrls();
         var errors = new List<string>();
@@ -469,7 +691,12 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                     registry.RevokedKeys.Count,
                     registry.GeneratedAt);
 
-                return (registry, candidate.AbsoluteUri);
+                return new FetchedRegistry(
+                    registry,
+                    registryBytes,
+                    signatureBytes,
+                    candidate.AbsoluteUri,
+                    keyId);
             }
             catch (Exception ex) when (IsTransportFailure(ex))
             {
@@ -508,17 +735,26 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
 
     private void EnsureNoPublisherRegistryReplay(ModuleStorePublisherRegistry registry, Uri source)
     {
-        if (_options.AllowIndexRollback || _publisherRegistry is null)
+        if (_options.AllowIndexRollback)
         {
             return;
         }
 
-        if (registry.GeneratedAt < _publisherRegistry.GeneratedAt)
+        var floor = _publisherRegistry?.GeneratedAt;
+
+        if (_options.MinCatalogueGeneratedAt is { } configured
+            && (floor is null || configured > floor))
+        {
+            floor = configured;
+        }
+
+        if (floor is { } minimum && registry.GeneratedAt < minimum)
         {
             throw new ModulePackageException(
                 $"The publisher registry at {source} reports generatedAt {registry.GeneratedAt:u}, older "
-                + $"than the verified cached registry ({_publisherRegistry.GeneratedAt:u}). Refusing a "
-                + "possible replay; set Modules:Store:AllowIndexRollback to accept a deliberate rollback.");
+                + $"than {minimum:u} (the cached high-water mark or "
+                + "Modules:Store:MinCatalogueGeneratedAt). Refusing a possible replay; a legitimate "
+                + "publish is always newer.");
         }
     }
 
@@ -772,13 +1008,18 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
     // Disk cache
     // ---------------------------------------------------------------------
 
-    private async Task<(ModuleStoreIndex Index, Uri DownloadBaseUri, DateTimeOffset FetchedAtUtc)?> TryReadCacheAsync(
-        CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the cached index and re-runs the full network verification (signature, pin, key id,
+    /// source binding, freshness and store-key revocation) on the cached bytes (S-1, S-2).
+    /// </summary>
+    private async Task<(ModuleStoreIndex Index, Uri DownloadBaseUri, DateTimeOffset FetchedAtUtc, string KeyId)?>
+        TryReadCacheAsync(CancellationToken cancellationToken)
     {
         var indexPath = GetCachedIndexPath();
+        var signaturePath = GetCachedIndexSignaturePath();
         var statePath = Path.Combine(Path.GetDirectoryName(indexPath)!, CacheStateFileName);
 
-        if (!File.Exists(indexPath) || !File.Exists(statePath))
+        if (!File.Exists(indexPath) || !File.Exists(signaturePath) || !File.Exists(statePath))
         {
             return null;
         }
@@ -788,13 +1029,31 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
             var state = JsonSerializer.Deserialize<CacheState>(
                 await File.ReadAllTextAsync(statePath, cancellationToken), StateJsonOptions);
 
-            if (state is null)
+            if (state is null || state.FormatVersion != CacheFormatVersion || string.IsNullOrWhiteSpace(state.KeyId))
             {
+                // A cache written by an older build (or a hand-made one) is discarded, not trusted.
+                DeleteIndexCacheFiles();
                 return null;
             }
 
-            var index = ModuleStoreIndexReader.Parse(
-                await File.ReadAllBytesAsync(indexPath, cancellationToken));
+            var indexBytes = await File.ReadAllBytesAsync(indexPath, cancellationToken);
+            var signatureBytes = await File.ReadAllBytesAsync(signaturePath, cancellationToken);
+
+            var signature = ParseSignature(signatureBytes, "cached store index");
+            var keyId = ModuleStoreIndexReader.VerifySignature(
+                indexBytes, signature, _options.GetEffectiveTrustedKeys());
+
+            if (!string.Equals(keyId, state.KeyId, StringComparison.Ordinal))
+            {
+                _logger.LogWarning(
+                    "The cached store index at {Path} was not signed by the key its state records; "
+                    + "it will be refetched.",
+                    indexPath);
+                DeleteIndexCacheFiles();
+                return null;
+            }
+
+            var index = ModuleStoreIndexReader.Parse(indexBytes);
 
             var sourceUri = Uri.TryCreate(state.SourceUrl, UriKind.Absolute, out var parsed)
                 ? parsed
@@ -811,43 +1070,60 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 return null;
             }
 
-            return (index, GetDownloadBaseUri(sourceUri), state.FetchedAtUtc);
+            EnsureNoReplay(index, sourceUri);
+
+            // Same rule as the network path: a verified registry may revoke the cached index key.
+            try
+            {
+                await EnsureIndexKeyNotRevokedAsync(keyId, state.SourceUrl ?? sourceUri.AbsoluteUri, cancellationToken);
+            }
+            catch (ModulePackageException)
+            {
+                DeleteIndexCacheFiles();
+                return null;
+            }
+
+            return (index, GetDownloadBaseUri(sourceUri), state.FetchedAtUtc, keyId);
         }
         catch (Exception ex) when (ex is JsonException or IOException or ModulePackageException
                                        or UnauthorizedAccessException)
         {
             _logger.LogWarning(
-                "The cached module store index at {Path} is unreadable and will be refetched: {Error}",
+                "The cached module store index at {Path} is unusable and will be refetched: {Error}",
                 indexPath, LogSanitizer.Sanitize(ex.Message));
 
+            DeleteIndexCacheFiles();
             return null;
         }
     }
 
-    private async Task WriteCacheAsync(
-        (ModuleStoreIndex Index, Uri DownloadBaseUri, string SourceUrl) fetched, CancellationToken cancellationToken)
+    private async Task WriteCacheAsync(FetchedIndex fetched, CancellationToken cancellationToken)
     {
         try
         {
             var indexPath = GetCachedIndexPath();
+            var signaturePath = GetCachedIndexSignaturePath();
             var directory = Path.GetDirectoryName(indexPath)!;
             Directory.CreateDirectory(directory);
 
             var state = new CacheState
             {
+                FormatVersion = CacheFormatVersion,
                 FetchedAtUtc = _time.GetUtcNow(),
                 GeneratedAtUtc = fetched.Index.GeneratedAt,
                 SourceUrl = fetched.SourceUrl,
+                KeyId = fetched.KeyId,
             };
 
             var temporaryIndexPath = indexPath + ".part";
+            var temporarySignaturePath = signaturePath + ".part";
             var temporaryStatePath = Path.Combine(directory, CacheStateFileName) + ".part";
 
-            // The cache holds the exact bytes that were verified; the signature is not re-checked on
-            // read because only this process writes here (and a writer able to reach this directory
-            // can already replace the installed modules).
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(fetched.Index, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            await File.WriteAllBytesAsync(temporaryIndexPath, bytes, cancellationToken);
+            // The cache holds the exact bytes that were verified plus the detached signature, so a
+            // later read can prove they are still the store's bytes rather than trusting this
+            // directory's contents (S-1).
+            await File.WriteAllBytesAsync(temporaryIndexPath, fetched.IndexBytes, cancellationToken);
+            await File.WriteAllBytesAsync(temporarySignaturePath, fetched.SignatureBytes, cancellationToken);
 
             await File.WriteAllTextAsync(
                 temporaryStatePath,
@@ -855,6 +1131,7 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 cancellationToken);
 
             File.Move(temporaryIndexPath, indexPath, overwrite: true);
+            File.Move(temporarySignaturePath, signaturePath, overwrite: true);
             File.Move(temporaryStatePath, Path.Combine(directory, CacheStateFileName), overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -865,13 +1142,18 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         }
     }
 
-    private async Task<(ModuleStorePublisherRegistry Registry, DateTimeOffset FetchedAtUtc)?>
+    /// <summary>
+    /// Reads the cached publisher registry and re-verifies its signature before it can grant key
+    /// trust (S-1). An unverifiable cache is deleted, never served.
+    /// </summary>
+    private async Task<(ModuleStorePublisherRegistry Registry, DateTimeOffset FetchedAtUtc, string KeyId)?>
         TryReadPublisherRegistryCacheAsync(CancellationToken cancellationToken)
     {
         var registryPath = GetCachedPublisherRegistryPath();
+        var signaturePath = GetCachedPublisherRegistrySignaturePath();
         var statePath = Path.Combine(Path.GetDirectoryName(registryPath)!, PublisherRegistryStateFileName);
 
-        if (!File.Exists(registryPath) || !File.Exists(statePath))
+        if (!File.Exists(registryPath) || !File.Exists(signaturePath) || !File.Exists(statePath))
         {
             return null;
         }
@@ -881,13 +1163,30 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
             var state = JsonSerializer.Deserialize<CacheState>(
                 await File.ReadAllTextAsync(statePath, cancellationToken), StateJsonOptions);
 
-            if (state is null)
+            if (state is null || state.FormatVersion != CacheFormatVersion || string.IsNullOrWhiteSpace(state.KeyId))
             {
+                DeletePublisherRegistryCacheFiles();
                 return null;
             }
 
-            var registry = ModuleStorePublisherRegistryReader.Parse(
-                await File.ReadAllBytesAsync(registryPath, cancellationToken));
+            var registryBytes = await File.ReadAllBytesAsync(registryPath, cancellationToken);
+            var signatureBytes = await File.ReadAllBytesAsync(signaturePath, cancellationToken);
+
+            var signature = ParseSignature(signatureBytes, "cached publisher registry");
+            var keyId = ModuleStorePublisherRegistryReader.VerifySignature(
+                registryBytes, signature, _options.GetEffectiveTrustedKeys());
+
+            if (!string.Equals(keyId, state.KeyId, StringComparison.Ordinal))
+            {
+                _logger.LogWarning(
+                    "The cached publisher registry at {Path} was not signed by the key its state records; "
+                    + "it will be refetched.",
+                    registryPath);
+                DeletePublisherRegistryCacheFiles();
+                return null;
+            }
+
+            var registry = ModuleStorePublisherRegistryReader.Parse(registryBytes);
 
             var sourceUri = Uri.TryCreate(state.SourceUrl, UriKind.Absolute, out var parsed) ? parsed : null;
 
@@ -902,41 +1201,47 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 return null;
             }
 
-            return (registry, state.FetchedAtUtc);
+            EnsureNoPublisherRegistryReplay(registry, sourceUri);
+
+            return (registry, state.FetchedAtUtc, keyId);
         }
         catch (Exception ex) when (ex is JsonException or IOException or ModulePackageException
                                        or UnauthorizedAccessException)
         {
             _logger.LogWarning(
-                "The cached publisher registry at {Path} is unreadable and will be refetched: {Error}",
+                "The cached publisher registry at {Path} is unusable and will be refetched: {Error}",
                 registryPath, LogSanitizer.Sanitize(ex.Message));
 
+            DeletePublisherRegistryCacheFiles();
             return null;
         }
     }
 
     private async Task WritePublisherRegistryCacheAsync(
-        (ModuleStorePublisherRegistry Registry, string SourceUrl) fetched, CancellationToken cancellationToken)
+        FetchedRegistry fetched, CancellationToken cancellationToken)
     {
         try
         {
             var registryPath = GetCachedPublisherRegistryPath();
+            var signaturePath = GetCachedPublisherRegistrySignaturePath();
             var directory = Path.GetDirectoryName(registryPath)!;
             Directory.CreateDirectory(directory);
 
             var state = new CacheState
             {
+                FormatVersion = CacheFormatVersion,
                 FetchedAtUtc = _time.GetUtcNow(),
                 GeneratedAtUtc = fetched.Registry.GeneratedAt,
                 SourceUrl = fetched.SourceUrl,
+                KeyId = fetched.KeyId,
             };
 
             var temporaryRegistryPath = registryPath + ".part";
+            var temporarySignaturePath = signaturePath + ".part";
             var temporaryStatePath = Path.Combine(directory, PublisherRegistryStateFileName) + ".part";
 
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(
-                fetched.Registry, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            await File.WriteAllBytesAsync(temporaryRegistryPath, bytes, cancellationToken);
+            await File.WriteAllBytesAsync(temporaryRegistryPath, fetched.RegistryBytes, cancellationToken);
+            await File.WriteAllBytesAsync(temporarySignaturePath, fetched.SignatureBytes, cancellationToken);
 
             await File.WriteAllTextAsync(
                 temporaryStatePath,
@@ -944,6 +1249,7 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
                 cancellationToken);
 
             File.Move(temporaryRegistryPath, registryPath, overwrite: true);
+            File.Move(temporarySignaturePath, signaturePath, overwrite: true);
             File.Move(temporaryStatePath, Path.Combine(directory, PublisherRegistryStateFileName), overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -953,11 +1259,37 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         }
     }
 
+    private void DeleteIndexCacheFiles() =>
+        DeleteCacheFiles(
+            GetCachedIndexPath(),
+            GetCachedIndexSignaturePath(),
+            Path.Combine(Path.GetDirectoryName(GetCachedIndexPath())!, CacheStateFileName));
+
+    private void DeletePublisherRegistryCacheFiles() =>
+        DeleteCacheFiles(
+            GetCachedPublisherRegistryPath(),
+            GetCachedPublisherRegistrySignaturePath(),
+            Path.Combine(Path.GetDirectoryName(GetCachedPublisherRegistryPath())!, PublisherRegistryStateFileName));
+
+    private static void DeleteCacheFiles(params string[] paths)
+    {
+        foreach (var path in paths)
+        {
+            TryDelete(path);
+        }
+    }
+
     private string GetCachedPublisherRegistryPath() =>
         Path.Combine(GetCacheRoot(), "index", PublisherRegistryFileName);
 
+    private string GetCachedPublisherRegistrySignaturePath() =>
+        Path.Combine(GetCacheRoot(), "index", PublisherRegistryFileName + ModulePackageFormat.SignatureExtension);
+
     private string GetCachedIndexPath() =>
         Path.Combine(GetCacheRoot(), "index", IndexFileName);
+
+    private string GetCachedIndexSignaturePath() =>
+        Path.Combine(GetCacheRoot(), "index", IndexFileName + ModulePackageFormat.SignatureExtension);
     private string GetPackageCacheRoot() =>
         Path.Combine(GetCacheRoot(), "packages");
 
@@ -1103,16 +1435,39 @@ public sealed class RemoteModuleIndexStoreService : IModuleStoreService
         }
     }
 
-    /// <summary>The persisted cache metadata for the last verified index.</summary>
+    /// <summary>A verified index plus the exact bytes needed to cache and re-verify it.</summary>
+    private sealed record FetchedIndex(
+        ModuleStoreIndex Index,
+        byte[] IndexBytes,
+        byte[] SignatureBytes,
+        Uri DownloadBaseUri,
+        string SourceUrl,
+        string KeyId);
+
+    /// <summary>A verified registry plus the exact bytes needed to cache and re-verify it.</summary>
+    private sealed record FetchedRegistry(
+        ModuleStorePublisherRegistry Registry,
+        byte[] RegistryBytes,
+        byte[] SignatureBytes,
+        string SourceUrl,
+        string KeyId);
+
+    /// <summary>The persisted cache metadata for the last verified index or registry.</summary>
     private sealed class CacheState
     {
-        /// <summary>Gets or sets when the index was fetched.</summary>
+        /// <summary>Gets the cache format version; a mismatch discards the cache.</summary>
+        public int FormatVersion { get; init; }
+
+        /// <summary>Gets or sets when the document was fetched.</summary>
         public DateTimeOffset FetchedAtUtc { get; init; }
 
-        /// <summary>Gets or sets the index's own <c>generatedAt</c>.</summary>
+        /// <summary>Gets or sets the document's own <c>generatedAt</c>.</summary>
         public DateTimeOffset GeneratedAtUtc { get; init; }
 
-        /// <summary>Gets or sets the index URL the copy came from.</summary>
+        /// <summary>Gets or sets the URL the copy came from.</summary>
         public string? SourceUrl { get; init; }
+
+        /// <summary>Gets or sets the id of the pin that verified the cached bytes.</summary>
+        public string? KeyId { get; init; }
     }
 }
