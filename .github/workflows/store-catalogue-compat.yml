@@ -48,6 +48,14 @@ jobs:
       - name: Restore
         run: dotnet restore tests/DotNetCloud.Core.Server.Tests/DotNetCloud.Core.Server.Tests.csproj
 
+      # Without the pinned key the test calls Assert.Inconclusive, which MSTest reports as *skipped*:
+      # the job would go green every day while verifying nothing at all. Fail instead.
+      - name: Require the pinned store key
+        if: vars.STORE_SIGNING_KEY_ID == '' || vars.STORE_SIGNING_PUBLIC_KEY == ''
+        run: |
+          echo "::error::Set the STORE_SIGNING_KEY_ID and STORE_SIGNING_PUBLIC_KEY repository variables. Without them this workflow skips the only test that verifies the published catalogue."
+          exit 1
+
       - name: Verify published index, registry and package
         env:
           DOTNETCLOUD_LIVE_STORE_KEY_ID: ${{ vars.STORE_SIGNING_KEY_ID }}
