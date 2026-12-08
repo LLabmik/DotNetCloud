@@ -573,11 +573,17 @@ public class Program
         // Antiforgery cookie hardening. The framework default (SameAsRequest) can emit the
         // antiforgery cookie without the Secure flag when the request scheme is ambiguous
         // behind a proxy; the app is HTTPS-only (HSTS), so force Secure + HttpOnly + Strict.
+        // Development escape hatch: the Blazor <AntiforgeryToken> component throws when
+        // SecurePolicy is Always and the request is plain HTTP, so a local http:// dev
+        // instance can opt into SameAsRequest with Security:AllowInsecureCookies=true.
+        var allowInsecureCookies = builder.Configuration.GetValue("Security:AllowInsecureCookies", false);
         builder.Services.AddAntiforgery(options =>
         {
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
-            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            options.Cookie.SecurePolicy = allowInsecureCookies
+                ? CookieSecurePolicy.SameAsRequest
+                : CookieSecurePolicy.Always;
         });
 
         builder.Services.AddCascadingAuthenticationState();
