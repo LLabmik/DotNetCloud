@@ -51,8 +51,14 @@
 > validator/CI (WS-B), opsec scrub of the second key copy and internal hosts (WS-C), Publisher/Reviewer/Auditor
 > roles with server-side membership policies and two-person key approval (WS-L), and DB-driven registry
 > publication (`sign-registry.yml`, `Recorded → Publishing → Published | Failed`) with the signing key kept out
-> of the web app (WS-M). Client tests: 1,869 green; store tools/scanner/web suites green. `publishers.json` must
-> be re-signed by CI (or with `STORE_SIGNING_KEY`) before `validate`/`verify-publishers` go green on the branch.
+> of the web app (WS-M). Both PRs merged and rolled out on 2026-12-08: the store published its registry through
+> the chain (bot commits `3a2b640`, `d15b2b6`, `23625bb`; the served `publishers.json` verifies with
+> `store-2027`), and the production client (v0.7.6, `8209ce95`) verified the live catalogue for every installed
+> store module. Live testing then closed gaps the review had not caught — republish `NullReferenceException`
+> (store #12), stalled publications having no failure state or retry (#13), a retry replaying an older document
+> plus the `generatedAt` monotonicity guard that followed (#14), and a deploy-time registry/signature check
+> (#15). Client tests 1,869 green; store tools 138, web 343, scanning 87. Only the core self-update chain
+> (`GitHubUpdateService`/updater, WS-K) still needs its own review.
 
 ---
 

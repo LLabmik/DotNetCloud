@@ -4,7 +4,10 @@
 **Derived from:** `docs/security/SIGNING_KEY_TRUST_CHAIN_REVIEW.md` (findings S-1…S-16, §9 decision)
 **Scope:** `DotNetCloud` (client verification) and `DotNetCloud.ModuleStore` (registry, validators, CI, docs)
 **Deployment model:** one store (plus mirrors) serving many independent instances (§2.1 of the review)
-**Status:** plan only. No code has been changed.
+**Status:** implemented 2026-12-08. Every workstream is merged in the repository that owns it and the chain
+has been exercised against the live store — see [§7a](#7a-implementation-status-2026-12-08) for the
+per-workstream commits and the evidence. The one item still open is the core self-update chain (WS-K,
+`GitHubUpdateService`/updater), which was out of scope for both repos.
 
 ---
 
@@ -598,6 +601,32 @@ Rules:
 | WS-M DB-driven registry publication | Store  | M–L                                          |
 | WS-N reviewer/auditor workflows     | Store  | M–L                                          |
 | WS-O administration console         | Store  | M                                            |
+### 7a. Implementation status (2026-12-08)
+
+| Workstream                          | Status               | Evidence                                                                                                                  |
+| ----------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| WS-A mandatory `verified`           | ✓                    | store #10 — schema `allOf`, validator rule, `publishers add --verified`, `net.llabmik` `verified: true`                    |
+| WS-B tombstones                     | ✓                    | store #10 — `ValidateRegistryHistory` + `--baseline-registry` in `validate`, `verify-publishers` and CI                    |
+| WS-C opsec + admission docs         | ✓                    | store #10 — `KEY_MANAGEMENT.md`, `REVOCATION_RUNBOOK.md` §4a, `admin/administration.md`                                     |
+| WS-D cache integrity                | ✓                    | client #234 — signed byte pairs + `state.json`, re-verified on every read                                                  |
+| WS-E store-key revocation           | ✓                    | client #234 — registry re-checked on refresh and on cache read                                                             |
+| WS-F freshness floor                | ✓                    | client #234 — `MinCatalogueGeneratedAt`, `MaxRegistryStaleAge`, a failed refresh no longer renews the clock                 |
+| WS-G publisher binding              | ✓                    | client #234 — `SIGNATURE_PUBLISHER_MISMATCH`, trust tier from the verifying key                                            |
+| WS-H parser/startup                 | ✓                    | client #234 — `signature.File` symmetry, keyed-unverified refusal, `IValidateOptions` warnings                             |
+| WS-I rollback/restore               | ✓                    | client #234 — retained packages, `VerifyRetainedVersionAsync`, restore holds modules until re-verified                      |
+| WS-J compatibility job + docs       | ✓                    | client #234/#235 — `store-catalogue-compat.yml` (fails when the pin is unset), `MODULE_STORE.md`, fleet guidance            |
+| WS-K verification items             | ✓ except core updater | store #10 item 1 (constant-time callback token); **the core `GitHubUpdateService`/updater still needs its own review**     |
+| WS-L roles + key authority          | ✓                    | store #10 — Administrator/Publisher/Reviewer/Auditor, `PublisherMembershipHandler`, two-person key approval                 |
+| WS-M DB-driven publication          | ✓                    | store #10 — `RegistryPublicationService`, `sign-registry.yml`, `Recorded → Publishing → Published \| Failed`               |
+| WS-N reviewer/auditor workflows     | ✓                    | store #10 — claim/decide through `ReviewService`/`SubmissionStateMachine`, conflict-of-interest, audited export             |
+| WS-O administration console         | ✓                    | store #10 — `/admin/users`, `/admin/registry`, stalled-publication banner and retry (store #13)                             |
+| Follow-ups found by live testing    | ✓                    | store #11 `.gitattributes` byte-exactness, #12 republish `NullReferenceException`, #13 stalled publications, #14 retry-replay + `generatedAt` monotonicity, #15 deploy registry/signature guard |
+
+**Live evidence.** The store published its registry through the whole chain three times on 2026-12-08 (bot
+commits `3a2b640`, `d15b2b6`, `23625bb`). The served `publishers.json` verifies with `store-2027`
+(`3f3135a5…`, `generatedAt 15:51:32Z`), the client's `LiveCatalogueCompatibilityTests` passes against it,
+and the production client (v0.7.6, commit `8209ce95`) verified the live catalogue for all five installed
+store modules during its deploy.
 
 ## 8. Out of scope
 
