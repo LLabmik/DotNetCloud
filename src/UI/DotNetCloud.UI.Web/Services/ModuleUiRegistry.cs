@@ -102,17 +102,34 @@ public sealed class ModuleUiRegistry
     /// A Google Material Icons ligature name (for example <c>folder</c>). Never an emoji: the shell
     /// renders it through <c>MaterialIcon</c>.
     /// </param>
-    /// <param name="sortOrder">Sort order (lower values appear first).</param>
+    /// <param name="sortOrder">
+    /// Legacy ordering hint, retained on <see cref="ModuleNavItem"/>; the shell sidebar always
+    /// renders modules alphabetically by label.
+    /// </param>
+    /// <remarks>
+    /// The navigation list is kept in alphabetical label order regardless of registration order or
+    /// <paramref name="sortOrder"/>, so the sidebar reads A→Z for every user.
+    /// </remarks>
     public void RegisterNavItem(string moduleId, string label, string href, string icon, int sortOrder = 100)
     {
         lock (_gate)
         {
             _navItems.RemoveAll(n => n.ModuleId == moduleId && string.Equals(n.Href, href, StringComparison.OrdinalIgnoreCase));
             _navItems.Add(new ModuleNavItem(moduleId, label, href, icon, sortOrder));
-            _navItems.Sort((a, b) => a.SortOrder.CompareTo(b.SortOrder));
+            _navItems.Sort(CompareNavItems);
         }
 
         NotifyChanged();
+    }
+
+    /// <summary>
+    /// Orders navigation items alphabetically by label (case-insensitive), falling back to the
+    /// module id so the order stays deterministic when two modules share a label.
+    /// </summary>
+    private static int CompareNavItems(ModuleNavItem a, ModuleNavItem b)
+    {
+        var byLabel = string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
+        return byLabel != 0 ? byLabel : string.CompareOrdinal(a.ModuleId, b.ModuleId);
     }
 
     /// <summary>
@@ -215,7 +232,7 @@ public sealed class ModuleUiRegistry
 /// <param name="Label">Display label.</param>
 /// <param name="Href">Navigation URL.</param>
 /// <param name="Icon">Material Icons ligature name (never an emoji).</param>
-/// <param name="SortOrder">Sort order (lower values appear first).</param>
+/// <param name="SortOrder">Legacy ordering hint; the sidebar always renders items alphabetically by <paramref name="Label"/>.</param>
 public sealed record ModuleNavItem(
     string ModuleId,
     string Label,
