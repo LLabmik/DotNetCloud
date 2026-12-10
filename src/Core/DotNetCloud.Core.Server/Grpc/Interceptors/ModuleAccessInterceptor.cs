@@ -114,10 +114,12 @@ internal sealed class ModuleAccessInterceptor : Interceptor
             _ => "is denied",
         };
 
+        // The detail prefix must carry the catalogue value, not a long-form alias: modules parse the
+        // detail (see docs/guides/MODULE_DEVELOPMENT.md) and a second spelling makes the code unknown.
         return new RpcException(
             new Status(
                 StatusCode.PermissionDenied,
-                $"[CAPABILITY_NOT_GRANTED] Capability '{subject}' {reason} for module '{moduleId ?? "unknown"}'."),
+                $"[{ErrorCodes.CapabilityNotGranted}] Capability '{subject}' {reason} for module '{moduleId ?? "unknown"}'."),
             new Metadata { { "error-code", ErrorCodes.CapabilityNotGranted } });
     }
 

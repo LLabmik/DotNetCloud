@@ -2098,7 +2098,7 @@ Location: src/Core/DotNetCloud.Core.Data/Entities/Modules/
 - ✓ Tests: `ModuleCredentialStoreTests` (8 — issuance, re-issue invalidation, rotation, revocation record, reactivation, fixed-time validation, no token in status)
 - ✓ `CapabilityCatalog` moved to `DotNetCloud.Core` and made public: tier model plus a fully-qualified method → capability map for both the legacy and canonical services, with an explicit self-service allow-list (`ReportHealth`, `CheckUserConsent`, `GetGrantedScopes`) and helpers (`IsModuleFacingRpc`, `IsKnownRpc`, `GetKnownRpcs`)
 - ✓ `ModuleAccessEvaluator` (public contract, cached grants for 60 s) replaces the in-interceptor policy: public/self-service allow, unknown or forbidden capability denies, unmapped module-facing RPCs fail closed, grant-store failure denies, `Invalidate` called from `AdminModuleService` grant/revoke
-- ✓ `ModuleAccessInterceptor` replaces `CapabilityGrantInterceptor` (deleted): `PERMISSION_DENIED` + `error-code: CAPABILITY_NOT_GRANTED`, `ModuleCapabilityDenied` audit entry (audit failure cannot flip the outcome), `AuditAction.ModuleCapabilityDenied` added
+- ✓ `ModuleAccessInterceptor` replaces `CapabilityGrantInterceptor` (deleted): `PERMISSION_DENIED` + `error-code: CAP_NOT_GRANTED` (catalogue constant in both the status detail and the trailer), `ModuleCapabilityDenied` audit entry (audit failure cannot flip the outcome), `AuditAction.ModuleCapabilityDenied` added
 - ✓ Tests: `ModuleAccessEvaluatorTests` (12), `ModuleAccessInterceptorTests` (5), `ModuleRpcCapabilityMappingTests` (10 — reflects both service descriptors so a new RPC without a mapping fails), `CapabilityCatalogTests` relocated to `DotNetCloud.Core.Tests`
 
 **Dependencies:** `third-party-module-sandbox-a1-2026-11-06`
