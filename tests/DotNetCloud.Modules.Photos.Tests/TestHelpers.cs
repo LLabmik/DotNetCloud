@@ -181,6 +181,14 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
         throw new NotSupportedException();
 
     /// <inheritdoc />
+    public Task<IReadOnlyList<DncTeam>> GetTeamsForUserAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncTeam?> GetTeamAsync(string teamId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
     public Task<int> SendNotificationAsync(DncNotification notification, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
@@ -210,6 +218,14 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
 
     /// <inheritdoc />
     public Task<DncFileNode> UploadFileAsync(string? parentId, string fileName, string contentType, Stream content, long totalSize = 0, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task DeleteFileAsync(string nodeId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileNode> CreateFolderAsync(string? parentId, string name, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     /// <inheritdoc />
