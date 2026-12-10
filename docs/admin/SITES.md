@@ -157,8 +157,8 @@ to its own site, that site needs the same `ApexToWww` rule.
 
 | Path                  | Header                       | Why                                              |
 | --------------------- | ---------------------------- | ------------------------------------------------ |
-| `www`: `css/ js/ images/ fonts/` | `max-age=30d`      | deploy-versioned static assets                    |
-| `www`: everything else           | `no-cache`         | a page edit must be visible on reload             |
+| `www`: `images/ fonts/`          | `max-age=30d`      | content-addressed, rarely change                  |
+| `www`: everything else           | `no-cache`         | an edit must be visible on reload                 |
 | `modules`: everything else       | `no-cache`         | `publishers.json`, `yanked.json`, html, css, js    |
 | `modules`: `index/`              | `max-age=60s`      | the catalogue changes on every publish            |
 | `modules`: `index/v1/icons/`     | `max-age=30d`      | copied out of the package, stable per version     |
