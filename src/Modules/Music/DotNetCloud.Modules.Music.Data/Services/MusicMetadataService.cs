@@ -25,6 +25,21 @@ public sealed class MusicMetadataService
     /// </summary>
     /// <returns>Extracted metadata, or null if the file cannot be read.</returns>
     public AudioMetadata? ExtractMetadata(string filePath)
+        => ExtractMetadataAndArt(filePath)?.Metadata;
+
+    /// <summary>
+    /// Extracts metadata and the first embedded picture from an audio file in a single TagLib pass.
+    /// </summary>
+    /// <remarks>
+    /// Callers that need both the tags and the cover art must use this method. Opening the file
+    /// twice forces TagLib to parse (and, for FLAC, base64-decode) the embedded picture blocks
+    /// twice, which dominates import time for large lossless files.
+    /// </remarks>
+    /// <returns>
+    /// Extracted metadata plus the embedded art (null when the file has no picture), or null when
+    /// the file cannot be read.
+    /// </returns>
+    public (AudioMetadata Metadata, EmbeddedArt? Art)? ExtractMetadataAndArt(string filePath)
     {
         try
         {
@@ -32,9 +47,9 @@ public sealed class MusicMetadataService
 
             // Some encoders leave junk between the ID3v2 tag and the first MPEG frame. TagLib
             // parses the tags fine but cannot locate the frame stream, so it reports a zero
-            // duration and a zero bitrate. Fall back to walking the MPEG frames ourselves.
-            var mpegInfo = tagFile.Properties.Duration.Ticks <= 0 ? TryReadMpegAudioInfo(filePath) : null;
-            return BuildMetadata(tagFile, filePath, mpegInfo);
+            // duration and a zero bitrate. Measure the audio properties from the container instead.
+            var measured = tagFile.Properties.Duration.Ticks <= 0 ? TryMeasureAudioProperties(filePath) : null;
+            return BuildResult(tagFile, filePath, measured);
         }
         catch (Exception ex)
         {
@@ -44,20 +59,21 @@ public sealed class MusicMetadataService
             // (ID3v2 tag skipped) so the audio properties are still read; tags then fall back to
             // the file name / directory convention exactly as before.
             var audioOnly = TryExtractFromAudioOnlyStream(filePath);
-            if (audioOnly is not null && audioOnly.DurationTicks > 0)
+            if (audioOnly is not null && audioOnly.Value.Metadata.DurationTicks > 0)
             {
                 return audioOnly;
             }
 
-            // Last resort: derive the audio properties from the MPEG frame chain so the track
-            // still gets a real duration instead of being stored with DurationTicks = 0.
-            var mpegInfo = TryReadMpegAudioInfo(filePath);
-            if (mpegInfo is not null)
+            // Last resort: measure the audio properties from the container itself (FLAC
+            // STREAMINFO or the MPEG frame chain) so the track still gets a real duration instead
+            // of being stored with DurationTicks = 0 (which would be re-parsed on every scan).
+            var measured = TryMeasureAudioProperties(filePath);
+            if (measured is not null)
             {
                 _logger.LogDebug(
-                    "Recovered audio properties for {FilePath} by walking MPEG frames ({Duration})",
-                    filePath, TimeSpan.FromTicks(mpegInfo.DurationTicks));
-                return BuildFrameOnlyMetadata(filePath, mpegInfo);
+                    "Recovered audio properties for {FilePath} from the container ({Duration})",
+                    filePath, TimeSpan.FromTicks(measured.DurationTicks));
+                return (BuildContainerOnlyMetadata(filePath, measured), null);
             }
 
             _logger.LogWarning(ex, "Failed to extract metadata from {FilePath}", filePath);
@@ -74,6 +90,19 @@ public sealed class MusicMetadataService
     /// <param name="fileName">Display file name (used as fallback title).</param>
     /// <returns>Extracted metadata, or null if the stream cannot be read.</returns>
     public AudioMetadata? ExtractMetadata(Stream audioStream, string mimeType, string fileName)
+        => ExtractMetadataAndArt(audioStream, mimeType, fileName)?.Metadata;
+
+    /// <summary>
+    /// Extracts metadata and the first embedded picture from a seekable stream in a single TagLib pass.
+    /// </summary>
+    /// <param name="audioStream">Seekable stream containing the complete audio file.</param>
+    /// <param name="mimeType">MIME type (e.g. "audio/mpeg") so TagLib knows the format.</param>
+    /// <param name="fileName">Display file name (used as fallback title).</param>
+    /// <returns>
+    /// Extracted metadata plus the embedded art (null when the file has no picture), or null when
+    /// the stream cannot be read.
+    /// </returns>
+    public (AudioMetadata Metadata, EmbeddedArt? Art)? ExtractMetadataAndArt(Stream audioStream, string mimeType, string fileName)
     {
         try
         {
@@ -93,41 +122,42 @@ public sealed class MusicMetadataService
 
             using (tagFile)
             {
-                MpegAudioInfo? mpegInfo = null;
+                MeasuredAudioInfo? measured = null;
                 if (tagFile.Properties.Duration.Ticks <= 0 && audioStream.CanSeek)
                 {
                     var position = audioStream.Position;
-                    mpegInfo = TryReadMpegAudioInfo(audioStream);
+                    measured = TryMeasureAudioProperties(audioStream);
                     audioStream.Position = position;
                 }
 
-                return BuildMetadata(tagFile, fileName, mpegInfo);
+                return BuildResult(tagFile, fileName, measured);
             }
         }
         catch (Exception ex)
         {
-            // See ExtractMetadata(string): retry with the ID3v2 tag skipped so a corrupt tag
+            // See ExtractMetadataAndArt(string): retry with the ID3v2 tag skipped so a corrupt tag
             // cannot discard the audio properties.
             var audioOnly = audioStream.CanSeek
                 ? TryExtractFromAudioOnlyStream(audioStream, mimeType, fileName)
                 : null;
-            if (audioOnly is not null && audioOnly.DurationTicks > 0)
+            if (audioOnly is not null && audioOnly.Value.Metadata.DurationTicks > 0)
             {
                 return audioOnly;
             }
 
-            // Last resort: walk the MPEG frames so the track still gets a real duration.
+            // Last resort: measure the audio properties from the container so the track still gets
+            // a real duration instead of being stored with DurationTicks = 0.
             if (audioStream.CanSeek)
             {
                 var position = audioStream.Position;
-                var mpegInfo = TryReadMpegAudioInfo(audioStream);
+                var measured = TryMeasureAudioProperties(audioStream);
                 audioStream.Position = position;
-                if (mpegInfo is not null)
+                if (measured is not null)
                 {
                     _logger.LogDebug(
-                        "Recovered audio properties for {FileName} by walking MPEG frames ({Duration})",
-                        fileName, TimeSpan.FromTicks(mpegInfo.DurationTicks));
-                    return BuildFrameOnlyMetadata(fileName, mpegInfo);
+                        "Recovered audio properties for {FileName} from the container ({Duration})",
+                        fileName, TimeSpan.FromTicks(measured.DurationTicks));
+                    return (BuildContainerOnlyMetadata(fileName, measured), null);
                 }
             }
 
@@ -139,7 +169,7 @@ public sealed class MusicMetadataService
     /// <summary>
     /// Reads metadata from the audio payload only, skipping an ID3v2 tag that TagLib cannot parse.
     /// </summary>
-    private AudioMetadata? TryExtractFromAudioOnlyStream(string filePath)
+    private (AudioMetadata Metadata, EmbeddedArt? Art)? TryExtractFromAudioOnlyStream(string filePath)
     {
         try
         {
@@ -158,7 +188,7 @@ public sealed class MusicMetadataService
     /// Returns null when there is no ID3v2 tag to skip (so nothing is gained) or when the
     /// audio payload is still unreadable.
     /// </summary>
-    private AudioMetadata? TryExtractFromAudioOnlyStream(Stream stream, string? mimeType, string fileName)
+    private (AudioMetadata Metadata, EmbeddedArt? Art)? TryExtractFromAudioOnlyStream(Stream stream, string? mimeType, string fileName)
     {
         if (!stream.CanSeek)
         {
@@ -186,8 +216,8 @@ public sealed class MusicMetadataService
 
             using (tagFile)
             {
-                var metadata = BuildMetadata(tagFile, fileName);
-                if (metadata.DurationTicks <= 0)
+                var result = BuildResult(tagFile, fileName);
+                if (result.Metadata.DurationTicks <= 0)
                 {
                     return null;
                 }
@@ -195,7 +225,7 @@ public sealed class MusicMetadataService
                 _logger.LogDebug(
                     "Read metadata for {FileName} from the audio payload only (skipped {TagLength}-byte ID3v2 tag)",
                     fileName, tagLength);
-                return metadata;
+                return result;
             }
         }
         catch (Exception ex)
@@ -239,13 +269,170 @@ public sealed class MusicMetadataService
     }
 
     /// <summary>
-    /// Audio properties measured directly from an MPEG audio frame chain.
+    /// Audio properties measured directly from the container (FLAC STREAMINFO or an MPEG frame
+    /// chain), used when TagLib cannot derive them from the tags.
     /// </summary>
-    /// <param name="DurationTicks">Duration in ticks derived from the frame count.</param>
-    /// <param name="Bitrate">Bitrate of the first frame, in bits per second.</param>
-    /// <param name="SampleRate">Sample rate of the first frame, in Hz.</param>
-    /// <param name="Channels">Channel count of the first frame.</param>
-    internal sealed record MpegAudioInfo(long DurationTicks, int Bitrate, int SampleRate, int Channels);
+    /// <param name="DurationTicks">Duration in ticks derived from the container.</param>
+    /// <param name="Bitrate">Bitrate in bits per second (first frame, or file average for FLAC).</param>
+    /// <param name="SampleRate">Sample rate in Hz.</param>
+    /// <param name="Channels">Channel count.</param>
+    internal sealed record MeasuredAudioInfo(long DurationTicks, int Bitrate, int SampleRate, int Channels);
+
+    /// <summary>Size of the FLAC STREAMINFO metadata block payload.</summary>
+    private const int FlacStreamInfoLength = 34;
+
+    /// <summary>
+    /// Measures duration/bitrate/sample-rate/channels straight from the container without TagLib.
+    /// Tries the FLAC STREAMINFO block first, then the MPEG audio frame chain.
+    /// </summary>
+    /// <returns>Measured audio properties, or null when the container is not recognised.</returns>
+    internal MeasuredAudioInfo? TryMeasureAudioProperties(Stream stream)
+    {
+        if (!stream.CanRead || !stream.CanSeek)
+        {
+            return null;
+        }
+
+        var originalPosition = stream.Position;
+        try
+        {
+            return TryReadFlacStreamInfo(stream) ?? TryReadMpegAudioInfo(stream);
+        }
+        finally
+        {
+            stream.Position = originalPosition;
+        }
+    }
+
+    /// <summary>
+    /// Measures duration/bitrate/sample-rate/channels straight from the container at <paramref name="filePath"/>.
+    /// </summary>
+    private MeasuredAudioInfo? TryMeasureAudioProperties(string filePath)
+    {
+        try
+        {
+            using var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return TryMeasureAudioProperties(stream);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Container audio-properties scan failed for {FilePath}", filePath);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads duration/bitrate/sample-rate/channels from the FLAC STREAMINFO block (the first
+    /// metadata block of every FLAC stream).
+    /// </summary>
+    /// <remarks>
+    /// Cheap and independent of TagLib, so a FLAC file whose metadata blocks make TagLib throw
+    /// still gets a correct duration. Without this, such files were stored with
+    /// <c>DurationTicks = 0</c> and re-parsed on every subsequent scan.
+    /// </remarks>
+    /// <returns>Measured audio properties, or null when the stream is not a FLAC file.</returns>
+    internal MeasuredAudioInfo? TryReadFlacStreamInfo(Stream stream)
+    {
+        if (!stream.CanRead || !stream.CanSeek)
+        {
+            return null;
+        }
+
+        var originalPosition = stream.Position;
+        try
+        {
+            stream.Position = 0;
+            Span<byte> header = stackalloc byte[8];
+            if (!TryReadExactly(stream, header))
+            {
+                return null;
+            }
+
+            if (header[0] != (byte)'f' || header[1] != (byte)'L' || header[2] != (byte)'a' || header[3] != (byte)'C')
+            {
+                return null;
+            }
+
+            // STREAMINFO must be the first metadata block (type 0).
+            if ((header[4] & 0x7F) != 0)
+            {
+                return null;
+            }
+
+            var blockLength = (header[5] << 16) | (header[6] << 8) | header[7];
+            if (blockLength < FlacStreamInfoLength)
+            {
+                return null;
+            }
+
+            Span<byte> info = stackalloc byte[FlacStreamInfoLength];
+            if (!TryReadExactly(stream, info))
+            {
+                return null;
+            }
+
+            // Bits 80..115 of STREAMINFO: sample rate (20 bits), channels (3 bits, minus one),
+            // bits per sample (5 bits, minus one), total samples (36 bits).
+            var sampleRate = (info[10] << 12) | (info[11] << 4) | (info[12] >> 4);
+            if (sampleRate <= 0)
+            {
+                return null;
+            }
+
+            var channels = ((info[12] >> 1) & 0x07) + 1;
+            var totalSamples = ((long)(info[13] & 0x0F) << 32)
+                | ((long)info[14] << 24)
+                | ((long)info[15] << 16)
+                | ((long)info[16] << 8)
+                | info[17];
+            if (totalSamples <= 0)
+            {
+                return null;
+            }
+
+            var durationTicks = totalSamples * TimeSpan.TicksPerSecond / sampleRate;
+            if (durationTicks <= 0)
+            {
+                return null;
+            }
+
+            var bitrate = 0;
+            var seconds = totalSamples / (double)sampleRate;
+            if (seconds > 0 && stream.Length > 0)
+            {
+                bitrate = (int)Math.Round(stream.Length * 8 / seconds);
+            }
+
+            return new MeasuredAudioInfo(durationTicks, bitrate, sampleRate, channels);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "FLAC STREAMINFO scan failed");
+            return null;
+        }
+        finally
+        {
+            stream.Position = originalPosition;
+        }
+    }
+
+    /// <summary>Reads exactly <paramref name="buffer"/>.Length bytes, or returns false at end of stream.</summary>
+    private static bool TryReadExactly(Stream stream, Span<byte> buffer)
+    {
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = stream.Read(buffer[total..]);
+            if (read <= 0)
+            {
+                return false;
+            }
+
+            total += read;
+        }
+
+        return true;
+    }
 
     // MPEG audio bitrate tables in kbps, keyed by (version bits, layer bits).
     // Version bits: 0 = MPEG-2.5, 2 = MPEG-2, 3 = MPEG-1. Layer bits: 1 = III, 2 = II, 3 = I.
@@ -273,36 +460,19 @@ public sealed class MusicMetadataService
     private const int MpegSyncFramesRequired = 3;
 
     /// <summary>
-    /// Measures duration/bitrate/sample-rate/channels by walking the MPEG frame chain.
+    /// Measures duration/bitrate/sample-rate/channels by walking the MPEG frame chain in a stream.
     /// </summary>
     /// <remarks>
     /// Some encoders leave junk (padding, a stale tag) between the ID3v2 tag and the first frame.
     /// TagLib then parses the tags but cannot find the frame stream, reporting a zero duration and
     /// a zero bitrate. This scanner locates the first frame chain (validated by consecutive frame
-    /// headers) and counts frames, which reproduces the duration reported by ffprobe.
+    /// headers) and counts frames, which reproduces the duration reported by ffprobe. Containers
+    /// that cannot hold MPEG frames are rejected up front — see <see cref="CouldContainMpegAudio"/>.
     /// </remarks>
     /// <returns>Measured audio properties, or null when no MPEG frame chain is present.</returns>
-    private MpegAudioInfo? TryReadMpegAudioInfo(string filePath)
+    internal MeasuredAudioInfo? TryReadMpegAudioInfo(Stream stream)
     {
-        try
-        {
-            using var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return TryReadMpegAudioInfo(stream);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "MPEG frame scan failed for {FilePath}", filePath);
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Measures duration/bitrate/sample-rate/channels by walking the MPEG frame chain in a stream.
-    /// </summary>
-    /// <returns>Measured audio properties, or null when no MPEG frame chain is present.</returns>
-    internal MpegAudioInfo? TryReadMpegAudioInfo(Stream stream)
-    {
-        if (!stream.CanRead || !stream.CanSeek)
+        if (!stream.CanRead || !stream.CanSeek || !CouldContainMpegAudio(stream))
         {
             return null;
         }
@@ -358,7 +528,7 @@ public sealed class MusicMetadataService
                 return null;
             }
 
-            return new MpegAudioInfo(
+            return new MeasuredAudioInfo(
                 durationTicks,
                 firstHeader.Bitrate * 1000,
                 firstHeader.SampleRate,
@@ -368,6 +538,53 @@ public sealed class MusicMetadataService
         {
             _logger.LogDebug(ex, "MPEG frame scan failed");
             return null;
+        }
+        finally
+        {
+            stream.Position = originalPosition;
+        }
+    }
+
+    /// <summary>
+    /// Returns false when the container magic proves the file cannot hold an MPEG audio frame
+    /// chain (FLAC, Ogg, RIFF/WAVE, AIFF, APE, MP4).
+    /// </summary>
+    /// <remarks>
+    /// The frame walk buffers up to <see cref="MaxMpegScanBytes"/> of the file, so running it on a
+    /// large lossless file that TagLib rejected costs seconds per track and gains nothing. This is
+    /// the FLAC import hot spot: corrupted embedded-art blocks make TagLib throw, and the old code
+    /// then read the whole file into memory twice looking for MPEG frames that cannot exist.
+    /// </remarks>
+    private bool CouldContainMpegAudio(Stream stream)
+    {
+        var originalPosition = stream.Position;
+        try
+        {
+            stream.Position = 0;
+            Span<byte> head = stackalloc byte[12];
+            var read = stream.Read(head);
+            if (read < 4)
+            {
+                return false;
+            }
+
+            var magic = head[..read];
+            if (magic.StartsWith("fLaC"u8)
+                || magic.StartsWith("OggS"u8)
+                || magic.StartsWith("RIFF"u8)
+                || magic.StartsWith("FORM"u8)
+                || magic.StartsWith("MAC "u8))
+            {
+                return false;
+            }
+
+            // MP4/M4A puts its box type at offset 4 ("ftyp").
+            return read < 8 || !magic[4..8].SequenceEqual("ftyp"u8);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Container sniff failed");
+            return false;
         }
         finally
         {
@@ -496,17 +713,18 @@ public sealed class MusicMetadataService
         int Channels);
 
     /// <summary>
-    /// Builds metadata for a file whose tags could not be read at all, using frame-derived audio properties.
+    /// Builds metadata for a file whose tags could not be read at all, using audio properties
+    /// measured directly from the container (FLAC STREAMINFO or the MPEG frame chain).
     /// </summary>
-    private static AudioMetadata BuildFrameOnlyMetadata(string fileNameOrPath, MpegAudioInfo mpegInfo) => new()
+    private static AudioMetadata BuildContainerOnlyMetadata(string fileNameOrPath, MeasuredAudioInfo measured) => new()
     {
         Title = Path.GetFileNameWithoutExtension(fileNameOrPath),
         Artist = "Unknown Artist",
         Album = "Unknown Album",
-        DurationTicks = mpegInfo.DurationTicks,
-        Bitrate = mpegInfo.Bitrate,
-        SampleRate = mpegInfo.SampleRate,
-        Channels = mpegInfo.Channels
+        DurationTicks = measured.DurationTicks,
+        Bitrate = measured.Bitrate,
+        SampleRate = measured.SampleRate,
+        Channels = measured.Channels
     };
 
     /// <summary>
@@ -558,7 +776,20 @@ public sealed class MusicMetadataService
         }
     }
 
-    private AudioMetadata BuildMetadata(TagLib.File tagFile, string fileNameOrPath, MpegAudioInfo? mpegInfo = null)
+    /// <summary>
+    /// Builds metadata plus embedded art from an open TagLib file in a single pass. The pictures are
+    /// read once and shared by both the metadata (<see cref="AudioMetadata.HasEmbeddedArt"/>) and
+    /// the returned art.
+    /// </summary>
+    private (AudioMetadata Metadata, EmbeddedArt? Art) BuildResult(
+        TagLib.File tagFile, string fileNameOrPath, MeasuredAudioInfo? measured = null)
+    {
+        var art = TryReadFirstPicture(tagFile);
+        return (BuildMetadata(tagFile, fileNameOrPath, art is not null, measured), art);
+    }
+
+    private AudioMetadata BuildMetadata(
+        TagLib.File tagFile, string fileNameOrPath, bool hasEmbeddedArt, MeasuredAudioInfo? measured = null)
     {
         var tag = tagFile.Tag;
         var properties = tagFile.Properties;
@@ -572,20 +803,20 @@ public sealed class MusicMetadataService
                 tag.Track, tag.TagTypes, Path.GetFileName(fileNameOrPath));
         }
 
-        // TagLib reports zero for these when it cannot locate the MPEG frame stream; prefer the
-        // values measured from the frame chain so the track is not stored with DurationTicks = 0.
+        // TagLib reports zero for these when it cannot locate the audio stream; prefer the values
+        // measured from the container so the track is not stored with DurationTicks = 0.
         var durationTicks = properties.Duration.Ticks > 0
             ? properties.Duration.Ticks
-            : mpegInfo?.DurationTicks ?? 0;
+            : measured?.DurationTicks ?? 0;
         var bitrate = properties.AudioBitrate > 0
             ? properties.AudioBitrate * 1000L
-            : (long?)mpegInfo?.Bitrate;
+            : (long?)measured?.Bitrate;
         var sampleRate = properties.AudioSampleRate > 0
             ? properties.AudioSampleRate
-            : mpegInfo?.SampleRate;
+            : measured?.SampleRate;
         var channels = properties.AudioChannels > 0
             ? properties.AudioChannels
-            : mpegInfo?.Channels;
+            : measured?.Channels;
 
         var result = new AudioMetadata
         {
@@ -601,7 +832,7 @@ public sealed class MusicMetadataService
             Bitrate = bitrate,
             SampleRate = sampleRate,
             Channels = channels,
-            HasEmbeddedArt = tag.Pictures.Length > 0,
+            HasEmbeddedArt = hasEmbeddedArt,
             MusicBrainzTrackId = GetMusicBrainzId(tagFile, "MUSICBRAINZ_TRACK_ID") ?? GetMusicBrainzId(tagFile, "MusicBrainz Recording Id"),
             MusicBrainzArtistId = GetMusicBrainzId(tagFile, "MUSICBRAINZ_ARTIST_ID") ?? GetMusicBrainzId(tagFile, "MusicBrainz Artist Id"),
             MusicBrainzAlbumId = GetMusicBrainzId(tagFile, "MUSICBRAINZ_ALBUM_ID") ?? GetMusicBrainzId(tagFile, "MusicBrainz Album Id"),
@@ -659,11 +890,28 @@ public sealed class MusicMetadataService
 
     private static (byte[] Data, string MimeType)? ExtractArtFromTag(TagLib.File tagFile)
     {
-        var picture = tagFile.Tag.Pictures.FirstOrDefault();
-        if (picture is null || picture.Data.Data is null || picture.Data.Data.Length == 0)
+        var art = TryReadFirstPicture(tagFile);
+        return art is null ? null : (art.Value.Data, art.Value.MimeType);
+    }
+
+    /// <summary>
+    /// Reads the first embedded picture, or null when the file has none. Materialising the picture
+    /// list is the expensive part of reading a FLAC tag (every PICTURE block is decoded), so callers
+    /// must reuse the result instead of asking TagLib again.
+    /// </summary>
+    private static EmbeddedArt? TryReadFirstPicture(TagLib.File tagFile)
+    {
+        var pictures = tagFile.Tag.Pictures;
+        if (pictures is null || pictures.Length == 0)
             return null;
 
-        return (picture.Data.Data, picture.MimeType ?? "image/jpeg");
+        var picture = pictures[0];
+        var data = picture?.Data?.Data;
+        if (data is null || data.Length == 0)
+            return null;
+
+        var mimeType = string.IsNullOrWhiteSpace(picture!.MimeType) ? "image/jpeg" : picture.MimeType;
+        return new EmbeddedArt(data, mimeType);
     }
 
     /// <summary>
@@ -875,6 +1123,13 @@ public sealed class MusicMetadataService
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
+
+/// <summary>
+/// Embedded album art read from an audio file.
+/// </summary>
+/// <param name="Data">Raw image bytes.</param>
+/// <param name="MimeType">Image MIME type (e.g. <c>image/jpeg</c>).</param>
+public readonly record struct EmbeddedArt(byte[] Data, string MimeType);
 
 /// <summary>
 /// Metadata extracted from an audio file.

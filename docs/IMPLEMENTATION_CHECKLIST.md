@@ -8,6 +8,37 @@
 
 ---
 
+## Recent Fix — Music import: FLAC tracks import far faster (2026-12-10, `fix/multiple-issues`)
+
+> Importing a FLAC library was dominated by per-track tag work, not by the database or the download. Every new
+> track opened the audio file with TagLib **twice** (once for tags, once for the cover), each open reading and
+> base64-decoding every FLAC `PICTURE` block. Worse, when TagLib rejected a FLAC (a malformed embedded-art frame
+> is common in real libraries) the fallback walked the file looking for **MPEG** frame syncs, buffering up to
+> 256 MB into a `byte[]` — twice per track, because the stream retry repeated it. Those tracks were then stored
+> with `DurationTicks = 0`, so **every later scan paid the same cost again**.
+
+- ✓ **One TagLib pass per file** — new `MusicMetadataService.ExtractMetadataAndArt(path|stream)` returns the
+  metadata and the first embedded picture from a single open; `LibraryScanService` caches that art directly
+  (`AlbumArtService.CacheEmbeddedArt`) instead of re-opening the file. The FLAC `PICTURE` block is now read once
+  per track instead of twice.
+- ✓ **MPEG frame walking refuses non-MPEG containers** — `CouldContainMpegAudio` sniffs the container magic
+  (`fLaC`, `OggS`, `RIFF`, `FORM`, `MAC `, MP4 `ftyp`) before the 256 MB buffer is allocated, so a FLAC TagLib
+  rejected is never scanned as MPEG audio.
+- ✓ **FLAC STREAMINFO fallback** — `TryReadFlacStreamInfo` reads sample rate / channels / total samples from the
+  first metadata block, so a FLAC whose tags cannot be parsed still gets a correct duration, bitrate and format.
+  This stops the repeated "zero duration" re-backfill on every scan.
+- ✓ **Cheaper canonical album resolution** — the existing-canonical-track path now looks up the album from an
+  existing `UserTrack` row before falling back to a full TagLib parse of the file.
+- ✓ **Fewer DB round trips in the scan loop** — already-indexed file nodes are pre-loaded in one query instead of
+  one query per file just to decide added-vs-updated.
+- ✓ **Tests** — `MusicMetadataServiceTests` gains the FLAC STREAMINFO parse, the truncated-FLAC end-to-end
+  fallback, the "MPEG walker ignores FLAC" guard and the single-pass art assertion; `MusicIndexingCallbackTests`
+  gains an importer test proving the embedded cover is cached on the canonical album. Music.Tests
+  **463 pass / 0 fail**; the test project builds with 0 warnings.
+- ☐ Deploy and re-measure a live FLAC library import (awaiting approval).
+
+---
+
 ## Recent Work — Shared-mount video 404: accounts missing default organization membership (2026-12-03, `fix/ferg-video-issues`)
 
 **Symptom:** every `GET /api/v1/videos/{id}/stream` and `/download` for an account returned `404`, while the video library
