@@ -188,6 +188,38 @@ a:hover {
   margin: 8px 16px;
 }
 
+/* Collapsible section header (e.g. "Admin Tools") */
+.nav-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 16px);
+  margin: 2px 8px;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-sidebar-text);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.nav-section-toggle:hover {
+  background: var(--color-sidebar-hover);
+  color: #fff;
+}
+.nav-section-text {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.nav-section-chevron {
+  flex-shrink: 0;
+}
+
 .nav-list {
   list-style: none;
   padding: 0;

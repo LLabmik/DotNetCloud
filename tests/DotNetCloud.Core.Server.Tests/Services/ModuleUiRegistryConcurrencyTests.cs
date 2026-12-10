@@ -135,6 +135,44 @@ public class ModuleUiRegistryConcurrencyTests
     }
 
     /// <summary>
+    /// Nav items that share a sort order appear alphabetically by label instead of in the order
+    /// the modules happened to register, so the shell's nav menu reads A→Z.
+    /// </summary>
+    [TestMethod]
+    public void RegisterNavItem_SameSortOrder_OrdersByLabelAlphabetically()
+    {
+        var registry = new ModuleUiRegistry();
+
+        registry.RegisterNavItem("dotnetcloud.notes", "Notes", "/apps/notes", "notes");
+        registry.RegisterNavItem("dotnetcloud.chat", "Chat", "/apps/chat", "chat");
+        registry.RegisterNavItem("dotnetcloud.files", "Files", "/apps/files", "folder");
+        registry.RegisterNavItem("dotnetcloud.ai", "ai", "/apps/ai", "auto_awesome");
+
+        var labels = registry.NavItems.Select(n => n.Label).ToList();
+
+        CollectionAssert.AreEqual(new[] { "ai", "Chat", "Files", "Notes" }, labels);
+    }
+
+    /// <summary>
+    /// Nav items are alphabetical by label even when a first-party module sets an explicit sort
+    /// order (Files=10, Chat=20 …), because the sidebar must read A→Z for every module.
+    /// </summary>
+    [TestMethod]
+    public void RegisterNavItem_ExplicitSortOrder_StillOrdersByLabelAlphabetically()
+    {
+        var registry = new ModuleUiRegistry();
+
+        registry.RegisterNavItem("dotnetcloud.files", "Files", "/apps/files", "folder", 10);
+        registry.RegisterNavItem("dotnetcloud.chat", "Chat", "/apps/chat", "chat", 20);
+        registry.RegisterNavItem("dotnetcloud.contacts", "Contacts", "/apps/contacts", "person", 30);
+        registry.RegisterNavItem("dotnetcloud.calendar", "Calendar", "/apps/calendar", "calendar_month", 40);
+
+        var labels = registry.NavItems.Select(n => n.Label).ToList();
+
+        CollectionAssert.AreEqual(new[] { "Calendar", "Chat", "Contacts", "Files" }, labels);
+    }
+
+    /// <summary>
     /// Unregistering removes the module's navigation item, app descriptor and page routes.
     /// </summary>
     [TestMethod]

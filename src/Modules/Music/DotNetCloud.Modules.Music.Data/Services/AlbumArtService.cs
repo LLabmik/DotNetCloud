@@ -38,7 +38,28 @@ public sealed class AlbumArtService
             return CacheArtData(embedded.Value.Data, embedded.Value.MimeType);
         }
 
-        // Fall back to folder art
+        return ExtractFolderArtAndCache(audioFilePath);
+    }
+
+    /// <summary>
+    /// Caches art that was already read from the audio file (see
+    /// <see cref="MusicMetadataService.ExtractMetadataAndArt(string)"/>), avoiding a second TagLib
+    /// parse of the same file.
+    /// </summary>
+    /// <param name="art">Embedded art extracted alongside the metadata.</param>
+    /// <returns>The content hash of the cached art image, or null when caching failed.</returns>
+    public string? CacheEmbeddedArt(EmbeddedArt art)
+    {
+        return CacheArtData(art.Data, art.MimeType);
+    }
+
+    /// <summary>
+    /// Caches folder art (<c>cover.jpg</c>, <c>folder.png</c>, …) found next to the audio file.
+    /// </summary>
+    /// <param name="audioFilePath">Path to the audio file.</param>
+    /// <returns>The content hash of the cached art, or null if no folder art was found.</returns>
+    public string? ExtractFolderArtAndCache(string audioFilePath)
+    {
         var directory = Path.GetDirectoryName(audioFilePath);
         if (directory is not null)
         {
@@ -55,7 +76,7 @@ public sealed class AlbumArtService
             }
         }
 
-        _logger.LogDebug("No album art found from {AudioFilePath}", audioFilePath);
+        _logger.LogDebug("No folder art found for {AudioFilePath}", audioFilePath);
         return null;
     }
 

@@ -8,6 +8,11 @@ public partial class NavMenu : ComponentBase, IDisposable
     [Parameter]
     public bool Collapsed { get; set; }
 
+    // Admin Tools starts collapsed so the sidebar opens on modules; admins expand it on demand.
+    private bool _adminToolsExpanded;
+
+    private void ToggleAdminTools() => _adminToolsExpanded = !_adminToolsExpanded;
+
     protected override void OnInitialized()
     {
         ModuleRegistry.OnChange += OnModuleRegistryChanged;

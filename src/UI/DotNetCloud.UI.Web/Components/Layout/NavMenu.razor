@@ -23,208 +23,51 @@
             <AuthorizeView Policy="RequireAdmin">
                 <Authorized Context="adminContext">
                     <div class="nav-separator"></div>
-                    <ul class="nav-list">
-                        <li class="nav-item">
-                            <NavLink href="/admin" Match="NavLinkMatch.All" class="nav-link" title="Dashboard"
-                                     aria-label="Dashboard">
-                                <span class="nav-icon">📊</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Dashboard</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/users" Match="NavLinkMatch.Prefix" class="nav-link" title="Users"
-                                     aria-label="Users">
-                                <span class="nav-icon">👥</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Users</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/organizations" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Organizations" aria-label="Organizations">
-                                <span class="nav-icon">🏢</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Organizations</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/groups" Match="NavLinkMatch.Prefix" class="nav-link" title="Groups"
-                                     aria-label="Groups">
-                                <span class="nav-icon">🧩</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Groups</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/broadcast" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Broadcast" aria-label="Broadcast">
-                                <MaterialIcon Icon="campaign" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Broadcast</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/files" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="File Settings" aria-label="File Settings">
-                                <MaterialIcon Icon="history" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">File Settings</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/files/shared-folders" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Shared Folders" aria-label="Shared Folders">
-                                <span class="nav-icon">🗂</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Shared Folders</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/modules" Match="NavLinkMatch.Prefix" class="nav-link" title="Modules"
-                                     aria-label="Modules">
-                                <span class="nav-icon">📦</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Modules</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/store" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Module Store" aria-label="Module Store">
-                                <MaterialIcon Icon="extension" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Module Store</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/erasure" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Data Erasure" aria-label="Data Erasure">
-                                <MaterialIcon Icon="delete_sweep" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Data Erasure</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/settings" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Settings" aria-label="Settings">
-                                <span class="nav-icon">⚙</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Settings</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/health" Match="NavLinkMatch.Prefix" class="nav-link" title="Health"
-                                     aria-label="Health">
-                                <span class="nav-icon">💚</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Health</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/system" Match="NavLinkMatch.Prefix" class="nav-link" title="System"
-                                     aria-label="System">
-                                <MaterialIcon Icon="speed" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">System</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/search" Match="NavLinkMatch.Prefix" class="nav-link" title="Search"
-                                     aria-label="Search">
-                                <span class="nav-icon">🔍</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Search</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/sync-devices" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Sync Devices" aria-label="Sync Devices">
-                                <span class="nav-icon">🔄</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Sync Devices</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/backup" Match="NavLinkMatch.Prefix" class="nav-link" title="Backup"
-                                     aria-label="Backup">
-                                <span class="nav-icon">💾</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Backup</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/video" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Video Settings" aria-label="Video Settings">
-                                <span class="nav-icon">🎬</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Video</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/chat" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Chat Settings" aria-label="Chat Settings">
-                                <MaterialIcon Icon="chat" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Chat</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/collabora" Match="NavLinkMatch.Prefix" class="nav-link"
-                                     title="Collabora Settings" aria-label="Collabora Settings">
-                                <MaterialIcon Icon="edit_note" CssClass="nav-icon" />
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Collabora</span>
-                                }
-                            </NavLink>
-                        </li>
-                        <li class="nav-item">
-                            <NavLink href="/admin/updates" Match="NavLinkMatch.Prefix" class="nav-link" title="Updates"
-                                     aria-label="Updates">
-                                <span class="nav-icon">⬆</span>
-                                @if (!Collapsed)
-                                {
-                                    <span class="nav-text">Updates</span>
-                                }
-                            </NavLink>
-                        </li>
-                    </ul>
+                    <button type="button" class="nav-section-toggle" @onclick="ToggleAdminTools"
+                            aria-expanded="@(_adminToolsExpanded ? "true" : "false")" aria-controls="admin-nav-list"
+                            title="@(_adminToolsExpanded ? "Collapse Admin Tools" : "Expand Admin Tools")">
+                        <MaterialIcon Icon="@(_adminToolsExpanded ? "expand_less" : "expand_more")"
+                                      Size="MaterialIconSize.Sm" CssClass="nav-section-chevron" />
+                        @if (!Collapsed)
+                        {
+                            <span class="nav-section-text">Admin Tools</span>
+                        }
+                    </button>
+                    @if (_adminToolsExpanded)
+                    {
+                        <ul class="nav-list" id="admin-nav-list">
+                            <li class="nav-item">
+                                <NavLink href="/admin" Match="NavLinkMatch.All" class="nav-link" title="Dashboard"
+                                         aria-label="Dashboard">
+                                    <span class="nav-icon">📊</span>
+                                    @if (!Collapsed)
+                                    {
+                                        <span class="nav-text">Dashboard</span>
+                                    }
+                                </NavLink>
+                            </li>
+                            @foreach (var item in AdminNavCatalog.Items)
+                            {
+                                <li class="nav-item">
+                                    <NavLink href="@item.Href" Match="NavLinkMatch.Prefix" class="nav-link"
+                                             title="@item.AccessibleName" aria-label="@item.AccessibleName">
+                                        @if (item.Icon is not null)
+                                        {
+                                            <MaterialIcon Icon="@item.Icon" CssClass="nav-icon" />
+                                        }
+                                        else
+                                        {
+                                            <span class="nav-icon">@item.Emoji</span>
+                                        }
+                                        @if (!Collapsed)
+                                        {
+                                            <span class="nav-text">@item.Label</span>
+                                        }
+                                    </NavLink>
+                                </li>
+                            }
+                        </ul>
+                    }
                 </Authorized>
             </AuthorizeView>
 

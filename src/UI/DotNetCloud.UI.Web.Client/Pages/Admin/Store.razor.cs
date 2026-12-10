@@ -36,8 +36,11 @@ public partial class Store : ComponentBase
     private IBrowserFile? _selectedFile;
     private ModulePackageReviewDto? _review;
     private ModuleInstallResultDto? _result;
-    private IReadOnlyList<ModuleStorePackageDto> _catalogue = [];
+    private IReadOnlyList<ModuleStoreCatalogueEntry> _catalogue = [];
     private IReadOnlyList<ModuleRevocationWarningDto> _warnings = [];
+
+    /// <summary>Module ids whose full version list is expanded in the catalogue table.</summary>
+    private readonly HashSet<string> _expandedModules = new(StringComparer.Ordinal);
 
     /// <summary>The store package the current review belongs to, when it came from the catalogue.</summary>
     private string? _storeModuleId;
@@ -122,12 +125,38 @@ public partial class Store : ComponentBase
 
         try
         {
-            _catalogue = await Api.ListStorePackagesAsync();
+            var packages = await Api.ListStorePackagesAsync();
+            _catalogue = ModuleStoreCatalogue.GroupByModule(packages);
             _warnings = await Api.ListRevocationWarningsAsync();
+
+            var knownModules = _catalogue.Select(entry => entry.ModuleId).ToHashSet(StringComparer.Ordinal);
+            _expandedModules.RemoveWhere(moduleId => !knownModules.Contains(moduleId));
         }
         finally
         {
             _loadingCatalogue = false;
+        }
+    }
+
+    /// <summary>Whether the catalogue row for a module is showing all of its versions.</summary>
+    /// <param name="moduleId">The module id.</param>
+    /// <returns><see langword="true"/> when the version list is expanded.</returns>
+    private bool IsVersionsExpanded(string moduleId) => _expandedModules.Contains(moduleId);
+
+    /// <summary>Whether a catalogue package is the version already installed on this server.</summary>
+    /// <param name="package">The listed package.</param>
+    /// <returns><see langword="true"/> when the store has nothing newer to offer for that row.</returns>
+    private static bool IsInstalled(ModuleStorePackageDto package) =>
+        package.InstalledVersion is not null
+        && string.Equals(package.InstalledVersion, package.Version, StringComparison.Ordinal);
+
+    /// <summary>Shows or hides every version the store lists for one module.</summary>
+    /// <param name="moduleId">The module id.</param>
+    private void ToggleVersions(string moduleId)
+    {
+        if (!_expandedModules.Remove(moduleId))
+        {
+            _expandedModules.Add(moduleId);
         }
     }
 

@@ -8,6 +8,37 @@
 
 ---
 
+## Recent Fix — Music import: FLAC tracks import far faster (2026-12-10, `fix/multiple-issues`)
+
+> Importing a FLAC library was dominated by per-track tag work, not by the database or the download. Every new
+> track opened the audio file with TagLib **twice** (once for tags, once for the cover), each open reading and
+> base64-decoding every FLAC `PICTURE` block. Worse, when TagLib rejected a FLAC (a malformed embedded-art frame
+> is common in real libraries) the fallback walked the file looking for **MPEG** frame syncs, buffering up to
+> 256 MB into a `byte[]` — twice per track, because the stream retry repeated it. Those tracks were then stored
+> with `DurationTicks = 0`, so **every later scan paid the same cost again**.
+
+- ✓ **One TagLib pass per file** — new `MusicMetadataService.ExtractMetadataAndArt(path|stream)` returns the
+  metadata and the first embedded picture from a single open; `LibraryScanService` caches that art directly
+  (`AlbumArtService.CacheEmbeddedArt`) instead of re-opening the file. The FLAC `PICTURE` block is now read once
+  per track instead of twice.
+- ✓ **MPEG frame walking refuses non-MPEG containers** — `CouldContainMpegAudio` sniffs the container magic
+  (`fLaC`, `OggS`, `RIFF`, `FORM`, `MAC `, MP4 `ftyp`) before the 256 MB buffer is allocated, so a FLAC TagLib
+  rejected is never scanned as MPEG audio.
+- ✓ **FLAC STREAMINFO fallback** — `TryReadFlacStreamInfo` reads sample rate / channels / total samples from the
+  first metadata block, so a FLAC whose tags cannot be parsed still gets a correct duration, bitrate and format.
+  This stops the repeated "zero duration" re-backfill on every scan.
+- ✓ **Cheaper canonical album resolution** — the existing-canonical-track path now looks up the album from an
+  existing `UserTrack` row before falling back to a full TagLib parse of the file.
+- ✓ **Fewer DB round trips in the scan loop** — already-indexed file nodes are pre-loaded in one query instead of
+  one query per file just to decide added-vs-updated.
+- ✓ **Tests** — `MusicMetadataServiceTests` gains the FLAC STREAMINFO parse, the truncated-FLAC end-to-end
+  fallback, the "MPEG walker ignores FLAC" guard and the single-pass art assertion; `MusicIndexingCallbackTests`
+  gains an importer test proving the embedded cover is cached on the canonical album. Music.Tests
+  **463 pass / 0 fail**; the test project builds with 0 warnings.
+- ☐ Deploy and re-measure a live FLAC library import (awaiting approval).
+
+---
+
 ## Recent Work — Shared-mount video 404: accounts missing default organization membership (2026-12-03, `fix/ferg-video-issues`)
 
 **Symptom:** every `GET /api/v1/videos/{id}/stream` and `/download` for an account returned `404`, while the video library
@@ -18,7 +49,7 @@ page and thumbnails rendered normally.
   (`/mnt/movies`), so resolution runs through `DownloadService.TryDownloadMountedFileAsync` →
   `IShareAccessMembershipResolver` → `GetGroupsForUser`.
 - ✓ **Root cause** — the affected account (and one other) had **no `OrganizationMembers` row**. `Groups`/`GroupMembers` are
-  empty by design; the built-in "All Users" group is derived from *active organization membership*, so `GetGroupsForUser`
+  empty by design; the built-in "All Users" group is derived from _active organization membership_, so `GetGroupsForUser`
   returned zero groups, the `All Users` grant on the shared folder was not applied, and Files failed closed → `404`. The
   media file itself is intact (size on `/mnt/movies` matches `canonical_videos.SizeBytes`).
 - ✓ **Code fix** — new `IOrganizationMembershipProvisioner` (`Core.Auth`): `AuthService.RegisterAsync` adds each new
@@ -32,7 +63,7 @@ page and thumbnails rendered normally.
   resolve the `All Users` group that is granted on `Movies` (`/mnt/movies`).
 - ✓ **Second defect — admin organization members panel returned `500`.** `OrganizationsController.ListMembersAsync` joined
   `_db.OrganizationMembers` against `UserManager.Users`; `CoreDbContext` is registered **transient**, so the join spanned
-  two context instances and EF threw *Cannot use multiple context instances within a single query execution*. The join
+  two context instances and EF threw _Cannot use multiple context instances within a single query execution_. The join
   now uses `_db.Users` (same context), matching `ListNonMembersAsync`; `OrganizationsControllerTests` (2 tests) pins it.
 
 ---
@@ -108,7 +139,7 @@ full backups in `msdb.dbo.backupset`, so the log had never truncated. Real user-
   decision, shrink procedure, the automatic-retention matrix, legacy-schema cleanup (the `contacts` schema still holds
   pre-move rows and needs an operator decision) and post-change verification.
 - ✓ **Scope respected.** Module schemas owned by the module-store repository (`dnc_dotnetcloud_photos/ai/bookmarks/email/
-  tracks/example_*`) were left untouched; the local `src/Modules/<module>` folders are untracked leftovers from the move.
+tracks/example_*`) were left untouched; the local `src/Modules/<module>` folders are untracked leftovers from the move.
 - ✓ **Tests.** `UploadSessionCleanupServiceTests` 8/8 (3 new: purged past retention, kept inside the window, `InProgress`
   only flipped to `Expired`); `ExpiredTokenPurgeHostedServiceTests` 3/3; `DotNetCloud.CI.slnf` build 0 warnings / 0
   errors. Pre-existing failures on this host, verified identical at HEAD in a clean worktree: Files
@@ -140,7 +171,7 @@ failed the same way.
   transaction, all **39** rows (**143,669** characters) read back afterwards, then `ROLLBACK` restored `text`. Nothing was
   left changed.
 - ✓ **Guard** — new `CrossProviderColumnTypeTests` scans every non-migration source file and fails on `HasColumnType("text"|"ntext"|
-  "image")`, naming file and line. Proved red by re-adding one mapping.
+"image")`, naming file and line. Proved red by re-adding one mapping.
 - ✓ **Tests** — AI **63**, Bookmarks **47**, Email **73**, Notes **166**, Photos **225**, Tracks **302**, Core.Data
   provider guard **1/1**; `DotNetCloud.CI.slnf` build 0 warnings / 0 errors.
 - ☐ **Live verification pending** — the deploy applies the six SQL Server migrations (module hosts migrate themselves;
@@ -168,8 +199,8 @@ not comparable.`
   to one entry, newest-first ordering, duplicate note links collapse to one entry with a 5 000-character body, unknown
   contact and contact-without-email return empty. `Contacts.Tests` **159/159**, CI build clean.
 - ✓ **Follow-up done (same branch)** — all **27** `HasColumnType("text")` sites across the six modules were removed and each module
-got a SQL Server migration altering the columns to `nvarchar(max)`; see *SQL Server `text` columns eliminated across
-modules* below. The column type is no longer a landmine for any future query.
+  got a SQL Server migration altering the columns to `nvarchar(max)`; see _SQL Server `text` columns eliminated across
+  modules_ below. The column type is no longer a landmine for any future query.
 - ☐ **Live verification pending** — needs a redeploy of the contacts host; opening a contact must render the page.
 
 ---
@@ -256,7 +287,7 @@ platform defect rather than a data problem.
 - ✓ **Defect — v1 module manifests were never published.** Only the Tracks host project declared the `manifest.json`
   content item, so eight v1 module hosts shipped **without** `manifest.json`. `ModuleManifestLoader.CreateDefaultManifest`
   then returned a capability-free manifest, `EnsureManifestGrantsAsync` wrote no grants, and `ModuleAccessEvaluator`
-  denied every capability call — Music and Video failed with *FileNode … was not found*. Mitigated live by seeding 47
+  denied every capability call — Music and Video failed with _FileNode … was not found_. Mitigated live by seeding 47
   grants from the repo manifests; Music recovered immediately.
 - ✓ **Durable fix** — `<Content Include="..\manifest.json" Link="manifest.json" />` added to all eight v1 host projects
   (About, Calendar, Chat, Contacts, Files, Music, Notes, Video); `scripts/deploy.sh` now fails the deploy if **any**
@@ -282,7 +313,7 @@ The first install of the sandbox/store work on a **SQL Server** install (the dev
 - ✓ **Branch builds and tests** — `DotNetCloud.CI.slnf` 0 warnings / 0 errors; 8,582 tests pass. The only failures are the 6 `RunBackup_*` integration tests, which need `sqlcmd` on `PATH` (environmental).
 - ✓ **Migrations rehearsed on a restored copy of production** — the 4 new migrations apply cleanly; the 86 populated tables are row-identical to production afterwards, so nothing is touched at migration time.
 - ✓ **Sandbox adoption rehearsed on SQL Server** — after `contained database authentication` was enabled at the instance, all five converted modules adopted their legacy schemas: `ai` 2, `bookmarks` 3, `email` 9, `photos` 7, `tracks` 41 objects moved into generated `dnc_*` schemas; contained users created with their own default schema; legacy schemas left with **0** tables; row counts preserved (photos 1 060, ai 67 conversations / 330 messages, tracks 4 work items); `InstalledModules` → `Bundled / Active / Isolated`; **14/14 modules healthy** with per-module sockets and a sanitized `module.json` (no core connection string, TLS paths or WOPI key).
-- ✓ **Defect found and fixed — `AddModuleCapabilityDecisions_SqlServer` shipped empty.** The PostgreSQL migration adds 3 columns ( `RejectedAtUtc`, `RejectedByUserId`, `Status`), 2 indexes and an FK; the SQL Server twin was a `{ }` stub with an un-updated snapshot, so every `ModuleCapabilityGrants` insert failed with *Invalid column name 'RejectedAtUtc'*, the table stayed at **0 rows** and **no module could obtain a Restricted/Privileged capability on SQL Server** (Tracks organization directory, Photos/Email file access, AI settings). Regenerated the migration against SQL Server (`20261113052102_AddModuleCapabilityDecisions_SqlServer`) with the snapshot updated. Re-verified: **14 grants written, all `Granted`**, no `PendingModelChangesWarning`, no sync failure, 14/14 healthy.
+- ✓ **Defect found and fixed — `AddModuleCapabilityDecisions_SqlServer` shipped empty.** The PostgreSQL migration adds 3 columns ( `RejectedAtUtc`, `RejectedByUserId`, `Status`), 2 indexes and an FK; the SQL Server twin was a `{ }` stub with an un-updated snapshot, so every `ModuleCapabilityGrants` insert failed with _Invalid column name 'RejectedAtUtc'_, the table stayed at **0 rows** and **no module could obtain a Restricted/Privileged capability on SQL Server** (Tracks organization directory, Photos/Email file access, AI settings). Regenerated the migration against SQL Server (`20261113052102_AddModuleCapabilityDecisions_SqlServer`) with the snapshot updated. Re-verified: **14 grants written, all `Granted`**, no `PendingModelChangesWarning`, no sync failure, 14/14 healthy.
 - ✓ **Guard tests** — new `SqlServerMigrationParityTests` (`Model_WithSqlServerNaming_HasNoPendingModelChanges` + `Migrations_AllEmitOperations_ExceptTheIntentionallyEmptyOnes`, with a reasoned allow-list for the two legitimately empty migrations). Both pass; the emptiness guard was proved to fail by generating a real empty migration and watching it go red.
 - ✓ **Tooling aligned** — `dotnet-ef` was 10.0.8 while the runtime packages are 10.0.14, and a 10.0.15 tool cannot load the 10.0.14 Design assembly. The tool is now 10.0.14 and pinned for the repo in `.config/dotnet-tools.json` (`dotnet tool restore`).
 - ✓ **Containment sequence executed** — adoption cannot set `CONTAINMENT = PARTIAL` itself while the server holds connection-pool connections (`ALTER DATABASE failed because a lock could not be placed`), so the sequence is: stop the service → `ALTER DATABASE [DotNetCloud] SET CONTAINMENT = PARTIAL` → `deploy.sh --force --verify`. Ran in that order in production; the database is `PARTIAL`, the five converted modules are `Isolated`, and their contained users authenticate successfully.
@@ -326,11 +357,11 @@ Tracks now owns its schema and runs with no in-process link to the core.
 - ✓ **Decoupled** — the in-core `UI/` (97 files), the widget project, the four `/apps/tracks*` shell/help pages, `AddTracksUiServices`, the `DbContextSchemaProvider` entry, the module/Data/Data.SqlServer/Widget references in `Core.Server`, the library reference in `UI.Web`, the descriptors in `ModuleUiRegistrationHostedService` / `WidgetUiRegistrationHostedService` and the `AddAdditionalAssemblies` entry are all gone; the library is a plain class library and the only remaining core link is the gRPC proto. Search results now open `/modules/dotnetcloud.tracks?card=…`.
 - ✓ **Tests** — `Tracks.Tests` **272/272** (model + both provider schema-neutrality guards, 4 widget-controller tests, 7 UI asset guards, the ported component test re-pointed at the WASM component), `Core.Server.Tests` **1690**, `Core.Data.Tests` **199**, `UI.Shared.Tests` **249**, Blazor standards gate green.
 - ✓ **Live (2026-11-11, dev server)** — `deploy --force --verify` **15/15 targets**, all assembly hashes verified; `/health/ready` **15/15** modules healthy with Tracks `Healthy`/`Running`/`Active`/`Isolated`/`Bundled`. Adoption moved **41 objects** from the legacy `tracks` schema into `dnc_dotnetcloud_tracks_10d1672d` under principal `dnc_mod_dotnetcloud_tracks_10d1672d`; the legacy schema now holds **0** relations, the module schema has **41** business tables and a 12-row `__EFMigrationsHistory` (`20260428111847_InitialCreate` … `20260803042940_AddSprintDiscussion`), and the principal has `createdb=false`/`superuser=false`, `schema_usage=true`, `create_on_db=false`. Routes: `/apps/dotnetcloud.tracks/` **401**, `/apps/dotnetcloud.tracks/widget/index.html` **401**, `/apps/dotnetcloud.tracks/api/v1/widget/upcoming` **401**, `/apps/tracks` **404**, `/modules/dotnetcloud.tracks` **302**; the published bundle serves (`blazor.webassembly.js` 60,682 B, `DotNetCloud.Modules.Tracks.Web.styles.css` 264,159 B, `js/tracks-bridge.js`, `widget/widget.js`, `widget/widget.css`). The dev database held no Tracks rows before the flip (every table 0), so adoption had no contents to move beyond the relations themselves.
-- ✓ **Signed-in browser click-through (2026-11-11)** — the framed Blazor WebAssembly app boots inside the sandbox, a product is created with its three default swimlanes, a work item is added with a due date and an assignee, and the Home card renders *"Widget smoke item / Nov 13"* from the manifest-declared widget. Eight defects no unit test could see were found and fixed: the proxy's `base-uri 'none'` broke the app's own `<base href>` (opaque origin ⇒ `about:blank` base ⇒ `import("./dotnet.js")` failed) and is now `base-uri *`; relative dynamic imports still failed so `js/tracks-boot.js` starts Blazor with `autostart="false"` + `loadBootResource` returning absolute URLs; the frame inherited no shell CSS so the design tokens and `.btn`/`.alert`/`.badge`/`form-group`/`help-*` classes were ported into the module's `app.css`; `MainLayout` wrote a second `data-theme` (`light`) onto `.tracks-root` while `<html>` was dark, which made the first-run tour white-on-white; `GrpcOrganizationDirectory`/`GrpcTeamDirectory` guarded on the lazy `_client` instead of `_coreEndpoint`, so every lookup claimed the core was unset; a missing `profile` consent was swallowed into `[]`, and now surfaces as **403 `PROFILE_CONSENT_REQUIRED`** with the `consent-scopes` trailer so the frame calls `bridge.requestConsent`; `ModuleBridge.RequestConsentAsync(params string[])` spread the array into `InvokeVoidAsync` arguments so the request was dropped (fixed with an `object` cast); and `TracksHttpApiClient` used `JsonSerializerDefaults.Web` against enum-name payloads, throwing `DeserializeUnableToConvertValue` when a product was created (now shares `TracksApi.JsonOptions`). Tests: `Tracks.Tests` **277/277**, `Core.Server.Tests` **1693 passed / 2 skipped**, Blazor standards gate green.
+- ✓ **Signed-in browser click-through (2026-11-11)** — the framed Blazor WebAssembly app boots inside the sandbox, a product is created with its three default swimlanes, a work item is added with a due date and an assignee, and the Home card renders _"Widget smoke item / Nov 13"_ from the manifest-declared widget. Eight defects no unit test could see were found and fixed: the proxy's `base-uri 'none'` broke the app's own `<base href>` (opaque origin ⇒ `about:blank` base ⇒ `import("./dotnet.js")` failed) and is now `base-uri *`; relative dynamic imports still failed so `js/tracks-boot.js` starts Blazor with `autostart="false"` + `loadBootResource` returning absolute URLs; the frame inherited no shell CSS so the design tokens and `.btn`/`.alert`/`.badge`/`form-group`/`help-*` classes were ported into the module's `app.css`; `MainLayout` wrote a second `data-theme` (`light`) onto `.tracks-root` while `<html>` was dark, which made the first-run tour white-on-white; `GrpcOrganizationDirectory`/`GrpcTeamDirectory` guarded on the lazy `_client` instead of `_coreEndpoint`, so every lookup claimed the core was unset; a missing `profile` consent was swallowed into `[]`, and now surfaces as **403 `PROFILE_CONSENT_REQUIRED`** with the `consent-scopes` trailer so the frame calls `bridge.requestConsent`; `ModuleBridge.RequestConsentAsync(params string[])` spread the array into `InvokeVoidAsync` arguments so the request was dropped (fixed with an `object` cast); and `TracksHttpApiClient` used `JsonSerializerDefaults.Web` against enum-name payloads, throwing `DeserializeUnableToConvertValue` when a product was created (now shares `TracksApi.JsonOptions`). Tests: `Tracks.Tests` **277/277**, `Core.Server.Tests` **1693 passed / 2 skipped**, Blazor standards gate green.
 - ✓ **Assignee chips resolved to names (2026-11-11)** — `WorkItemAssignmentDto.DisplayName` was always `null` (only the id is stored), so the framed UI rendered "User"/"?"; new `UserDisplayNames` helper batches one `IUserDirectory.GetDisplayNamesAsync` call per payload and degrades to a blank name when the capability is unavailable. Wired into `WorkItemService.GetWorkItemAsync`/`AssignUserAsync`, the swimlane + upcoming-due lists (which now include their assignments instead of an empty list), `SprintService`'s backlog and the controller's product list + CSV export (which had shipped the raw GUID as the name). Verified live: `displayName: "Ben Kimball"`, `BK` avatar on the card, name in the detail panel. Tests: Tracks **291/291**, Core.Server **1693 passed / 2 skipped**, Core.Tests **606**, CI build clean.
 - ✓ **Review participants + analytics names resolved (2026-11-11)** — `ReviewSessionService` mapped participants with `DisplayName = null` and `AnalyticsService` put the GUID in `WorkloadDto.DisplayName`, `RoadmapItemDto.AssigneeDisplayName` and `MemberCapacityDto.DisplayName`; all now resolve through `UserDisplayNames.LookupAsync` (batched), and the gRPC messages carry the names. Verified live: roadmap `assigneeDisplayName` and dashboard `workload[0].displayName` are "Ben Kimball". Tests: 3 analytics + 3 review-session cases; Tracks **297/297**, CI build clean.
 - ✓ **Legacy `/apps/tracks` cleanup (2026-11-12)** — the framed UI no longer references the deleted core route anywhere: the two "open in new tab" anchors are gone (a popup inherits the sandbox's opaque origin, so it could never carry the session cookie — opening the item in-frame via the card click is the equivalent), the unreachable `WorkItemFullscreenPage` (`@page`-less, referenced nowhere; its shared panel styles already ship in `TracksPage.razor.css`) is deleted, the 8 `TracksNotificationService` `ActionUrl`s now target `/modules/dotnetcloud.tracks?card=…`, and the dead server-side `CommandPaletteService` (the framed UI owns the palette) is removed. Tests: Tracks **302/302** (new `NotifyCardAssigned_ActionUrl_OpensTheFramedModuleApp`), `UI.Shared.Tests` **252** (new AI/Photos/Tracks search deep-link guards).
-- ✓ **Stage D — packaged, published and live (2026-11-11)** — `src/Modules/Tracks/` gained `LICENSE`/`README.md`/`CHANGELOG.md`; `dotnetcloud.tracks-2.0.0.dncpkg` is 778 entries / 69,307,503 B, sha256 `e96eb5f7…`, signed `dotnetcloud-official-2026`. Adding it exposed a catalogue-wide schema defect (both store schemas rejected the core's bare `profile` scope, so `verify-index` failed for *every* package) — fixed, with `StoreSchemaTests` guarding policy/schema drift. Store commit `1827af7` on `main`: catalogue **6 packages / 8 versions** signed with `store-2026` (`index.json` `08994eb3…`, `.sig` `2f4491c1…`). Live on `modules.dotnetcloud.net` (site root + served release + box clone, all SHA-256 checked): package and index fetch back byte-identical and `dotnetcloud-pack verify` is **OK**; the core's store listing shows 8 entries including `dotnetcloud.tracks@2.0.0`.
+- ✓ **Stage D — packaged, published and live (2026-11-11)** — `src/Modules/Tracks/` gained `LICENSE`/`README.md`/`CHANGELOG.md`; `dotnetcloud.tracks-2.0.0.dncpkg` is 778 entries / 69,307,503 B, sha256 `e96eb5f7…`, signed `dotnetcloud-official-2026`. Adding it exposed a catalogue-wide schema defect (both store schemas rejected the core's bare `profile` scope, so `verify-index` failed for _every_ package) — fixed, with `StoreSchemaTests` guarding policy/schema drift. Store commit `1827af7` on `main`: catalogue **6 packages / 8 versions** signed with `store-2026` (`index.json` `08994eb3…`, `.sig` `2f4491c1…`). Live on `modules.dotnetcloud.net` (site root + served release + box clone, all SHA-256 checked): package and index fetch back byte-identical and `dotnetcloud-pack verify` is **OK**; the core's store listing shows 8 entries including `dotnetcloud.tracks@2.0.0`.
 - ✓ **Installed from the store (2026-11-11)** — `dotnetcloud module install dotnetcloud.tracks --from-store --version 2.0.0 --yes`: package reviewed (hash + trusted `dotnetcloud-official-2026` signature), bundled copy replaced, isolated data store provisioned; `module info` shows **Trust tier: Store**, **Sandbox: Active**, receipt `verified`. Two grants reverted to Pending under store-tier policy and were re-approved (`IUserDirectory`, `INotificationService`); frame + API verified afterwards (`displayName: "Ben Kimball"`), `/health/ready` 200.
 - ✓ **Bug-class audit (2026-11-11)** — `params`-array interop spread existed only in `ModuleBridge` (now pinned by `ModuleBridgeTests`, 4 tests); every UI/host pair agrees on enums (Photos/Tracks `AddModuleJsonOptions`, Email integers, Bookmarks normalises both); the unreferenced Email `EmailApiClient` (last self-configured JSON options) deleted; six UI asset guards made quote-agnostic (Email 63/63, Bookmarks 37/37); no lazy-`_client` guard remains in `Core.Grpc`.
 
@@ -721,7 +752,7 @@ Phase B5 of `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md`, implemented acr
 
 > Reported live: fetch cover art manually, pick a result, and the cover appears briefly then reverts to the `♫` placeholder — the album keeps looking artless.
 
-- ✓ **Root cause** — `MusicServiceRegistration` read `Files:Storage:RootPath` **at DI registration time** and fell back to `Path.GetTempPath()`. `Core.Server` sets that key *after* `AddMusicUiServices`, and module hosts never receive it (`config.json` has no `Files:*` key), so the Blazor UI (which writes the chosen cover) and the music module host (which serves `GET /api/v1/music/albums/{id}/cover`) both cached art in `/tmp/.media-cache`. The systemd unit runs `PrivateTmp=true`, so every service restart wiped the cache; `GetCoverArtPathAsync` then read "hash stored, file missing" as "no art" and **cleared `HasCoverArt` + `CoverArtHash`**, permanently discarding the manual choice. Evidence: `/var/lib/dotnetcloud/storage/.media-cache/images` and `.album-art` were **empty** on an instance running for a day.
+- ✓ **Root cause** — `MusicServiceRegistration` read `Files:Storage:RootPath` **at DI registration time** and fell back to `Path.GetTempPath()`. `Core.Server` sets that key _after_ `AddMusicUiServices`, and module hosts never receive it (`config.json` has no `Files:*` key), so the Blazor UI (which writes the chosen cover) and the music module host (which serves `GET /api/v1/music/albums/{id}/cover`) both cached art in `/tmp/.media-cache`. The systemd unit runs `PrivateTmp=true`, so every service restart wiped the cache; `GetCoverArtPathAsync` then read "hash stored, file missing" as "no art" and **cleared `HasCoverArt` + `CoverArtHash`**, permanently discarding the manual choice. Evidence: `/var/lib/dotnetcloud/storage/.media-cache/images` and `.album-art` were **empty** on an instance running for a day.
 - ✓ **Fix — persistent cache root** — new `MediaCachePathResolver` (`DotNetCloud.Core.Storage`): `Files:Storage:MediaCachePath` → `{Files:Storage:RootPath}/.media-cache` → `{DOTNETCLOUD_DATA_DIR}/storage/.media-cache` → temp (dev only). `AddMusicServices`/`AddMusicUiServices` register `ContentAddressedStorage` through a **lazy factory** so the root is read on first use, after `Core.Server` propagates the key; `Music.Host/Program.cs` resolves `Files:Storage:RootPath` (`Files:StoragePath` → `DOTNETCLOUD_DATA_DIR/storage` → `/var/lib/dotnetcloud/storage`) before registering services; `LibraryScanService`'s `.album-art` uses the same resolver.
 - ✓ **Fix — never destroy the record** — `GetCoverArtPathAsync` no longer clears `HasCoverArt`/`CoverArtHash` when the cached file is missing (warns instead); enrichment already re-fetches because it checks `!Exists(hash)`.
 - ✓ **Fix — refresh and revalidate** — `MusicController.GetAlbumCover` sends `Cache-Control: no-cache` plus a content-hash `ETag`; `MusicPage.RefreshAlbumAfterArtChangeAsync` reloads the album the modal was opened for (`_fetchArtAlbumId`, previously only `_selectedAlbum`), replaces it in every list and bumps `_artRevision` so `?v=` busts a cached cover/404.
@@ -4248,7 +4279,7 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (phase A0). Branch `fe
   - ✓ Isolated data store provisioned before the swap; a provisioning failure leaves the previous install untouched; a failed health check restores the previous binaries and record (first-install failures remove both)
   - ✓ CLI: `module install --file|--from-feed|--from-store [--version] [--allow-unverified] [--yes]`, `module verify`, `module info`, `module rollback`; the disk-only registration path is kept for bundled deployments
   - ✓ Admin API: `GET modules/store`, `POST modules/store/{id}/inspect`, `POST modules/store/{id}/install` (JSON + reviewed hash + acknowledgements), `POST modules/install/inspect`, `POST modules/install` (multipart + reviewed hash + capability/scope acknowledgements), `POST modules/{id}/rollback`
-  - ✓ Admin UI `/admin/store` (upload → review → approve → install, plus a **Review** action per catalogue version for the configured source) with an explicit unverified acknowledgement; nav entry added
+  - ✓ Admin UI `/admin/store` (upload → review → approve → install) with an explicit unverified acknowledgement; the configured source is shown as **one row per module** (latest published version, with an **Other versions** button that expands the remaining listed versions) and each version keeps its **Review** action; nav entry added
   - ✓ Config `Modules:Store` — `LocalFeedPath`, `IndexUrl`, `Mirrors`, `CachePath`, `IndexCacheTtl`, `DownloadTimeout`, `DownloadBaseUrl`, `DownloadOrigins`, `AllowIndexRollback`, `TrustedKeys`, `RevokedKeyIds`, `AllowUnverified` (default false), `HealthCheckTimeout`, `KeepPreviousVersion`
   - ✓ Store-signed **publisher registry** (2026-12-06): `publishers.json` + `publishers.json.sig` fetched beside the index, verified against the pinned store keys (signature `file` must be `publishers.json`), replay-checked, cached with the index and **fail-closed** (no registry → pinned keys only). `Modules:Store:TrustStoreApprovedKeys` (default **true**) trusts keys the registry approves, so an instance an operator does not control installs third-party modules without a local pin; `Modules:Store:PublishersUrl` overrides the location. Store revocation (`revokedKeys` / key `revokedAt`) is a blocking `SIGNATURE_KEY_REVOKED` issue that `--allow-unverified` cannot bypass and that wins over a local pin; key validity windows are enforced even for pinned keys (`SIGNATURE_KEY_OUTSIDE_VALIDITY`); the tier follows the registry's publisher flags when there is no catalogue entry.
   - ✓ CLI interrogation: `dotnetcloud module trust-check <key-id>` (APPROVED / REVOKED / NOT APPROVED, publisher standing, validity window, key fingerprint, local-pin status) and `module trust-list`; the review DTO carries `TrustSource` (`pinned` / `store-approved` / `none`) and `/admin/store` labels store-approved signatures.
@@ -9187,7 +9218,6 @@ block buttons replaced the highlighted block with a canned template.
 - ✓ `MaterialSvgIconsTests` covers `extension`, `smartphone`, `chat`, `description` and `lock`
 - ✓ `dotnet build src/UI/DotNetCloud.UI.Web` clean (0 warnings / 0 errors); `MaterialSvgIconsTests` 85/85 pass
 
-
 ### Module WASM UI parity — Example, Bookmarks, Photos, AI, Email (2026-11-11)
 
 Every sandboxed module UI except Tracks was still a plain JavaScript document. All five are now Blazor
@@ -9196,7 +9226,7 @@ WebAssembly apps served by their own module host, matching the Tracks shape.
 - ✓ **Shared browser SDK** — new `src/SDK/DotNetCloud.Modules.Sdk.Web` (plain `net10.0`, references only
   `DotNetCloud.Core`): `ModuleFrameBridge` (theme/locale, media URLs, navigate, title, toast, open-external,
   consent, clipboard, scroll, SSE pump), `ModuleApiClient` (envelope unwrapping, consent-refusal → exception,
-  enum names *and* numbers on read), `ModuleFrameAuthenticationStateProvider` (`GET api/v1/me`), and the shared
+  enum names _and_ numbers on read), `ModuleFrameAuthenticationStateProvider` (`GET api/v1/me`), and the shared
   `wwwroot/dncModuleFrame.js` + `dncModuleBoot.js` (bridge started before Blazor; absolute boot URLs).
 - ✓ **Per module** — `DotNetCloud.Modules.<X>.Web` (`Microsoft.NET.Sdk.BlazorWebAssembly`, hosting the ported
   Razor UI) plus `DotNetCloud.Modules.<X>.Web.Services` (plain library: typed API client, and for Email the whole

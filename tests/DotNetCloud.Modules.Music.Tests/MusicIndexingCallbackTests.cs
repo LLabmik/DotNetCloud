@@ -57,6 +57,35 @@ public class MusicIndexingCallbackTests
     }
 
     [TestMethod]
+    public async Task IndexFileAsync_FileWithEmbeddedArt_CachesCoverArtFromSingleMetadataPass()
+    {
+        // The importer reads tags and the embedded picture in one TagLib pass and caches the art
+        // directly (no second file open). Regression guard for the FLAC import slow path.
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x11, 0x22 };
+        var path = Path.Combine(Path.GetTempPath(), $"dnc-index-art-{Guid.NewGuid():N}.mp3");
+        File.WriteAllBytes(path, TestAudioFiles.BuildMp3WithEmbeddedPng(png));
+
+        try
+        {
+            var fileNodeId = Guid.CreateVersion7();
+            var ownerId = Guid.CreateVersion7();
+
+            var track = await _libraryScanService.IndexFileAsync(
+                fileNodeId, Path.GetFileName(path), "audio/mpeg", new FileInfo(path).Length, ownerId,
+                metadataFilePath: path);
+
+            Assert.IsNotNull(track);
+            var album = _db.CanonicalAlbums.Single(a => a.Id == track.CanonicalAlbumId);
+            Assert.IsTrue(album.HasCoverArt, "The embedded cover must be cached on the canonical album.");
+            Assert.IsFalse(string.IsNullOrEmpty(album.CoverArtHash));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public async Task TryIndexFromExistingOwnerAsync_OwnerAlreadyHasFile_ReturnsNullInsteadOfDuplicating()
     {
         // Re-indexing a file that this owner already has (the duration-repair path) must not go

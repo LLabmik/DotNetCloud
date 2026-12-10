@@ -254,8 +254,11 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var package in _catalogue)
+                    @foreach (var entry in _catalogue)
                     {
+                        var package = entry.Display;
+                        var expanded = IsVersionsExpanded(entry.ModuleId);
+
                         <tr>
                             <td>
                                 @package.Name
@@ -279,21 +282,96 @@
                                 }
                             </td>
                             <td>
-                                <button class="btn btn-outline"
-                                        @onclick="() => ReviewStorePackageAsync(package)"
-                                        disabled="@(_inspecting || _installing || package.Yanked || package.InstalledVersion == package.Version)">
-                                    Review
-                                </button>
+                                <div class="store-catalogue-actions">
+                                    @if (IsInstalled(package))
+                                    {
+                                        <button class="btn btn-outline" disabled title="This version is already installed.">Installed</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-outline"
+                                                @onclick="() => ReviewStorePackageAsync(package)"
+                                                disabled="@(_inspecting || _installing || package.Yanked)">
+                                            Review
+                                        </button>
+                                    }
+                                    @if (entry.HasOtherVersions)
+                                    {
+                                        <button class="btn btn-outline store-versions-toggle"
+                                                @onclick="() => ToggleVersions(entry.ModuleId)"
+                                                aria-expanded="@(expanded ? "true" : "false")">
+                                            <MaterialIcon Icon="@(expanded ? "expand_less" : "expand_more")" Size="MaterialIconSize.Sm" />
+                                            @(expanded ? "Hide versions" : $"Other versions ({entry.OtherVersions.Count})")
+                                        </button>
+                                    }
+                                </div>
                             </td>
                         </tr>
+
+                        @if (expanded)
+                        {
+                            <tr class="store-versions-row">
+                                <td colspan="8">
+                                    <table class="data-table store-versions-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Version</th>
+                                                <th>Trust</th>
+                                                <th>Capabilities</th>
+                                                <th>Status</th>
+                                                <th>Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var version in entry.OtherVersions)
+                                            {
+                                                <tr>
+                                                    <td>@version.Version</td>
+                                                    <td>
+                                                        <span class="badge badge-@TrustVariant(version.TrustTier)">@TrustLabel(version.TrustTier)</span>
+                                                    </td>
+                                                    <td>@(version.Capabilities.Count == 0 ? "—" : string.Join(", ", version.Capabilities))</td>
+                                                    <td>
+                                                        @if (version.Yanked)
+                                                        {
+                                                            <span class="badge badge-danger">Withdrawn (@SeverityLabel(version.YankSeverity))</span>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="badge badge-success">Available</span>
+                                                        }
+                                                    </td>
+                                                    <td>
+                                                        @if (IsInstalled(version))
+                                                        {
+                                                            <button class="btn btn-outline" disabled title="This version is already installed.">Installed</button>
+                                                        }
+                                                        else
+                                                        {
+                                                            <button class="btn btn-outline"
+                                                                    @onclick="() => ReviewStorePackageAsync(version)"
+                                                                    disabled="@(_inspecting || _installing || version.Yanked)">
+                                                                Review
+                                                            </button>
+                                                        }
+                                                    </td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </td>
+                            </tr>
+                        }
                     }
                 </tbody>
             </table>
         </div>
 
         <p class="text-muted">
-            Review fetches and verifies the package, then shows the same approval step as an upload.
-            From a shell, use <code>dotnetcloud module install --from-store &lt;module-id&gt;</code>.
+            One row per module shows the latest version the store still publishes; use
+            <strong>Other versions</strong> to see the rest. Review fetches and verifies
+            the package, then shows the same approval step as an upload. From a shell, use
+            <code>dotnetcloud module install --from-store &lt;module-id&gt;</code>.
         </p>
     }
 </div>

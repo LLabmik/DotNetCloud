@@ -228,51 +228,51 @@ public sealed class LibraryScanService
                     foundGenre = await _db.CanonicalGenres.FindAsync([firstGenre.GenreId], cancellationToken);
                 }
 
-                // Extract album metadata from the file to find/create canonical album.
-                // After a hard-delete reset, no UserTracks exist to look up CanonicalAlbumId from,
-                // so we must extract album info from the file itself.
+                // Resolve the canonical album. Cheapest first: reuse the album from any existing
+                // UserTrack row for this canonical track (other owners, soft-deleted rows). Only if
+                // none exists — e.g. after a hard-delete reset — read the album from the file,
+                // which costs a full TagLib parse.
                 CanonicalAlbum? foundAlbum = null;
-                var albumPath = audioStream is FileStream fileStream ? fileStream.Name : metadataFilePath;
-                if (albumPath is not null)
+                var otherUserTrack = await _db.UserTracks
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(ut => ut.CanonicalTrackHash == contentHash && ut.CanonicalAlbumId != null, cancellationToken);
+                if (otherUserTrack?.CanonicalAlbumId is not null)
                 {
-                    try
-                    {
-                        var albumMetadata = _metadataService.ExtractMetadata(albumPath);
-                        if (albumMetadata is not null && !string.IsNullOrWhiteSpace(albumMetadata.Album))
-                        {
-                            foundAlbum = await GetOrCreateCanonicalAlbumAsync(albumMetadata.Album, albumMetadata.Year, cancellationToken);
+                    foundAlbum = await _db.CanonicalAlbums.FindAsync([otherUserTrack.CanonicalAlbumId.Value], cancellationToken);
+                }
 
-                            // Create CanonicalAlbumArtist junction if needed
-                            if (foundArtist is not null)
+                if (foundAlbum is null)
+                {
+                    var albumPath = audioStream is FileStream fileStream ? fileStream.Name : metadataFilePath;
+                    if (albumPath is not null)
+                    {
+                        try
+                        {
+                            var albumMetadata = _metadataService.ExtractMetadata(albumPath);
+                            if (albumMetadata is not null && !string.IsNullOrWhiteSpace(albumMetadata.Album))
                             {
-                                var existingAlbumArtist = await _db.CanonicalAlbumArtists
-                                    .FirstOrDefaultAsync(aa => aa.AlbumId == foundAlbum.Id && aa.ArtistId == foundArtist.Id, cancellationToken);
-                                if (existingAlbumArtist is null)
+                                foundAlbum = await GetOrCreateCanonicalAlbumAsync(albumMetadata.Album, albumMetadata.Year, cancellationToken);
+
+                                // Create CanonicalAlbumArtist junction if needed
+                                if (foundArtist is not null)
                                 {
-                                    _db.CanonicalAlbumArtists.Add(new CanonicalAlbumArtist
+                                    var existingAlbumArtist = await _db.CanonicalAlbumArtists
+                                        .FirstOrDefaultAsync(aa => aa.AlbumId == foundAlbum.Id && aa.ArtistId == foundArtist.Id, cancellationToken);
+                                    if (existingAlbumArtist is null)
                                     {
-                                        AlbumId = foundAlbum.Id,
-                                        ArtistId = foundArtist.Id
-                                    });
+                                        _db.CanonicalAlbumArtists.Add(new CanonicalAlbumArtist
+                                        {
+                                            AlbumId = foundAlbum.Id,
+                                            ArtistId = foundArtist.Id
+                                        });
+                                    }
                                 }
                             }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to extract album metadata from {Path} for canonical track lookup", albumPath);
-                    }
-                }
-
-                // Fallback: try to find album via any UserTrack (including soft-deleted/other-owner)
-                if (foundAlbum is null)
-                {
-                    var otherUserTrack = await _db.UserTracks
-                        .IgnoreQueryFilters()
-                        .FirstOrDefaultAsync(ut => ut.CanonicalTrackHash == contentHash && ut.CanonicalAlbumId != null, cancellationToken);
-                    if (otherUserTrack?.CanonicalAlbumId is not null)
-                    {
-                        foundAlbum = await _db.CanonicalAlbums.FindAsync([otherUserTrack.CanonicalAlbumId.Value], cancellationToken);
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "Failed to extract album metadata from {Path} for canonical track lookup", albumPath);
+                        }
                     }
                 }
 
@@ -309,17 +309,35 @@ public sealed class LibraryScanService
         // Prefer file-path-based extraction — TagLib is significantly faster
         // reading from a local file path than from a stream (especially when the
         // stream wraps a temp file reassembled from chunks or a direct mount).
+        // Metadata and embedded art are read in ONE TagLib pass: for FLAC, opening the file a
+        // second time to fetch the cover re-parses (and decodes) every PICTURE block again.
         AudioMetadata? metadata = null;
+        EmbeddedArt? embeddedArt = null;
         var resolvedPath = audioStream is FileStream fs ? fs.Name : metadataFilePath;
 
         if (resolvedPath is not null)
         {
-            metadata = _metadataService.ExtractMetadata(resolvedPath);
+            var extracted = _metadataService.ExtractMetadataAndArt(resolvedPath);
+            if (extracted is not null)
+            {
+                metadata = extracted.Value.Metadata;
+                embeddedArt = extracted.Value.Art;
+            }
         }
 
         if (metadata is null && audioStream is not null)
         {
-            metadata = _metadataService.ExtractMetadata(audioStream, mimeType, fileName);
+            if (audioStream.CanSeek)
+            {
+                audioStream.Position = 0;
+            }
+
+            var extracted = _metadataService.ExtractMetadataAndArt(audioStream, mimeType, fileName);
+            if (extracted is not null)
+            {
+                metadata = extracted.Value.Metadata;
+                embeddedArt = extracted.Value.Art;
+            }
         }
 
         // Directory-convention fallback (Artist/Album/Track parsed from the path).
@@ -395,14 +413,14 @@ public sealed class LibraryScanService
         if (!canonicalAlbum.HasCoverArt)
         {
             string? artHash = null;
-            if (resolvedPath is not null)
+            if (embeddedArt is not null)
             {
-                artHash = _albumArtService.ExtractAndCacheArt(resolvedPath);
+                // Reuse the art already decoded by the metadata pass — no second TagLib open.
+                artHash = _albumArtService.CacheEmbeddedArt(embeddedArt.Value);
             }
-            else if (audioStream is not null && audioStream.CanSeek)
+            else if (resolvedPath is not null)
             {
-                audioStream.Position = 0;
-                artHash = _albumArtService.ExtractAndCacheArt(audioStream, mimeType, fileName);
+                artHash = _albumArtService.ExtractFolderArtAndCache(resolvedPath);
             }
 
             if (artHash is not null)
@@ -869,6 +887,24 @@ public sealed class LibraryScanService
         var skipped = 0;
         var failed = 0;
 
+        // Pre-load the set of already-indexed file nodes for this owner in one query instead of
+        // one round trip per file just to decide added-vs-updated.
+        var requestedIds = fileList.Select(f => f.FileNodeId).ToList();
+        HashSet<Guid> alreadyIndexed;
+        if (requestedIds.Count == 0)
+        {
+            alreadyIndexed = [];
+        }
+        else
+        {
+            alreadyIndexed = (await _db.UserTracks
+                .IgnoreQueryFilters()
+                .Where(ut => ut.OwnerId == ownerId && requestedIds.Contains(ut.FileNodeId))
+                .Select(ut => ut.FileNodeId)
+                .ToListAsync(cancellationToken))
+                .ToHashSet();
+        }
+
         // Report initial progress
         progress?.Report(new LibraryScanProgress
         {
@@ -900,9 +936,7 @@ public sealed class LibraryScanService
                 ElapsedTime = sw.Elapsed
             });
 
-            var existingTrack = await _db.UserTracks
-                .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(ut => ut.FileNodeId == file.FileNodeId && ut.OwnerId == ownerId, cancellationToken);
+            var existingTrack = alreadyIndexed.Contains(file.FileNodeId);
 
             try
             {
@@ -912,7 +946,7 @@ public sealed class LibraryScanService
 
                 if (track is not null)
                 {
-                    if (existingTrack is null)
+                    if (!existingTrack)
                         added++;
                     else
                         updated++;

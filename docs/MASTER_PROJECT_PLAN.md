@@ -12,6 +12,22 @@
 
 ---
 
+> **Recent fix (2026-12-10, branch `fix/multiple-issues`):** **FLAC library imports get much faster** without
+> changing formats or storage. Profiling the import path showed the cost was per-track tag work: TagLib opened
+> every audio file **twice** (tags, then cover art), and each open reads and base64-decodes every FLAC `PICTURE`
+> block. When TagLib rejected a FLAC (a malformed embedded-art frame — seen in real libraries), the fallback
+> walked the file for **MPEG** frame syncs, buffering up to 256 MB into a `byte[]`, twice per track; the track was
+> then stored with `DurationTicks = 0`, so every later scan repeated the same work. Fix: **one TagLib pass per
+> file** via `MusicMetadataService.ExtractMetadataAndArt(path|stream)` (metadata + first picture together, art
+> cached straight from that pass with `AlbumArtService.CacheEmbeddedArt`); **container sniffing** before the MPEG
+> walker (`CouldContainMpegAudio`: `fLaC`/`OggS`/`RIFF`/`FORM`/`MAC `/MP4 `ftyp` are skipped); a **FLAC
+> STREAMINFO fallback** (`TryReadFlacStreamInfo`) so unparseable tags still yield correct duration/bitrate/
+> channels and stop the zero-duration re-backfill; canonical album resolution now prefers an existing
+> `UserTrack` row over re-parsing the file; and the scan loop pre-loads already-indexed file nodes in one query.
+> Tests: `MusicMetadataServiceTests` (+4: STREAMINFO parse, truncated-FLAC fallback, MPEG-scan guard, single-pass
+> art) and `MusicIndexingCallbackTests` (+1: embedded cover cached on import); Music.Tests **463 pass / 0 fail**,
+> 0 build warnings. ☐ Deploy + live FLAC import re-measure (awaiting approval).
+
 > **Documentation truth pass (2026-12-01, `update/docs`):** every reference doc under
 > `docs/{architecture,api,admin,user,modules,clients,development,security,guides}` plus the top-level
 > `README.md`, `CLAUDE.md` and `docs/README.md` was checked against the code. ~200 stale claims were
