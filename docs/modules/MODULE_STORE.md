@@ -17,7 +17,7 @@ The installer accepts packages from three sources:
 
 Setting `IndexUrl` replaces the local feed rather than adding to it, so exactly one source is ever
 active. All three sources funnel into the same verification and install path below: the remote client
-only adds *acquisition* (fetch, cache, download), never trust of its own.
+only adds _acquisition_ (fetch, cache, download), never trust of its own.
 
 ### The remote index
 
@@ -27,7 +27,7 @@ only adds *acquisition* (fetch, cache, download), never trust of its own.
 - The verified index is cached under `Modules:Store:CachePath` for `Modules:Store:IndexCacheTtl`
   (default one hour), so restarts do not refetch. A failed refresh keeps serving the cached copy and
   logs a warning; it never breaks the admin store page, and it does **not** renew the cache clock, so
-  staleness keeps growing (see *Freshness and trust bounds*). The cache is tied to the index URL that
+  staleness keeps growing (see _Freshness and trust bounds_). The cache is tied to the index URL that
   produced it: changing the store URL (configuration or Admin Settings) discards the previous
   source's catalogue instead of serving it, so the new URL takes effect immediately.
 - **The cache stores the signed byte pairs** (`index.json` + `.sig`, `publishers.json` + `.sig`) and
@@ -57,7 +57,7 @@ only adds *acquisition* (fetch, cache, download), never trust of its own.
 
 ### The signed publisher registry
 
-The catalogue says *which key id* signed a version; it does not carry the publisher's **public key**.
+The catalogue says _which key id_ signed a version; it does not carry the publisher's **public key**.
 That key comes from the store's publisher registry (`publishers.json` beside the index, or
 `Modules:Store:PublishersUrl`), which the store signs with the same key as the catalogue
 (`publishers.json.sig`).
@@ -82,7 +82,7 @@ pinned store key → signed index + signed publisher registry → publisher key 
 - **The signature's `file` must be `publishers.json`** (and `index.json` for the catalogue), and key
   validity is enforced even for locally pinned keys: a key listed before `validFrom` or after
   `validTo` cannot verify a package and is reported as `SIGNATURE_KEY_OUTSIDE_VALIDITY`. That is a
-  *trust* failure like an untrusted key, so an explicit `--allow-unverified` plus
+  _trust_ failure like an untrusted key, so an explicit `--allow-unverified` plus
   `Modules:Store:AllowUnverified` can still install it and record the install as unverified; only
   `SIGNATURE_KEY_REVOKED` is unoverridable. A small clock-skew tolerance (5 minutes) is applied so a
   host whose clock lags the store does not refuse a publish made at the edge of a window.
@@ -202,11 +202,11 @@ Every catalogue entry carries the tier the store **derived** for it, and the cli
 admin store list has a **Trust** column, the review panel repeats it, and the CLI prints it before
 asking for confirmation.
 
-| Tier                 | Meaning                                                                                  |
-| -------------------- | ---------------------------------------------------------------------------------------- |
-| `official`           | Signed by the DotNetCloud project's publisher key — the project itself publishes it       |
-| `verified-publisher` | Registered publisher whose identity the store has verified                                 |
-| `community`          | Registered publisher, published after review, identity not verified by the store          |
+| Tier                 | Meaning                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `official`           | Signed by the DotNetCloud project's publisher key — the project itself publishes it                                     |
+| `verified-publisher` | Registered publisher whose identity the store has verified                                                              |
+| `community`          | Registered publisher, published after review, identity not verified by the store                                        |
 | `unverified`         | Not signed by a key this server pins or the store's signed registry approves — sideload only, with an explicit override |
 
 `unverified` is never published in a catalogue; this server derives it from its own signature check.
@@ -227,11 +227,11 @@ Yanking never stops a running module, so the server has to tell an administrator
 **already runs** has changed status. The admin store page (`/admin/store`) and `dotnetcloud module
 list` compare every store-tier install with the configured catalogue and report:
 
-| Severity       | Meaning                                                                        |
-| -------------- | ------------------------------------------------------------------------------ |
-| `security`     | Withdrawn for a vulnerability or malicious behaviour — upgrade or uninstall     |
-| `deprecation`  | Withdrawn as broken or superseded — it keeps working, but no update will come   |
-| `unlisted`     | The catalogue no longer lists the installed version at all (a takedown)         |
+| Severity      | Meaning                                                                       |
+| ------------- | ----------------------------------------------------------------------------- |
+| `security`    | Withdrawn for a vulnerability or malicious behaviour — upgrade or uninstall   |
+| `deprecation` | Withdrawn as broken or superseded — it keeps working, but no update will come |
+| `unlisted`    | The catalogue no longer lists the installed version at all (a takedown)       |
 
 Each warning names the installed version, the store's reason and the newest **non-withdrawn**
 version, which is what the admin store page's **Review upgrade** action fetches. The severity is
@@ -274,26 +274,26 @@ Bundle modules are never checked: only installs whose provenance is `Store` come
 }
 ```
 
-| Key                   | Default                                         | Meaning                                                                                                          |
-| --------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `IndexUrl`            | _(unset)_                                       | Published store index. When set it **replaces** the local feed; must be `https` (loopback `http` for dev).        |
-| `Mirrors`             | `[]`                                            | Additional index URLs tried in order when `IndexUrl` cannot be fetched or verified.                              |
-| `CachePath`           | `{DOTNETCLOUD_DATA_DIR}/store-cache`            | Where the verified index and downloaded packages are cached. Beside the application only when the data directory is unset.                 |
-| `IndexCacheTtl`       | 1 hour                                          | How long a cached index is served before it is refetched. Lower it for a shorter revocation delay.              |
-| `MinCatalogueGeneratedAt` | _(unset)_                                   | Absolute floor for an index/registry `generatedAt`, including on a cold cache. ISO-8601; raises as the store publishes. |
-| `MaxRegistryStaleAge` | 24 hours                                        | How long a cached registry keeps granting store-approved key trust while the store is unreachable. 0 disables.  |
-| `DownloadTimeout`     | 60 s                                            | Per-request timeout for index and package downloads.                                                             |
-| `DownloadBaseUrl`     | the index origin                                | Base for relative `downloadUrl` values (`https://modules.dotnetcloud.net/`).                                    |
-| `DownloadOrigins`     | `[]`                                            | Extra origins an absolute `downloadUrl` may use. Same-origin is always allowed.                                  |
-| `AllowIndexRollback`  | `false`                                         | Accept an index older than the cached one (deliberate store rollback only).                                       |
-| `PublishersUrl`       | `publishers.json` beside the index              | Store-signed publisher registry. Must be absolute `https`; its `.sig` must verify against `TrustedKeys`.          |
-| `LocalFeedPath`       | `store-feed` (sibling of the modules directory) | Feed directory used by `--from-feed` without an argument, `module verify` and the admin catalogue.               |
-| `AllowUnverified`     | `false`                                         | Whether this server **permits** unverified installs at all. Even when true, each install must opt in explicitly. |
-| `TrustStoreApprovedKeys` | `true`                                       | Trust publisher keys the store's signed registry approves. Revocation is enforced even when this is `false`.     |
-| `TrustedKeys`         | `{}`                                            | Key id → base64 public key. Keys are only trusted from configuration, never from a feed or an index.             |
-| `RevokedKeyIds`       | `[]`                                            | Key ids that must never verify again (rotation after compromise).                                                |
-| `HealthCheckTimeout`  | 30 s                                            | How long a fresh install has to become healthy before it is rolled back.                                         |
-| `KeepPreviousVersion` | `true`                                          | Retain the replaced version for `module rollback`.                                                               |
+| Key                       | Default                                         | Meaning                                                                                                                    |
+| ------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `IndexUrl`                | _(unset)_                                       | Published store index. When set it **replaces** the local feed; must be `https` (loopback `http` for dev).                 |
+| `Mirrors`                 | `[]`                                            | Additional index URLs tried in order when `IndexUrl` cannot be fetched or verified.                                        |
+| `CachePath`               | `{DOTNETCLOUD_DATA_DIR}/store-cache`            | Where the verified index and downloaded packages are cached. Beside the application only when the data directory is unset. |
+| `IndexCacheTtl`           | 1 hour                                          | How long a cached index is served before it is refetched. Lower it for a shorter revocation delay.                         |
+| `MinCatalogueGeneratedAt` | _(unset)_                                       | Absolute floor for an index/registry `generatedAt`, including on a cold cache. ISO-8601; raises as the store publishes.    |
+| `MaxRegistryStaleAge`     | 24 hours                                        | How long a cached registry keeps granting store-approved key trust while the store is unreachable. 0 disables.             |
+| `DownloadTimeout`         | 60 s                                            | Per-request timeout for index and package downloads.                                                                       |
+| `DownloadBaseUrl`         | the index origin                                | Base for relative `downloadUrl` values (`https://modules.dotnetcloud.net/`).                                               |
+| `DownloadOrigins`         | `[]`                                            | Extra origins an absolute `downloadUrl` may use. Same-origin is always allowed.                                            |
+| `AllowIndexRollback`      | `false`                                         | Accept an index older than the cached one (deliberate store rollback only).                                                |
+| `PublishersUrl`           | `publishers.json` beside the index              | Store-signed publisher registry. Must be absolute `https`; its `.sig` must verify against `TrustedKeys`.                   |
+| `LocalFeedPath`           | `store-feed` (sibling of the modules directory) | Feed directory used by `--from-feed` without an argument, `module verify` and the admin catalogue.                         |
+| `AllowUnverified`         | `false`                                         | Whether this server **permits** unverified installs at all. Even when true, each install must opt in explicitly.           |
+| `TrustStoreApprovedKeys`  | `true`                                          | Trust publisher keys the store's signed registry approves. Revocation is enforced even when this is `false`.               |
+| `TrustedKeys`             | `{}`                                            | Key id → base64 public key. Keys are only trusted from configuration, never from a feed or an index.                       |
+| `RevokedKeyIds`           | `[]`                                            | Key ids that must never verify again (rotation after compromise).                                                          |
+| `HealthCheckTimeout`      | 30 s                                            | How long a fresh install has to become healthy before it is rolled back.                                                   |
+| `KeepPreviousVersion`     | `true`                                          | Retain the replaced version for `module rollback`.                                                                         |
 
 The configured key list is the only anchor of trust: a feed and an index are data, so keys they carry
 are never trusted on their own. Pin the store's signing key(s); publisher keys are then verified
@@ -423,18 +423,21 @@ review and install flow as `--file`.
 
 Admin API (all `RequireAdmin`):
 
-| Method | Route                                                  | Purpose                                                                                                                                     |
-| ------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`  | `api/v1/core/admin/modules/store`                      | List the configured source's packages with the installed version.                                                                            |
-| `POST` | `api/v1/core/admin/modules/store/{id}/inspect?version=` | Fetch the listed package and return the review. Installs nothing.                                                                          |
-| `POST` | `api/v1/core/admin/modules/store/{id}/install`         | JSON body: `version`, `expectedSha256`, `acknowledgedCapabilities` / `acknowledgedScopes`, `allowUnverified`, `startAfterInstall`.           |
-| `POST` | `api/v1/core/admin/modules/install/inspect`            | Upload a package; returns the review. Installs nothing.                                                                                     |
-| `POST` | `api/v1/core/admin/modules/install`                    | Multipart upload plus `expectedSha256`, repeated `acknowledgedCapabilities` / `acknowledgedScopes`, `allowUnverified`, `startAfterInstall`. |
-| `POST` | `api/v1/core/admin/modules/{id}/rollback`              | Restore the retained version.                                                                                                               |
+| Method | Route                                                   | Purpose                                                                                                                                     |
+| ------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `api/v1/core/admin/modules/store`                       | List the configured source's packages with the installed version.                                                                           |
+| `POST` | `api/v1/core/admin/modules/store/{id}/inspect?version=` | Fetch the listed package and return the review. Installs nothing.                                                                           |
+| `POST` | `api/v1/core/admin/modules/store/{id}/install`          | JSON body: `version`, `expectedSha256`, `acknowledgedCapabilities` / `acknowledgedScopes`, `allowUnverified`, `startAfterInstall`.          |
+| `POST` | `api/v1/core/admin/modules/install/inspect`             | Upload a package; returns the review. Installs nothing.                                                                                     |
+| `POST` | `api/v1/core/admin/modules/install`                     | Multipart upload plus `expectedSha256`, repeated `acknowledgedCapabilities` / `acknowledgedScopes`, `allowUnverified`, `startAfterInstall`. |
+| `POST` | `api/v1/core/admin/modules/{id}/rollback`               | Restore the retained version.                                                                                                               |
 
-Admin UI: **Module Store** (`/admin/store`) — the configured catalogue is listed with a **Review**
-action per version, which fetches and verifies the package and shows the same approval step as an
-upload. Uploading a `.dncpkg` still works for air-gapped installs.
+Admin UI: **Module Store** (`/admin/store`) — the configured catalogue is shown as one row per
+module with the latest version the store still publishes (a withdrawn newest version is skipped so
+an installable one is shown), and an **Other versions** button expands the remaining listed versions
+(the one already shown is not repeated), each with a **Review** action that fetches and verifies the
+package and shows the same approval step as an upload. Uploading a `.dncpkg` still works for
+air-gapped installs.
 
 ## 6. Why these decisions
 
@@ -457,6 +460,6 @@ upload. Uploading a `.dncpkg` still works for air-gapped installs.
 - **An older index is refused by default.** Without the `generatedAt` monotonicity check, anyone who
   can replay an old signed index (a stale mirror, a cached CDN object, an on-path attacker) could roll
   the catalogue back to a version the store has already superseded.
-- **Download URLs are origin-restricted.** A signed index is authoritative about *what* to install,
-  not about *where to fetch it from*; letting it point at any host would turn the store into an SSRF
+- **Download URLs are origin-restricted.** A signed index is authoritative about _what_ to install,
+  not about _where to fetch it from_; letting it point at any host would turn the store into an SSRF
   primitive and a cross-origin downgrade path.

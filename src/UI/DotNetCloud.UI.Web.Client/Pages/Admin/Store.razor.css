@@ -72,3 +72,31 @@
   gap: 0.5rem;
   margin-bottom: 0.5rem;
 }
+
+.store-catalogue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.store-versions-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.store-versions-row > td {
+  padding-top: 0;
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.store-versions-table {
+  margin: 0.5rem 0 0.75rem 1.5rem;
+  width: calc(100% - 1.5rem);
+  font-size: 0.9375rem;
+  color: var(--color-text, inherit);
+}
+
+.store-versions-table th {
+  font-weight: 600;
+}
