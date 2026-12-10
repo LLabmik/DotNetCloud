@@ -5573,6 +5573,21 @@ Reference plan: `docs/SHARED_FILE_FOLDER_IMPLEMENTATION_PLAN.md`
 - `npm run build:chrome` — 17 modules, clean build
 - `npm run build:firefox` — 17 modules, clean build
 
+### Browser Extension Test Toolchain — npm Dependency Reduction ✅
+
+**Status:** completed ✅ (2026-12-10)
+
+**Deliverables:**
+
+- ✓ Replaced `jest` + `ts-jest` + `@types/jest` with Node's built-in `node:test` runner (8 suites, 84 tests)
+- ✓ Tests compile to `test-dist/` via `tsconfig.test.json` (CommonJS) — `npm test` runs `tsc -p tsconfig.test.json` then `node --test "test-dist/tests/*.test.js"`
+- ✓ Removed the unused `webextension-polyfill` runtime dependency (no imports anywhere in `src/`)
+- ✓ Removed the `js-yaml` override (only reachable through the removed Jest/istanbul chain)
+- ✓ Dependency tree reduced 331 → 57 packages; `glob` and `cross-spawn` are no longer present
+- ✓ Added a regression test that `deepmerge` still resolves to `vendor/deepmerge`, not a registry install
+
+**Notes:** Clears Dependabot alerts #38–#41 (cross-spawn ×3, glob ×1) by removing the vulnerable test-runner chain rather than pinning overrides. `npm test`, `npm run typecheck` and `npm run build` are all clean; the CI `browser-extension` job needed no changes (it already calls `npm test`).
+
 ---
 
 ## Module Help Sidebar

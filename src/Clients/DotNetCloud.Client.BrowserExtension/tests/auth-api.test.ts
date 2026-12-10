@@ -1,9 +1,11 @@
 // ─── Auth API Attachment — Unit Tests ────────────────────────────────────────
 
 import './setup';
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 import { getAuthHeaders, isAuthenticated } from '../src/api/auth';
 import { TokenManager } from '../src/auth/token-manager';
-import { setMockFetchResponses, resetMockFetch, storageMock } from './setup';
+import { resetMockFetch, storageMock } from './setup';
 
 describe('getAuthHeaders', () => {
   beforeEach(() => {
@@ -20,12 +22,12 @@ describe('getAuthHeaders', () => {
     });
 
     const headers = await getAuthHeaders();
-    expect(headers).toEqual({ Authorization: 'Bearer at-test' });
+    assert.deepEqual(headers, { Authorization: 'Bearer at-test' });
   });
 
   it('returns null when not authenticated', async () => {
     const headers = await getAuthHeaders();
-    expect(headers).toBeNull();
+    assert.equal(headers, null);
   });
 
   it('returns null after tokens cleared', async () => {
@@ -38,7 +40,7 @@ describe('getAuthHeaders', () => {
     await TokenManager.clearTokens();
 
     const headers = await getAuthHeaders();
-    expect(headers).toBeNull();
+    assert.equal(headers, null);
   });
 });
 
@@ -57,11 +59,12 @@ describe('isAuthenticated', () => {
     });
 
     const authed = await isAuthenticated();
-    expect(authed).toBe(true);
+    assert.equal(authed, true);
   });
 
   it('returns false when not authenticated', async () => {
     const authed = await isAuthenticated();
-    expect(authed).toBe(false);
+    assert.equal(authed, false);
   });
 });
+

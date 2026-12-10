@@ -66,5 +66,6 @@ npm view <package> version  # confirm the current release
 
 ## 4. Tests
 
-Any hardening gets a regression test under `tests/` (Jest), including the hostile input that
+Any hardening gets a regression test under `tests/` (Node's built-in `node:test` runner — the
+extension has no test-runner dependency), including the hostile input that
 triggered the original finding.

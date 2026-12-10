@@ -963,7 +963,7 @@ After full implementation:
 
 - [ ] `dotnet build DotNetCloud.CI.slnf` passes (no new server errors)
 - [ ] `dotnet test DotNetCloud.CI.slnf` passes (all existing bookmark tests green; new endpoint tests green)
-- [ ] `npm test` in `src/Clients/DotNetCloud.Client.BrowserExtension/` — all Jest tests pass
+- [ ] `npm test` in `src/Clients/DotNetCloud.Client.BrowserExtension/` — all `node:test` tests pass
 - [ ] `npm run typecheck` — zero TypeScript errors
 - [ ] Load `dist/chrome/` as unpacked extension in `chrome://extensions` — no errors in background service worker console
 - [ ] Popup renders all three tabs without JS errors
@@ -998,13 +998,13 @@ After full implementation:
 
 | Package | Purpose |
 |---|---|
-| `webextension-polyfill` | Chrome/Firefox API unification |
+| `deepmerge` (vendored, `file:` dependency) | Prototype-poisoning-hardened merge helper |
 | `@types/chrome` | Chrome extension type definitions |
 | `@types/firefox-webext-browser` | Firefox extension type definitions |
 | `vite` | Build tool (multi-entry, multi-mode) |
 | `typescript` | Language |
-| `jest` + `ts-jest` | Unit testing |
-| `@types/jest` | Jest type definitions |
+| `node:test` (Node built-in) | Unit testing — no test-runner package |
+| `@types/node` | Node API type definitions for the test suite |
 
 ### New server NuGet packages
 

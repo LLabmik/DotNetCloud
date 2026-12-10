@@ -4,6 +4,8 @@
 // batch upload with clientRef→serverId mapping, and cursor persistence.
 
 import './setup';
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 import { runInitialSync, isInitialSyncInProgress } from '../src/sync/initial-sync';
 import { mappingStore } from '../src/sync/mapping-store';
 import { TokenManager } from '../src/auth/token-manager';
@@ -78,7 +80,7 @@ describe('runInitialSync', () => {
 
   describe('error handling', () => {
     it('throws when not authenticated', async () => {
-      await expect(runInitialSync()).rejects.toThrow('Not authenticated');
+      await assert.rejects(runInitialSync(), /Not authenticated/);
     });
 
     it('sets isInitialSyncInProgress flag during execution', async () => {
@@ -90,13 +92,9 @@ describe('runInitialSync', () => {
         { ok: true, status: 200, json: SERVER_BOOKMARKS },
       ]);
 
-      // Run sync and verify flag is managed
-      // Use immediate flag set by constructor before await, so wait a tick
-      const promise = runInitialSync();
-      // Let the async function start executing (it's kicked off synchronously
-      // before any awaits in the calling test)
-      await expect(promise).resolves.not.toThrow();
-      expect(isInitialSyncInProgress).toBe(false);
+      // Run sync and verify flag is cleared once the run completes
+      await runInitialSync();
+      assert.equal(isInitialSyncInProgress, false);
     });
   });
 
@@ -115,20 +113,20 @@ describe('runInitialSync', () => {
 
       // Verify folder mappings were created
       const rootBrowserId = await mappingStore.getBrowserNodeId('sf-root', 'folder');
-      expect(rootBrowserId).not.toBeNull();
+      assert.notEqual(rootBrowserId, null);
 
       const workBrowserId = await mappingStore.getBrowserNodeId('sf-work', 'folder');
-      expect(workBrowserId).not.toBeNull();
+      assert.notEqual(workBrowserId, null);
 
       const devBrowserId = await mappingStore.getBrowserNodeId('sf-dev', 'folder');
-      expect(devBrowserId).not.toBeNull();
+      assert.notEqual(devBrowserId, null);
 
       // Verify bookmark mappings were created
       const ghBrowserId = await mappingStore.getBrowserNodeId('sb-1', 'bookmark');
-      expect(ghBrowserId).not.toBeNull();
+      assert.notEqual(ghBrowserId, null);
 
       const hnBrowserId = await mappingStore.getBrowserNodeId('sb-2', 'bookmark');
-      expect(hnBrowserId).not.toBeNull();
+      assert.notEqual(hnBrowserId, null);
     });
 
     it('sets cursor after successful sync', async () => {
@@ -142,9 +140,9 @@ describe('runInitialSync', () => {
       await runInitialSync();
 
       const cursor = await mappingStore.getCursor();
-      expect(cursor).not.toBeNull();
+      assert.notEqual(cursor, null);
       // Cursor should be a valid ISO-8601 timestamp
-      expect(new Date(cursor!).toISOString()).toBe(cursor);
+      assert.equal(new Date(cursor!).toISOString(), cursor);
     });
   });
 
@@ -187,7 +185,7 @@ describe('runInitialSync', () => {
 
       // Cursor should be set (sync completed)
       const cursor = await mappingStore.getCursor();
-      expect(cursor).not.toBeNull();
+      assert.notEqual(cursor, null);
     });
 
     it('handles empty batch response gracefully', async () => {
@@ -199,7 +197,7 @@ describe('runInitialSync', () => {
       ]);
 
       // No browser-only bookmarks, so batch should not be called
-      await expect(runInitialSync()).resolves.not.toThrow();
+      await runInitialSync();
     });
   });
 
@@ -210,12 +208,6 @@ describe('runInitialSync', () => {
       await setupAuthenticated();
 
       const page1 = SERVER_BOOKMARKS;
-      const page2 = [
-        {
-          id: 'sb-3', folderId: 'sf-root', url: 'https://example.com', title: 'Example',
-          tags: [], notes: '', createdAt: '2026-05-03T00:00:00Z', updatedAt: '2026-05-03T00:00:00Z',
-        },
-      ];
 
       setMockFetchResponses([
         { ok: true, status: 200, json: SERVER_FOLDERS },
@@ -226,7 +218,7 @@ describe('runInitialSync', () => {
 
       // Cursor should be set (indicating sync completed)
       const cursor = await mappingStore.getCursor();
-      expect(cursor).not.toBeNull();
+      assert.notEqual(cursor, null);
     });
   });
 });
@@ -240,7 +232,7 @@ describe('isInitialSyncInProgress', () => {
   });
 
   it('returns false before any sync', () => {
-    expect(isInitialSyncInProgress).toBe(false);
+    assert.equal(isInitialSyncInProgress, false);
   });
 
   it('returns false after sync completes', async () => {
@@ -252,6 +244,6 @@ describe('isInitialSyncInProgress', () => {
     ]);
 
     await runInitialSync();
-    expect(isInitialSyncInProgress).toBe(false);
+    assert.equal(isInitialSyncInProgress, false);
   });
 });
