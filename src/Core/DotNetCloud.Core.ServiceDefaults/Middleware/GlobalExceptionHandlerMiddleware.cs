@@ -100,7 +100,7 @@ public class GlobalExceptionHandlerMiddleware
 
             CapabilityNotGrantedException => (
                 (int)HttpStatusCode.Forbidden,
-                "CAPABILITY_NOT_GRANTED",
+                ErrorCodes.CapabilityNotGranted,
                 exception.Message),
 
             ValidationException => (

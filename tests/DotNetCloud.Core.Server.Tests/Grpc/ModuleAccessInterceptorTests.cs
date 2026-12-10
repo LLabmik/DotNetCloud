@@ -44,7 +44,28 @@ public class ModuleAccessInterceptorTests
 
         Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
         Assert.AreEqual(ErrorCodes.CapabilityNotGranted, ex.Trailers.GetValue("error-code"));
+        StringAssert.StartsWith(ex.Status.Detail, $"[{ErrorCodes.CapabilityNotGranted}]");
         StringAssert.Contains(ex.Status.Detail, nameof(IAuditLogger));
+    }
+
+    [TestMethod]
+    [DataRow(ModuleAccessDenialReason.CapabilityNotGranted, nameof(IAuditLogger))]
+    [DataRow(ModuleAccessDenialReason.CapabilityForbidden, nameof(IAuditLogger))]
+    [DataRow(ModuleAccessDenialReason.UnmappedRpc, null)]
+    [DataRow(ModuleAccessDenialReason.UnknownModule, null)]
+    [DataRow(ModuleAccessDenialReason.EvaluationFailed, null)]
+    public async Task UnaryServerHandler_AnyDenial_DetailAndTrailerCarryTheSameCatalogueCode(
+        ModuleAccessDenialReason reason,
+        string? capability)
+    {
+        // A caller that reads only the status detail must see the same code as the trailer.
+        var (interceptor, _) = CreateInterceptor(ModuleAccessDecision.Deny(capability, reason));
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => interceptor.UnaryServerHandler("request", CreateContext(), (_, _) => Task.FromResult("ok")));
+
+        StringAssert.StartsWith(ex.Status.Detail, $"[{ErrorCodes.CapabilityNotGranted}]");
+        Assert.AreEqual(ErrorCodes.CapabilityNotGranted, ex.Trailers.GetValue("error-code"));
     }
 
     [TestMethod]

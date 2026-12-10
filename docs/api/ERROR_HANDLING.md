@@ -157,7 +157,7 @@ The `GlobalExceptionHandlerMiddleware` maps .NET exception types to HTTP status 
 | Exception Type | HTTP Status | Error Code |
 |---|---|---|
 | `UnauthorizedException` | 401 | `UNAUTHORIZED` |
-| `CapabilityNotGrantedException` | 403 | `CAPABILITY_NOT_GRANTED` |
+| `CapabilityNotGrantedException` | 403 | `CAP_NOT_GRANTED` |
 | `ValidationException` | 400 | `VALIDATION_ERROR` |
 | `ModuleNotFoundException` | 404 | `MODULE_NOT_FOUND` |
 | `ArgumentNullException` | 400 | `INVALID_ARGUMENT` |
