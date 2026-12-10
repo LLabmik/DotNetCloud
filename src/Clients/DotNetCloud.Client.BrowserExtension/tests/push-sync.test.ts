@@ -4,6 +4,8 @@
 // Debounced API call verification is covered by initial-sync and conflict-resolution tests.
 
 import './setup';
+import { describe, it, beforeEach, afterEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
 import { startPushSync, stopPushSync } from '../src/sync/push-sync';
 import { bookmarksMock, resetMockFetch, clearFetchCalls } from './setup';
 
@@ -23,45 +25,46 @@ describe('pushSync', () => {
   describe('lifecycle', () => {
     it('can be started and stopped without errors', () => {
       startPushSync();
-      expect(() => startPushSync()).not.toThrow(); // Idempotent
+      assert.doesNotThrow(() => startPushSync()); // Idempotent
       stopPushSync();
-      expect(() => stopPushSync()).not.toThrow(); // Idempotent
+      assert.doesNotThrow(() => stopPushSync()); // Idempotent
     });
 
     it('registers bookmarks.onCreated listener on start', () => {
-      const addSpy = jest.spyOn(chrome.bookmarks.onCreated, 'addListener');
+      const addSpy = mock.method(chrome.bookmarks.onCreated, 'addListener');
       startPushSync();
-      expect(addSpy).toHaveBeenCalled();
-      addSpy.mockRestore();
+      assert.ok(addSpy.mock.callCount() >= 1);
+      addSpy.mock.restore();
       stopPushSync();
     });
 
     it('removes listeners on stop', () => {
-      const removeSpy = jest.spyOn(chrome.bookmarks.onCreated, 'removeListener');
+      const removeSpy = mock.method(chrome.bookmarks.onCreated, 'removeListener');
       startPushSync();
       stopPushSync();
-      expect(removeSpy).toHaveBeenCalled();
-      removeSpy.mockRestore();
+      assert.ok(removeSpy.mock.callCount() >= 1);
+      removeSpy.mock.restore();
     });
 
     it('registers all four bookmark event listeners', () => {
-      const createdSpy = jest.spyOn(chrome.bookmarks.onCreated, 'addListener');
-      const removedSpy = jest.spyOn(chrome.bookmarks.onRemoved, 'addListener');
-      const changedSpy = jest.spyOn(chrome.bookmarks.onChanged, 'addListener');
-      const movedSpy = jest.spyOn(chrome.bookmarks.onMoved, 'addListener');
+      const createdSpy = mock.method(chrome.bookmarks.onCreated, 'addListener');
+      const removedSpy = mock.method(chrome.bookmarks.onRemoved, 'addListener');
+      const changedSpy = mock.method(chrome.bookmarks.onChanged, 'addListener');
+      const movedSpy = mock.method(chrome.bookmarks.onMoved, 'addListener');
 
       startPushSync();
 
-      expect(createdSpy).toHaveBeenCalledTimes(1);
-      expect(removedSpy).toHaveBeenCalledTimes(1);
-      expect(changedSpy).toHaveBeenCalledTimes(1);
-      expect(movedSpy).toHaveBeenCalledTimes(1);
+      assert.equal(createdSpy.mock.callCount(), 1);
+      assert.equal(removedSpy.mock.callCount(), 1);
+      assert.equal(changedSpy.mock.callCount(), 1);
+      assert.equal(movedSpy.mock.callCount(), 1);
 
-      createdSpy.mockRestore();
-      removedSpy.mockRestore();
-      changedSpy.mockRestore();
-      movedSpy.mockRestore();
+      createdSpy.mock.restore();
+      removedSpy.mock.restore();
+      changedSpy.mock.restore();
+      movedSpy.mock.restore();
       stopPushSync();
     });
   });
 });
+

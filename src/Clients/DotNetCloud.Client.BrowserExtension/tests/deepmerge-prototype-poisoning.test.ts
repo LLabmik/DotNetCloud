@@ -3,16 +3,21 @@
 // The vendored copy must ignore prototype-mutating keys instead of writing them.
 
 import './setup';
-
-const deepmerge: (
-  target: Record<string, unknown>,
-  source: Record<string, unknown>,
-  options?: Record<string, unknown>,
-) => Record<string, unknown> = jest.requireActual('../vendor/deepmerge');
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import deepmerge = require('deepmerge');
 
 describe('vendored deepmerge prototype-poisoning hardening', () => {
   afterEach(() => {
     delete (Object.prototype as Record<string, unknown>)['polluted'];
+  });
+
+  it('resolves to the vendored copy, not a registry install', () => {
+    const resolved = require.resolve('deepmerge');
+    assert.ok(
+      resolved.includes('vendor/deepmerge') || resolved.includes('vendor\\deepmerge'),
+      `expected the vendored deepmerge, but resolved: ${resolved}`,
+    );
   });
 
   it('ignores a __proto__ key from the source', () => {
@@ -20,8 +25,8 @@ describe('vendored deepmerge prototype-poisoning hardening', () => {
 
     const merged = deepmerge({}, source);
 
-    expect((Object.prototype as Record<string, unknown>)['polluted']).toBeUndefined();
-    expect((merged as Record<string, unknown>)['polluted']).toBeUndefined();
+    assert.equal((Object.prototype as Record<string, unknown>)['polluted'], undefined);
+    assert.equal((merged as Record<string, unknown>)['polluted'], undefined);
   });
 
   it('ignores constructor and prototype keys from the source', () => {
@@ -31,9 +36,9 @@ describe('vendored deepmerge prototype-poisoning hardening', () => {
 
     const merged = deepmerge({}, source);
 
-    expect((Object.prototype as Record<string, unknown>)['polluted']).toBeUndefined();
-    expect(Object.hasOwn(merged, 'constructor')).toBe(false);
-    expect(Object.hasOwn(merged, 'prototype')).toBe(false);
+    assert.equal((Object.prototype as Record<string, unknown>)['polluted'], undefined);
+    assert.equal(Object.hasOwn(merged, 'constructor'), false);
+    assert.equal(Object.hasOwn(merged, 'prototype'), false);
   });
 
   it('ignores a __proto__ key present on the target', () => {
@@ -41,7 +46,7 @@ describe('vendored deepmerge prototype-poisoning hardening', () => {
 
     deepmerge(target, { safe: true });
 
-    expect((Object.prototype as Record<string, unknown>)['polluted']).toBeUndefined();
+    assert.equal((Object.prototype as Record<string, unknown>)['polluted'], undefined);
   });
 
   it('still merges ordinary nested objects', () => {
@@ -50,6 +55,7 @@ describe('vendored deepmerge prototype-poisoning hardening', () => {
       { server: { port: 8443 } },
     );
 
-    expect(merged).toEqual({ server: { host: 'example.test', port: 8443 } });
+    assert.deepEqual(merged, { server: { host: 'example.test', port: 8443 } });
   });
 });
+

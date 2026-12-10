@@ -1,6 +1,8 @@
 // ─── Token Manager — Unit Tests ──────────────────────────────────────────────
 
 import './setup';
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 import { TokenManager } from '../src/auth/token-manager';
 import { type TokenSet } from '../src/api/types';
 import { setMockFetchResponses, resetMockFetch, storageMock, alarmsMock } from './setup';
@@ -18,10 +20,10 @@ function makeTokenSet(overrides?: Partial<TokenSet>): TokenSet {
 }
 
 describe('TokenManager', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetMockFetch();
-    storageMock.clear();
-    alarmsMock.clearAll();
+    await storageMock.clear();
+    await alarmsMock.clearAll();
   });
 
   // ─── storeTokens ─────────────────────────────────────────────────────────
@@ -32,17 +34,15 @@ describe('TokenManager', () => {
       await TokenManager.storeTokens(tokens);
 
       const stored = await TokenManager.getTokens();
-      expect(stored).toEqual(tokens);
+      assert.deepEqual(stored, tokens);
     });
 
     it('schedules a refresh alarm after storing', async () => {
       const tokens = makeTokenSet({ expiresAt: Date.now() + 120_000 });
       await TokenManager.storeTokens(tokens);
 
-      // Alarm should be created (60s before expiry = 60s from now)
-      const alarmName = 'token-refresh';
-      // The alarm exists (we can't easily check delayInMinutes in mock)
-      // But we can verify it was created by checking alarms mock
+      // Alarm is created 60s before expiry (60s from now)
+      assert.notEqual(alarmsMock.get('token-refresh'), undefined);
     });
   });
 
@@ -51,7 +51,7 @@ describe('TokenManager', () => {
   describe('getTokens', () => {
     it('returns null when no tokens stored', async () => {
       const tokens = await TokenManager.getTokens();
-      expect(tokens).toBeNull();
+      assert.equal(tokens, null);
     });
 
     it('returns stored tokens', async () => {
@@ -59,7 +59,7 @@ describe('TokenManager', () => {
       await TokenManager.storeTokens(tokens);
 
       const result = await TokenManager.getTokens();
-      expect(result).toEqual(tokens);
+      assert.deepEqual(result, tokens);
     });
   });
 
@@ -68,7 +68,7 @@ describe('TokenManager', () => {
   describe('getAccessToken', () => {
     it('returns null when not authenticated', async () => {
       const token = await TokenManager.getAccessToken();
-      expect(token).toBeNull();
+      assert.equal(token, null);
     });
 
     it('returns existing token when not near expiry', async () => {
@@ -76,7 +76,7 @@ describe('TokenManager', () => {
       await TokenManager.storeTokens(tokens);
 
       const token = await TokenManager.getAccessToken();
-      expect(token).toBe('at-test123');
+      assert.equal(token, 'at-test123');
     });
 
     it('refreshes token when close to expiry', async () => {
@@ -97,12 +97,12 @@ describe('TokenManager', () => {
       ]);
 
       const token = await TokenManager.getAccessToken();
-      expect(token).toBe('at-refreshed');
+      assert.equal(token, 'at-refreshed');
 
       // Verify new tokens stored
       const stored = await TokenManager.getTokens();
-      expect(stored?.accessToken).toBe('at-refreshed');
-      expect(stored?.refreshToken).toBe('rt-refreshed');
+      assert.equal(stored?.accessToken, 'at-refreshed');
+      assert.equal(stored?.refreshToken, 'rt-refreshed');
     });
 
     it('returns null when refresh fails with invalid_grant', async () => {
@@ -118,11 +118,11 @@ describe('TokenManager', () => {
       ]);
 
       const token = await TokenManager.getAccessToken();
-      expect(token).toBeNull();
+      assert.equal(token, null);
 
       // Tokens should be cleared
       const stored = await TokenManager.getTokens();
-      expect(stored).toBeNull();
+      assert.equal(stored, null);
     });
   });
 
@@ -157,9 +157,9 @@ describe('TokenManager', () => {
 
       await TokenManager.refresh();
 
-      expect(requestBody).toContain('grant_type=refresh_token');
-      expect(requestBody).toContain('refresh_token=rt-test456');
-      expect(requestBody).toContain('client_id=dotnetcloud-browser-extension');
+      assert.ok(requestBody.includes('grant_type=refresh_token'));
+      assert.ok(requestBody.includes('refresh_token=rt-test456'));
+      assert.ok(requestBody.includes('client_id=dotnetcloud-browser-extension'));
 
       globalThis.fetch = originalFetch;
     });
@@ -183,13 +183,13 @@ describe('TokenManager', () => {
       await TokenManager.refresh();
 
       const stored = await TokenManager.getTokens();
-      expect(stored?.refreshToken).toBe('rt-existing');
+      assert.equal(stored?.refreshToken, 'rt-existing');
     });
 
     it('throws when no refresh token available', async () => {
       await TokenManager.clearTokens();
 
-      await expect(TokenManager.refresh()).rejects.toThrow('No refresh token available');
+      await assert.rejects(TokenManager.refresh(), /No refresh token available/);
     });
 
     it('clears tokens on invalid_grant and throws', async () => {
@@ -204,10 +204,10 @@ describe('TokenManager', () => {
         },
       ]);
 
-      await expect(TokenManager.refresh()).rejects.toThrow('Token refresh failed');
+      await assert.rejects(TokenManager.refresh(), /Token refresh failed/);
 
       const stored = await TokenManager.getTokens();
-      expect(stored).toBeNull();
+      assert.equal(stored, null);
     });
 
     it('clears tokens on revoked and throws', async () => {
@@ -222,10 +222,10 @@ describe('TokenManager', () => {
         },
       ]);
 
-      await expect(TokenManager.refresh()).rejects.toThrow('Token refresh failed');
+      await assert.rejects(TokenManager.refresh(), /Token refresh failed/);
 
       const stored = await TokenManager.getTokens();
-      expect(stored).toBeNull();
+      assert.equal(stored, null);
     });
 
     it('throws on other errors without clearing tokens', async () => {
@@ -241,11 +241,11 @@ describe('TokenManager', () => {
         },
       ]);
 
-      await expect(TokenManager.refresh()).rejects.toThrow('Token refresh failed');
+      await assert.rejects(TokenManager.refresh(), /Token refresh failed/);
 
       // Tokens should NOT be cleared for non-auth errors
       const stored = await TokenManager.getTokens();
-      expect(stored).not.toBeNull();
+      assert.notEqual(stored, null);
     });
   });
 
@@ -257,35 +257,35 @@ describe('TokenManager', () => {
       await TokenManager.clearTokens();
 
       const stored = await TokenManager.getTokens();
-      expect(stored).toBeNull();
+      assert.equal(stored, null);
     });
 
     it('clears the refresh alarm', async () => {
       await TokenManager.storeTokens(makeTokenSet());
 
       // Verify alarm was created
-      expect(alarmsMock.get('token-refresh')).toBeDefined();
+      assert.notEqual(alarmsMock.get('token-refresh'), undefined);
 
       await TokenManager.clearTokens();
 
       // Alarm should be cleared
-      expect(alarmsMock.get('token-refresh')).toBeUndefined();
+      assert.equal(alarmsMock.get('token-refresh'), undefined);
     });
 
     it('does not throw when no alarm exists', async () => {
-      await expect(TokenManager.clearTokens()).resolves.not.toThrow();
+      await TokenManager.clearTokens();
     });
   });
 
   // ─── scheduleRefresh ─────────────────────────────────────────────────────
 
   describe('scheduleRefresh', () => {
-    it('creates alarm for token refresh', async () => {
+    it('creates alarm for token refresh', () => {
       TokenManager.scheduleRefresh(makeTokenSet({ expiresAt: Date.now() + 120_000 }));
 
       const alarm = alarmsMock.get('token-refresh');
-      expect(alarm).toBeDefined();
-      expect(alarm?.name).toBe('token-refresh');
+      assert.notEqual(alarm, undefined);
+      assert.equal(alarm?.name, 'token-refresh');
     });
 
     it('does not create alarm when no tokens provided', () => {
@@ -318,17 +318,15 @@ describe('TokenManager', () => {
       });
 
       const stored = await TokenManager.getTokens();
-      expect(stored?.accessToken).toBe('at-refreshed-by-alarm');
+      assert.equal(stored?.accessToken, 'at-refreshed-by-alarm');
     });
 
     it('ignores non-token alarms', async () => {
       // Should not throw or try to refresh
-      await expect(
-        TokenManager.handleAlarm({
-          name: 'some-other-alarm',
-          scheduledTime: Date.now(),
-        }),
-      ).resolves.not.toThrow();
+      await TokenManager.handleAlarm({
+        name: 'some-other-alarm',
+        scheduledTime: Date.now(),
+      });
     });
 
     it('handles refresh failure gracefully', async () => {
@@ -344,12 +342,10 @@ describe('TokenManager', () => {
       ]);
 
       // Should not throw — caught internally
-      await expect(
-        TokenManager.handleAlarm({
-          name: 'token-refresh',
-          scheduledTime: Date.now(),
-        }),
-      ).resolves.not.toThrow();
+      await TokenManager.handleAlarm({
+        name: 'token-refresh',
+        scheduledTime: Date.now(),
+      });
     });
   });
 });

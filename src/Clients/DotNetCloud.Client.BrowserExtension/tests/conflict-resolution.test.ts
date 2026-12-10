@@ -5,6 +5,8 @@
 // deletedIds processing, missing browserNodeId handling, and folder deletions.
 
 import './setup';
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
 import { runPullCycle, startPullSync, stopPullSync } from '../src/sync/pull-sync';
 import { mappingStore } from '../src/sync/mapping-store';
 import { TokenManager } from '../src/auth/token-manager';
@@ -109,8 +111,8 @@ describe('conflict resolution', () => {
 
       // Verify browser bookmark now has server's title
       const updated = await chrome.bookmarks.get(created.id);
-      expect(updated[0]?.title).toBe('Server Title');
-      expect(updated[0]?.url).toBe('https://example.com');
+      assert.equal(updated[0]?.title, 'Server Title');
+      assert.equal(updated[0]?.url, 'https://example.com');
     });
 
     it('applies server URL when browser has a different URL', async () => {
@@ -150,7 +152,7 @@ describe('conflict resolution', () => {
       await runPullCycle();
 
       const updated = await chrome.bookmarks.get(created.id);
-      expect(updated[0]?.url).toBe('https://new-url.example.com');
+      assert.equal(updated[0]?.url, 'https://new-url.example.com');
     });
   });
 
@@ -193,11 +195,11 @@ describe('conflict resolution', () => {
       } catch {
         stillExists = false;
       }
-      expect(stillExists).toBe(false);
+      assert.equal(stillExists, false);
 
       // Mapping should be removed
       const serverId = await mappingStore.getServerId(created.id, 'bookmark');
-      expect(serverId).toBeNull();
+      assert.equal(serverId, null);
     });
 
     it('removes browser folder when server sends deletedFolderIds', async () => {
@@ -235,10 +237,10 @@ describe('conflict resolution', () => {
       } catch {
         stillExists = false;
       }
-      expect(stillExists).toBe(false);
+      assert.equal(stillExists, false);
 
       const serverId = await mappingStore.getServerId(folder.id, 'folder');
-      expect(serverId).toBeNull();
+      assert.equal(serverId, null);
     });
   });
 
@@ -265,7 +267,7 @@ describe('conflict resolution', () => {
       ]);
 
       // Should not throw even though the deleted ID has no mapping
-      await expect(runPullCycle()).resolves.not.toThrow();
+      await runPullCycle();
     });
 
     it('does not crash when deletedFolderId has no browser mapping', async () => {
@@ -287,7 +289,7 @@ describe('conflict resolution', () => {
         },
       ]);
 
-      await expect(runPullCycle()).resolves.not.toThrow();
+      await runPullCycle();
     });
   });
 
@@ -323,12 +325,12 @@ describe('conflict resolution', () => {
       // Verify folder was created in browser
       const children = await chrome.bookmarks.getChildren('1');
       const newFolder = children.find((c) => c.title === 'New Server Folder' && !c.url);
-      expect(newFolder).toBeDefined();
+      assert.notEqual(newFolder, undefined);
 
       // Verify mapping was stored
       if (newFolder) {
         const serverId = await mappingStore.getServerId(newFolder.id, 'folder');
-        expect(serverId).toBe('sf-new-folder');
+        assert.equal(serverId, 'sf-new-folder');
       }
     });
 
@@ -362,7 +364,7 @@ describe('conflict resolution', () => {
       await runPullCycle();
 
       const updated = await chrome.bookmarks.get(folder.id);
-      expect(updated[0]?.title).toBe('New Folder Name');
+      assert.equal(updated[0]?.title, 'New Folder Name');
     });
   });
 
@@ -402,13 +404,13 @@ describe('conflict resolution', () => {
       // Verify bookmark was created in browser
       const children = await chrome.bookmarks.getChildren('1');
       const newBm = children.find((c) => c.title === 'Server New');
-      expect(newBm).toBeDefined();
-      expect(newBm?.url).toBe('https://server-new.example.com');
+      assert.notEqual(newBm, undefined);
+      assert.equal(newBm?.url, 'https://server-new.example.com');
 
       // Verify mapping was stored
       if (newBm) {
         const serverId = await mappingStore.getServerId(newBm.id, 'bookmark');
-        expect(serverId).toBe('sb-new');
+        assert.equal(serverId, 'sb-new');
       }
     });
   });
@@ -420,14 +422,14 @@ describe('conflict resolution', () => {
       await setupAuthenticated();
       // No cursor set
 
-      await expect(runPullCycle()).resolves.not.toThrow();
+      await runPullCycle();
     });
 
     it('skips pull cycle when not authenticated', async () => {
       // No auth set up
       await mappingStore.setCursor('2026-05-01T00:00:00Z');
 
-      await expect(runPullCycle()).resolves.not.toThrow();
+      await runPullCycle();
     });
   });
 });

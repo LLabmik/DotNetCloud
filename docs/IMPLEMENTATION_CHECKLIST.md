@@ -7987,6 +7987,14 @@ Global search now updates in near-real-time when searchable content changes (cre
 - ✓ Updated IMPLEMENTATION_CHECKLIST.md — Phase 6 marked complete
 - ✓ Updated MASTER_PROJECT_PLAN.md — Phase 6 status/details updated
 
+#### Step 6.4 — Dependency Hygiene (Dependabot) ✅
+
+- ✓ Replaced `jest` + `ts-jest` + `@types/jest` with Node's built-in `node:test` runner (8 suites, 84 tests)
+- ✓ `tsconfig.test.json` + `test-dist/` compile step; `npm test` runs the compiled suites
+- ✓ Removed unused `webextension-polyfill` and the now-unreachable `js-yaml` override
+- ✓ 331 → 57 npm packages; `glob` / `cross-spawn` gone (Dependabot #38–#41)
+- ✓ `npm test`, `npm run typecheck`, `npm run build` all clean
+
 ---
 
 ## Module Help Sidebar (Standalone Feature)
