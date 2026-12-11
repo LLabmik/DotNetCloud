@@ -185,6 +185,23 @@ GET /api/v1/core/auth/mfa/backup-codes
 
 Codes are shown **once** and stored as SHA-256 hashes in the database.
 
+### User Self-Service (when no administrator policy applies)
+
+`GET /api/v1/core/auth/mfa/status` returns the caller's current state:
+
+| Field                       | Meaning                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `isMfaEnabled`              | TOTP is currently active for the account                                        |
+| `hasPreviousAuthenticator`  | An authenticator key exists (for example after disabling) and can be reused     |
+| `recoveryCodesRemaining`    | Unused backup codes                                                             |
+| `isMfaRequiredForAllUsers`  | An administrator requires TOTP for everyone — enrollment is mandatory and cannot be turned off |
+
+When the policy is off the user may disable TOTP with `POST /api/v1/core/auth/mfa/totp/disable`.
+The authenticator key is **kept** so the user can re-enable with the entry already in their
+authenticator app. To discard that configuration and start over, request a new key with
+`POST /api/v1/core/auth/mfa/totp/setup?regenerate=true` — this also deletes the old backup codes
+and is rejected with `MFA_ALREADY_ENABLED` while MFA is still enabled.
+
 ---
 
 ## Token Lifecycle

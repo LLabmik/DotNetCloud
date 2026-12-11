@@ -56,6 +56,14 @@ public partial class MfaSetup : ComponentBase
     [SupplyParameterFromQuery]
     private string? ReturnUrl { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether a fresh authenticator key should be generated. Set by the profile
+    /// page when a user who previously disabled MFA chooses "start fresh" instead of reusing the
+    /// entry already in their authenticator app. Ignored while MFA is still enabled.
+    /// </summary>
+    [SupplyParameterFromQuery]
+    private bool? Regenerate { get; set; }
+
     protected override async Task OnInitializedAsync()
     {
         _returnUrl = IsSafeLocalReturnUrl(ReturnUrl) ? ReturnUrl! : "/";
@@ -86,7 +94,11 @@ public partial class MfaSetup : ComponentBase
                 return;
             }
 
-            _setup = await MfaService.GetTotpSetupAsync(user.Id);
+            // A fresh key would invalidate an authenticator that is currently in use, so only
+            // honour the explicit regenerate request while MFA is off.
+            var regenerate = Regenerate == true && !await UserManager.GetTwoFactorEnabledAsync(user);
+
+            _setup = await MfaService.GetTotpSetupAsync(user.Id, regenerate);
             _state = SetupState.Ready;
         }
         catch (Exception ex)

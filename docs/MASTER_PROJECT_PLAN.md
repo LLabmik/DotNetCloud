@@ -5937,6 +5937,7 @@ Administrator role only.
 | Phase   | Steps | Completed | In Progress | Pending |
 | ------- | ----- | --------- | ----------- | ------- |
 | Phase A | 6     | 6         | 0           | 0       |
+| Phase B | 4     | 4         | 0           | 0       |
 
 ### Phase A: Admin-Controlled TOTP Requirement ✅
 
@@ -6025,6 +6026,69 @@ Administrator role only.
 **Notes:** Policy is literal for all accounts (including demo/trial accounts). Administrators
 are covered by the same setting; the legacy admin-only `AdminMfaRequired` behaviour is unchanged
 when `MfaRequiredForAllUsers` is off.
+
+### Phase B: User Self-Service TOTP (policy off) ✅
+
+**Status:** completed
+**Duration:** ~2 hours
+
+When the administrator has **not** required TOTP, each user can turn it on and off from
+`/profile`. Disabling keeps the authenticator key so the user can re-enable without re-scanning;
+re-enabling offers a choice between the previous configuration and a fresh one.
+
+#### Step: phase-b.1 — Status and lifecycle in `IMfaService`
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `MfaStatusResponse` DTO (`isMfaEnabled`, `hasPreviousAuthenticator`, `recoveryCodesRemaining`,
+  `isMfaRequiredForAllUsers`)
+- ✓ `IMfaService.GetStatusAsync`
+- ✓ `GetTotpSetupAsync(userId, regenerateKey)` — reuses the key by default; `regenerateKey` resets
+  the key, deletes old recovery codes, and is rejected while MFA is enabled
+- ✓ `DisableMfaAsync` keeps the authenticator key (reuse) and removes recovery codes
+
+**File:** `src/Core/DotNetCloud.Core/DTOs/MfaDtos.cs`
+**File:** `src/Core/DotNetCloud.Core/Services/IMfaService.cs`
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/MfaService.cs`
+
+#### Step: phase-b.2 — API endpoints
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `GET /api/v1/core/auth/mfa/status` reports real state (was claim-based) plus the admin policy flag
+- ✓ `POST /api/v1/core/auth/mfa/totp/setup?regenerate=true` starts fresh; `400 MFA_ALREADY_ENABLED`
+  while MFA is enabled
+- ✓ `/auth/mfa-setup?regenerate=true` honoured by the setup page only when MFA is currently off
+
+**File:** `src/Core/DotNetCloud.Core.Server/Controllers/MfaController.cs`
+**File:** `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/MfaSetup.razor.cs`
+
+#### Step: phase-b.3 — Profile page controls
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ Profile shows the TOTP state and a **Set up** or **Disable** button
+- ✓ Controls hidden ("Required by your administrator") while `MfaRequiredForAllUsers` is on
+- ✓ **Disable** asks for confirmation and reports policy/API errors
+- ✓ Re-enabling when a previous authenticator exists asks: *Use existing authenticator* or
+  *Start fresh* (→ `/auth/mfa-setup?regenerate=true`)
+
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor.cs`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Services/DotNetCloudApiClient.cs`
+
+#### Step: phase-b.4 — Tests and docs
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `MfaServiceTests`: status, key retained on disable, reuse, regenerate, regenerate-while-enabled
+- ✓ `MfaSelfServiceIntegrationTests`: new-account status, disable→re-enable reuse vs regenerate,
+  regenerate-while-enabled rejected
+- ✓ `docs/api/AUTHENTICATION.md` and `docs/api/ERROR_HANDLING.md` updated
 
 ---
 

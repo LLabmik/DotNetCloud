@@ -33,6 +33,40 @@ public sealed class TotpVerifyRequest
 }
 
 /// <summary>
+/// Current multi-factor authentication state for a user, used by the profile page to offer
+/// self-service enrollment without exposing settings the user cannot read.
+/// </summary>
+public sealed class MfaStatusResponse
+{
+    /// <summary>
+    /// Gets or sets whether two-factor authentication is currently enabled for the account.
+    /// </summary>
+    public bool IsMfaEnabled { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether an authenticator key already exists for the account.
+    /// </summary>
+    /// <remarks>
+    /// Disabling MFA keeps the key so the user can re-enable with the entry already in their
+    /// authenticator app. When this is <see langword="true"/> the profile page can offer a choice
+    /// between reusing that configuration and starting a fresh setup.
+    /// </remarks>
+    public bool HasPreviousAuthenticator { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of unused recovery (backup) codes remaining.
+    /// </summary>
+    public int RecoveryCodesRemaining { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether an administrator requires two-factor authentication for all users.
+    /// While set, the profile page hides the self-service controls because enrollment is mandatory
+    /// and cannot be turned off.
+    /// </summary>
+    public bool IsMfaRequiredForAllUsers { get; set; }
+}
+
+/// <summary>
 /// Response containing a set of newly generated backup codes.
 /// </summary>
 public sealed class BackupCodesResponse

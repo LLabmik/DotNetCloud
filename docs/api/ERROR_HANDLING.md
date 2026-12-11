@@ -71,6 +71,7 @@ shape instead:
 | `INVALID_CREDENTIALS`      | 401         | Wrong username/password, disabled/locked account, or invalid TOTP                                                            |
 | `MFA_REQUIRED`             | 202         | Valid credentials but a TOTP code is required                                                                                |
 | `MFA_SETUP_REQUIRED`       | 403         | An administrator requires TOTP for all users and this account has not enrolled yet — sign in through the web UI to set it up |
+| `MFA_ALREADY_ENABLED`      | 400         | A fresh TOTP setup (`regenerate=true`) was requested while MFA is still enabled |
 | `PASSWORD_CHANGE_REQUIRED` | 403         | Closed-system account must change password first                                                                             |
 | `AUTH_UNAUTHORIZED`        | 401         | Missing or invalid authentication                                                                                            |
 | `AUTH_FORBIDDEN`           | 403         | Insufficient permissions                                                                                                     |

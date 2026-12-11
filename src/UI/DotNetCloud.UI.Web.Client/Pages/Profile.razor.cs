@@ -34,10 +34,23 @@ public partial class Profile : ComponentBase
     [Inject] private ToastService Toast { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
     [Inject] private BrowserTimeProvider TimeProvider { get; set; } = default!;
+    [Inject] private NavigationManager Navigation { get; set; } = default!;
 
     private bool _loading = true;
     private UserProfileResponse? _profile;
     private long _avatarCacheBuster = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    // Multi-factor authentication (self-service)
+    private MfaStatusResponse? _mfaStatus;
+    private bool _mfaBusy;
+    private bool _showMfaChoice;
+    private ConfirmDialog _confirmDialog = default!;
+
+    /// <summary>
+    /// Gets a value indicating whether TOTP is currently enabled. The MFA status endpoint is
+    /// authoritative; the profile payload is the fallback when it could not be loaded.
+    /// </summary>
+    private bool IsMfaEnabled => _mfaStatus?.IsMfaEnabled ?? _profile?.IsMfaEnabled == true;
 
     // Profile editing
     private ProfileEditModel? _profileModel;
@@ -81,6 +94,17 @@ public partial class Profile : ComponentBase
                     TimeFormat = use24HourClock ? UserTimeFormat.TwentyFourHour : UserTimeFormat.TwelveHour,
                 };
             }
+
+            try
+            {
+                _mfaStatus = await Api.GetMfaStatusAsync();
+            }
+            catch
+            {
+                // The MFA status endpoint is auxiliary: the profile falls back to the profile
+                // payload and hides the self-service controls if it cannot be loaded.
+                _mfaStatus = null;
+            }
         }
         catch
         {
@@ -90,6 +114,71 @@ public partial class Profile : ComponentBase
         {
             _passwordModel = new PasswordChangeModel();
             _loading = false;
+        }
+    }
+
+    private async Task StartMfaSetupAsync()
+    {
+        if (_mfaStatus?.HasPreviousAuthenticator == true)
+        {
+            // The user disabled MFA earlier: ask whether the existing authenticator entry should
+            // be reused or discarded in favour of a brand-new key.
+            _showMfaChoice = true;
+            return;
+        }
+
+        Navigation.NavigateTo("/auth/mfa-setup");
+    }
+
+    private void UseExistingMfa() => NavigateToMfaSetup(regenerate: false);
+
+    private void StartFreshMfa() => NavigateToMfaSetup(regenerate: true);
+
+    private void NavigateToMfaSetup(bool regenerate)
+    {
+        _showMfaChoice = false;
+        Navigation.NavigateTo(regenerate ? "/auth/mfa-setup?regenerate=true" : "/auth/mfa-setup");
+    }
+
+    private void CancelMfaChoice() => _showMfaChoice = false;
+
+    private async Task DisableMfaAsync()
+    {
+        var confirmed = await _confirmDialog.ShowAsync(
+            "Disable two-factor authentication? Your account will be protected by your password only. " +
+            "Your authenticator entry is kept so you can turn it back on later.",
+            "Disable Two-Factor Authentication");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _mfaBusy = true;
+        try
+        {
+            var (success, errorCode, _) = await Api.DisableMfaAsync();
+            if (success)
+            {
+                Toast.ShowSuccess("Two-factor authentication disabled.");
+                _mfaStatus = await Api.GetMfaStatusAsync() ?? _mfaStatus;
+                _profile = await Api.GetCurrentUserProfileAsync() ?? _profile;
+            }
+            else if (errorCode == "MFA_REQUIRED")
+            {
+                Toast.ShowError("Your administrator requires two-factor authentication for all users.");
+            }
+            else
+            {
+                Toast.ShowError("Failed to disable two-factor authentication.");
+            }
+        }
+        catch
+        {
+            Toast.ShowError("Failed to disable two-factor authentication.");
+        }
+        finally
+        {
+            _mfaBusy = false;
         }
     }
 

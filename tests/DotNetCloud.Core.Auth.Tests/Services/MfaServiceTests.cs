@@ -265,6 +265,140 @@ public class MfaServiceTests
         Assert.IsNotNull(used.UsedAt);
     }
 
+    // ---------------------------------------------------------------------------
+    // Status, self-service disable and regenerating the authenticator key
+    // ---------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task GetStatus_NoAuthenticatorKey_ReportsDisabledWithoutPreviousAuthenticator()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, DisplayName = "No MFA" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(false);
+        _userManagerMock.Setup(m => m.GetAuthenticatorKeyAsync(user)).ReturnsAsync((string?)null);
+
+        // Act
+        var status = await _service.GetStatusAsync(userId);
+
+        // Assert
+        Assert.IsFalse(status.IsMfaEnabled);
+        Assert.IsFalse(status.HasPreviousAuthenticator);
+        Assert.AreEqual(0, status.RecoveryCodesRemaining);
+    }
+
+    [TestMethod]
+    public async Task GetStatus_AuthenticatorKeyPresent_ReportsPreviousAuthenticator()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, DisplayName = "Previous MFA" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(false);
+        _userManagerMock.Setup(m => m.GetAuthenticatorKeyAsync(user)).ReturnsAsync("ABCDEFGHIJKLMNOP");
+        await _service.GenerateBackupCodesAsync(userId);
+
+        // Act
+        var status = await _service.GetStatusAsync(userId);
+
+        // Assert
+        Assert.IsFalse(status.IsMfaEnabled);
+        Assert.IsTrue(status.HasPreviousAuthenticator);
+        Assert.AreEqual(10, status.RecoveryCodesRemaining);
+    }
+
+    [TestMethod]
+    public async Task DisableMfa_RetainsAuthenticatorKeyAndRemovesBackupCodes()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, DisplayName = "Disable MFA" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock
+            .Setup(m => m.SetTwoFactorEnabledAsync(user, false))
+            .ReturnsAsync(IdentityResult.Success);
+        await _service.GenerateBackupCodesAsync(userId);
+
+        // Act
+        await _service.DisableMfaAsync(userId);
+
+        // Assert — the key survives so the user can turn MFA back on with the same entry;
+        // recovery codes belong to the configuration being switched off.
+        _userManagerMock.Verify(m => m.SetTwoFactorEnabledAsync(user, false), Times.Once);
+        _userManagerMock.Verify(
+            m => m.ResetAuthenticatorKeyAsync(It.IsAny<ApplicationUser>()),
+            Times.Never,
+            "The authenticator key must be kept so a previous configuration can be reused.");
+        Assert.AreEqual(0, await _dbContext.UserBackupCodes.CountAsync(c => c.UserId == userId));
+    }
+
+    [TestMethod]
+    public async Task GetTotpSetup_ExistingKey_ReusesKeyWithoutResetting()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "reuse", DisplayName = "Reuse" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetAuthenticatorKeyAsync(user)).ReturnsAsync("ABCDEFGHIJKLMNOP");
+
+        // Act
+        var setup = await _service.GetTotpSetupAsync(userId);
+
+        // Assert
+        Assert.AreEqual("abcd efgh ijkl mnop", setup.SharedKey);
+        _userManagerMock.Verify(
+            m => m.ResetAuthenticatorKeyAsync(It.IsAny<ApplicationUser>()),
+            Times.Never,
+            "A normal setup must reuse the existing key.");
+    }
+
+    [TestMethod]
+    public async Task GetTotpSetup_Regenerate_ReplacesKeyAndClearsBackupCodes()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "fresh", DisplayName = "Fresh" };
+        var key = "AAAAAAAAAAAAAAAA";
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(false);
+        _userManagerMock.Setup(m => m.GetAuthenticatorKeyAsync(user)).ReturnsAsync(() => key);
+        _userManagerMock
+            .Setup(m => m.ResetAuthenticatorKeyAsync(user))
+            .Callback(() => key = "BBBBBBBBBBBBBBBB")
+            .ReturnsAsync(IdentityResult.Success);
+        await _service.GenerateBackupCodesAsync(userId);
+
+        // Act
+        var setup = await _service.GetTotpSetupAsync(userId, regenerateKey: true);
+
+        // Assert
+        Assert.AreEqual("bbbb bbbb bbbb bbbb", setup.SharedKey,
+            "A fresh setup must return the newly generated key.");
+        _userManagerMock.Verify(m => m.ResetAuthenticatorKeyAsync(user), Times.Once);
+        Assert.AreEqual(0, await _dbContext.UserBackupCodes.CountAsync(c => c.UserId == userId),
+            "Recovery codes from the old configuration must be discarded.");
+    }
+
+    [TestMethod]
+    public async Task GetTotpSetup_RegenerateWhileEnabled_Throws()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "enabled", DisplayName = "Enabled" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(true);
+
+        // Act & Assert
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => _service.GetTotpSetupAsync(userId, regenerateKey: true));
+
+        _userManagerMock.Verify(
+            m => m.ResetAuthenticatorKeyAsync(It.IsAny<ApplicationUser>()),
+            Times.Never,
+            "An active authenticator must never be invalidated by a regeneration request.");
+    }
+
     private static CoreDbContext CreateNoTrackingContext(string databaseName) =>
         new(
             new DbContextOptionsBuilder<CoreDbContext>()
