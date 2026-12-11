@@ -18,6 +18,9 @@ namespace DotNetCloud.Modules.Video.Host.Controllers;
 [Route("api/v1/videos")]
 public class VideoController : VideoControllerBase
 {
+    /// <summary>0 when no temp sweep is running, 1 while one is in flight. See <see cref="ScheduleTempCleanup"/>.</summary>
+    private static int _tempCleanupRunning;
+
     private readonly VideoService _videoService;
     private readonly VideoCollectionService _collectionService;
     private readonly SubtitleService _subtitleService;
@@ -856,12 +859,10 @@ public class VideoController : VideoControllerBase
             var tempSourceDir = Path.Combine(Path.GetTempPath(), "dotnetcloud-stream-source");
             Directory.CreateDirectory(tempSourceDir);
 
-            // Background cleanup of temp files older than 24 hours
-            _ = Task.Run(() => CleanupOldTempFiles(
-                tempSourceDir,
-                Path.Combine(Path.GetTempPath(), "dotnetcloud-hls"),
-                TimeSpan.FromHours(24),
-                _logger));
+            // Background cleanup of temp files older than 24 hours. This code path runs on every
+            // stream request, so the sweep is guarded: without it a burst of viewers starts
+            // overlapping directory walks that outlive the host.
+            ScheduleTempCleanup(tempSourceDir, Path.Combine(Path.GetTempPath(), "dotnetcloud-hls"));
 
             sourcePath = Path.Combine(tempSourceDir, $"source-{videoId:N}");
 
@@ -1543,6 +1544,29 @@ public class VideoController : VideoControllerBase
         try
         { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
         catch { /* best effort */ }
+    }
+
+    /// <summary>
+    /// Starts one background temp sweep, unless a sweep is already running. The stream path calls
+    /// this on every request, so overlapping sweeps would waste disk I/O and keep running after
+    /// the host shuts down.
+    /// </summary>
+    private void ScheduleTempCleanup(string directory, string hlsRoot)
+    {
+        if (Interlocked.CompareExchange(ref _tempCleanupRunning, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                CleanupOldTempFiles(directory, hlsRoot, TimeSpan.FromHours(24), _logger);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _tempCleanupRunning, 0);
+            }
+        });
     }
 
     /// <summary>

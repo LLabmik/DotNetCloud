@@ -8,6 +8,26 @@
 
 ---
 
+## Recent Fix — Repository audit: ten findings fixed (2026-12-11, `chore/ponytail-audit`)
+
+Report: `docs/audits/2026-12-11-ponytail-audit.md`.
+
+- ✓ Public-link download counter now counts one transfer, ignores ranged continuations and does an
+  atomic check-and-increment (`PublicShareController`, `ShareService.TryIncrementDownloadCountAsync`).
+- ✓ Admin restart no longer binds the delayed shutdown to `HttpContext.RequestAborted`.
+- ✓ Gmail OAuth refresh uses one shared `HttpClient` with a 15 s timeout and the caller's token.
+- ✓ Video temp sweep runs once at a time, not once per stream request.
+- ✓ Tracks sprint velocity loads in 3 queries instead of 31.
+- ✓ The three Files settings providers share one cache helper and no longer cache a failed read over
+  the administrator's values.
+- ✓ `TracksGrpcApiClient` split into nine partial-class files by job (largest 23 KB, was 158 KB).
+- ✓ Dead `tests/SignalRPayloadValidator.cs` (99 lines, in no project) removed.
+- ✓ New tests: `PublicShareControllerTests`, `PublicShareDownloadCountTests`.
+- ✓ Build: every affected project 0 errors. Tests: Core.Server 1879/1882, Files 1024/1024, Tracks
+  303/303, Video 227/227, Email 109/109.
+
+---
+
 ## Recent Fix — Music import: FLAC tracks import far faster (2026-12-10, `fix/multiple-issues`)
 
 > Importing a FLAC library was dominated by per-track tag work, not by the database or the download. Every new

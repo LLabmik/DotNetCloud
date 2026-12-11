@@ -8127,3 +8127,42 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
+
+## Repository Audit Fixes (2026-12-11)
+
+**Status:** completed ✅
+**Source:** `docs/audits/2026-12-11-ponytail-audit.md` (ten findings)
+**Branch:** `chore/ponytail-audit`
+
+### Deliverables
+
+- ✓ **Public-link download counter** — counts one transfer per download: ranged continuations
+  (`Range: bytes=N-`) are not counted, a `bytes=0-` start is, and the limit check plus increment run
+  behind one gate (`ShareService.TryIncrementDownloadCountAsync`).
+- ✓ **Settings cache** — new `AdminSettingsCache<T>` shared by the Collabora, versioning and
+  default-content providers; a failed or cancelled read is no longer cached over the administrator's values.
+- ✓ **Admin restart** — the delayed shutdown waits on `IHostApplicationLifetime.ApplicationStopping`,
+  not on the HTTP request token, so closing the tab no longer cancels the restart.
+- ✓ **Tracks velocity** — one sprint query, one sprint-item query, one work-item query and one
+  swimlane query instead of three round trips per sprint (31 → 4).
+- ✓ **Video temp cleanup** — `ScheduleTempCleanup` runs at most one sweep at a time.
+- ✓ **Gmail token refresh** — one shared `HttpClient` (15 s timeout) and the caller's cancellation token.
+- ✓ **`TracksGrpcApiClient` split** — nine partial-class files by job: Products, WorkItems,
+  Collaboration, Sprints, Analytics, Teams, PokerReviews, Automation and the main file (core helpers).
+- ✓ **Dead file removed** — `tests/SignalRPayloadValidator.cs` was in no project.
+- ✓ **Tests** — `PublicShareControllerTests` (4) and `PublicShareDownloadCountTests` (4).
+
+### Verification
+
+- `dotnet test tests/DotNetCloud.Core.Server.Tests` — 1879/1882 (3 pre-existing skips).
+- `dotnet test tests/DotNetCloud.Modules.Files.Tests` — 1024/1024.
+- `dotnet test tests/DotNetCloud.Modules.Tracks.Tests` — 303/303.
+- `dotnet test tests/DotNetCloud.Modules.Video.Tests` — 227/227.
+- `dotnet test tests/DotNetCloud.Modules.Email.Tests` — 109/109.
+- Affected projects build with 0 errors.
+
+### Notes
+
+Not committed yet — awaiting approval. Live verification is not applicable beyond the unit suites:
+no deployment was attempted. The remaining audit observations (Blazor UI, client apps, migrations,
+Email IMAP internals) were not in scope.

@@ -121,30 +121,59 @@ public sealed class AnalyticsService
             .Select(s => new { s.Id, s.Title })
             .ToListAsync(ct);
 
-        var result = new List<SprintVelocityDto>();
+        if (completedSprints.Count == 0)
+            return [];
+
+        var sprintIds = completedSprints.Select(s => s.Id).ToList();
+
+        // Three queries for the whole page instead of three per sprint. The done-swimlane set
+        // does not depend on the sprint, so the old loop fetched the same rows ten times.
+        var sprintItems = await _db.SprintItems
+            .Where(si => sprintIds.Contains(si.SprintId))
+            .Select(si => new { si.SprintId, si.ItemId })
+            .ToListAsync(ct);
+
+        var itemIds = sprintItems.Select(si => si.ItemId).Distinct().ToList();
+
+        var workItems = await _db.WorkItems
+            .Where(wi => itemIds.Contains(wi.Id) && !wi.IsDeleted)
+            .Select(wi => new { wi.Id, wi.StoryPoints, wi.SwimlaneId })
+            .ToListAsync(ct);
+
+        var doneSwimlaneIds = (await _db.Swimlanes
+                .Where(s => s.ContainerType == SwimlaneContainerType.Product && s.ContainerId == productId && s.IsDone)
+                .Select(s => s.Id)
+                .ToListAsync(ct))
+            .ToHashSet();
+
+        // A work item can sit in several sprints and can be listed twice in one sprint; the old
+        // per-sprint query returned each item once, so de-duplicate before summing.
+        var itemIdsBySprint = sprintItems
+            .GroupBy(si => si.SprintId)
+            .ToDictionary(g => g.Key, g => g.Select(si => si.ItemId).Distinct().ToList());
+
+        var itemsById = workItems.ToDictionary(wi => wi.Id);
+        var result = new List<SprintVelocityDto>(completedSprints.Count);
 
         foreach (var sprint in completedSprints)
         {
-            var sprintItemIds = await _db.SprintItems
-                .Where(si => si.SprintId == sprint.Id)
-                .Select(si => si.ItemId)
-                .ToListAsync(ct);
+            var completedPoints = 0;
+            var totalPoints = 0;
 
-            var sprintWorkItems = await _db.WorkItems
-                .Where(wi => sprintItemIds.Contains(wi.Id) && !wi.IsDeleted)
-                .Select(wi => new { wi.Id, wi.StoryPoints, wi.SwimlaneId })
-                .ToListAsync(ct);
+            if (itemIdsBySprint.TryGetValue(sprint.Id, out var ids))
+            {
+                foreach (var itemId in ids)
+                {
+                    if (!itemsById.TryGetValue(itemId, out var item))
+                        continue;
 
-            var doneSwimlaneIds = await _db.Swimlanes
-                .Where(s => s.ContainerType == SwimlaneContainerType.Product && s.ContainerId == productId && s.IsDone)
-                .Select(s => s.Id)
-                .ToListAsync(ct);
+                    var points = item.StoryPoints ?? 0;
+                    totalPoints += points;
 
-            var completedPoints = sprintWorkItems
-                .Where(wi => wi.SwimlaneId != null && doneSwimlaneIds.Contains(wi.SwimlaneId.Value))
-                .Sum(wi => wi.StoryPoints ?? 0);
-
-            var totalPoints = sprintWorkItems.Sum(wi => wi.StoryPoints ?? 0);
+                    if (item.SwimlaneId is { } swimlaneId && doneSwimlaneIds.Contains(swimlaneId))
+                        completedPoints += points;
+                }
+            }
 
             result.Add(new SprintVelocityDto
             {

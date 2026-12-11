@@ -97,12 +97,7 @@ public sealed class FileVersioningSettingsProvider : IFileVersioningSettingsProv
     private readonly IOptions<VersionRetentionOptions> _baseline;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FileVersioningSettingsProvider> _logger;
-    private readonly TimeSpan _cacheTtl;
-    private readonly TimeSpan _blockingRefreshTimeout;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-
-    private VersionRetentionOptions? _cached;
-    private DateTime _cachedAtUtc;
+    private readonly AdminSettingsCache<VersionRetentionOptions> _cache;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FileVersioningSettingsProvider"/> class.
@@ -139,100 +134,50 @@ public sealed class FileVersioningSettingsProvider : IFileVersioningSettingsProv
         _baseline = baseline;
         _scopeFactory = scopeFactory;
         _logger = logger;
-        _cacheTtl = cacheTtl;
-        _blockingRefreshTimeout = blockingRefreshTimeout ?? DefaultBlockingRefreshTimeout;
+        _cache = new AdminSettingsCache<VersionRetentionOptions>(
+            "the version retention settings",
+            cacheTtl,
+            blockingRefreshTimeout ?? DefaultBlockingRefreshTimeout,
+            LoadAsync,
+            () => _baseline.Value,
+            logger);
     }
 
     /// <inheritdoc />
-    public VersionRetentionOptions Current
-    {
-        get
-        {
-            if (!IsExpired())
-            {
-                return _cached!;
-            }
-
-            // Callers that cannot await need a synchronous read, but it has to be bounded so it can
-            // never starve the ThreadPool and wedge the process.
-            using var timeout = new CancellationTokenSource(_blockingRefreshTimeout);
-            try
-            {
-                return GetAsync(timeout.Token).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                _logger.LogWarning(
-                    "Refreshing the version retention settings took longer than {Timeout}; using the last known values.",
-                    _blockingRefreshTimeout);
-                return _cached ?? _baseline.Value;
-            }
-        }
-    }
+    public VersionRetentionOptions Current => _cache.Current();
 
     /// <inheritdoc />
-    public async Task<VersionRetentionOptions> GetAsync(CancellationToken cancellationToken = default)
-    {
-        if (!IsExpired())
-        {
-            return _cached!;
-        }
-
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!IsExpired())
-            {
-                return _cached!;
-            }
-
-            var resolved = await LoadAsync(cancellationToken).ConfigureAwait(false);
-
-            // LoadAsync degrades to the configuration baseline when it is cancelled (its catch swallows
-            // the cancellation), so a timed-out read must not be cached — that would hide the
-            // administrator's values until the cache window elapses again.
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return _cached ?? resolved;
-            }
-
-            _cached = resolved;
-            _cachedAtUtc = DateTime.UtcNow;
-            return resolved;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+    public Task<VersionRetentionOptions> GetAsync(CancellationToken cancellationToken = default)
+        => _cache.GetAsync(cancellationToken);
 
     /// <inheritdoc />
-    public void Invalidate()
-    {
-        _cached = null;
-        _cachedAtUtc = default;
-    }
+    public void Invalidate() => _cache.Invalidate();
 
-    private bool IsExpired() => _cached is null || _cacheTtl <= TimeSpan.Zero || DateTime.UtcNow - _cachedAtUtc >= _cacheTtl;
-
-    private async Task<VersionRetentionOptions> LoadAsync(CancellationToken cancellationToken)
+    private async Task<VersionRetentionOptions?> LoadAsync(CancellationToken cancellationToken)
     {
         // Always start from a fresh copy: the baseline instance is shared with every other consumer.
         var effective = FileVersioningAdminSettings.Copy(_baseline.Value);
 
+        Dictionary<string, string> values;
         try
         {
-            var values = await ReadAdminValuesAsync(cancellationToken).ConfigureAwait(false);
-            if (values.Count > 0)
-            {
-                FileVersioningAdminSettings.Apply(effective, values);
-            }
+            values = await ReadAdminValuesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            // A settings read must never break uploads; fall back to configuration.
+            // Do not cache a failed read: uploads keep working on the last known values.
             _logger.LogWarning(ex,
-                "Could not read the file versioning admin settings; using the configured values.");
+                "Could not read the file versioning admin settings; keeping the last known values.");
+            return null;
+        }
+
+        if (values.Count > 0)
+        {
+            FileVersioningAdminSettings.Apply(effective, values);
         }
 
         return effective;

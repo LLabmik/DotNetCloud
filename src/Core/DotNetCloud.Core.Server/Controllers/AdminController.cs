@@ -1373,11 +1373,14 @@ public class AdminController : ControllerBase
         }, cancellationToken);
 
         // Fire-and-forget delayed graceful shutdown so the 202 response is flushed first.
+        // The request token must not control a process-level action: it is bound to
+        // HttpContext.RequestAborted, so closing the tab during the delay would silently cancel
+        // the restart after the UI already reported success.
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                await Task.Delay(TimeSpan.FromSeconds(3), _hostLifetime.ApplicationStopping);
             }
             catch (OperationCanceledException)
             {
@@ -1386,7 +1389,7 @@ public class AdminController : ControllerBase
 
             _logger.LogWarning("Restarting DotNetCloud per admin request.");
             _hostLifetime.StopApplication();
-        }, cancellationToken);
+        }, CancellationToken.None);
 
         return Accepted(new { success = true, message = "Restart requested. The server will restart in a few seconds." });
     }

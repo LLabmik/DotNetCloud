@@ -34,4 +34,10 @@ public interface IShareService
 
     /// <summary>Increments the download counter on a public link share.</summary>
     Task IncrementDownloadCountAsync(Guid shareId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Increments the download counter only when the share is still valid and under its download
+    /// limit. Returns <see langword="false" /> when the share is gone, expired or already at the limit.
+    /// </summary>
+    Task<bool> TryIncrementDownloadCountAsync(Guid shareId, CancellationToken cancellationToken = default);
 }

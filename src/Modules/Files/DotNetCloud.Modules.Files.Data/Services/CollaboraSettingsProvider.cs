@@ -130,12 +130,7 @@ public sealed class CollaboraSettingsProvider : ICollaboraSettingsProvider
     private readonly IOptions<CollaboraOptions> _baseline;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<CollaboraSettingsProvider> _logger;
-    private readonly TimeSpan _cacheTtl;
-    private readonly TimeSpan _blockingRefreshTimeout;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-
-    private CollaboraOptions? _cached;
-    private DateTime _cachedAtUtc;
+    private readonly AdminSettingsCache<CollaboraOptions> _cache;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CollaboraSettingsProvider"/> class.
@@ -172,100 +167,51 @@ public sealed class CollaboraSettingsProvider : ICollaboraSettingsProvider
         _baseline = baseline;
         _scopeFactory = scopeFactory;
         _logger = logger;
-        _cacheTtl = cacheTtl;
-        _blockingRefreshTimeout = blockingRefreshTimeout ?? DefaultBlockingRefreshTimeout;
+        _cache = new AdminSettingsCache<CollaboraOptions>(
+            "the Collabora settings",
+            cacheTtl,
+            blockingRefreshTimeout ?? DefaultBlockingRefreshTimeout,
+            LoadAsync,
+            () => _baseline.Value,
+            logger);
     }
 
     /// <inheritdoc />
-    public CollaboraOptions Current
-    {
-        get
-        {
-            if (!IsExpired())
-            {
-                return _cached!;
-            }
-
-            // Callers that cannot await (DI handler factories, WOPI plumbing) need a synchronous read,
-            // but it has to be bounded so it can never starve the ThreadPool and wedge the process.
-            using var timeout = new CancellationTokenSource(_blockingRefreshTimeout);
-            try
-            {
-                return GetAsync(timeout.Token).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                _logger.LogWarning(
-                    "Refreshing the Collabora settings took longer than {Timeout}; using the last known values.",
-                    _blockingRefreshTimeout);
-                return _cached ?? _baseline.Value;
-            }
-        }
-    }
+    public CollaboraOptions Current => _cache.Current();
 
     /// <inheritdoc />
-    public async Task<CollaboraOptions> GetAsync(CancellationToken cancellationToken = default)
-    {
-        if (!IsExpired())
-        {
-            return _cached!;
-        }
-
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!IsExpired())
-            {
-                return _cached!;
-            }
-
-            var resolved = await LoadAsync(cancellationToken).ConfigureAwait(false);
-
-            // LoadAsync degrades to the configuration baseline when it is cancelled (its catch swallows
-            // the cancellation), so a timed-out read must not be cached — that would hide the
-            // administrator's values until the cache window elapses again.
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return _cached ?? resolved;
-            }
-
-            _cached = resolved;
-            _cachedAtUtc = DateTime.UtcNow;
-            return resolved;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+    public Task<CollaboraOptions> GetAsync(CancellationToken cancellationToken = default)
+        => _cache.GetAsync(cancellationToken);
 
     /// <inheritdoc />
-    public void Invalidate()
-    {
-        _cached = null;
-        _cachedAtUtc = default;
-    }
+    public void Invalidate() => _cache.Invalidate();
 
-    private bool IsExpired() => _cached is null || _cacheTtl <= TimeSpan.Zero || DateTime.UtcNow - _cachedAtUtc >= _cacheTtl;
-
-    private async Task<CollaboraOptions> LoadAsync(CancellationToken cancellationToken)
+    private async Task<CollaboraOptions?> LoadAsync(CancellationToken cancellationToken)
     {
         // Always start from a fresh copy: the baseline instance is shared with every other consumer.
         var effective = CollaboraAdminSettings.Copy(_baseline.Value);
 
+        Dictionary<string, string> values;
         try
         {
-            var values = await ReadAdminValuesAsync(cancellationToken).ConfigureAwait(false);
-            if (values.Count > 0)
-            {
-                CollaboraAdminSettings.Apply(effective, values);
-            }
+            values = await ReadAdminValuesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            // A settings read must never take document editing down; fall back to configuration.
+            // Do not cache a failed read: caching the baseline would hide the administrator's values
+            // until the cache window elapsed.
             _logger.LogWarning(ex,
-                "Could not read the Collabora admin settings; using the configured values.");
+                "Could not read the Collabora admin settings; keeping the last known values.");
+            return null;
+        }
+
+        if (values.Count > 0)
+        {
+            CollaboraAdminSettings.Apply(effective, values);
         }
 
         return effective;

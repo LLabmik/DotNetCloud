@@ -63,9 +63,28 @@ public class PublicShareController : FilesControllerBase
         if (node is null)
             return NotFound(ErrorEnvelope("FILE_NOT_FOUND", "The shared file no longer exists."));
 
-        await _shareService.IncrementDownloadCountAsync(share.Id);
+        // A ranged request (download resume, video seek) usually belongs to a transfer that is
+        // already counted. Counting every chunk would burn a limited share's allowance several
+        // times for one download, so only a request that starts at byte 0 counts. The increment
+        // is also the last limit check, so a concurrent pair cannot slip past the cap between the
+        // lookup above and the write.
+        if (StartsNewTransfer(Request) && !await _shareService.TryIncrementDownloadCountAsync(share.Id))
+            return NotFound(ErrorEnvelope("SHARE_NOT_FOUND", "Public link not found, expired, or download limit reached."));
+
         var stream = await _downloadService.DownloadCurrentAsync(share.FileNodeId, systemCaller);
         var mime = string.IsNullOrWhiteSpace(node.MimeType) ? "application/octet-stream" : node.MimeType;
         return File(stream, mime, node.Name, enableRangeProcessing: true);
     });
+
+    /// <summary>
+    /// True when the request begins a transfer rather than continuing one: no <c>Range</c> header,
+    /// or a range that starts at byte 0 (how browsers open a media stream or resume a download).
+    /// </summary>
+    private static bool StartsNewTransfer(HttpRequest request)
+    {
+        if (!request.Headers.TryGetValue("Range", out var range))
+            return true;
+
+        return range.ToString().StartsWith("bytes=0-", StringComparison.OrdinalIgnoreCase);
+    }
 }

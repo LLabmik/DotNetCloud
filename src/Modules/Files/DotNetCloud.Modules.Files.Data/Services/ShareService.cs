@@ -23,6 +23,12 @@ internal sealed class ShareService : IShareService
     private readonly IPermissionService _permissions;
     private static readonly PasswordHasher<object> PasswordHasher = new();
 
+    /// <summary>
+    /// Serializes the public-link counter update so the limit check and the increment cannot
+    /// interleave. The Files module is the only writer of <c>FileShares</c> and runs in one process.
+    /// </summary>
+    private static readonly SemaphoreSlim DownloadCountGate = new(1, 1);
+
     public ShareService(FilesDbContext db, IEventBus eventBus, ILogger<ShareService> logger, IPermissionService permissions)
     {
         _db = db;
@@ -316,29 +322,53 @@ internal sealed class ShareService : IShareService
 
     /// <inheritdoc />
     public async Task IncrementDownloadCountAsync(Guid shareId, CancellationToken cancellationToken = default)
+        => _ = await TryIncrementDownloadCountAsync(shareId, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public async Task<bool> TryIncrementDownloadCountAsync(Guid shareId, CancellationToken cancellationToken = default)
     {
-        var share = await _db.FileShares
-            .Include(s => s.FileNode)
-            .FirstOrDefaultAsync(s => s.Id == shareId, cancellationToken);
-
-        if (share is null)
-            return;
-
-        var wasFirstAccess = share.DownloadCount == 0;
-        share.DownloadCount++;
-        await _db.SaveChangesAsync(cancellationToken);
-
-        if (wasFirstAccess && share.FileNode is not null)
+        // The limit check and the increment must not interleave: two concurrent downloads used to
+        // read the same count and write the same value, so the cap under-counted. The Files module
+        // is the only writer of this table and runs in one process, so a process-wide gate is enough.
+        await DownloadCountGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            await _eventBus.PublishAsync(new PublicLinkAccessedEvent
+            var share = await _db.FileShares
+                .Include(s => s.FileNode)
+                .FirstOrDefaultAsync(s => s.Id == shareId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (share is null)
+                return false;
+
+            if (share.ExpiresAt.HasValue && share.ExpiresAt.Value < DateTime.UtcNow)
+                return false;
+
+            if (share.MaxDownloads.HasValue && share.DownloadCount >= share.MaxDownloads.Value)
+                return false;
+
+            var wasFirstAccess = share.DownloadCount == 0;
+            share.DownloadCount++;
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            if (wasFirstAccess && share.FileNode is not null)
             {
-                EventId = Guid.CreateVersion7(),
-                CreatedAt = DateTime.UtcNow,
-                FileNodeId = share.FileNodeId,
-                FileName = share.FileNode.Name,
-                ShareId = share.Id,
-                CreatedByUserId = share.CreatedByUserId
-            }, CallerContext.CreateSystemContext(), cancellationToken);
+                await _eventBus.PublishAsync(new PublicLinkAccessedEvent
+                {
+                    EventId = Guid.CreateVersion7(),
+                    CreatedAt = DateTime.UtcNow,
+                    FileNodeId = share.FileNodeId,
+                    FileName = share.FileNode.Name,
+                    ShareId = share.Id,
+                    CreatedByUserId = share.CreatedByUserId
+                }, CallerContext.CreateSystemContext(), cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        finally
+        {
+            DownloadCountGate.Release();
         }
     }
 
