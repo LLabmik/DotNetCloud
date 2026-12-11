@@ -1,5 +1,7 @@
 using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
+using ForbiddenException = DotNetCloud.Core.Errors.ForbiddenException;
+using NotFoundException = DotNetCloud.Core.Errors.NotFoundException;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Events.Search;
 using DotNetCloud.Modules.Chat.DTOs;
@@ -321,6 +323,8 @@ internal sealed class MessageService : IMessageService
     /// <inheritdoc />
     public async Task<PagedMessageResult> GetMessagesAsync(Guid channelId, int page, int pageSize, CallerContext caller, CancellationToken cancellationToken = default)
     {
+        await EnsureCallerCanReadChannelAsync(channelId, caller, cancellationToken);
+
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
@@ -356,6 +360,8 @@ internal sealed class MessageService : IMessageService
     /// <inheritdoc />
     public async Task<PagedMessageResult> SearchMessagesAsync(Guid channelId, string query, int page, int pageSize, CallerContext caller, CancellationToken cancellationToken = default)
     {
+        await EnsureCallerCanReadChannelAsync(channelId, caller, cancellationToken);
+
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
@@ -399,7 +405,46 @@ internal sealed class MessageService : IMessageService
             .Include(m => m.LinkPreview)
             .FirstOrDefaultAsync(m => m.Id == messageId, cancellationToken);
 
-        return message is null ? null : await ToMessageDtoAsync(message, cancellationToken);
+        if (message is null)
+            return null;
+
+        await EnsureCallerCanReadChannelAsync(message.ChannelId, caller, cancellationToken);
+
+        return await ToMessageDtoAsync(message, cancellationToken);
+    }
+
+    /// <summary>
+    /// Ensures the caller may read messages in the channel. Public channels are readable by any
+    /// authenticated caller; every other channel type requires membership. System callers bypass
+    /// the check, matching the visibility rule used by <c>ChannelService.GetChannelAsync</c>.
+    /// </summary>
+    private async Task EnsureCallerCanReadChannelAsync(Guid channelId, CallerContext caller, CancellationToken cancellationToken)
+    {
+        if (caller.Type == CallerType.System)
+            return;
+
+        var channelType = await _db.Channels
+            .AsNoTracking()
+            .Where(c => c.Id == channelId)
+            .Select(c => (ChannelType?)c.Type)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException("Channel", channelId);
+
+        if (channelType == ChannelType.Public)
+            return;
+
+        var isMember = await _db.ChannelMembers
+            .AsNoTracking()
+            .AnyAsync(m => m.ChannelId == channelId && m.UserId == caller.UserId, cancellationToken);
+
+        if (!isMember)
+        {
+            _logger.LogWarning(
+                "Denied message read. ChannelId={ChannelId} CallerUserId={CallerUserId}",
+                channelId,
+                caller.UserId);
+            throw new ForbiddenException($"User {caller.UserId} is not a member of channel {channelId}.");
+        }
     }
 
     /// <inheritdoc />

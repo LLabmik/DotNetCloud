@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Entities.Identity;
@@ -23,6 +24,7 @@ public sealed class AuthSessionController : ControllerBase
     private readonly SignInManager<ApplicationUser> _signInManager;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly IAdminSettingsService _adminSettings;
+    private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<AuthSessionController> _logger;
 
@@ -33,12 +35,14 @@ public sealed class AuthSessionController : ControllerBase
         SignInManager<ApplicationUser> signInManager,
         UserManager<ApplicationUser> userManager,
         IAdminSettingsService adminSettings,
+        IAccountCredentialInvalidator credentialInvalidator,
         IAuditLogger auditLogger,
         ILogger<AuthSessionController> logger)
     {
         _signInManager = signInManager;
         _userManager = userManager;
         _adminSettings = adminSettings;
+        _credentialInvalidator = credentialInvalidator;
         _auditLogger = auditLogger;
         _logger = logger;
     }
@@ -193,6 +197,13 @@ public sealed class AuthSessionController : ControllerBase
 
         user.PasswordChangeRequired = false;
         await _userManager.UpdateAsync(user);
+
+        // Everything issued under the old password must stop working: OpenIddict access and
+        // refresh tokens included. The request token is deliberately not used — closing the tab
+        // during a password change must not leave the stolen tokens alive. Then re-issue the cookie
+        // so this browser stays signed in under the new credential.
+        await _credentialInvalidator.InvalidateAsync(user.Id, "password changed (form)", CancellationToken.None);
+        await _signInManager.RefreshSignInAsync(user);
 
         await _auditLogger.LogAsync(new AuditEntry
         {

@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
+using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Models;
 using DotNetCloud.Modules.Files.Options;
 using DotNetCloud.Modules.Files.Services;
@@ -69,12 +72,14 @@ internal sealed class TrashCleanupService : BackgroundService
         }
     }
 
-    private async Task CleanupAsync(CancellationToken cancellationToken)
+    internal async Task CleanupAsync(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
         var storageEngine = scope.ServiceProvider.GetRequiredService<IFileStorageEngine>();
         var orgResolver = scope.ServiceProvider.GetService<IUserOrganizationResolver>();
+        var quotaService = scope.ServiceProvider.GetService<IQuotaService>();
+        var eventBus = scope.ServiceProvider.GetService<IEventBus>();
 
         // Skip if retention is disabled
         if (_options.RetentionDays > 0 || _options.OrganizationOverrides.Count > 0)
@@ -140,7 +145,44 @@ internal sealed class TrashCleanupService : BackgroundService
                     candidateBlobPaths.AddRange(await PermanentDeleteNodeAsync(db, node, cancellationToken));
                 }
 
+                // The interactive delete path clears starter-content tombstones and releases
+                // quota; retention must do the same or a user stays "full" after their trash
+                // was emptied for them.
+                await DefaultContentTracking.MarkPurgedAsync(
+                    db, expiredTrash.Select(n => n.Id).ToList(), cancellationToken);
+
                 await db.SaveChangesAsync(cancellationToken);
+
+                var purgedBytesByOwner = expiredTrash
+                    .Where(n => n.NodeType == FileNodeType.File)
+                    .GroupBy(n => n.OwnerId)
+                    .ToDictionary(g => g.Key, g => g.Sum(n => n.Size));
+
+                if (quotaService is not null)
+                {
+                    foreach (var (ownerId, purgedBytes) in purgedBytesByOwner)
+                    {
+                        await quotaService.AdjustUsedBytesAsync(ownerId, -purgedBytes, cancellationToken);
+                        await quotaService.RecomputeExemptionAsync(ownerId, cancellationToken);
+                    }
+                }
+
+                if (eventBus is not null)
+                {
+                    foreach (var node in expiredTrash)
+                    {
+                        await eventBus.PublishAsync(new FileDeletedEvent
+                        {
+                            EventId = Guid.CreateVersion7(),
+                            CreatedAt = DateTime.UtcNow,
+                            FileNodeId = node.Id,
+                            FileName = node.Name,
+                            DeletedByUserId = node.DeletedByUserId ?? node.OwnerId,
+                            IsPermanent = true
+                        }, new CallerContext(node.OwnerId, [], CallerType.System), cancellationToken);
+                    }
+                }
+
                 _logger.LogInformation("Auto-purged {Count} trash items (global retention: {Days} days, {OrgOverrides} org overrides)",
                     expiredTrash.Count, _options.RetentionDays, _options.OrganizationOverrides.Count);
 

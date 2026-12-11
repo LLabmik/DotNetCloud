@@ -16,7 +16,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/admin/broadcasts")]
 [Authorize(Policy = AuthorizationPolicies.RequireAdmin)]
-public sealed class AdminBroadcastsController : ControllerBase
+public sealed class AdminBroadcastsController : ApiControllerBase
 {
     private const string ModuleId = "dotnetcloud.core";
 
@@ -177,12 +177,6 @@ public sealed class AdminBroadcastsController : ControllerBase
         return LogSanitizer.Sanitize(value);
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private CallerContext BuildCaller()
     {

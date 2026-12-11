@@ -104,4 +104,88 @@ public class EmailRuleServiceTests
         Assert.AreEqual(1, updated.Actions.Count);
         Assert.AreEqual(EmailRuleActionType.Star, updated.Actions.Single().ActionType);
     }
+
+    [TestMethod]
+    public async Task EvaluateForMessageAsync_MessageOutsideInbox_CarriesItsFolderWithTheAction()
+    {
+        // Arrange: a message that lives in "Archive". IMAP UIDs are per folder, so the action
+        // must name the folder or the provider would act on an unrelated INBOX message.
+        var mailbox = new EmailMailbox
+        {
+            AccountId = Guid.CreateVersion7(),
+            DisplayName = "Archive",
+            ProviderId = "Archive",
+        };
+        _db.EmailMailboxes.Add(mailbox);
+
+        var account = new EmailAccount
+        {
+            Id = mailbox.AccountId,
+            OwnerId = UserId,
+            ProviderType = EmailProviderType.ImapSmtp,
+            EmailAddress = "user@test.local",
+        };
+        _db.EmailAccounts.Add(account);
+
+        var message = new EmailMessage
+        {
+            Id = Guid.CreateVersion7(),
+            AccountId = account.Id,
+            MailboxId = mailbox.Id,
+            ProviderMessageId = "412",
+            Subject = "Statement from the bank",
+            FromJson = "[{\"Email\":\"bank@example.com\"}]",
+            ToJson = "[{\"Email\":\"user@test.local\"}]",
+            DateReceived = DateTime.UtcNow,
+        };
+        _db.EmailMessages.Add(message);
+        await _db.SaveChangesAsync();
+
+        await _service.CreateAsync(new CreateEmailRuleRequest
+        {
+            Name = "Star bank mail",
+            ConditionGroups =
+            [
+                new CreateConditionGroupRequest
+                {
+                    Conditions =
+                    [
+                        new CreateConditionRequest
+                        {
+                            Field = EmailRuleField.Subject,
+                            Operator = EmailRuleOperator.Contains,
+                            Value = "bank"
+                        }
+                    ]
+                }
+            ],
+            Actions = [new CreateRuleActionRequest { ActionType = EmailRuleActionType.Star }]
+        }, _caller);
+
+        var providerMock = new Mock<IEmailProvider>();
+        providerMock.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        List<EmailAction>? captured = null;
+        providerMock
+            .Setup(p => p.ApplyActionsAsync(
+                It.IsAny<EmailAccount>(),
+                It.IsAny<IReadOnlyList<EmailAction>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<EmailAccount, IReadOnlyList<EmailAction>, CancellationToken>((_, actions, _) => captured = actions.ToList())
+            .Returns(Task.CompletedTask);
+
+        var service = new EmailRuleService(
+            _db,
+            new[] { providerMock.Object },
+            _eventBusMock.Object,
+            NullLogger<EmailRuleService>.Instance);
+
+        // Act
+        var triggered = await service.EvaluateForMessageAsync(message, account);
+
+        // Assert
+        Assert.AreEqual(1, triggered.Count);
+        Assert.IsNotNull(captured);
+        Assert.AreEqual("412", captured!.Single().MessageProviderIds.Single());
+        Assert.AreEqual("Archive", captured.Single().MailboxProviderId);
+    }
 }

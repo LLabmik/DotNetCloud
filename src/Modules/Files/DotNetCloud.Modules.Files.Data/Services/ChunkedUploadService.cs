@@ -311,9 +311,9 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
             .Select(c => c.ChunkHash)
             .ToListAsync(cancellationToken);
 
-        if (availableHashes.Count != manifest.Count)
+        if (availableHashes.Count != manifest.Distinct(StringComparer.Ordinal).Count())
         {
-            var missing = manifest.Except(availableHashes).ToList();
+            var missing = manifest.Distinct(StringComparer.Ordinal).Except(availableHashes).ToList();
             // Update session to reflect reality — prevents stale ReceivedChunks from
             // misleading clients after orphaned chunks are garbage-collected.
             session.ReceivedChunks = availableHashes.Count;

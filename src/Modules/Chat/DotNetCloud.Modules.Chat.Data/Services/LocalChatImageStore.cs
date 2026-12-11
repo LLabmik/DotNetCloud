@@ -16,7 +16,7 @@ public sealed class LocalChatImageStore : IChatImageStore
 
     private static readonly HashSet<string> AllowedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml",
+        "image/jpeg", "image/png", "image/gif", "image/webp",
         "image/bmp", "image/tiff", "image/x-icon", "image/heic"
     };
 
@@ -26,7 +26,6 @@ public sealed class LocalChatImageStore : IChatImageStore
         ["image/png"] = ".png",
         ["image/gif"] = ".gif",
         ["image/webp"] = ".webp",
-        ["image/svg+xml"] = ".svg",
         ["image/bmp"] = ".bmp",
         ["image/tiff"] = ".tiff",
         ["image/x-icon"] = ".ico",

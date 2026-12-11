@@ -203,6 +203,41 @@ public sealed class ChatGrpcService : ChatService.ChatServiceBase
             return response;
         }
 
+        // Reading messages requires knowing who is asking: public channels are open to any
+        // authenticated caller, every other channel type requires membership. Fail closed when
+        // no user id is supplied.
+        if (!Guid.TryParse(request.UserId, out var callerUserId) || callerUserId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "A user id is required to read channel messages."));
+        }
+
+        var channelType = await _db.Channels
+            .AsNoTracking()
+            .Where(c => c.Id == channelId)
+            .Select(c => (ChannelType?)c.Type)
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (channelType is null)
+        {
+            return response;
+        }
+
+        if (channelType != ChannelType.Public)
+        {
+            var isMember = await _db.ChannelMembers
+                .AsNoTracking()
+                .AnyAsync(m => m.ChannelId == channelId && m.UserId == callerUserId, context.CancellationToken);
+
+            if (!isMember)
+            {
+                _logger.LogWarning(
+                    "Denied gRPC message read. ChannelId={ChannelId} CallerUserId={CallerUserId}",
+                    channelId,
+                    callerUserId);
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "Not a member of this channel."));
+            }
+        }
+
         var page = Math.Max(1, request.Page);
         var pageSize = Math.Clamp(request.PageSize, 1, 100);
 

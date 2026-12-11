@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Entities.Identity;
 using DotNetCloud.Core.Server.Controllers;
@@ -17,6 +18,7 @@ public sealed class AuthSessionControllerTests
     private Mock<UserManager<ApplicationUser>> _userManagerMock = null!;
     private Mock<SignInManager<ApplicationUser>> _signInManagerMock = null!;
     private Mock<IAdminSettingsService> _adminSettingsMock = null!;
+    private Mock<IAccountCredentialInvalidator> _credentialInvalidatorMock = null!;
     private Mock<ILogger<AuthSessionController>> _loggerMock = null!;
     private Mock<IAuditLogger> _auditLoggerMock = null!;
     private AuthSessionController _controller = null!;
@@ -37,6 +39,7 @@ public sealed class AuthSessionControllerTests
             null!, null!, null!, null!);
 
         _adminSettingsMock = new Mock<IAdminSettingsService>();
+        _credentialInvalidatorMock = new Mock<IAccountCredentialInvalidator>();
         _loggerMock = new Mock<ILogger<AuthSessionController>>();
         _auditLoggerMock = new Mock<IAuditLogger>();
 
@@ -56,6 +59,7 @@ public sealed class AuthSessionControllerTests
             _signInManagerMock.Object,
             _userManagerMock.Object,
             _adminSettingsMock.Object,
+            _credentialInvalidatorMock.Object,
             _auditLoggerMock.Object,
             _loggerMock.Object)
         {

@@ -1346,7 +1346,7 @@ public class SyncEngineTests
     }
 
     [TestMethod]
-    public async Task SyncAsync_RemoteChangeWithTraversalName_SetsErrorStateAndSkipsQueueing()
+    public async Task SyncAsync_RemoteChangeWithTraversalName_SkipsChangeWithoutErrorState()
     {
         _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SyncTreeNodeResponse { NodeId = Guid.Empty, Name = "/", NodeType = "Folder" });
@@ -1374,9 +1374,8 @@ public class SyncEngineTests
 
         await _engine.StopAsync();
 
-        Assert.AreEqual(SyncState.Error, status.State);
-        Assert.IsNotNull(status.LastError);
-        StringAssert.Contains(status.LastError, "escapes sync folder");
+        // The bad name must not abort the pass (that would stop the cursor advancing forever).
+        Assert.AreNotEqual(SyncState.Error, status.State);
         _stateDbMock.Verify(db => db.QueueOperationAsync(
             It.IsAny<string>(),
             It.IsAny<PendingOperationRecord>(),
@@ -2010,6 +2009,44 @@ public class SyncEngineTests
             It.IsAny<string>(),
             It.Is<PendingDelete>(d => d.NodeId == nodeId && d.LocalPath == deletedFilePath),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_EmptySyncRootWithManyTrackedFiles_DoesNotPropagateDeletes()
+    {
+        // Arrange: the sync root is present but empty (unmounted drive, restored home directory)
+        // while many files are still tracked. This must not be treated as "the user deleted all".
+        var records = Enumerable.Range(0, 25)
+            .Select(i => new LocalFileRecord
+            {
+                LocalPath = Path.Combine(_tempDir, $"vanished-{i}.txt"),
+                NodeId = Guid.CreateVersion7(),
+                ContentHash = $"hash{i}",
+                LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+                LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            })
+            .ToList();
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(records);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        var status = await _engine.GetStatusAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.IsAny<PendingDelete>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        Assert.AreNotEqual(SyncState.Error, status.State);
     }
 
     [TestMethod]

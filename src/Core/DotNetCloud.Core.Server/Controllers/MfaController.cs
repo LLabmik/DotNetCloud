@@ -14,7 +14,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/auth/mfa")]
 [Authorize]
-public class MfaController : ControllerBase
+public class MfaController : ApiControllerBase
 {
     private readonly IMfaService _mfaService;
     private readonly IAdminSettingsService _adminSettings;
@@ -57,28 +57,23 @@ public class MfaController : ControllerBase
         }
 
         TotpSetupResponse response;
-        if (regenerate)
+        var status = await _mfaService.GetStatusAsync(userId);
+        if (status.IsMfaEnabled)
         {
-            var status = await _mfaService.GetStatusAsync(userId);
-            if (status.IsMfaEnabled)
+            return BadRequest(new
             {
-                return BadRequest(new
+                success = false,
+                error = new
                 {
-                    success = false,
-                    error = new
-                    {
-                        code = "MFA_ALREADY_ENABLED",
-                        message = "Disable two-factor authentication before setting it up again."
-                    }
-                });
-            }
+                    code = "MFA_ALREADY_ENABLED",
+                    message = "Disable two-factor authentication before setting it up again."
+                }
+            });
+        }
 
-            response = await _mfaService.RegenerateTotpSetupAsync(userId);
-        }
-        else
-        {
-            response = await _mfaService.GetTotpSetupAsync(userId);
-        }
+        response = regenerate
+            ? await _mfaService.RegenerateTotpSetupAsync(userId)
+            : await _mfaService.GetTotpSetupAsync(userId);
 
         await _auditLogger.LogAsync(new AuditEntry
         {
@@ -291,12 +286,6 @@ public class MfaController : ControllerBase
         return Ok(new { success = true, data = status });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private CallerContext BuildCaller(Guid userId)
     {

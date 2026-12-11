@@ -8,6 +8,32 @@
 
 ---
 
+## Recent Fix — Repository audit, second pass: twenty findings fixed (2026-12-11, `chore/ponytail-audit`)
+
+Report: `docs/audits/2026-12-11-ponytail-audit-2.md`.
+
+- ✓ Chat message reads require channel membership (REST and gRPC); chat images no longer accept SVG
+  and the fetch endpoint requires authentication.
+- ✓ Files: a copy gets its own version and chunk references; chunk upload no longer allocates from
+  `Content-Length`; repeated chunk hashes complete and count every reference.
+- ✓ Files: retention purge releases quota, clears starter tombstones and publishes the delete;
+  folder listing computes subtree sizes in one query; gRPC copy/delete delegate to `FileService`.
+- ✓ MFA: the setup endpoint refuses to return a live secret; the policy now blocks `/api/` and
+  `/connect/` with 403 and covers the admin policy; a wrong TOTP code counts toward lockout; a form
+  password change revokes OpenIddict tokens.
+- ✓ Email: rule actions carry the message's folder instead of assuming INBOX.
+- ✓ Sync client: a vanished sync root no longer deletes the server library; downloads are written to a
+  temp file and renamed; a name the OS rejects no longer stops the pass; FUSE writes reach disk and
+  rename works.
+- ✓ Lean: one shared `ApiControllerBase.TryGetUserId`; four one-off Python repair scripts removed.
+- ✓ Tests: chat read authorisation (3), chat SVG rejection, MFA secret guard, MFA API policy
+  integration, copy version/chunk reference, repeated-chunk upload, folder recursive size, trash purge
+  quota/event, email rule folder, sync mass-delete guard.
+- ✓ Build: `DotNetCloud.CI.slnf`, SyncTray and Client.Core build with 0 errors. Tests: Core.Server
+  1879, Core.Auth 199, Chat 1506, Files 1028, Email 110, Client.Core 313, SyncTray 149, MFA integration 8.
+
+---
+
 ## Recent Fix — Repository audit: ten findings fixed (2026-12-11, `chore/ponytail-audit`)
 
 Report: `docs/audits/2026-12-11-ponytail-audit.md`.

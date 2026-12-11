@@ -83,13 +83,14 @@ public class LocalChatImageStoreTests
     }
 
     [TestMethod]
-    public async Task SaveAsync_ValidSvg_ReturnResult()
+    public async Task SaveAsync_Svg_ThrowsArgumentException()
     {
+        // SVG can carry script and is served from the app origin, so it is not an accepted
+        // chat image type.
         var data = "<svg></svg>"u8.ToArray();
-        var result = await _store.SaveAsync("icon.svg", "image/svg+xml", data);
 
-        Assert.AreEqual("image/svg+xml", result.ContentType);
-        Assert.IsTrue(result.StoredFileName.EndsWith(".svg"));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(
+            () => _store.SaveAsync("icon.svg", "image/svg+xml", data));
     }
 
     [TestMethod]

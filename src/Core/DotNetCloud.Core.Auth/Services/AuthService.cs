@@ -327,9 +327,6 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedAccessException("Invalid credentials.");
         }
 
-        // Reset failed count on successful password check
-        await _userManager.ResetAccessFailedCountAsync(user);
-
         // If user has MFA enabled and no TOTP code was supplied, signal that MFA is required
         if (await _userManager.GetTwoFactorEnabledAsync(user) &&
             string.IsNullOrEmpty(request.TotpCode))
@@ -347,10 +344,17 @@ public sealed class AuthService : IAuthService
 
             if (!totpValid)
             {
+                // Count the failure: a wrong code must move the account toward lockout just
+                // like a wrong password. Resetting the counter below would otherwise let an
+                // attacker brute-force the six-digit code forever with a phished password.
+                await _userManager.AccessFailedAsync(user);
                 _logger.LogWarning("Login failed: invalid TOTP code for user {UserId}", user.Id);
                 throw new UnauthorizedAccessException("Invalid MFA code.");
             }
         }
+
+        // Every credential step succeeded — only now clear the failure counter.
+        await _userManager.ResetAccessFailedCountAsync(user);
 
         // In closed system mode, do not issue tokens until password is changed
         if (user.PasswordChangeRequired)

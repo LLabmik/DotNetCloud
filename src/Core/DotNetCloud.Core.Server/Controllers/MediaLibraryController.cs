@@ -16,7 +16,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/media-library")]
 [Authorize(Policy = AuthorizationPolicies.RequireAuthenticated)]
-public sealed class MediaLibraryController : ControllerBase
+public sealed class MediaLibraryController : ApiControllerBase
 {
     private readonly IUserSettingsService _userSettingsService;
     private readonly MediaFolderImportService _importService;
@@ -129,15 +129,6 @@ public sealed class MediaLibraryController : ControllerBase
         // Paths like "/Photos" or "/Music/Library" are valid
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        userId = Guid.Empty;
-
-        var claimValue = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-
-        return claimValue is not null && Guid.TryParse(claimValue, out userId);
-    }
 }
 
 /// <summary>

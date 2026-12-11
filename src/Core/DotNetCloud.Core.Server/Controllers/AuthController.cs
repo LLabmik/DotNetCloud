@@ -13,7 +13,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/v1/core/auth")]
-public class AuthController : ControllerBase
+public class AuthController : ApiControllerBase
 {
     private readonly IAuthService _authService;
     private readonly IAuditLogger _auditLogger;
@@ -334,12 +334,6 @@ public class AuthController : ControllerBase
     // Helpers
     // ---------------------------------------------------------------------------
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private CallerContext BuildCallerContext()
     {

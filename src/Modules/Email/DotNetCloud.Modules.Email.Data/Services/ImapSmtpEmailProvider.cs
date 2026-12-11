@@ -473,41 +473,68 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
 
         foreach (var action in actions)
         {
+            if (action.MessageProviderIds.Count == 0)
+                continue;
+
+            // IMAP UIDs are per-folder. Open the folder the messages actually live in, once per
+            // action, instead of assuming INBOX.
+            var folder = await ResolveActionFolderAsync(client, action.MailboxProviderId, ct);
+            await folder.OpenAsync(FolderAccess.ReadWrite, ct);
+
             foreach (var msgId in action.MessageProviderIds)
             {
                 if (!UniqueId.TryParse(msgId, out var uid))
                     continue;
 
-                var inbox = client.Inbox
-                    ?? throw new InvalidOperationException("IMAP INBOX not found.");
-                await inbox.OpenAsync(FolderAccess.ReadWrite, ct);
-
                 switch (action.ActionType)
                 {
                     case EmailRuleActionType.MarkRead:
-                        await inbox.AddFlagsAsync(uid, MessageFlags.Seen, true, ct);
+                        await folder.AddFlagsAsync(uid, MessageFlags.Seen, true, ct);
                         break;
                     case EmailRuleActionType.MarkUnread:
-                        await inbox.RemoveFlagsAsync(uid, MessageFlags.Seen, true, ct);
+                        await folder.RemoveFlagsAsync(uid, MessageFlags.Seen, true, ct);
                         break;
                     case EmailRuleActionType.Star:
                     case EmailRuleActionType.Unstar:
-                        await inbox.AddFlagsAsync(uid, MessageFlags.Flagged, true, ct);
+                        await folder.AddFlagsAsync(uid, MessageFlags.Flagged, true, ct);
                         break;
                     case EmailRuleActionType.MoveToFolder when action.TargetValue is not null:
                         var target = await client.GetFolderAsync(action.TargetValue, ct);
-                        await inbox.MoveToAsync(uid, target, ct);
+                        await folder.MoveToAsync(uid, target, ct);
                         break;
                     case EmailRuleActionType.Archive:
                         var archive = client.GetFolder(SpecialFolder.Archive);
                         if (archive is not null)
-                            await inbox.MoveToAsync(uid, archive, ct);
+                            await folder.MoveToAsync(uid, archive, ct);
                         break;
                 }
             }
         }
 
         await client.DisconnectAsync(true, ct);
+    }
+
+    /// <summary>
+    /// Resolves the folder an action must operate on. Falls back to INBOX when the action carries
+    /// no folder or the folder no longer exists.
+    /// </summary>
+    private static async Task<IMailFolder> ResolveActionFolderAsync(
+        ImapClient client, string? mailboxProviderId, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(mailboxProviderId))
+        {
+            try
+            {
+                return await client.GetFolderAsync(mailboxProviderId, ct);
+            }
+            catch (FolderNotFoundException)
+            {
+                // Fall through to INBOX: the folder was renamed or deleted since indexing.
+            }
+        }
+
+        return client.Inbox
+            ?? throw new InvalidOperationException("IMAP INBOX not found.");
     }
 
     /// <inheritdoc />

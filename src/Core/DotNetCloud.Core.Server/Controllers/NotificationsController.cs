@@ -11,7 +11,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/notifications")]
 [Authorize]
-public sealed class NotificationsController : ControllerBase
+public sealed class NotificationsController : ApiControllerBase
 {
     private readonly INotificationService _notificationService;
     private readonly INotificationPreferenceStore _preferenceStore;
@@ -139,13 +139,4 @@ public sealed class NotificationsController : ControllerBase
         return Ok(new { updated = true });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        userId = Guid.Empty;
-
-        var claimValue = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-
-        return claimValue is not null && Guid.TryParse(claimValue, out userId);
-    }
 }

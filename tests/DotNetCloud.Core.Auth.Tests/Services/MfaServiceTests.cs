@@ -354,6 +354,20 @@ public class MfaServiceTests
     }
 
     [TestMethod]
+    public async Task GetTotpSetup_WhileEnabled_Throws()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "enrolled", DisplayName = "Enrolled" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(true);
+
+        // Act + Assert: a stolen session must not be able to read the live authenticator key.
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => _service.GetTotpSetupAsync(userId));
+    }
+
+    [TestMethod]
     public async Task RegenerateTotpSetup_WhileDisabled_ReplacesKeyAndClearsBackupCodes()
     {
         // Arrange

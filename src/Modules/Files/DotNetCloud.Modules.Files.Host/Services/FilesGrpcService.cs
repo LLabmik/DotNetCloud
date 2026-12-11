@@ -3,6 +3,7 @@ using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
 using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
 using AuditAction = DotNetCloud.Core.Capabilities.AuditAction;
 using DotNetCloud.Core.DTOs.Media;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Files.Data;
@@ -448,50 +449,35 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new CopyNodeResponse { Success = false, ErrorMessage = callerError };
         }
 
-        var source = await _db.FileNodes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == nodeId && n.OwnerId == userId && !n.IsDeleted, context.CancellationToken);
-
-        if (source is null)
+        if (_fileService is null)
         {
-            return new CopyNodeResponse { Success = false, ErrorMessage = "Source node not found." };
+            return new CopyNodeResponse { Success = false, ErrorMessage = "Copy is unavailable." };
         }
 
-        var targetParent = await _db.FileNodes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == targetParentId
-                                      && n.NodeType == FileNodeType.Folder
-                                      && n.OwnerId == userId
-                                      && !n.IsDeleted,
-                context.CancellationToken);
-
-        if (targetParent is null)
+        try
         {
-            return new CopyNodeResponse { Success = false, ErrorMessage = "Target folder not found." };
+            // Delegate to the real service so permission, quota, version and chunk-reference
+            // bookkeeping match the UI copy path instead of being re-implemented here.
+            var caller = new CallerContext(userId, [], CallerType.User);
+            var copied = await _fileService.CopyAsync(nodeId, targetParentId, caller, context.CancellationToken);
+
+            var copiedNode = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == copied.Id, context.CancellationToken);
+
+            _logger.LogInformation("Node {SourceId} copied to {CopyId} in parent {TargetParentId}",
+                nodeId, copied.Id, targetParentId);
+
+            return new CopyNodeResponse
+            {
+                Success = true,
+                CopiedNode = copiedNode is null ? null : ToMessage(copiedNode)
+            };
         }
-
-        var copy = new FileNode
+        catch (DotNetCloudException ex)
         {
-            Name = source.Name,
-            NodeType = source.NodeType,
-            MimeType = source.MimeType,
-            Size = source.Size,
-            ParentId = targetParentId,
-            OwnerId = userId,
-            ContentHash = source.ContentHash,
-            StoragePath = source.StoragePath,
-            CurrentVersion = 1,
-            Depth = targetParent.Depth + 1
-        };
-        copy.MaterializedPath = $"{targetParent.MaterializedPath}/{copy.Id}";
-
-        _db.FileNodes.Add(copy);
-        await _db.SaveChangesAsync(context.CancellationToken);
-
-        _logger.LogInformation("Node {SourceId} copied to {CopyId} in parent {TargetParentId}",
-            nodeId, copy.Id, targetParentId);
-
-        return new CopyNodeResponse { Success = true, CopiedNode = ToMessage(copy) };
+            return new CopyNodeResponse { Success = false, ErrorMessage = ex.Message };
+        }
     }
 
     /// <inheritdoc />
@@ -509,11 +495,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new DeleteNodeResponse { Success = false, ErrorMessage = callerError };
         }
 
-        var node = await _db.FileNodes
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(n => n.Id == nodeId && n.OwnerId == userId && !n.IsDeleted, context.CancellationToken);
+        if (_fileService is null)
+        {
+            return new DeleteNodeResponse { Success = false, ErrorMessage = "Delete is unavailable." };
+        }
 
-        if (node is null)
+        try
+        {
+            // Delegate to the real service: it clears the parent, cascades to a folder's
+            // descendants, removes shares, stamps the sync sequence and updates default-content
+            // tracking. The old inline soft-delete skipped all of that.
+            var caller = new CallerContext(userId, [], CallerType.User);
+            await _fileService.DeleteAsync(nodeId, caller, context.CancellationToken);
+        }
+        catch (NotFoundException)
         {
             return new DeleteNodeResponse
             {
@@ -522,22 +517,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                 ErrorMessage = "Node not found.",
             };
         }
-
-        node.IsDeleted = true;
-        node.DeletedAt = DateTime.UtcNow;
-        node.DeletedByUserId = userId;
-        node.OriginalParentId = node.ParentId;
-
-        await _db.SaveChangesAsync(context.CancellationToken);
+        catch (DotNetCloudException ex)
+        {
+            return new DeleteNodeResponse { Success = false, ErrorMessage = ex.Message };
+        }
 
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User),
             ModuleId = "dotnetcloud.files",
             Action = AuditAction.Delete,
-            EntityType = node.NodeType.ToString(),
-            EntityId = node.Id,
-            Description = $"delete-node:{node.Name}",
+            EntityType = "FileNode",
+            EntityId = nodeId,
+            Description = $"delete-node:{nodeId}",
         }, context.CancellationToken);
 
         _logger.LogInformation("Node {NodeId} moved to trash by user {UserId}", nodeId, userId);

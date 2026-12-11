@@ -332,16 +332,48 @@ public class FilesController : FilesControllerBase
     [EnableRateLimiting("module-upload-chunks")]
     public Task<IActionResult> UploadChunkAsync(Guid sessionId, string chunkHash) => ExecuteAsync(async () =>
     {
-        // Read body directly into a single buffer — avoids MemoryStream + ToArray() double copy.
-        var contentLength = (int)(Request.ContentLength ?? 4 * 1024 * 1024);
-        var buffer = new byte[contentLength];
+        var maxChunkSize = _uploadOptions.MaxChunkSizeBytes;
+        var declaredLength = Request.ContentLength;
+
+        // Never allocate from the client's declared length: refuse an over-sized chunk before
+        // any buffer exists, and cap the read at the configured ceiling.
+        if (declaredLength.HasValue && declaredLength.Value > maxChunkSize)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "CHUNK_TOO_LARGE",
+                    message = $"Chunk exceeds the maximum size of {maxChunkSize:N0} bytes."
+                }
+            });
+        }
+
+        // Read at most one byte past the ceiling so a body that lies about its length is detected
+        // rather than silently truncated.
+        var readLimit = (int)Math.Min(declaredLength ?? (maxChunkSize + 1L), (long)maxChunkSize + 1);
+        var buffer = new byte[readLimit];
         var offset = 0;
-        while (offset < contentLength)
+        while (offset < readLimit)
         {
             var read = await Request.Body.ReadAsync(buffer.AsMemory(offset), HttpContext.RequestAborted);
             if (read == 0)
                 break;
             offset += read;
+        }
+
+        if (offset > maxChunkSize)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "CHUNK_TOO_LARGE",
+                    message = $"Chunk exceeds the maximum size of {maxChunkSize:N0} bytes."
+                }
+            });
         }
 
         await _uploadService.UploadChunkAsync(sessionId, chunkHash, buffer.AsMemory(0, offset), GetAuthenticatedCaller());

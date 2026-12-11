@@ -1163,6 +1163,30 @@ public sealed class SyncEngine : ISyncEngine
             missingFiles = actualDeletions;
         }
 
+        // ── Mass-deletion safety net ───────────────────────────────────────
+        // An unmounted drive, a reassigned home directory, or a sync root that is momentarily
+        // unreadable looks exactly like "the user deleted everything". Never push that to the
+        // server: a false deletion is unrecoverable for the user.
+        var trackedWithNodes = allRecords.Count(r => r.NodeId != Guid.Empty);
+        var missingCount = missingFiles.Count(r => r.NodeId != Guid.Empty);
+        if (missingCount > 0 && trackedWithNodes > 0)
+        {
+            // A small library can legitimately be emptied by the user. Only a root that is empty
+            // (or mostly empty) while many files were tracked is treated as unavailable.
+            var rootLooksEmpty = missingCount >= 20 && newLocalPaths.Count == 0;
+            var largeFractionGone = missingCount > 10 && missingCount * 2 > trackedWithNodes;
+
+            if (rootLooksEmpty || largeFractionGone)
+            {
+                _logger.LogError(
+                    "Refusing to propagate {Missing} of {Tracked} tracked file deletions from {Root} " +
+                    "(context {ContextId}): the sync root appears empty or unavailable. " +
+                    "Restore the folder and sync again; delete files from the server UI if this was intentional.",
+                    missingCount, trackedWithNodes, context.LocalFolderPath, context.Id);
+                missingFiles = [];
+            }
+        }
+
         // Phase 2: Detect deleted directories — queue a single folder-level delete
         // instead of individual file deletes (server cascade handles children).
         var coveredByFolderDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1277,8 +1301,19 @@ public sealed class SyncEngine : ISyncEngine
                     }
 
                     var dirPath = Path.Combine(context.LocalFolderPath, relPath);
-                    Directory.CreateDirectory(dirPath);
-                    _logger.LogDebug("Ensured directory {Path} for folder node {NodeId}.", dirPath, change.NodeId);
+                    try
+                    {
+                        Directory.CreateDirectory(dirPath);
+                        _logger.LogDebug("Ensured directory {Path} for folder node {NodeId}.", dirPath, change.NodeId);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // A name this OS cannot represent must not abort the whole pass: the
+                        // cursor would not advance and every later pass would fail at the same node.
+                        _logger.LogError(ex,
+                            "Skipping remote folder {RelPath} (node {NodeId}): the path cannot be created on this system.",
+                            relPath, change.NodeId);
+                    }
                 }
             }
 
@@ -1286,13 +1321,24 @@ public sealed class SyncEngine : ISyncEngine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var localPath = await ResolveLocalPathAsync(
-                    context,
-                    change.NodeId,
-                    change.ParentId,
-                    change.Name,
-                    pathMap,
-                    cancellationToken);
+                string localPath;
+                try
+                {
+                    localPath = await ResolveLocalPathAsync(
+                        context,
+                        change.NodeId,
+                        change.ParentId,
+                        change.Name,
+                        pathMap,
+                        cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex,
+                        "Skipping remote change {NodeId} ('{Name}'): the local path cannot be resolved on this system.",
+                        change.NodeId, change.Name);
+                    continue;
+                }
 
                 var relativePathForIgnore = Path.GetRelativePath(context.LocalFolderPath, localPath);
                 if (!_selectiveSync.IsIncluded(context.Id, relativePathForIgnore))
@@ -1960,8 +2006,23 @@ public sealed class SyncEngine : ISyncEngine
                     {
                         var downloadStream = await _transfer.DownloadAsync(change.NodeId, null, cancellationToken);
                         Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
-                        await using var output = File.Create(localPath);
-                        await downloadStream.CopyToAsync(output, cancellationToken);
+                        var conflictTempPath = localPath + ".dnctmp";
+                        try
+                        {
+                            await using (var output = File.Create(conflictTempPath))
+                                await downloadStream.CopyToAsync(output, cancellationToken);
+
+                            File.Move(conflictTempPath, localPath, overwrite: true);
+                        }
+                        finally
+                        {
+                            if (File.Exists(conflictTempPath))
+                            {
+                                try { File.Delete(conflictTempPath); }
+                                catch (IOException) { /* best effort */ }
+                                catch (UnauthorizedAccessException) { /* best effort */ }
+                            }
+                        }
                         var hash = await ComputeFileHashAsync(localPath, cancellationToken);
                         localRecord!.ContentHash = hash;
                         localRecord.SyncStateTag = "Synced";
@@ -2408,18 +2469,40 @@ public sealed class SyncEngine : ISyncEngine
             using var stream = await _transfer.DownloadAsync(download.NodeId, downloadProgress, cancellationToken);
             var writePath = download.LocalPath;
             Directory.CreateDirectory(Path.GetDirectoryName(writePath)!);
+
+            // Write to a sibling temp file and rename on success. Opening the destination with
+            // File.Create truncates it first, so a cancelled or failed download would leave a
+            // half-written file that the next pass uploads over the intact server copy.
+            var tempPath = writePath + ".dnctmp";
             try
             {
-                await using var output = File.Create(writePath);
-                await stream.CopyToAsync(output, cancellationToken);
+                try
+                {
+                    await using (var output = File.Create(tempPath))
+                        await stream.CopyToAsync(output, cancellationToken);
+
+                    File.Move(tempPath, writePath, overwrite: true);
+                }
+                catch (PathTooLongException) when (OperatingSystem.IsWindows())
+                {
+                    // Issue #45: retry with \\?\ extended-path prefix on Windows.
+                    stream.Position = 0;
+                    writePath = ToWindowsLongPath(writePath);
+                    tempPath = writePath + ".dnctmp";
+                    await using (var output = File.Create(tempPath))
+                        await stream.CopyToAsync(output, cancellationToken);
+
+                    File.Move(tempPath, writePath, overwrite: true);
+                }
             }
-            catch (PathTooLongException) when (OperatingSystem.IsWindows())
+            finally
             {
-                // Issue #45: retry with \\?\ extended-path prefix on Windows.
-                stream.Position = 0;
-                writePath = ToWindowsLongPath(writePath);
-                await using var output = File.Create(writePath);
-                await stream.CopyToAsync(output, cancellationToken);
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); }
+                    catch (IOException) { /* best effort */ }
+                    catch (UnauthorizedAccessException) { /* best effort */ }
+                }
             }
 
             // Use the written file size — stream.Length throws on non-seekable HTTP response streams.

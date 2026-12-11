@@ -332,32 +332,18 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
         try
         {
             // Get-or-create cached content
-            var existing = _cache[localPath];
-            byte[] newData;
-
-            if (existing == null)
-            {
-                newData = buffer.Span.ToArray();
-            }
-            else
-            {
-                // Handle extending or writing within the existing buffer
-                var endPosition = position + buffer.Length;
-                if (endPosition > existing.Length)
-                {
-                    newData = new byte[endPosition];
-                    Buffer.BlockCopy(existing, 0, newData, 0, (int)position);
-                }
-                else
-                {
-                    newData = new byte[existing.Length];
-                    Buffer.BlockCopy(existing, 0, newData, 0, existing.Length);
-                }
-            }
+            var existing = _cache[localPath] ?? [];
+            var targetLength = (int)Math.Max(position + buffer.Length, existing.Length);
+            var newData = new byte[targetLength];
+            Buffer.BlockCopy(existing, 0, newData, 0, existing.Length);
 
             buffer.Span.CopyTo(new Span<byte>(newData, (int)position, buffer.Length));
             _cache[localPath] = newData;
             writtenLength = buffer.Length;
+
+            // The cache is memory only. Without writing the bytes to the real path the queued
+            // upload (and the next process start) would read the previous content.
+            PersistToDisk(localPath, newData);
 
             // Mark file as modified — queue pending upload
             var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
@@ -405,8 +391,9 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
 
             _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
 
-            // Initialize empty content in cache
+            // Initialize empty content in cache and on disk so the upload reads real bytes.
             _cache[localPath] = [];
+            PersistToDisk(localPath, []);
 
             // Queue upload
             _localStateDb.QueueOperationAsync(_dbPath,
@@ -479,10 +466,21 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 _cache.Remove(fromLocal);
             }
 
-            // Update local record
-            record.LocalPath = toLocal;
-            _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
-            _localStateDb.RemoveFileRecordAsync(_dbPath, fromLocal).GetAwaiter().GetResult();
+            // Move the on-disk copy when it exists (the file may be hydration-on-demand only).
+            if (File.Exists(fromLocal))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(toLocal)!);
+                File.Move(fromLocal, toLocal, overwrite: true);
+            }
+
+            // UpsertFileRecordAsync looks records up by path, so renaming must update by node id
+            // (an upsert at the new path would insert a second row with the same primary key).
+            _localStateDb.UpdateFileRecordPathAsync(
+                _dbPath,
+                record.NodeId,
+                toLocal,
+                record.ContentHash,
+                record.LocalModifiedAt).GetAwaiter().GetResult();
 
             // Queue rename operation via delete + upload
             _localStateDb.QueueOperationAsync(_dbPath,
@@ -589,6 +587,9 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 Buffer.BlockCopy(existing, 0, extended, 0, existing.Length);
                 _cache[localPath] = extended;
             }
+
+            if (_cache[localPath] is { } cachedData)
+                PersistToDisk(localPath, cachedData);
 
             return PosixResult.Success;
         }
@@ -845,6 +846,34 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
         finally
         {
             semaphore.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes the current in-memory content to the backing file so the queued upload — and any
+    /// later process start — reads the bytes the user actually edited, rather than the previous
+    /// content.
+    /// </summary>
+    private static void PersistToDisk(string localPath, byte[] data)
+    {
+        var directory = Path.GetDirectoryName(localPath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        var tempPath = localPath + ".dnctmp";
+        try
+        {
+            File.WriteAllBytes(tempPath, data);
+            File.Move(tempPath, localPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); }
+                catch (IOException) { /* best effort */ }
+                catch (UnauthorizedAccessException) { /* best effort */ }
+            }
         }
     }
 }

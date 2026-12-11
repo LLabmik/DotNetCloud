@@ -562,6 +562,11 @@ internal sealed class FileService : IFileService
         await SyncCursorHelper.AssignNextSequenceAsync(_db, copy, caller.UserId, _syncNotifier, cancellationToken);
         _db.FileNodes.Add(copy);
 
+        // A copy needs its own version row (and, for chunked content, its own chunk mappings with
+        // raised reference counts). Without it the copy has nothing to download and its blobs can
+        // be garbage-collected together with the source.
+        await CreateVersionForCopyAsync(source, copy, caller.UserId, cancellationToken);
+
         // Deep copy children for folders
         if (source.NodeType == FileNodeType.Folder)
         {
@@ -828,11 +833,81 @@ internal sealed class FileService : IFileService
             childCopy.MaterializedPath = $"{copyParent.MaterializedPath}/{childCopy.Id}";
 
             _db.FileNodes.Add(childCopy);
+            await CreateVersionForCopyAsync(child, childCopy, caller.UserId, cancellationToken);
 
             if (child.NodeType == FileNodeType.Folder)
             {
                 await CopyChildrenAsync(child.Id, childCopy, caller, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>
+    /// Creates the first version row for a copied file and, when the source version is chunked,
+    /// copies its version-chunk mappings and raises each chunk's reference count. Legacy files
+    /// that predate versioning have no source version; their copies keep the previous behaviour
+    /// and rely on the download-time auto-repair.
+    /// </summary>
+    private async Task CreateVersionForCopyAsync(FileNode source, FileNode copy, Guid userId, CancellationToken cancellationToken)
+    {
+        if (copy.NodeType != FileNodeType.File)
+            return;
+
+        var sourceVersion = await _db.FileVersions
+            .AsNoTracking()
+            .Where(v => v.FileNodeId == source.Id)
+            .OrderByDescending(v => v.VersionNumber)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (sourceVersion is null)
+            return;
+
+        var newVersion = new FileVersion
+        {
+            FileNodeId = copy.Id,
+            VersionNumber = 1,
+            Size = sourceVersion.Size,
+            ContentHash = sourceVersion.ContentHash,
+            StoragePath = sourceVersion.StoragePath,
+            MimeType = sourceVersion.MimeType,
+            CreatedByUserId = userId,
+            CreatedAt = DateTime.UtcNow,
+            Label = sourceVersion.Label,
+            ScanStatus = sourceVersion.ScanStatus,
+            PosixMode = sourceVersion.PosixMode,
+            IsChunked = sourceVersion.IsChunked
+        };
+        _db.FileVersions.Add(newVersion);
+
+        // Whole-file versions share the blob at StoragePath; that blob is reaped only when no
+        // version references it, so no per-chunk bookkeeping is needed.
+        if (!sourceVersion.IsChunked)
+            return;
+
+        var sourceChunks = await _db.FileVersionChunks
+            .AsNoTracking()
+            .Where(vc => vc.FileVersionId == sourceVersion.Id)
+            .OrderBy(vc => vc.SequenceIndex)
+            .ToListAsync(cancellationToken);
+
+        foreach (var sourceChunk in sourceChunks)
+        {
+            _db.FileVersionChunks.Add(new FileVersionChunk
+            {
+                FileVersionId = newVersion.Id,
+                FileChunkId = sourceChunk.FileChunkId,
+                SequenceIndex = sourceChunk.SequenceIndex,
+                Offset = sourceChunk.Offset,
+                ChunkSize = sourceChunk.ChunkSize
+            });
+        }
+
+        if (sourceChunks.Count > 0)
+        {
+            await ChunkReferenceHelper.IncrementBatchAsync(
+                _db,
+                sourceChunks.Select(c => c.FileChunkId).ToList(),
+                cancellationToken);
         }
     }
 
@@ -866,7 +941,7 @@ internal sealed class FileService : IFileService
     private async Task<Dictionary<Guid, long>> GetSubtreeSizesAsync(List<FileNode> nodes, CancellationToken ct)
     {
         var folders = nodes
-            .Where(n => n.NodeType == FileNodeType.Folder)
+            .Where(n => n.NodeType == FileNodeType.Folder && !string.IsNullOrEmpty(n.MaterializedPath))
             .ToList();
 
         if (folders.Count == 0)
@@ -874,19 +949,62 @@ internal sealed class FileService : IFileService
 
         var result = new Dictionary<Guid, long>(folders.Count);
 
-        foreach (var folder in folders)
+        // One query per distinct parent folder instead of one per child folder. The old loop ran a
+        // SUM with a LIKE prefix per subfolder, which PostgreSQL answers with a full scan; opening a
+        // folder with 300 subfolders meant 300 scans of the node table.
+        foreach (var siblingGroup in folders.GroupBy(f => GetMaterializedParentPath(f.MaterializedPath)))
         {
-            var size = await _db.FileNodes
+            var prefix = siblingGroup.Key.Length == 0 ? "/" : siblingGroup.Key + "/";
+
+            // Map the first path segment below the parent to the child folder it belongs to.
+            var folderIdBySegment = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            foreach (var folder in siblingGroup)
+            {
+                if (!folder.MaterializedPath.StartsWith(prefix, StringComparison.Ordinal))
+                    continue;
+
+                var remainder = folder.MaterializedPath[prefix.Length..];
+                var slash = remainder.IndexOf('/');
+                var segment = slash < 0 ? remainder : remainder[..slash];
+                if (segment.Length > 0)
+                    folderIdBySegment[segment] = folder.Id;
+            }
+
+            if (folderIdBySegment.Count == 0)
+                continue;
+
+            var files = await _db.FileNodes
                 .AsNoTracking()
-                .Where(n => n.MaterializedPath.StartsWith(folder.MaterializedPath + "/")
+                .Where(n => n.MaterializedPath.StartsWith(prefix)
                             && n.NodeType == FileNodeType.File
                             && !n.IsDeleted)
-                .SumAsync(n => n.Size, ct);
+                .Select(n => new { n.MaterializedPath, n.Size })
+                .ToListAsync(ct);
 
-            result[folder.Id] = size;
+            foreach (var file in files)
+            {
+                if (file.MaterializedPath.Length <= prefix.Length)
+                    continue;
+
+                var remainder = file.MaterializedPath.AsSpan(prefix.Length);
+                var slash = remainder.IndexOf('/');
+                if (slash <= 0)
+                    continue;
+
+                var segment = remainder[..slash].ToString();
+                if (folderIdBySegment.TryGetValue(segment, out var folderId))
+                    result[folderId] = result.GetValueOrDefault(folderId) + file.Size;
+            }
         }
 
         return result;
+    }
+
+    private static string GetMaterializedParentPath(string materializedPath)
+    {
+        var trimmed = materializedPath.TrimEnd('/');
+        var lastSlash = trimmed.LastIndexOf('/');
+        return lastSlash <= 0 ? string.Empty : trimmed[..lastSlash];
     }
 
     /// <summary>Batch-fetches child counts for all folder nodes in a single query.</summary>

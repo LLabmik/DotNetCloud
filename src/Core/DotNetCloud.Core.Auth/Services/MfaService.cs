@@ -40,6 +40,16 @@ public sealed class MfaService : IMfaService
     public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId)
     {
         var user = await FindUserAsync(userId);
+
+        // A live authenticator key must never be readable through this path: anyone holding a
+        // stolen session could copy the seed and satisfy MFA forever. Re-setup requires
+        // disabling MFA first (or using the regenerate path while it is off).
+        if (await _userManager.GetTwoFactorEnabledAsync(user))
+        {
+            throw new InvalidOperationException(
+                "The authenticator key cannot be read while two-factor authentication is enabled.");
+        }
+
         return await BuildSetupResponseAsync(user);
     }
 

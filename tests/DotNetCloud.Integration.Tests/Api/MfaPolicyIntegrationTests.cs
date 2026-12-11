@@ -138,6 +138,26 @@ public class MfaPolicyIntegrationTests
     }
 
     [TestMethod]
+    public async Task AuthenticatedApiRequest_TotpRequiredButNotEnrolled_ReturnsForbidden()
+    {
+        // Arrange: sign in through the form, which issues a full cookie before redirecting to
+        // the enrollment page. Ignoring that page must not leave the API reachable.
+        var (username, password, _) = await SeedUserAsync("mfa-policy-middleware");
+        using var login = await FormLoginAsync(_browserClient, username, password);
+        Assert.AreEqual(HttpStatusCode.Redirect, login.StatusCode, "Form login must succeed.");
+
+        // Act
+        using var response = await _browserClient.GetAsync("/api/v1/core/notifications");
+
+        // Assert
+        Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode,
+            "An un-enrolled session must not be able to call the API.");
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.IsTrue(body.Contains("MFA_SETUP_REQUIRED", StringComparison.OrdinalIgnoreCase),
+            $"Expected MFA_SETUP_REQUIRED, got: {body}");
+    }
+
+    [TestMethod]
     public async Task FormLogin_TotpRequiredForAllUsersNotEnrolled_RedirectsToMfaSetup()
     {
         // Arrange

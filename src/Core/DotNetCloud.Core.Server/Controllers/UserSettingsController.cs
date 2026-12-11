@@ -12,7 +12,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/user-settings")]
 [Authorize(Policy = AuthorizationPolicies.RequireAuthenticated)]
-public sealed class UserSettingsController : ControllerBase
+public sealed class UserSettingsController : ApiControllerBase
 {
     private readonly IUserSettingsService _userSettingsService;
     private readonly ILogger<UserSettingsController> _logger;
@@ -63,15 +63,6 @@ public sealed class UserSettingsController : ControllerBase
         return Ok(new { success = true, data = setting });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        userId = Guid.Empty;
-
-        var claimValue = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-
-        return claimValue is not null && Guid.TryParse(claimValue, out userId);
-    }
 
     private static string SanitizeForLog(string? value)
     {

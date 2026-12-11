@@ -524,4 +524,62 @@ public class MessageServiceTests
         Assert.AreEqual(1, result.Attachments.Count);
         Assert.AreEqual("photo.jpg", result.Attachments[0].FileName);
     }
+
+    [TestMethod]
+    public async Task GetMessagesAsync_NonMemberOfPrivateChannel_ThrowsForbidden()
+    {
+        var owner = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+        var channel = new Channel { Name = "private", Type = ChannelType.Private, CreatedByUserId = owner.UserId };
+        _db.Channels.Add(channel);
+        _db.ChannelMembers.Add(new ChannelMember
+        {
+            ChannelId = channel.Id,
+            UserId = owner.UserId,
+            Role = ChannelMemberRole.Owner
+        });
+        await _db.SaveChangesAsync();
+        await _service.SendMessageAsync(channel.Id, new SendMessageDto { Content = "secret" }, owner);
+
+        await Assert.ThrowsExactlyAsync<DotNetCloud.Core.Errors.ForbiddenException>(
+            () => _service.GetMessagesAsync(channel.Id, 1, 50, _caller));
+    }
+
+    [TestMethod]
+    public async Task GetMessageAsync_NonMemberOfPrivateChannel_ThrowsForbidden()
+    {
+        var owner = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+        var channel = new Channel { Name = "dm", Type = ChannelType.DirectMessage, CreatedByUserId = owner.UserId };
+        _db.Channels.Add(channel);
+        _db.ChannelMembers.Add(new ChannelMember
+        {
+            ChannelId = channel.Id,
+            UserId = owner.UserId,
+            Role = ChannelMemberRole.Owner
+        });
+        await _db.SaveChangesAsync();
+        var message = await _service.SendMessageAsync(channel.Id, new SendMessageDto { Content = "secret" }, owner);
+
+        await Assert.ThrowsExactlyAsync<DotNetCloud.Core.Errors.ForbiddenException>(
+            () => _service.GetMessageAsync(message.Id, _caller));
+    }
+
+    [TestMethod]
+    public async Task GetMessagesAsync_PublicChannelNonMember_ReturnsMessages()
+    {
+        var owner = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+        var channel = new Channel { Name = "town-square", Type = ChannelType.Public, CreatedByUserId = owner.UserId };
+        _db.Channels.Add(channel);
+        _db.ChannelMembers.Add(new ChannelMember
+        {
+            ChannelId = channel.Id,
+            UserId = owner.UserId,
+            Role = ChannelMemberRole.Owner
+        });
+        await _db.SaveChangesAsync();
+        await _service.SendMessageAsync(channel.Id, new SendMessageDto { Content = "hello all" }, owner);
+
+        var result = await _service.GetMessagesAsync(channel.Id, 1, 50, _caller);
+
+        Assert.AreEqual(1, result.Items.Count);
+    }
 }

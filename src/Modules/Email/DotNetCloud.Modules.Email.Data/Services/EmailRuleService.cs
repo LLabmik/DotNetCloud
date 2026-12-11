@@ -162,6 +162,17 @@ public sealed class EmailRuleService : IEmailRuleService
 
         var appliedActions = new List<EmailAction>();
 
+        // The provider id of the message's folder travels with every action: IMAP UIDs are
+        // numbered per folder, so acting on INBOX with an id from another folder would hit an
+        // unrelated message.
+        var mailboxProviderId = message.MailboxId is Guid mailboxId
+            ? await _db.EmailMailboxes
+                .AsNoTracking()
+                .Where(m => m.Id == mailboxId)
+                .Select(m => m.ProviderId)
+                .FirstOrDefaultAsync(ct)
+            : null;
+
         foreach (var rule in rules)
         {
             if (EvaluateRule(rule, message))
@@ -171,6 +182,7 @@ public sealed class EmailRuleService : IEmailRuleService
                     {
                         ActionType = a.ActionType,
                         MessageProviderIds = new List<string> { message.ProviderMessageId },
+                        MailboxProviderId = mailboxProviderId,
                         TargetValue = a.TargetValue
                     })
                     .ToList();

@@ -27,7 +27,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/admin")]
 [Authorize(Policy = AuthorizationPolicies.RequireAdmin)]
-public class AdminController : ControllerBase
+public class AdminController : ApiControllerBase
 {
     private readonly IAdminSettingsService _settingsService;
     private readonly IAdminModuleService _moduleService;
@@ -1749,12 +1749,6 @@ public class AdminController : ControllerBase
     // Helpers
     // ---------------------------------------------------------------------------
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private static IReadOnlyDictionary<string, object?>? ConvertHealthData(IReadOnlyDictionary<string, object> data)
     {

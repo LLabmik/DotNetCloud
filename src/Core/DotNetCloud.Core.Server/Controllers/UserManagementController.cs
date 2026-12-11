@@ -18,7 +18,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/users")]
 [Authorize]
-public class UserManagementController : ControllerBase
+public class UserManagementController : ApiControllerBase
 {
     private readonly IUserManagementService _userManagementService;
     private readonly IFileValidationService _fileValidation;
@@ -513,12 +513,6 @@ public class UserManagementController : ControllerBase
             : Path.Combine(Directory.GetCurrentDirectory(), "storage", "avatars");
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private bool IsCurrentUser(Guid userId)
     {
