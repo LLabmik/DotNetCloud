@@ -579,7 +579,14 @@ public sealed class SyncEngine : ISyncEngine
 
         // Build a lookup of all tracked file records for O(1) path checks.
         var allRecords = await _stateDb.GetAllFileRecordsAsync(context.StateDatabasePath, cancellationToken);
-        var trackedByPath = allRecords.ToDictionary(r => r.LocalPath, StringComparer.OrdinalIgnoreCase);
+
+        // Linux paths are case-sensitive: notes.txt and Notes.txt are two files. An
+        // OrdinalIgnoreCase dictionary throws on the duplicate key, and the exception repeats every
+        // pass, so sync stays dead until one file is renamed.
+        var pathComparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var trackedByPath = allRecords
+            .GroupBy(r => r.LocalPath, pathComparer)
+            .ToDictionary(g => g.Key, g => g.First(), pathComparer);
 
         // Build a set of paths already queued for upload to avoid duplicates.
         var queuedPaths = await _stateDb.GetPendingUploadPathsAsync(context.StateDatabasePath, cancellationToken);
@@ -588,7 +595,7 @@ public sealed class SyncEngine : ISyncEngine
         // If a file is currently being uploaded, don't queue another upload.
         var activeUploadPaths = (await _stateDb.GetActiveUploadSessionsAsync(context.StateDatabasePath, cancellationToken))
             .Select(s => s.LocalPath)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(pathComparer);
 
         // Build a lookup of server files by relative path for dedup against the remote tree.
         var serverFilesByRelPath = new Dictionary<string, SyncTreeNodeResponse>(StringComparer.OrdinalIgnoreCase);
@@ -815,22 +822,15 @@ public sealed class SyncEngine : ISyncEngine
                 }
                 else
                 {
-                    // Sizes match and file exists on server — record without uploading.
-                    // Store the server's ContentHash (manifest-based hash) so the local
-                    // record stays in sync with the server's hash format. If the file
-                    // is later modified and re-uploaded, a new manifest hash will be
-                    // returned by the server and stored at that point.
+                    // A size match is not proof the bytes match: an edit that keeps the length
+                    // (a year, an id, a number) would be recorded as synced and never uploaded.
+                    // Queue an upload; the upload path compares hashes and skips the transfer when
+                    // the content really is identical.
                     _logger.LogDebug(
-                        "Local file matches server size ({Size}), recording without upload: {RelPath}",
+                        "Local file matches server size ({Size}) but content is unverified; queuing upload: {RelPath}",
                         localSize, relativePath);
-                    pendingUpserts.Add(new LocalFileRecord
-                    {
-                        LocalPath = localPath,
-                        NodeId = serverNode.NodeId,
-                        ContentHash = serverNode.ContentHash,
-                        LastSyncedAt = DateTime.UtcNow,
-                        LocalModifiedAt = File.GetLastWriteTimeUtc(localPath),
-                    });
+                    pendingQueues.Add(new PendingUpload { LocalPath = localPath, NodeId = serverNode.NodeId });
+                    queued++;
                 }
             }
             else
@@ -865,39 +865,15 @@ public sealed class SyncEngine : ISyncEngine
 
                 if (serverChild is not null)
                 {
-                    // File exists on server — compare size to determine whether the
-                    // content is the same or the user modified it locally. Hash comparison
-                    // is skipped because the server stores a manifest-based hash (computed
-                    // from chunk hashes) which differs from the local direct SHA256.
-                    // Size match is sufficient for identity; if the user modified the
-                    // file locally, the mtime check in IsLocallyModified will catch it
-                    // on the next scan once the state DB is populated.
+                    // Content is unverified even when the size matches. Queue an upload so the
+                    // upload path compares hashes; a same-size local edit used to be recorded here
+                    // as synced and was never uploaded.
                     var localSize = new FileInfo(localPath).Length;
-                    if (localSize == serverChild.Size)
-                    {
-                        // Sizes match — record without uploading using the server's
-                        // ContentHash to keep hash formats consistent.
-                        _logger.LogInformation(
-                            "Local file matches server size (direct check), recording without upload: {RelPath}",
-                            relativePath);
-                        pendingUpserts.Add(new LocalFileRecord
-                        {
-                            LocalPath = localPath,
-                            NodeId = serverChild.Id,
-                            ContentHash = serverChild.ContentHash,
-                            LastSyncedAt = DateTime.UtcNow,
-                            LocalModifiedAt = File.GetLastWriteTimeUtc(localPath),
-                        });
-                    }
-                    else
-                    {
-                        // Size differs — content definitely changed locally.
-                        _logger.LogInformation(
-                            "Local file size differs from server ({LocalSize} vs {ServerSize}) (direct check), queuing update upload: {RelPath}",
-                            localSize, serverChild.Size, relativePath);
-                        pendingQueues.Add(new PendingUpload { LocalPath = localPath, NodeId = serverChild.Id });
-                        queued++;
-                    }
+                    _logger.LogDebug(
+                        "Local file exists on server (local {LocalSize} vs server {ServerSize}); queuing upload to verify content: {RelPath}",
+                        localSize, serverChild.Size, relativePath);
+                    pendingQueues.Add(new PendingUpload { LocalPath = localPath, NodeId = serverChild.Id });
+                    queued++;
                 }
                 else
                 {
@@ -1371,29 +1347,51 @@ public sealed class SyncEngine : ISyncEngine
                 // instead of re-downloading content.
                 if (!change.IsDeleted && change.NodeId != Guid.Empty)
                 {
-                    var renameHandled = await TryHandleRemoteRenameAsync(
-                        context, change.NodeId, pathMap, cancellationToken);
-                    if (renameHandled)
+                    // Each change is isolated: one file that cannot be written (open in Excel, disk
+                    // full, name collision) must not abort the page before the cursor is saved — that
+                    // used to freeze sync permanently on the same change.
+                    try
                     {
-                        appliedChanges++;
+                        var renameHandled = await TryHandleRemoteRenameAsync(
+                            context, change.NodeId, pathMap, cancellationToken);
+                        if (renameHandled)
+                        {
+                            appliedChanges++;
+                            continue;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogError(ex,
+                            "Failed to apply remote rename for NodeId={NodeId}; continuing with the page.",
+                            change.NodeId);
                         continue;
                     }
                 }
 
-                if (change.IsDeleted)
+                try
                 {
-                    await HandleRemoteDeletionAsync(context, localPath, change.NodeId, cancellationToken);
-                    appliedChanges++;
+                    if (change.IsDeleted)
+                    {
+                        await HandleRemoteDeletionAsync(context, localPath, change.NodeId, cancellationToken);
+                        appliedChanges++;
+                    }
+                    else if (IsFileNodeType(change.NodeType))
+                    {
+                        await HandleRemoteUpdateAsync(context, localPath, change, cancellationToken);
+                        appliedChanges++;
+                    }
+                    else if (IsSymlinkNodeType(change.NodeType) && change.LinkTarget is not null)
+                    {
+                        await HandleRemoteSymlinkAsync(context, localPath, change, cancellationToken);
+                        appliedChanges++;
+                    }
                 }
-                else if (IsFileNodeType(change.NodeType))
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    await HandleRemoteUpdateAsync(context, localPath, change, cancellationToken);
-                    appliedChanges++;
-                }
-                else if (IsSymlinkNodeType(change.NodeType) && change.LinkTarget is not null)
-                {
-                    await HandleRemoteSymlinkAsync(context, localPath, change, cancellationToken);
-                    appliedChanges++;
+                    _logger.LogError(ex,
+                        "Failed to apply remote change for {RelPath} (NodeId={NodeId}); continuing with the page.",
+                        localPath, change.NodeId);
                 }
             }
 
@@ -1604,6 +1602,17 @@ public sealed class SyncEngine : ISyncEngine
         var allRecords = await _stateDb.GetAllFileRecordsAsync(context.StateDatabasePath, cancellationToken);
         var remoteDeleteCount = 0;
 
+        // A tree with no nodes at all, while records are still tracked, is a failed or partial
+        // fetch — not "the user deleted everything". The local scan has a mass-deletion guard;
+        // this path had none, and an empty tree would have deleted every synced file.
+        if (serverNodeIds.Count == 0 && allRecords.Count > 0)
+        {
+            _logger.LogError(
+                "Skipping reverse reconciliation for context {ContextId}: the server tree has no nodes but {Count} local record(s) are tracked.",
+                context.Id, allRecords.Count);
+            return reconciled;
+        }
+
         // Collect directories that need deletion (defer deletion until after record cleanup).
         var directoriesToDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1621,6 +1630,18 @@ public sealed class SyncEngine : ISyncEngine
             // Skip if a delete is already pending (user already deleted locally).
             if (pendingDeleteNodeIds.Contains(record.NodeId))
                 continue;
+
+            // Never act on files outside the selected/size-limited/ignored part of the tree.
+            // The scoped-exclusion cleanup removes their records, and a record left behind here
+            // would otherwise be deleted from disk on the next pass.
+            var recordRelativePath = Path.GetRelativePath(context.LocalFolderPath, record.LocalPath);
+            if (!_selectiveSync.IsIncluded(context.Id, recordRelativePath)
+                || IsUnderExcludedScopedFolder(recordRelativePath)
+                || IsUnderSizeLimitExclusion(recordRelativePath)
+                || _syncIgnore.IsIgnored(recordRelativePath))
+            {
+                continue;
+            }
 
             if (!File.Exists(record.LocalPath))
             {
@@ -1645,7 +1666,11 @@ public sealed class SyncEngine : ISyncEngine
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    _logger.LogDebug(ex, "Could not compute hash for {Path}; treating as unmodified.", record.LocalPath);
+                    // A hash we could not compute must never be read as "unchanged": that sends
+                    // the file into the delete branch below. Keep it and let the scan re-upload it.
+                    _logger.LogWarning(ex,
+                        "Could not compute hash for {Path}; keeping the local file.", record.LocalPath);
+                    isContentModified = true;
                 }
             }
 

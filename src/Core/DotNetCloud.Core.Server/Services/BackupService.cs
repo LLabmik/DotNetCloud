@@ -110,6 +110,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
 
             // Restore configuration to the live configuration directory.
             var configDir = Path.Combine(restoreDir, "config");
+            var failedConfigFiles = new List<string>();
             if (Directory.Exists(configDir))
             {
                 var destinationRoot = ResolveConfigDirectory();
@@ -129,8 +130,10 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                     catch (Exception ex)
                     {
                         // The hardened service unit can read /etc/dotnetcloud but cannot always write
-                        // root-owned files. Full system restore is the CLI's job.
+                        // root-owned files. Full system restore is the CLI's job — but the caller must
+                        // not be told the restore succeeded with last week's config still in place.
                         _logger.LogWarning(ex, "Could not restore config file: {File}", relativePath);
+                        failedConfigFiles.Add(relativePath);
                     }
                 }
             }
@@ -175,6 +178,20 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             }
 
             _logger.LogInformation("Restore completed successfully from: {FilePath}", filePath);
+
+            if (failedConfigFiles.Count > 0)
+            {
+                return new BackupResult
+                {
+                    Success = false,
+                    FilePath = filePath,
+                    ErrorMessage =
+                        $"Data and database were restored, but {failedConfigFiles.Count} configuration " +
+                        $"file(s) could not be written and still hold their previous contents: " +
+                        string.Join(", ", failedConfigFiles),
+                };
+            }
+
             return new BackupResult
             {
                 Success = true,

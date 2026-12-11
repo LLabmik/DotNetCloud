@@ -27,10 +27,19 @@ public static class TracksServiceRegistration
         services.AddSingleton<ITracksSignalRService>(sp => sp.GetRequiredService<TracksInProcessSignalRService>());
         services.AddSingleton<ITracksRealtimeService, TracksRealtimeService>();
 
-        // HTTP client factory for outbound webhook deliveries (IHttpClientFactory)
+        // HTTP client factory for outbound webhook deliveries (IHttpClientFactory). The primary
+        // handler re-validates every DNS answer and refuses private/internal addresses, so a
+        // hostname that resolved publicly at save time cannot be redirected into the LAN later.
         services.AddHttpClient("Webhooks", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
+            client.MaxResponseContentBufferSize = 64 * 1024;
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            ConnectCallback = Services.WebhookUrlValidator.ConnectAsync,
         });
 
         // Data services (scoped — one per request, shares the scoped TracksDbContext)

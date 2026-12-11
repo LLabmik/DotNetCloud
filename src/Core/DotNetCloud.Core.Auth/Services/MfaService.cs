@@ -208,6 +208,28 @@ public sealed class MfaService : IMfaService
             "MFA disabled for user {UserId}; authenticator key retained for reuse", userId);
     }
 
+    /// <inheritdoc/>
+    public async Task<bool> VerifyReauthenticationAsync(Guid userId, string? password, string? code)
+    {
+        if (!string.IsNullOrWhiteSpace(code))
+        {
+            if (await VerifyTotpAsync(userId, code))
+            {
+                return true;
+            }
+
+            return await UseBackupCodeAsync(userId, code);
+        }
+
+        if (!string.IsNullOrWhiteSpace(password))
+        {
+            var user = await FindUserAsync(userId);
+            return await _userManager.CheckPasswordAsync(user, password);
+        }
+
+        return false;
+    }
+
     // ---------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------

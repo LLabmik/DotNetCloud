@@ -6,16 +6,25 @@ using Microsoft.Extensions.Logging;
 namespace DotNetCloud.Client.Core.Auth;
 
 /// <summary>
-/// Cross-platform token store that encrypts tokens to disk using AES-GCM
-/// with a machine-derived key. On Windows, callers may layer DPAPI on top
-/// for stronger per-user isolation.
+/// Cross-platform token store that encrypts tokens to disk using AES-GCM with a random per-install
+/// key kept next to the token files (user-only permissions on Unix).
 /// </summary>
+/// <remarks>
+/// The key used to be derived from the machine name and user name — both are public, so any local
+/// account or a backup copy of the folder could decrypt the refresh token. The key is now random
+/// and stored in <c>.token-key</c>; a token file written by an older build cannot be decrypted and
+/// is simply discarded, so the user signs in once more.
+/// </remarks>
 public sealed class EncryptedFileTokenStore : ITokenStore
 {
+    private const int KeySizeBytes = 32;
+    private const string KeyFileName = ".token-key";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly string _storeDirectory;
     private readonly ILogger<EncryptedFileTokenStore> _logger;
+    private readonly Lazy<byte[]> _key;
 
     /// <summary>Initializes a new <see cref="EncryptedFileTokenStore"/>.</summary>
     public EncryptedFileTokenStore(string storeDirectory, ILogger<EncryptedFileTokenStore> logger)
@@ -23,17 +32,31 @@ public sealed class EncryptedFileTokenStore : ITokenStore
         _storeDirectory = storeDirectory;
         _logger = logger;
         Directory.CreateDirectory(storeDirectory);
+        _key = new Lazy<byte[]>(LoadOrCreateKey, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     /// <inheritdoc/>
     public async Task SaveAsync(string accountKey, TokenInfo tokens, CancellationToken cancellationToken = default)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(tokens, JsonOptions);
-        var encrypted = EncryptAesGcm(json);
+        var encrypted = EncryptAesGcm(json, _key.Value);
         var path = GetPath(accountKey);
         try
         {
-            await File.WriteAllBytesAsync(path, encrypted, cancellationToken);
+            // Write the ciphertext user-only (0600) on Unix; the default umask often makes it 0644.
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            await using var stream = new FileStream(path, options);
+            await stream.WriteAsync(encrypted, cancellationToken);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -53,7 +76,7 @@ public sealed class EncryptedFileTokenStore : ITokenStore
         try
         {
             var encrypted = await File.ReadAllBytesAsync(path, cancellationToken);
-            var json = DecryptAesGcm(encrypted);
+            var json = DecryptAesGcm(encrypted, _key.Value);
             return JsonSerializer.Deserialize<TokenInfo>(json, JsonOptions);
         }
         catch (Exception ex)
@@ -112,9 +135,8 @@ public sealed class EncryptedFileTokenStore : ITokenStore
             inner);
     }
 
-    private static byte[] EncryptAesGcm(byte[] plaintext)
+    private static byte[] EncryptAesGcm(byte[] plaintext, byte[] key)
     {
-        var key = DeriveKey();
         var nonce = new byte[AesGcm.NonceByteSizes.MaxSize];
         RandomNumberGenerator.Fill(nonce);
         var tag = new byte[AesGcm.TagByteSizes.MaxSize];
@@ -131,9 +153,8 @@ public sealed class EncryptedFileTokenStore : ITokenStore
         return result;
     }
 
-    private static byte[] DecryptAesGcm(byte[] data)
+    private static byte[] DecryptAesGcm(byte[] data, byte[] key)
     {
-        var key = DeriveKey();
         var nonceLen = AesGcm.NonceByteSizes.MaxSize;
         var tagLen = AesGcm.TagByteSizes.MaxSize;
 
@@ -148,11 +169,50 @@ public sealed class EncryptedFileTokenStore : ITokenStore
     }
 
     /// <summary>
-    /// Derives a machine-unique 256-bit key from the machine name and user name.
+    /// Loads the random per-install key, creating it with user-only permissions when missing.
     /// </summary>
-    private static byte[] DeriveKey()
+    private byte[] LoadOrCreateKey()
     {
-        var material = $"dotnetcloud:{Environment.MachineName}:{Environment.UserName}";
-        return SHA256.HashData(Encoding.UTF8.GetBytes(material));
+        var keyPath = Path.Combine(_storeDirectory, KeyFileName);
+        if (File.Exists(keyPath))
+        {
+            var existing = File.ReadAllBytes(keyPath);
+            if (existing.Length == KeySizeBytes)
+            {
+                return existing;
+            }
+
+            _logger.LogWarning("The token encryption key file is corrupt; generating a new key.");
+        }
+
+        var key = RandomNumberGenerator.GetBytes(KeySizeBytes);
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        try
+        {
+            using var stream = new FileStream(keyPath, options);
+            stream.Write(key);
+            return key;
+        }
+        catch (IOException) when (File.Exists(keyPath))
+        {
+            // Another process won the race; use its key so both encrypt the same way.
+            var existing = File.ReadAllBytes(keyPath);
+            if (existing.Length == KeySizeBytes)
+            {
+                return existing;
+            }
+
+            throw;
+        }
     }
 }

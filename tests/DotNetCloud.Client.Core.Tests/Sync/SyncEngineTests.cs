@@ -2576,13 +2576,24 @@ public class SyncEngineTests
         _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([trackedRecord]);
 
-        // Server tree is empty — file was deleted remotely.
+        // Server still has one file, but not this one — the tracked file was deleted remotely.
         _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SyncTreeNodeResponse
             {
                 NodeId = Guid.Empty,
                 Name = "/",
                 NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = Guid.CreateVersion7(),
+                        Name = "still-there.txt",
+                        NodeType = "File",
+                        Size = 1,
+                        ContentHash = "other-hash",
+                    },
+                ],
             });
 
         _stateDbMock.Setup(db => db.RemoveFileRecordAsync(
@@ -2603,6 +2614,45 @@ public class SyncEngineTests
             _context.StateDatabasePath,
             filePath,
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_ReverseReconciliation_EmptyServerTree_KeepsLocalFile()
+    {
+        // A tree with no nodes while records are tracked is a failed/partial fetch, not a mass delete.
+        var nodeId = Guid.CreateVersion7();
+        var filePath = Path.Combine(_tempDir, "keep-me.txt");
+        File.WriteAllText(filePath, "content");
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = filePath,
+            NodeId = nodeId,
+            ContentHash = "hash123",
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = File.GetLastWriteTimeUtc(filePath),
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+            });
+
+        await _engine.StartAsync(_context);
+
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        Assert.IsTrue(File.Exists(filePath), "An empty server tree must never delete tracked local files.");
+        _stateDbMock.Verify(
+            db => db.RemoveFileRecordAsync(_context.StateDatabasePath, filePath, It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [TestMethod]

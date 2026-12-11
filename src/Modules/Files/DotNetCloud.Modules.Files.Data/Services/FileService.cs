@@ -973,32 +973,30 @@ internal sealed class FileService : IFileService
             if (folderIdBySegment.Count == 0)
                 continue;
 
-            var files = await _db.FileNodes
+            // Materialsed paths are "/{id}/{id}/…" with the default 36-character Guid form, so the
+            // first segment below the parent starts right after the prefix and is always 36 chars
+            // long. Group and sum in SQL: the old version pulled every descendant row of every
+            // sibling group into memory (a 500k-file account opened a folder and materialised it all).
+            var sums = await _db.FileNodes
                 .AsNoTracking()
                 .Where(n => n.MaterializedPath.StartsWith(prefix)
                             && n.NodeType == FileNodeType.File
                             && !n.IsDeleted)
-                .Select(n => new { n.MaterializedPath, n.Size })
+                .GroupBy(n => n.MaterializedPath.Substring(prefix.Length, GuidSegmentLength))
+                .Select(g => new { Segment = g.Key, Total = g.Sum(n => n.Size) })
                 .ToListAsync(ct);
 
-            foreach (var file in files)
+            foreach (var row in sums)
             {
-                if (file.MaterializedPath.Length <= prefix.Length)
-                    continue;
-
-                var remainder = file.MaterializedPath.AsSpan(prefix.Length);
-                var slash = remainder.IndexOf('/');
-                if (slash <= 0)
-                    continue;
-
-                var segment = remainder[..slash].ToString();
-                if (folderIdBySegment.TryGetValue(segment, out var folderId))
-                    result[folderId] = result.GetValueOrDefault(folderId) + file.Size;
+                if (folderIdBySegment.TryGetValue(row.Segment, out var folderId))
+                    result[folderId] = result.GetValueOrDefault(folderId) + row.Total;
             }
         }
 
         return result;
     }
+
+    private const int GuidSegmentLength = 36;
 
     private static string GetMaterializedParentPath(string materializedPath)
     {

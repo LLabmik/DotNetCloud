@@ -413,6 +413,47 @@ public class MfaServiceTests
             "An active authenticator must never be invalidated by a regeneration request.");
     }
 
+    [TestMethod]
+    public async Task VerifyReauthentication_PasswordMatches_ReturnsTrue()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "pw", DisplayName = "Pw" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, "correct horse")).ReturnsAsync(true);
+
+        // Act
+        var verified = await _service.VerifyReauthenticationAsync(userId, "correct horse", null);
+
+        // Assert
+        Assert.IsTrue(verified);
+    }
+
+    [TestMethod]
+    public async Task VerifyReauthentication_PasswordWrong_ReturnsFalse()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "pw", DisplayName = "Pw" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, "wrong")).ReturnsAsync(false);
+
+        // Act
+        var verified = await _service.VerifyReauthenticationAsync(userId, "wrong", null);
+
+        // Assert
+        Assert.IsFalse(verified);
+    }
+
+    [TestMethod]
+    public async Task VerifyReauthentication_NoFactorSupplied_ReturnsFalse()
+    {
+        // A stolen session that sends neither a code nor a password must never be enough.
+        var verified = await _service.VerifyReauthenticationAsync(Guid.CreateVersion7(), null, " ");
+
+        Assert.IsFalse(verified);
+    }
+
     private static CoreDbContext CreateNoTrackingContext(string databaseName) =>
         new(
             new DbContextOptionsBuilder<CoreDbContext>()

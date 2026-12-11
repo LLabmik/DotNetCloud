@@ -74,7 +74,8 @@ public sealed class WebhookDeliveryService
 
             if (!response.IsSuccessStatusCode)
             {
-                delivery.ResponseBody = await response.Content.ReadAsStringAsync(ct);
+                // Never buffer an arbitrary body: the target is user-chosen and may stream forever.
+                delivery.ResponseBody = await ReadLimitedBodyAsync(response, ct);
                 delivery.ErrorMessage = $"HTTP {(int)response.StatusCode}: {delivery.ResponseBody?.Truncate(500)}";
                 _logger.LogWarning("Webhook delivery {DeliveryId} failed: HTTP {StatusCode} for {Url}",
                     delivery.Id, (int)response.StatusCode, subscription.Url);
@@ -111,6 +112,19 @@ public sealed class WebhookDeliveryService
         }
 
         return delivery;
+    }
+
+    /// <summary>
+    /// Reads at most 4 KB of a response body for the delivery record.
+    /// </summary>
+    private const int MaxResponseBodyBytes = 4 * 1024;
+
+    private static async Task<string> ReadLimitedBodyAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var buffer = new byte[MaxResponseBodyBytes];
+        var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, ct);
+        return Encoding.UTF8.GetString(buffer, 0, read);
     }
 
     /// <summary>

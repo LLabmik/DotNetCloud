@@ -409,8 +409,10 @@ public sealed class ModuleManifestLoader
         {
             errors.Add("Module version is required.");
         }
-        else if (!System.Version.TryParse(manifest.Version.Split('-')[0], out _))
+        else if (!ModuleVersionValidator.IsValid(manifest.Version))
         {
+            // The version becomes a file and directory name; reject '/' and '..' here rather than
+            // letting a crafted package write outside the modules directory.
             errors.Add($"Module version must follow semantic versioning. Got: '{manifest.Version}'");
         }
 

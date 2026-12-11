@@ -36,6 +36,12 @@ public sealed class WebhookService
         List<string> eventTypes,
         CancellationToken ct)
     {
+        var urlError = await WebhookUrlValidator.ValidateAsync(url, ct);
+        if (urlError is not null)
+        {
+            throw new ArgumentException(urlError, nameof(url));
+        }
+
         var subscription = new WebhookSubscription
         {
             ProductId = productId,
@@ -89,6 +95,12 @@ public sealed class WebhookService
         var subscription = await _db.WebhookSubscriptions.FindAsync([id], ct);
         if (subscription is null)
             return null;
+
+        var urlError = await WebhookUrlValidator.ValidateAsync(url, ct);
+        if (urlError is not null)
+        {
+            throw new ArgumentException(urlError, nameof(url));
+        }
 
         subscription.Url = url;
         subscription.EventsJson = JsonSerializer.Serialize(eventTypes, JsonOptions);

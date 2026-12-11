@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Constants;
@@ -19,6 +20,7 @@ public class MfaController : ApiControllerBase
     private readonly IMfaService _mfaService;
     private readonly IAdminSettingsService _adminSettings;
     private readonly IAuditLogger _auditLogger;
+    private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<MfaController> _logger;
 
     /// <summary>
@@ -28,11 +30,13 @@ public class MfaController : ApiControllerBase
         IMfaService mfaService,
         IAdminSettingsService adminSettings,
         IAuditLogger auditLogger,
+        IAccountCredentialInvalidator credentialInvalidator,
         ILogger<MfaController> logger)
     {
         _mfaService = mfaService ?? throw new ArgumentNullException(nameof(mfaService));
         _adminSettings = adminSettings ?? throw new ArgumentNullException(nameof(adminSettings));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
+        _credentialInvalidator = credentialInvalidator ?? throw new ArgumentNullException(nameof(credentialInvalidator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -134,13 +138,44 @@ public class MfaController : ApiControllerBase
     /// <summary>
     /// Disable TOTP authentication for the current user.
     /// </summary>
+    /// <param name="request">Proof of identity: an authenticator/recovery code or the password.</param>
     /// <returns>Confirmation that TOTP was disabled.</returns>
     [HttpPost("totp/disable")]
-    public async Task<IActionResult> DisableTotpAsync()
+    public async Task<IActionResult> DisableTotpAsync([FromBody] DisableMfaRequest? request)
     {
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
+        }
+
+        if (request is null
+            || (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.Password)))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "REAUTH_REQUIRED",
+                    message = "Enter your authenticator code, a recovery code, or your password to disable two-factor authentication."
+                }
+            });
+        }
+
+        // A session token alone is not proof the account owner is present: a stolen session could
+        // otherwise switch the second factor off and leave the password as the only barrier.
+        if (!await _mfaService.VerifyReauthenticationAsync(userId, request.Password, request.Code))
+        {
+            _logger.LogWarning("MFA disable re-authentication failed for user {UserId}", userId);
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "INVALID_REAUTH",
+                    message = "The supplied authenticator code, recovery code, or password is not valid."
+                }
+            });
         }
 
         // When the administrator requires TOTP for all users, turning it off is not allowed —
@@ -161,6 +196,7 @@ public class MfaController : ApiControllerBase
         }
 
         await _mfaService.DisableMfaAsync(userId);
+        await _credentialInvalidator.InvalidateAsync(userId, "mfa-disabled", HttpContext.RequestAborted);
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = BuildCaller(userId),
@@ -173,6 +209,7 @@ public class MfaController : ApiControllerBase
         _logger.LogInformation("TOTP disabled for user {UserId}", userId);
         return Ok(new { success = true, message = "TOTP has been disabled." });
     }
+
 
     // ---------------------------------------------------------------------------
     // Passkey (FIDO2/WebAuthn) — skeleton endpoints

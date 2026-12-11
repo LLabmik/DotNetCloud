@@ -59,8 +59,20 @@ public static class ModulePackageFormat
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
 
+        // The name is written to disk, so a separator or dot-segment would escape the directory.
+        if (HasPathSeparator(moduleId) || HasPathSeparator(version))
+        {
+            throw new ArgumentException(
+                "Module id and version must not contain path separators.", nameof(version));
+        }
+
         return $"{moduleId}-{version}{Extension}";
     }
+
+    private static bool HasPathSeparator(string value) =>
+        value.Contains('/', StringComparison.Ordinal)
+        || value.Contains('\\', StringComparison.Ordinal)
+        || value.Contains("..", StringComparison.Ordinal);
 
     /// <summary>
     /// Parses <c>&lt;id&gt;-&lt;version&gt;.dncpkg</c>.

@@ -1499,12 +1499,7 @@ public class VideoController : VideoControllerBase
 
     private static string SanitizeForLog(string? value)
     {
-        if (string.IsNullOrEmpty(value))
-            return string.Empty;
-
-        return value
-            .Replace("\r", " ")
-            .Replace("\n", " ");
+        return DotNetCloud.Core.LogSanitizer.Sanitize(value);
     }
 
     // ─── Private Helpers ─────────────────────────────────────────────

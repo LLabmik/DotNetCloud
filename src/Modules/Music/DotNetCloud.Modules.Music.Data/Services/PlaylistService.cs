@@ -253,9 +253,6 @@ public sealed class PlaylistService : Music.Services.IPlaylistService
 
     private static string SanitizeForLog(string? value)
     {
-        if (string.IsNullOrEmpty(value))
-            return string.Empty;
-        return value.Replace("\r", "", StringComparison.Ordinal)
-            .Replace("\n", "", StringComparison.Ordinal);
+        return DotNetCloud.Core.LogSanitizer.Sanitize(value);
     }
 }

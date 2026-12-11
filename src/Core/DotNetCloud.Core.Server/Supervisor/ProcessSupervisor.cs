@@ -670,22 +670,25 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 startInfo.ArgumentList.Add(executablePath);
             }
 
-            startInfo.Environment["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId;
-            // The contract's lifecycle service reports this in its health response, and the base
-            // class reads it from the environment because a module host has no other channel for
-            // its own version.
-            startInfo.Environment["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version;
-            startInfo.Environment[ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken;
-            // Public half only: a module can verify a user assertion but cannot mint one.
-            startInfo.Environment["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64;
-            // Socket (unix://… / net.pipe://…) or TCP (http://localhost:<port>) form, parsed by the
-            // shared host binding helper. Never rewritten to http:// here.
-            startInfo.Environment["DOTNETCLOUD_GRPC_ENDPOINT"] = ForceHttpForInternalGrpc(grpcEndpoint);
-            startInfo.Environment["DOTNETCLOUD_CORE_ENDPOINT"] = ForceHttpForInternalGrpc(BuildCoreEndpoint());
+            var moduleVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId,
+                // The contract's lifecycle service reports this in its health response, and the base
+                // class reads it from the environment because a module host has no other channel for
+                // its own version.
+                ["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version,
+                [ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken,
+                // Public half only: a module can verify a user assertion but cannot mint one.
+                ["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64,
+                // Socket (unix://… / net.pipe://…) or TCP (http://localhost:<port>) form, parsed by the
+                // shared host binding helper. Never rewritten to http:// here.
+                ["DOTNETCLOUD_GRPC_ENDPOINT"] = ForceHttpForInternalGrpc(grpcEndpoint),
+                ["DOTNETCLOUD_CORE_ENDPOINT"] = ForceHttpForInternalGrpc(BuildCoreEndpoint()),
+            };
 
             // The JSON facade lives on the core's own listener, so a module backend without a gRPC
             // client reaches it at the same address under /internal/moduleapi/v1.
-            startInfo.Environment[ModuleIdentityMetadata.CoreRestEndpointEnvironmentVariable] =
+            moduleVariables[ModuleIdentityMetadata.CoreRestEndpointEnvironmentVariable] =
                 ForceHttpForInternalGrpc(BuildCoreEndpoint()) + Extensions.ModuleRestEndpointExtensions.Prefix + "/";
 
             var launchEnvironment = ModuleLaunchEnvironment.Resolve(
@@ -700,8 +703,12 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             foreach (var (name, value) in launchEnvironment.Variables)
             {
-                startInfo.Environment[name] = value;
+                moduleVariables[name] = value;
             }
+
+            // ProcessStartInfo inherits the core process's environment. Replace it with an allow-list
+            // so a module cannot read the core connection string or core config/data directories.
+            ModuleChildEnvironment.Apply(startInfo, moduleVariables);
 
             if (launchEnvironment.Layout is { } layout)
             {
@@ -1784,13 +1791,18 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             var isStoreTier = trustTiers.TryGetValue(module.ModuleId, out var trustTier)
                 && trustTier == ModuleTrustTier.Store;
 
+            // Only IDs compiled into this product may be auto-granted. A directory that appeared in
+            // modules/ without an installer record is not "bundled" just because it exists: its
+            // requests stay Pending until an administrator approves them.
+            var mayAutoGrant = BundledModules.IsBundled(module.ModuleId) && !isStoreTier;
+
             // The installer writes the same rows on install/upgrade; this pass covers modules that
             // were already on disk before the grant table existed, or added without the installer.
             var seeded = await Sandbox.ModuleGrantSeeder.EnsureGrantsAsync(
                 dbContext,
                 module.ModuleId,
                 LoadManifest(module).EffectiveCapabilities,
-                isStoreTier,
+                isStoreTier: !mayAutoGrant,
                 _logger,
                 cancellationToken);
 

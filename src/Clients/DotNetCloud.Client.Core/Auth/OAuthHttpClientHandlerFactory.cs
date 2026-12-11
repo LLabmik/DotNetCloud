@@ -31,13 +31,16 @@ public static class OAuthHttpClientHandlerFactory
     }
 
     /// <summary>
-    /// Creates <see cref="SslClientAuthenticationOptions"/> that enforces strict TLS
-    /// for public hosts but allows self-signed / invalid certs for local/private hosts.
+    /// Creates <see cref="SslClientAuthenticationOptions"/> that enforce strict TLS for public
+    /// hosts. Only names that are unambiguously local (loopback, a private IP literal, a
+    /// single-label name, or a .local/.lan/.home/.internal/.test name) may use a self-signed
+    /// certificate, and only with the key pinned on first use. A public-looking name whose DNS
+    /// answer happens to be private is no longer trusted: that was the hijacked-DNS path.
     /// </summary>
     public static SslClientAuthenticationOptions CreatePermissiveSslOptions()
     {
         var sslOptions = new SslClientAuthenticationOptions();
-        sslOptions.RemoteCertificateValidationCallback = (_, _, _, errors) =>
+        sslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
         {
             if (errors == SslPolicyErrors.None)
                 return true;
@@ -47,7 +50,14 @@ public static class OAuthHttpClientHandlerFactory
             if (string.IsNullOrWhiteSpace(host))
                 return false;
 
-            return IsLocalOrPrivateHost(host);
+            // Unambiguous local names only. Anything with a public DNS name must have a valid
+            // certificate — resolving to a private address is not enough (an attacker's DNS can
+            // point a public name at a box they control).
+            if (!IsLocalOrPrivateHost(host))
+                return false;
+
+            // A self-signed certificate is accepted for that host, but must stay the same one.
+            return CertificatePinStore.IsTrusted(host, certificate);
         };
         return sslOptions;
     }
@@ -85,19 +95,9 @@ public static class OAuthHttpClientHandlerFactory
             return true;
         }
 
-        try
-        {
-            var addresses = Dns.GetHostAddresses(host);
-            return addresses.Length > 0 && Array.TrueForAll(addresses, IsLoopbackOrPrivate);
-        }
-        catch (SocketException)
-        {
-            return false;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
+        // A name with a public suffix must present a valid certificate even if its DNS answer is
+        // private: checking the answer here let a hijacked DNS server impersonate the cloud.
+        return false;
     }
 
     private static bool IsLoopbackOrPrivate(IPAddress ip)

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Errors;
@@ -74,7 +75,15 @@ public sealed class EmailRuleService : IEmailRuleService
         {
             var group = new EmailRuleConditionGroup { MatchMode = cg.MatchMode };
             foreach (var c in cg.Conditions)
+            {
+                if (c.Operator == EmailRuleOperator.Regex)
+                {
+                    ValidateRegexPattern(c.Value);
+                }
+
                 group.Conditions.Add(new EmailRuleCondition { Field = c.Field, Operator = c.Operator, Value = c.Value });
+            }
+
             rule.ConditionGroups.Add(group);
         }
 
@@ -320,9 +329,42 @@ public sealed class EmailRuleService : IEmailRuleService
             EmailRuleOperator.EndsWith =>
                 value.EndsWith(condition.Value, StringComparison.OrdinalIgnoreCase),
             EmailRuleOperator.Regex =>
-                System.Text.RegularExpressions.Regex.IsMatch(value, condition.Value, System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                IsRegexMatch(value, condition.Value),
             _ => false
         };
+    }
+
+    // A rule pattern is user-supplied and runs on every incoming message. Without a timeout a
+    // pattern such as (a+)+$ pins the single email module process and stalls every mailbox sync.
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    private static bool IsRegexMatch(string value, string pattern)
+    {
+        try
+        {
+            return Regex.IsMatch(value, pattern, RegexOptions.IgnoreCase, RegexTimeout);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            // A rule saved before validation existed must not break message processing.
+            return false;
+        }
+    }
+
+    private static void ValidateRegexPattern(string pattern)
+    {
+        try
+        {
+            _ = new Regex(pattern, RegexOptions.IgnoreCase, RegexTimeout);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ArgumentException($"Invalid regular expression in rule condition: {ex.Message}", nameof(pattern), ex);
+        }
     }
 
     private static string? GetFieldValue(EmailRuleField field, EmailMessage message)

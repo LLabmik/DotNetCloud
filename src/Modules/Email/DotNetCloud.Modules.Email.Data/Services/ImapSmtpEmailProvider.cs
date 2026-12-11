@@ -136,11 +136,18 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                 return result;
             }
 
-            var summaries = await folder.FetchAsync(0, -1,
-                MessageSummaryItems.UniqueId, ct);
             uids = new UniqueIdSet();
-            foreach (var s in summaries)
-                uids.Add(s.UniqueId);
+
+            // Page the index fetch: asking for 0..-1 builds a summary object per message for the
+            // whole mailbox before anything is processed.
+            const int IndexPageSize = 500;
+            for (var start = 0; start < folder.Count; start += IndexPageSize)
+            {
+                var end = Math.Min(start + IndexPageSize - 1, folder.Count - 1);
+                var page = await folder.FetchAsync(start, end, MessageSummaryItems.UniqueId, ct);
+                foreach (var s in page)
+                    uids.Add(s.UniqueId);
+            }
         }
 
         _logger.LogInformation("IMAP mailbox {Mailbox}: processing {Count} messages (lastUid={LastUid})",
@@ -158,12 +165,6 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
             MessageSummaryItems.InternalDate | MessageSummaryItems.Envelope |
             MessageSummaryItems.BodyStructure | MessageSummaryItems.GMailMessageId |
             MessageSummaryItems.GMailThreadId | MessageSummaryItems.Headers,
-            ct);
-
-        // Fetch full messages for body extraction (batch for efficiency)
-        var fullMessages = await folder.FetchAsync(uids,
-            MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure |
-            MessageSummaryItems.Flags,
             ct);
 
         foreach (var summary in fetchSummaries.OrderBy(m => m.UniqueId.Id))
@@ -662,23 +663,15 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
 
             try
             {
-                await using var memStream = new MemoryStream();
-                if (attachment is MimePart mimePart && mimePart.Content is not null)
-                {
-                    await mimePart.Content.DecodeToAsync(memStream, ct);
-                }
-                else if (attachment is MessagePart messagePart && messagePart.Message is not null)
-                {
-                    // Embedded message as attachment
-                    await messagePart.Message.WriteToAsync(memStream, ct);
-                }
-                else
+                // Decode to a temp file, not a MemoryStream: a large attachment would otherwise be
+                // held entirely in memory (and rejected only after it was fully buffered).
+                await using var decoded = await DecodeAttachmentAsync(attachment, ct);
+                if (decoded is null)
                 {
                     continue;
                 }
 
-                memStream.Position = 0;
-                var result = await _attachmentStorage.StoreAsync(memStream, fileName, contentType, ct);
+                var result = await _attachmentStorage.StoreAsync(decoded, fileName, contentType, ct);
 
                 var emailAttachment = new EmailAttachment
                 {
@@ -715,11 +708,13 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
 
                 try
                 {
-                    await using var inlineStream = new MemoryStream();
                     if (mimePart.Content is null)
                         continue;
-                    await mimePart.Content.DecodeToAsync(inlineStream, ct);
-                    inlineStream.Position = 0;
+
+                    await using var inlineStream = await DecodeAttachmentAsync(mimePart, ct);
+                    if (inlineStream is null)
+                        continue;
+
                     var result = await _attachmentStorage.StoreAsync(inlineStream, fileName, contentType, ct);
 
                     var emailAttachment = new EmailAttachment
@@ -741,6 +736,56 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                     _logger.LogWarning(ex, "Failed to process inline resource {ContentId} for message {MessageId}", mimePart.ContentId, emailMessage.Id);
                 }
             }
+        }
+    }
+
+    private const long MaxDecodedAttachmentBytes = 100 * 1024 * 1024;
+
+    /// <summary>
+    /// Decodes an attachment into a delete-on-close temp file so the bytes are never held in a
+    /// single managed buffer. Returns <see langword="null"/> for entity types that carry no content.
+    /// </summary>
+    private static async Task<FileStream?> DecodeAttachmentAsync(MimeEntity attachment, CancellationToken ct)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dnc-email-attachment-{Guid.CreateVersion7():N}.tmp");
+        var stream = new FileStream(
+            path,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            bufferSize: 64 * 1024,
+            FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+
+        try
+        {
+            if (attachment is MimePart mimePart && mimePart.Content is not null)
+            {
+                await mimePart.Content.DecodeToAsync(stream, ct);
+            }
+            else if (attachment is MessagePart messagePart && messagePart.Message is not null)
+            {
+                // Embedded message as attachment.
+                await messagePart.Message.WriteToAsync(stream, ct);
+            }
+            else
+            {
+                await stream.DisposeAsync();
+                return null;
+            }
+
+            if (stream.Length > MaxDecodedAttachmentBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Attachment exceeds the {MaxDecodedAttachmentBytes / (1024 * 1024)} MB decoding limit.");
+            }
+
+            stream.Position = 0;
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
         }
     }
 

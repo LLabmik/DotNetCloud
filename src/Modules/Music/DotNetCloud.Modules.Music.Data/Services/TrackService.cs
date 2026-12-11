@@ -83,7 +83,7 @@ public sealed class TrackService : ITrackService
             .Take(take)
             .ToListAsync(cancellationToken);
 
-        return userTracks.Select(ut => MapToDto(ut, caller.UserId)).ToList();
+        return await MapListAsync(userTracks, caller.UserId, cancellationToken);
     }
 
     /// <summary>
@@ -98,7 +98,7 @@ public sealed class TrackService : ITrackService
             .ThenBy(ut => ut.CanonicalTrack!.Title)
             .ToListAsync(cancellationToken);
 
-        return userTracks.Select(ut => MapToDto(ut, caller.UserId)).ToList();
+        return await MapListAsync(userTracks, caller.UserId, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -157,7 +157,7 @@ public sealed class TrackService : ITrackService
             .Take(maxResults)
             .ToListAsync(cancellationToken);
 
-        return userTracks.Select(ut => MapToDto(ut, caller.UserId)).ToList();
+        return await MapListAsync(userTracks, caller.UserId, cancellationToken);
     }
 
     /// <summary>
@@ -171,7 +171,7 @@ public sealed class TrackService : ITrackService
             .Take(count)
             .ToListAsync(cancellationToken);
 
-        return userTracks.Select(ut => MapToDto(ut, caller.UserId)).ToList();
+        return await MapListAsync(userTracks, caller.UserId, cancellationToken);
     }
 
     /// <summary>
@@ -192,7 +192,7 @@ public sealed class TrackService : ITrackService
             .Take(count)
             .ToListAsync(cancellationToken);
 
-        return userTracks.Select(ut => MapToDto(ut, caller.UserId)).ToList();
+        return await MapListAsync(userTracks, caller.UserId, cancellationToken);
     }
 
     /// <summary>
@@ -272,7 +272,7 @@ public sealed class TrackService : ITrackService
         var trackMap = userTracks.ToDictionary(ut => ut.Id);
         return starredTrackIds
             .Where(id => trackMap.ContainsKey(id))
-            .Select(id => MapToDto(trackMap[id], caller.UserId))
+            .Select(id => MapToDto(trackMap[id], isStarred: true))
             .ToList();
     }
 
@@ -318,6 +318,31 @@ public sealed class TrackService : ITrackService
             s.UserId == userId && s.ItemType == StarredItemType.Track && s.ItemId == userTrack.Id);
 
         return MapToDto(userTrack, isStarred);
+    }
+
+    /// <summary>
+    /// Maps a page of tracks, resolving the starred flags with one query instead of one per track.
+    /// </summary>
+    private async Task<List<TrackDto>> MapListAsync(
+        IReadOnlyCollection<UserTrack> userTracks,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        if (userTracks.Count == 0)
+        {
+            return [];
+        }
+
+        var trackIds = userTracks.Select(ut => ut.Id).ToList();
+        var starred = (await _db.StarredItems
+                .Where(s => s.UserId == userId
+                    && s.ItemType == StarredItemType.Track
+                    && trackIds.Contains(s.ItemId))
+                .Select(s => s.ItemId)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        return userTracks.Select(ut => MapToDto(ut, starred.Contains(ut.Id))).ToList();
     }
 
     /// <summary>

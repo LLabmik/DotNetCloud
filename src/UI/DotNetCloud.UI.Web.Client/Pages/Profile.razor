@@ -203,7 +203,7 @@ else
                     }
                     else if (IsMfaEnabled)
                     {
-                        <button class="btn btn-sm btn-outline" @onclick="DisableMfaAsync"
+                        <button class="btn btn-sm btn-outline" @onclick="StartDisableMfa"
                                 disabled="@_mfaBusy">Disable</button>
                     }
                     else
@@ -260,6 +260,36 @@ else
                     <button class="btn btn-primary" @onclick="UseExistingMfa">Use existing authenticator</button>
                     <button class="btn btn-outline" @onclick="StartFreshMfa">Start fresh</button>
                     <button class="btn btn-outline" @onclick="CancelMfaChoice">Cancel</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (_showMfaDisable)
+    {
+        <div class="dialog-overlay" @onclick="CancelDisableMfa">
+            <div class="dialog" @onclick:stopPropagation="true">
+                <div class="dialog-header">
+                    <h3>Disable Two-Factor Authentication</h3>
+                    <button class="btn-icon" @onclick="CancelDisableMfa" aria-label="Close" title="Close">X</button>
+                </div>
+                <div class="dialog-body">
+                    <p>
+                        Your account will be protected by your password only. Your authenticator entry
+                        is kept so you can turn it back on later. Enter a code from your authenticator
+                        app, or one of your recovery codes, to confirm.
+                    </p>
+                    <label class="profile-field-label" for="mfa-disable-code">Authenticator or recovery code</label>
+                    <input id="mfa-disable-code" type="text" class="input" autocomplete="one-time-code"
+                           @bind="_mfaDisableCode" @bind:event="oninput" disabled="@_mfaBusy" />
+                    @if (!string.IsNullOrEmpty(_mfaDisableError))
+                    {
+                        <p class="text-danger profile-msg">@_mfaDisableError</p>
+                    }
+                </div>
+                <div class="dialog-footer mfa-choice-actions">
+                    <button class="btn btn-primary" @onclick="ConfirmDisableMfaAsync" disabled="@_mfaBusy">Disable</button>
+                    <button class="btn btn-outline" @onclick="CancelDisableMfa" disabled="@_mfaBusy">Cancel</button>
                 </div>
             </div>
         </div>
