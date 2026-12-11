@@ -179,10 +179,10 @@ public sealed class ClientUpdateService : IClientUpdateService
 
         _logger.LogInformation("Download complete: {Path} ({Bytes} bytes).", destPath, bytesRead);
 
-        bool verified;
+        string verifiedHash;
         try
         {
-            verified = await VerifyChecksumAsync(asset, destPath, ct);
+            verifiedHash = await VerifyChecksumAsync(asset, destPath, ct);
         }
         catch
         {
@@ -190,12 +190,16 @@ public sealed class ClientUpdateService : IClientUpdateService
             throw;
         }
 
+        // Sidecar for the apply step: the file is user-writable and is reopened minutes later, so
+        // the hash must travel with it instead of being trusted from download time.
+        await File.WriteAllTextAsync(destPath + ".sha256", verifiedHash, ct);
+
         return new DownloadedUpdate
         {
             FilePath = destPath,
             FileName = safeName,
             SizeBytes = bytesRead,
-            Sha256Verified = verified,
+            Sha256Verified = true,
         };
     }
 
@@ -206,6 +210,22 @@ public sealed class ClientUpdateService : IClientUpdateService
 
         if (!File.Exists(downloadPath))
             throw new FileNotFoundException("Downloaded update file not found.", downloadPath);
+
+        // Re-verify immediately before handing an elevated helper a directory to copy. Anything
+        // that rewrote the archive after download is caught here.
+        var sidecarPath = downloadPath + ".sha256";
+        if (!File.Exists(sidecarPath))
+            throw new InvalidOperationException(
+                "Refusing to apply an update that has no recorded checksum.");
+
+        var expectedHash = (await File.ReadAllTextAsync(sidecarPath, ct)).Trim();
+        await using (var verifyStream = File.OpenRead(downloadPath))
+        {
+            var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(verifyStream, ct)).ToLowerInvariant();
+            if (!string.Equals(actualHash, expectedHash, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "Refusing to apply an update whose file changed after it was verified.");
+        }
 
         var installDir = AppContext.BaseDirectory;
         _logger.LogInformation("Applying update from {Path} to {InstallDir}.", downloadPath, installDir);
@@ -702,12 +722,14 @@ public sealed class ClientUpdateService : IClientUpdateService
         };
     }
 
-    private async Task<bool> VerifyChecksumAsync(ReleaseAsset asset, string filePath, CancellationToken ct)
+    private async Task<string> VerifyChecksumAsync(ReleaseAsset asset, string filePath, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(asset.Sha256Checksum))
         {
-            _logger.LogWarning("SHA256 checksum not available for {Asset}; skipping verification.", asset.Name);
-            return false;
+            // Fail closed. An update that cannot be verified must not be installed, especially by
+            // the elevated helper this client launches.
+            throw new InvalidOperationException(
+                $"No SHA-256 checksum is published for {asset.Name}; refusing to use an unverifiable update.");
         }
 
         // GitHub digests look like "sha256:abcdef…" — strip the algorithm prefix if present.
@@ -727,7 +749,7 @@ public sealed class ClientUpdateService : IClientUpdateService
         }
 
         _logger.LogInformation("SHA256 checksum verified for {Asset}.", asset.Name);
-        return true;
+        return actual;
     }
 
     private static string GetCurrentVersion()

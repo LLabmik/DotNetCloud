@@ -1137,8 +1137,24 @@ public class AdminController : ApiControllerBase
         // Never trust the client's file name: the extension is fixed and the name is generated.
         var path = Path.Combine(directory, Guid.CreateVersion7().ToString("N") + ModulePackageFormat.Extension);
 
-        await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        await file.CopyToAsync(stream, cancellationToken);
+        await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await file.CopyToAsync(stream, cancellationToken);
+        }
+
+        // Verification requires the conventional <id>-<version>.dncpkg name. Rename the temporary
+        // GUID file to that name after reading its manifest; otherwise every upload from this page
+        // was rejected with PACKAGE_FILENAME_INVALID and the only install path left was
+        // --allow-unverified.
+        var manifest = await ModulePackageManifest.TryReadAsync(path, cancellationToken);
+        if (manifest is not null)
+        {
+            var canonicalPath = Path.Combine(
+                directory,
+                ModulePackageFormat.BuildFileName(manifest.Id, manifest.Version));
+            System.IO.File.Move(path, canonicalPath, overwrite: true);
+            return canonicalPath;
+        }
 
         return path;
     }

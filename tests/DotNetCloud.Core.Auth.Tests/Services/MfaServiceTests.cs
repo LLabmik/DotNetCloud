@@ -58,7 +58,7 @@ public class MfaServiceTests
 
         // Assert
         Assert.AreEqual(10, response.Codes.Count);
-        Assert.IsTrue(response.Codes.All(c => c.Length == 8));
+        Assert.IsTrue(response.Codes.All(c => c.Length == 10));
     }
 
     [TestMethod]
@@ -240,7 +240,6 @@ public class MfaServiceTests
     {
         var dbName = $"MfaBackupPersistenceTests_{Guid.NewGuid():N}";
         Guid userId;
-        string codeHash;
 
         using (var seed = CreateNoTrackingContext(dbName))
         {
@@ -251,15 +250,16 @@ public class MfaServiceTests
             userId = Guid.CreateVersion7();
             var response = await service.GenerateBackupCodesAsync(userId);
             var validCode = response.Codes[0];
-            codeHash = ComputeHash(validCode);
 
             var result = await service.UseBackupCodeAsync(userId, validCode);
             Assert.IsTrue(result);
         }
 
         using var verify = CreateNoTrackingContext(dbName);
+        // Salting makes the stored hash different from a recomputed one; the used row is found
+        // by owner and state instead.
         var used = await verify.UserBackupCodes.AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CodeHash == codeHash);
+            .FirstOrDefaultAsync(c => c.UserId == userId && c.IsUsed);
         Assert.IsNotNull(used);
         Assert.IsTrue(used!.IsUsed);
         Assert.IsNotNull(used.UsedAt);
@@ -420,10 +420,4 @@ public class MfaServiceTests
                 .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
                 .Options,
             new PostgreSqlNamingStrategy());
-
-    private static string ComputeHash(string code)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(code.ToUpperInvariant()));
-        return Convert.ToHexString(bytes);
-    }
 }

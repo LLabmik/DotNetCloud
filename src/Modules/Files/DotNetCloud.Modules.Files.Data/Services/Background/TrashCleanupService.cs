@@ -88,10 +88,14 @@ internal sealed class TrashCleanupService : BackgroundService
                 ? DateTime.UtcNow - TimeSpan.FromDays(_options.RetentionDays)
                 : (DateTime?)null;
 
-            // Get all deleted items (we'll filter per-org retention in memory)
+            // Oldest first, in bounded batches. Loading every deleted row in the system made this
+            // job's memory grow with the whole instance; expired rows are deleted as we go, so the
+            // next cycle sees the next batch.
             var allTrash = await db.FileNodes
                 .IgnoreQueryFilters()
                 .Where(n => n.IsDeleted && n.DeletedAt.HasValue)
+                .OrderBy(n => n.DeletedAt)
+                .Take(2000)
                 .ToListAsync(cancellationToken);
 
             if (allTrash.Count == 0)
@@ -200,32 +204,37 @@ internal sealed class TrashCleanupService : BackgroundService
             .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
             .ToListAsync(cancellationToken);
 
-        foreach (var chunk in orphanChunks)
-        {
-            try
-            {
-                await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
-            }
-
-            db.FileChunks.Remove(chunk);
-        }
-
         if (orphanChunks.Count > 0)
         {
+            // Row first, bytes second. The old order unlinked a blob and committed the row delete
+            // afterwards; an upload that referenced the chunk in that window lost its payload with
+            // no error. If the commit loses a race, the blob is simply reclaimed next cycle.
+            db.FileChunks.RemoveRange(orphanChunks);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Garbage-collected {Count} unreferenced chunks", orphanChunks.Count);
             }
             catch (DbUpdateConcurrencyException)
             {
-                // Another service (e.g. UploadSessionCleanup) already deleted some of these chunks
+                // Another service already deleted some of these chunks. The remaining rows stay
+                // and their blobs are retried on the next pass.
                 _logger.LogDebug("Chunk GC had concurrency conflict (another service already cleaned some chunks)");
+                return;
             }
+
+            foreach (var chunk in orphanChunks)
+            {
+                try
+                {
+                    await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
+                }
+            }
+
+            _logger.LogInformation("Garbage-collected {Count} unreferenced chunks", orphanChunks.Count);
         }
     }
 

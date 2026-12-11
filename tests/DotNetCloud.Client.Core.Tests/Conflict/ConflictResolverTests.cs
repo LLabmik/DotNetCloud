@@ -38,7 +38,7 @@ public class ConflictResolverTests
     // ── ResolveAsync: fallback (conflict copy) ──────────────────────────────
 
     [TestMethod]
-    public async Task ResolveAsync_MovesLocalFileToConflictCopy()
+    public async Task ResolveAsync_CopiesLocalFileToConflictCopy()
     {
         var localPath = Path.Combine(_tempDir, "report.docx");
         await File.WriteAllTextAsync(localPath, "original content");
@@ -51,9 +51,11 @@ public class ConflictResolverTests
         });
 
         Assert.AreEqual(ConflictResolutionOutcome.ConflictCopyCreated, outcome);
-        Assert.IsFalse(File.Exists(localPath), "Original path should be renamed.");
+        // The original stays in place so a failed server download cannot look like a local delete.
+        Assert.IsTrue(File.Exists(localPath), "Original path must remain until the server copy is downloaded.");
         var conflictFiles = Directory.GetFiles(_tempDir, "*conflict*");
         Assert.AreEqual(1, conflictFiles.Length);
+        Assert.AreEqual("original content", await File.ReadAllTextAsync(conflictFiles[0]));
     }
 
     [TestMethod]

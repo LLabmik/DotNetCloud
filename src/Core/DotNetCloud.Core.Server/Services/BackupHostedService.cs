@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,7 +20,10 @@ public sealed class BackupHostedService : BackgroundService
     private readonly IBackgroundServiceTracker _tracker;
     private readonly ILogger<BackupHostedService> _logger;
 
-    private DateTime? _lastScheduledBackupDate;
+    // "Last successful scheduled backup" is persisted in system settings, not held in memory:
+    // a restart after the scheduled time otherwise ran a full backup on every deploy or crash,
+    // and a failure was never retried because the in-memory date had already advanced.
+    private const string LastScheduledRunSetting = "Backup:LastScheduledRunUtc";
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BackupHostedService"/> class.
@@ -91,21 +95,28 @@ public sealed class BackupHostedService : BackgroundService
         var now = DateTime.UtcNow;
         var todayScheduled = now.Date.Add(scheduledTime.ToTimeSpan());
 
+        var lastRunRaw = GetStringSetting(settings, LastScheduledRunSetting);
+        var lastRunDate = DateTime.TryParse(
+            lastRunRaw,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+            out var parsedLastRun)
+            ? parsedLastRun.Date
+            : (DateTime?)null;
+
         // Determine if we should run now
         var shouldRun = scheduleStr.ToLowerInvariant() switch
         {
-            "daily" => now >= todayScheduled && _lastScheduledBackupDate != now.Date,
+            "daily" => now >= todayScheduled && lastRunDate != now.Date,
             "weekly" => now.DayOfWeek.ToString().Equals(dayOfWeekStr, StringComparison.OrdinalIgnoreCase)
                         && now >= todayScheduled
-                        && _lastScheduledBackupDate != now.Date,
+                        && lastRunDate != now.Date,
             "manual" => false,
             _ => false,
         };
 
         if (!shouldRun)
             return;
-
-        _lastScheduledBackupDate = now.Date;
 
         _logger.LogInformation("Starting scheduled backup (schedule: {Schedule}, time: {Time} UTC).",
             scheduleStr, timeStr);
@@ -123,6 +134,14 @@ public sealed class BackupHostedService : BackgroundService
 
             if (result.Success)
             {
+                // Only a completed backup advances the schedule; a failed attempt is retried on
+                // the next poll instead of waiting a day.
+                await settingsService.UpsertSettingAsync(Module, LastScheduledRunSetting, new UpsertSystemSettingDto
+                {
+                    Value = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    Description = "Last successful scheduled backup (UTC).",
+                });
+
                 _tracker.RecordRun(ServiceName, DateTimeOffset.UtcNow, sw.Elapsed, true,
                     $"Backup completed: {result.FilePath} ({result.FileCount} files, {result.SizeBytes:N0} bytes)");
 

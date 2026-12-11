@@ -21,12 +21,12 @@ internal sealed class ModuleFrameTicketService : IModuleFrameTickets
 
     /// <summary>How long a freshly issued ticket is valid.</summary>
     /// <remarks>
-    /// Fifteen minutes was too short for a real session: a viewer left open past it had every API
-    /// call refused (401) with no way to re-mint the ticket except reloading the shell, which threw
-    /// away whatever the frame was in the middle of. A day-length session is the unit users think in;
-    /// <c>Modules:Ui:FrameTicketMinutes</c> overrides it.
+    /// One hour keeps a working session usable while bounding how long a URL that leaked into
+    /// browser history or a proxy log remains a credential. Adoption also re-checks that the user
+    /// is still active, so disabling an account takes effect within a minute even if the ticket has
+    /// not expired. <c>Modules:Ui:FrameTicketMinutes</c> overrides it.
     /// </remarks>
-    internal static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
 
     /// <summary>
     /// How close to expiry a cached ticket may get before a new one is minted.

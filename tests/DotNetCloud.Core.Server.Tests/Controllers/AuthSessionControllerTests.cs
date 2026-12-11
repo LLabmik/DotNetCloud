@@ -21,6 +21,7 @@ public sealed class AuthSessionControllerTests
     private Mock<IAccountCredentialInvalidator> _credentialInvalidatorMock = null!;
     private Mock<ILogger<AuthSessionController>> _loggerMock = null!;
     private Mock<IAuditLogger> _auditLoggerMock = null!;
+    private Mock<IMfaService> _mfaServiceMock = null!;
     private AuthSessionController _controller = null!;
 
     [TestInitialize]
@@ -42,6 +43,7 @@ public sealed class AuthSessionControllerTests
         _credentialInvalidatorMock = new Mock<IAccountCredentialInvalidator>();
         _loggerMock = new Mock<ILogger<AuthSessionController>>();
         _auditLoggerMock = new Mock<IAuditLogger>();
+        _mfaServiceMock = new Mock<IMfaService>();
 
         // The form login checks the account state before accepting credentials, so the default
         // lookup resolves an active account. Individual tests override this.
@@ -61,6 +63,7 @@ public sealed class AuthSessionControllerTests
             _adminSettingsMock.Object,
             _credentialInvalidatorMock.Object,
             _auditLoggerMock.Object,
+            _mfaServiceMock.Object,
             _loggerMock.Object)
         {
             ControllerContext = new ControllerContext

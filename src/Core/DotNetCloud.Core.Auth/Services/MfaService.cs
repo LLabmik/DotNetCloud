@@ -17,7 +17,11 @@ namespace DotNetCloud.Core.Auth.Services;
 public sealed class MfaService : IMfaService
 {
     private const int BackupCodeCount = 10;
-    private const int BackupCodeLength = 8;
+    private const int BackupCodeLength = 10;
+
+    // A salted, deliberately-slow PBKDF2 hash. The old bare SHA-256 let a leaked table be
+    // brute-forced offline in minutes; this makes each guess expensive even with the data.
+    private static readonly PasswordHasher<ApplicationUser> BackupCodeHasher = new();
 
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly CoreDbContext _dbContext;
@@ -159,11 +163,14 @@ public sealed class MfaService : IMfaService
     /// <inheritdoc/>
     public async Task<bool> UseBackupCodeAsync(Guid userId, string code)
     {
-        var hash = HashCode(code);
-
-        var backupCode = await _dbContext.UserBackupCodes
+        // Hashes are salted, so the stored value cannot be compared in the query; check the
+        // (at most ten) unused codes for this user instead.
+        var unusedCodes = await _dbContext.UserBackupCodes
             .AsTracking()
-            .FirstOrDefaultAsync(c => c.UserId == userId && c.CodeHash == hash && !c.IsUsed);
+            .Where(c => c.UserId == userId && !c.IsUsed)
+            .ToListAsync();
+
+        var backupCode = unusedCodes.FirstOrDefault(c => VerifyCode(c.CodeHash, code));
 
         if (backupCode is null)
         {
@@ -239,11 +246,15 @@ public sealed class MfaService : IMfaService
         };
     }
 
-    private static string HashCode(string code)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(code.ToUpperInvariant()));
-        return Convert.ToHexString(bytes);
-    }
+    private static string NormalizeCode(string code) =>
+        code.Trim().Replace("-", string.Empty).Replace(" ", string.Empty).ToUpperInvariant();
+
+    private static string HashCode(string code) =>
+        BackupCodeHasher.HashPassword(null!, NormalizeCode(code));
+
+    private static bool VerifyCode(string storedHash, string code) =>
+        BackupCodeHasher.VerifyHashedPassword(null!, storedHash, NormalizeCode(code))
+        != PasswordVerificationResult.Failed;
 
     private static string GenerateRandomCode(int length)
     {

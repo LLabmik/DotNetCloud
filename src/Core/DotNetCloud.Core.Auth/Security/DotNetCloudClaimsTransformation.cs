@@ -20,6 +20,12 @@ namespace DotNetCloud.Core.Auth.Security;
 /// </remarks>
 public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
 {
+    /// <summary>
+    /// Claim emitted while <see cref="ApplicationUser.PasswordChangeRequired"/> is set. The
+    /// password-change middleware reads this instead of querying the database on every request.
+    /// </summary>
+    public const string PasswordChangeRequiredClaim = "dnc:pwd_change";
+
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
 
     private readonly UserManager<ApplicationUser> _userManager;
@@ -101,6 +107,11 @@ public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
         // Add DotNetCloud-specific claims
         claims.Add(new Claim("dnc:locale", user.Locale));
         claims.Add(new Claim("dnc:tz", user.Timezone));
+
+        if (user.PasswordChangeRequired)
+        {
+            claims.Add(new Claim(PasswordChangeRequiredClaim, "1"));
+        }
 
         return claims.AsReadOnly();
     }

@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotNetCloud.Core.Server.Controllers;
 
@@ -26,6 +28,7 @@ public sealed class AuthSessionController : ControllerBase
     private readonly IAdminSettingsService _adminSettings;
     private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly IAuditLogger _auditLogger;
+    private readonly IMfaService _mfaService;
     private readonly ILogger<AuthSessionController> _logger;
 
     /// <summary>
@@ -37,6 +40,7 @@ public sealed class AuthSessionController : ControllerBase
         IAdminSettingsService adminSettings,
         IAccountCredentialInvalidator credentialInvalidator,
         IAuditLogger auditLogger,
+        IMfaService mfaService,
         ILogger<AuthSessionController> logger)
     {
         _signInManager = signInManager;
@@ -44,6 +48,7 @@ public sealed class AuthSessionController : ControllerBase
         _adminSettings = adminSettings;
         _credentialInvalidator = credentialInvalidator;
         _auditLogger = auditLogger;
+        _mfaService = mfaService;
         _logger = logger;
     }
 
@@ -198,6 +203,11 @@ public sealed class AuthSessionController : ControllerBase
         user.PasswordChangeRequired = false;
         await _userManager.UpdateAsync(user);
 
+        // The claims transformation caches the "password change required" claim for five
+        // minutes. Drop it now so the next request sees the cleared flag instead of being
+        // bounced back to this page (which also blocked the MFA setup redirect).
+        HttpContext.RequestServices.GetService<IMemoryCache>()?.Remove($"claims:{user.Id}");
+
         // Everything issued under the old password must stop working: OpenIddict access and
         // refresh tokens included. The request token is deliberately not used — closing the tab
         // during a password change must not leave the stolen tokens alive. Then re-issue the cookie
@@ -252,6 +262,27 @@ public sealed class AuthSessionController : ControllerBase
             {
                 await LogMfaFailureAsync("locked-out");
                 return RedirectToMfaVerify("Account locked. Please try again later.", safeReturn);
+            }
+
+            // Recovery code fallback: the user still holds the short-lived two-factor cookie, so
+            // redeem the code and complete the ordinary cookie sign-in.
+            var twoFactorUser = await _signInManager.GetTwoFactorAuthenticationUserAsync();
+            if (twoFactorUser is not null
+                && await _mfaService.UseBackupCodeAsync(twoFactorUser.Id, code))
+            {
+                await _signInManager.SignInAsync(twoFactorUser, isPersistent: true);
+                await _auditLogger.LogAsync(new AuditEntry
+                {
+                    Caller = new CallerContext(twoFactorUser.Id, Array.Empty<string>(), CallerType.User),
+                    ModuleId = "dotnetcloud.core",
+                    Action = AuditAction.Update,
+                    EntityType = "User",
+                    EntityId = twoFactorUser.Id,
+                    Description = "backup-code-login",
+                });
+                _logger.LogInformation("MFA completed with a recovery code for user {UserId}", twoFactorUser.Id);
+                var backupTarget = await ResolveMfaPostLoginTargetAsync(safeReturn);
+                return LocalRedirect(backupTarget);
             }
 
             await LogMfaFailureAsync("invalid-code");

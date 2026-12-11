@@ -346,15 +346,9 @@ public static class RateLimitingConfiguration
 
     private static string GetClientIpAddress(HttpContext context)
     {
-        // Check for forwarded headers first (reverse proxy scenario)
-        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-        if (!string.IsNullOrEmpty(forwardedFor))
-        {
-            // Take the first IP which is the client's original IP
-            var firstIp = forwardedFor.Split(',', StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-            return firstIp;
-        }
-
+        // Use the connection address, never the raw header. UseForwardedHeaders has already
+        // rewritten RemoteIpAddress for trusted proxies, so this stays proxy-correct while a
+        // caller cannot pick its own rate-limit bucket by forging X-Forwarded-For.
         return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
     }
 

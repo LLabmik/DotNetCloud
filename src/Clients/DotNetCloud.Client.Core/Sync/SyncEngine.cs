@@ -2032,6 +2032,10 @@ public sealed class SyncEngine : ISyncEngine
                     }
                     catch (Exception ex)
                     {
+                        // Keep LocalPath as it is and drop the tracking record: the next scan then
+                        // treats the server node as untracked and downloads it, instead of seeing a
+                        // missing tracked file and queuing a delete for the server's copy.
+                        await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, localPath, cancellationToken);
                         _logger.LogWarning(ex,
                             "Failed to download server version for conflict-resolved file {Path}. " +
                             "Server version will be picked up on next sync cycle.",
@@ -2361,7 +2365,24 @@ public sealed class SyncEngine : ISyncEngine
                 }
             }
 
+            // Hash and timestamp BEFORE the transfer. Hashing after it recorded whatever the file
+            // had become during the upload, so an in-place edit left the record claiming "synced"
+            // for bytes the server never received — and the bad copy was never corrected.
+            // The hash is taken from the very stream that is uploaded (after VSS/lock handling),
+            // and the stream is rewound, so it describes the exact bytes being sent.
+            var preUploadWriteUtc = File.GetLastWriteTimeUtc(upload.LocalPath);
+            var preUploadLength = new FileInfo(upload.LocalPath).Length;
+
             await using var fileStream = await OpenFileForSyncAsync(upload.LocalPath, cancellationToken);
+
+            if (!fileStream.CanSeek)
+            {
+                throw new NotSupportedException(
+                    "A seekable stream is required to hash a file before uploading it.");
+            }
+
+            var hash = await ComputeStreamHashAsync(fileStream, cancellationToken);
+            fileStream.Position = 0;
 
             // Resolve the parent folder's server-side NodeId so the file is placed in the
             // correct directory rather than being flattened to root.
@@ -2380,18 +2401,45 @@ public sealed class SyncEngine : ISyncEngine
                 TotalChunks = 0,
             });
 
-            // Always compute the local SHA256 hash for rename detection compatibility.
-            // The server returns manifest-based hashes (computed from chunk hashes) which
-            // differ from direct SHA256 — using the server hash breaks rename detection
-            // (ScanLocalDirectoryAsync compares local SHA256 against stored ContentHash).
-            var hash = await ComputeFileHashAsync(upload.LocalPath, cancellationToken);
+            // The user deleted the file while it was uploading. Undo the server-side node and stop
+            // retrying; otherwise the next retry recreates it and the next scan downloads it back.
+            if (!File.Exists(upload.LocalPath))
+            {
+                try
+                {
+                    await _api.DeleteAsync(uploadResult.NodeId, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Could not remove server node for {Path} after it was deleted during upload.",
+                        upload.LocalPath);
+                }
+
+                await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, upload.LocalPath, cancellationToken);
+                return;
+            }
+
+            var unchangedDuringUpload =
+                File.GetLastWriteTimeUtc(upload.LocalPath) == preUploadWriteUtc
+                && new FileInfo(upload.LocalPath).Length == preUploadLength;
+
+            if (!unchangedDuringUpload)
+            {
+                // Leave the old record in place so the next scan sees the change and uploads it.
+                _logger.LogInformation(
+                    "File {Path} changed during upload; it will be re-queued by the next scan instead of being marked synced.",
+                    upload.LocalPath);
+                return;
+            }
+
             await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
             {
                 LocalPath = upload.LocalPath,
                 NodeId = uploadResult.NodeId,
                 ContentHash = hash,
                 LastSyncedAt = DateTime.UtcNow,
-                LocalModifiedAt = File.GetLastWriteTimeUtc(upload.LocalPath),
+                LocalModifiedAt = preUploadWriteUtc,
                 PosixMode = posixMode,
             }, cancellationToken);
         }
@@ -2941,6 +2989,11 @@ public sealed class SyncEngine : ISyncEngine
         // Use shared-read mode so files open in other apps (e.g. Office) don't block hash computation.
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
+        return await ComputeStreamHashAsync(stream, cancellationToken);
+    }
+
+    private static async Task<string> ComputeStreamHashAsync(Stream stream, CancellationToken cancellationToken)
+    {
         var hash = await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken);
         return Convert.ToHexString(hash).ToLowerInvariant();
     }

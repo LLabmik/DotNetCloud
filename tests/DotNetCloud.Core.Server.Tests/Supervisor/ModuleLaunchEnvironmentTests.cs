@@ -54,9 +54,10 @@ public class ModuleLaunchEnvironmentTests
     }
 
     [TestMethod]
-    public void IsSandboxed_V1NonRequiredModule_ReturnsFalse()
+    public void IsSandboxed_V1NonRequiredModule_ReturnsTrue()
     {
-        Assert.IsFalse(ModuleLaunchEnvironment.IsSandboxed(Manifest("dotnetcloud.bookmarks", 1)));
+        // A v1 manifest must not opt a package out of the sandbox.
+        Assert.IsTrue(ModuleLaunchEnvironment.IsSandboxed(Manifest("dotnetcloud.bookmarks", 1)));
     }
 
     [TestMethod]
@@ -135,12 +136,32 @@ public class ModuleLaunchEnvironmentTests
     }
 
     [TestMethod]
-    public void Resolve_SandboxedWithLegacyLayoutFallbackAndOverrideEnabled_ForwardsLegacyDirectories()
+    public void Resolve_NonRequiredLegacyFallbackAndOverrideEnabled_RefusesLegacyDirectories()
     {
+        // Only architecturally required (core-bundled) modules may fall back to the core
+        // config/data directories; a non-required module cannot use the override to escape.
         var plan = ModuleLaunchEnvironment.Resolve(
             Manifest(SandboxedModuleId, 2),
             new ProcessSupervisorOptions { AllowLegacyAccess = true },
             SandboxedModuleId,
+            _dataRoot,
+            moduleConnectionString: null,
+            useLegacyLayout: true,
+            legacyConfigDirectory: "/etc/dotnetcloud",
+            legacyDataDirectory: "/var/lib/dotnetcloud");
+
+        Assert.IsNull(plan.Layout);
+        Assert.IsTrue(plan.LegacyDirectoriesRefused);
+        Assert.AreEqual(0, plan.Variables.Count);
+    }
+
+    [TestMethod]
+    public void Resolve_RequiredLegacyFallbackAndOverrideEnabled_ForwardsLegacyDirectories()
+    {
+        var plan = ModuleLaunchEnvironment.Resolve(
+            Manifest("dotnetcloud.files", 2),
+            new ProcessSupervisorOptions { AllowLegacyAccess = true },
+            "dotnetcloud.files",
             _dataRoot,
             moduleConnectionString: null,
             useLegacyLayout: true,
@@ -153,11 +174,10 @@ public class ModuleLaunchEnvironmentTests
             plan.Variables[ModuleLaunchEnvironment.LegacyConfigDirectoryVariable]);
         Assert.AreEqual("/var/lib/dotnetcloud",
             plan.Variables[ModuleLaunchEnvironment.LegacyDataDirectoryVariable]);
-        Assert.IsFalse(plan.Variables.ContainsKey(ModuleLaunchEnvironment.ModuleConfigDirectoryVariable));
     }
 
     [TestMethod]
-    public void Resolve_V1ModuleWithOverrideEnabled_ForwardsLegacyDirectories()
+    public void Resolve_V1NonRequiredModuleWithOverrideEnabled_RefusesLegacyDirectories()
     {
         var plan = ModuleLaunchEnvironment.Resolve(
             Manifest("dotnetcloud.bookmarks", 1),
@@ -170,8 +190,8 @@ public class ModuleLaunchEnvironmentTests
             legacyDataDirectory: null);
 
         Assert.IsNull(plan.Layout);
-        Assert.AreEqual("/etc/dotnetcloud",
-            plan.Variables[ModuleLaunchEnvironment.LegacyConfigDirectoryVariable]);
+        Assert.IsTrue(plan.LegacyDirectoriesRefused);
+        Assert.IsFalse(plan.Variables.ContainsKey(ModuleLaunchEnvironment.LegacyConfigDirectoryVariable));
         Assert.IsFalse(plan.Variables.ContainsKey(ModuleLaunchEnvironment.LegacyDataDirectoryVariable));
     }
 

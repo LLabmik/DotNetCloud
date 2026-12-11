@@ -41,13 +41,14 @@ internal static class ModuleLaunchEnvironment
     internal const string LegacyDataDirectoryVariable = "DOTNETCLOUD_DATA_DIR";
 
     /// <summary>
-    /// Determines whether a module runs in the sandboxed layout: a v2 manifest for a module that is
-    /// not required. Required modules stay core-managed regardless of manifest version.
+    /// Determines whether a module runs in the sandboxed layout. Every module that is not
+    /// architecturally required is sandboxed, regardless of manifest version — a v1 manifest used
+    /// to opt a package out of the sandbox and hand it the core config and data directories.
     /// </summary>
     /// <param name="manifest">The module manifest.</param>
     /// <returns><see langword="true"/> when the module is sandboxed.</returns>
     internal static bool IsSandboxed(ModuleManifestData manifest) =>
-        manifest.ManifestVersion >= 2 && !RequiredModules.IsRequired(manifest.Id);
+        !RequiredModules.IsRequired(manifest.Id);
 
     /// <summary>
     /// Resolves the directory environment for a module launch.
@@ -96,7 +97,9 @@ internal static class ModuleLaunchEnvironment
             return new ModuleLaunchEnvironmentPlan(sandboxVariables, layout, LegacyDirectoriesRefused: false);
         }
 
-        if (options.AllowLegacyAccess)
+        // Defence in depth: even with the transitional override, only an architecturally required
+        // (core-bundled) module may receive the process's config/data directories.
+        if (options.AllowLegacyAccess && RequiredModules.IsRequired(moduleId))
         {
             var legacyVariables = new Dictionary<string, string>(StringComparer.Ordinal);
 

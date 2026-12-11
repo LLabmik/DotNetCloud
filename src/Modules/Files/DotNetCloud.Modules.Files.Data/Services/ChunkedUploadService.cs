@@ -79,6 +79,16 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         // caller could name any folder or file node and write into another user's tree.
         await EnsureWriteAccessAsync(dto.TargetFileNodeId, dto.ParentId, caller, cancellationToken);
 
+        // A name is a single path segment. ValidateFilenameCompatibility only covers Windows
+        // illegal characters, so separators and dot-segments must be rejected explicitly — they
+        // would otherwise reach archive entries and client extractors.
+        if (string.IsNullOrWhiteSpace(dto.FileName)
+            || dto.FileName is "." or ".."
+            || dto.FileName.IndexOfAny(['/', '\\', '\0']) >= 0)
+        {
+            throw new Core.Errors.ValidationException("Name", "The file name is not valid.");
+        }
+
         FileService.ValidateFilenameCompatibility(dto.FileName, _fileSystemOptions);
 
         if (dto.TotalSize > _maxFileSizeBytes)

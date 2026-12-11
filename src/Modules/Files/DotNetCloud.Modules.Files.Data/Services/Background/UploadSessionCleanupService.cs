@@ -114,32 +114,34 @@ internal sealed class UploadSessionCleanupService : BackgroundService
             .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
             .ToListAsync(cancellationToken);
 
-        foreach (var chunk in orphanChunks)
-        {
-            try
-            {
-                await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
-            }
-
-            db.FileChunks.Remove(chunk);
-        }
-
         if (orphanChunks.Count > 0)
         {
+            // Row first, bytes second — see TrashCleanupService for why the old order could delete
+            // a blob that an upload had just started referencing.
+            db.FileChunks.RemoveRange(orphanChunks);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Garbage-collected {Count} orphaned chunks from failed upload sessions", orphanChunks.Count);
             }
             catch (DbUpdateConcurrencyException)
             {
-                // Another service (e.g. TrashCleanup) already deleted some of these chunks
                 _logger.LogDebug("Chunk GC had concurrency conflict (another service already cleaned some chunks)");
+                return;
             }
+
+            foreach (var chunk in orphanChunks)
+            {
+                try
+                {
+                    await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
+                }
+            }
+
+            _logger.LogInformation("Garbage-collected {Count} orphaned chunks from failed upload sessions", orphanChunks.Count);
         }
 
         // Purge finished session rows. Without this the table grows forever: every completed

@@ -23,7 +23,17 @@ public static class FilesServiceRegistration
     /// <summary>
     /// Registers all Files module service implementations in the DI container.
     /// </summary>
-    public static IServiceCollection AddFilesServices(this IServiceCollection services, IConfiguration? configuration = null)
+    /// <param name="services">The service collection.</param>
+    /// <param name="configuration">Optional configuration.</param>
+    /// <param name="includeBackgroundServices">
+    /// Whether to register the Files-owned background workers and event handlers. Modules that only
+    /// consume Files data (Music, Video) pass <see langword="false"/> so cleanup does not run in
+    /// three processes against the same rows.
+    /// </param>
+    public static IServiceCollection AddFilesServices(
+        this IServiceCollection services,
+        IConfiguration? configuration = null,
+        bool includeBackgroundServices = true)
     {
         services.TryAddSingleton<IBackgroundServiceTracker, BackgroundServiceTracker>();
 
@@ -81,15 +91,18 @@ public static class FilesServiceRegistration
         services.AddSingleton<IThumbnailService, ThumbnailService>();
         services.AddScoped<IMediaCaptureTimeService, MediaCaptureTimeService>();
 
-        // Event-driven thumbnail generation for uploaded images
-        services.AddSingleton<FileUploadedThumbnailHandler>();
-        services.AddSingleton<IEventHandler<FileUploadedEvent>>(sp =>
-            sp.GetRequiredService<FileUploadedThumbnailHandler>());
+        if (includeBackgroundServices)
+        {
+            // Event-driven thumbnail generation for uploaded images
+            services.AddSingleton<FileUploadedThumbnailHandler>();
+            services.AddSingleton<IEventHandler<FileUploadedEvent>>(sp =>
+                sp.GetRequiredService<FileUploadedThumbnailHandler>());
 
-        // User deletion cleanup — removes all files data when a user is deleted
-        services.AddSingleton<Events.UserDeletedEventSubscriber>();
-        services.AddSingleton<IEventHandler<UserDeletedEvent>>(sp =>
-            sp.GetRequiredService<Events.UserDeletedEventSubscriber>());
+            // User deletion cleanup — removes all files data when a user is deleted
+            services.AddSingleton<Events.UserDeletedEventSubscriber>();
+            services.AddSingleton<IEventHandler<UserDeletedEvent>>(sp =>
+                sp.GetRequiredService<Events.UserDeletedEventSubscriber>());
+        }
 
         // WOPI / Collabora services (Scoped for DB access)
         services.AddScoped<IWopiService, WopiService>();
@@ -158,28 +171,33 @@ public static class FilesServiceRegistration
         services.AddSingleton<IAdminSharedFolderMaintenanceScheduler>(sp => sp.GetRequiredService<AdminSharedFolderMaintenanceService>());
         services.AddHostedService(sp => sp.GetRequiredService<AdminSharedFolderMaintenanceService>());
 
-        // Background services
-        services.AddHostedService<UploadSessionCleanupService>();
-        services.AddHostedService<TrashCleanupService>();
-        services.AddHostedService<QuotaRecalculationService>();
-        services.AddHostedService<VersionCleanupService>();
-        services.AddHostedService<TempFileCleanupService>();
-        // ShareExpiryNotificationService is registered by the Files host alone — see
-        // AddShareExpiryNotifications below.
-        services.AddHostedService<ExpiredShareCleanupService>();
-        services.AddHostedService<WholeFileBlobSweepService>();
-
-        // One-shot backfill of EXIF capture times for image nodes that lack one (photos uploaded
-        // before the capture hook, or through a path that did not capture it).
-        services.AddHostedService<MediaCaptureBackfillService>();
-
-        // Drains the default-content provisioning queue (start-up sweep, daily pass, admin enqueue).
-        services.AddHostedService<DefaultUserContentRetryService>();
-
-        // The sweep above reclaims orphaned blobs; the audit below reports the mirror-image failure —
-        // a whole-file media version whose blob is missing entirely, which is silent data loss.
+        // Background services. Registered once, by the Files host only: Music and Video call this
+        // method for data access and must not start a second copy of every cleanup loop.
         services.AddScoped<IWholeFileBlobIntegrityService, WholeFileBlobIntegrityService>();
-        services.AddHostedService<WholeFileBlobIntegrityAuditService>();
+
+        if (includeBackgroundServices)
+        {
+            services.AddHostedService<UploadSessionCleanupService>();
+            services.AddHostedService<TrashCleanupService>();
+            services.AddHostedService<QuotaRecalculationService>();
+            services.AddHostedService<VersionCleanupService>();
+            services.AddHostedService<TempFileCleanupService>();
+            // ShareExpiryNotificationService is registered by the Files host alone — see
+            // AddShareExpiryNotifications below.
+            services.AddHostedService<ExpiredShareCleanupService>();
+            services.AddHostedService<WholeFileBlobSweepService>();
+
+            // One-shot backfill of EXIF capture times for image nodes that lack one (photos uploaded
+            // before the capture hook, or through a path that did not capture it).
+            services.AddHostedService<MediaCaptureBackfillService>();
+
+            // Drains the default-content provisioning queue (start-up sweep, daily pass, admin enqueue).
+            services.AddHostedService<DefaultUserContentRetryService>();
+
+            // The sweep above reclaims orphaned blobs; the audit below reports the mirror-image failure —
+            // a whole-file media version whose blob is missing entirely, which is silent data loss.
+            services.AddHostedService<WholeFileBlobIntegrityAuditService>();
+        }
 
         return services;
     }

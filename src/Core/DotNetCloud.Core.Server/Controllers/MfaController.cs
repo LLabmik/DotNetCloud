@@ -103,10 +103,18 @@ public class MfaController : ApiControllerBase
         }
 
         var verified = await _mfaService.VerifyTotpAsync(userId, request.Code);
+        var usedBackupCode = false;
 
         if (!verified)
         {
-            return BadRequest(new { success = false, error = new { code = "INVALID_CODE", message = "The TOTP code is invalid or expired." } });
+            // A recovery code is accepted in place of the authenticator code, and consumes the code.
+            usedBackupCode = await _mfaService.UseBackupCodeAsync(userId, request.Code);
+            verified = usedBackupCode;
+        }
+
+        if (!verified)
+        {
+            return BadRequest(new { success = false, error = new { code = "INVALID_CODE", message = "The verification code is invalid or expired." } });
         }
 
         await _auditLogger.LogAsync(new AuditEntry
@@ -116,9 +124,10 @@ public class MfaController : ApiControllerBase
             Action = AuditAction.Update,
             EntityType = "User",
             EntityId = userId,
-            Description = "totp-verified",
+            Description = usedBackupCode ? "backup-code-verified" : "totp-verified",
         });
-        _logger.LogInformation("TOTP verified for user {UserId}", userId);
+        _logger.LogInformation("MFA verified for user {UserId} (backup code: {UsedBackupCode})",
+            userId, usedBackupCode);
         return Ok(new { success = true, message = "TOTP verified successfully." });
     }
 
@@ -235,8 +244,9 @@ public class MfaController : ApiControllerBase
     /// <summary>
     /// Generate new backup codes for account recovery.
     /// </summary>
-    /// <returns>New backup codes (shown once, stored as SHA-256 hashes).</returns>
-    [HttpGet("backup-codes")]
+    /// <returns>New backup codes (shown once, stored as salted password hashes).</returns>
+    /// <remarks>POST, not GET: generating codes invalidates the existing set.</remarks>
+    [HttpPost("backup-codes")]
     public async Task<IActionResult> GenerateBackupCodesAsync()
     {
         if (!TryGetUserId(out var userId))

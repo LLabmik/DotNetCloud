@@ -16,6 +16,12 @@ namespace DotNetCloud.Modules.Files.Data.Services;
 /// </summary>
 internal sealed class DownloadService : IDownloadService
 {
+    /// <summary>
+    /// Caps simultaneous chunk reconstructions per host. Each one holds a full temporary copy of the
+    /// file, so an unbounded number can fill the data volume and break every user's uploads.
+    /// </summary>
+    private static readonly SemaphoreSlim RebuildSlots = new(3, 3);
+
     private readonly FilesDbContext _db;
     private readonly IFileStorageEngine _storageEngine;
     private readonly ILogger<DownloadService> _logger;
@@ -496,7 +502,7 @@ internal sealed class DownloadService : IDownloadService
 
         foreach (var child in children)
         {
-            var childPath = $"{pathPrefix}/{child.Name}";
+            var childPath = $"{pathPrefix}/{SanitizeArchiveEntryName(child.Name)}";
 
             if (child.NodeType == FileNodeType.Folder)
             {
@@ -510,6 +516,23 @@ internal sealed class DownloadService : IDownloadService
             if (zipStream.Length > _maxZipSizeBytes)
                 throw new ZipSizeLimitExceededException(_maxZipSizeBytes);
         }
+    }
+
+    /// <summary>
+    /// Makes one file name safe to use as a ZIP entry. A name such as <c>../../x</c> would write an
+    /// entry that escapes the extraction directory on the client, so separators and dot-segments
+    /// are removed here even if a bad row got past the upload gates.
+    /// </summary>
+    private static string SanitizeArchiveEntryName(string name)
+    {
+        var parts = name.Replace('\\', '/')
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => !string.Equals(part, ".", StringComparison.Ordinal)
+                        && !string.Equals(part, "..", StringComparison.Ordinal))
+            .ToArray();
+
+        var safe = string.Join('/', parts);
+        return string.IsNullOrEmpty(safe) ? "_" : safe;
     }
 
     private async Task AddFileToZipAsync(
@@ -752,64 +775,74 @@ internal sealed class DownloadService : IDownloadService
 
         var tempPath = Path.Combine(_tmpPath, $"dotnetcloud-download-{versionId:N}-{Guid.CreateVersion7():N}.bin");
 
+        await RebuildSlots.WaitAsync(cancellationToken);
         try
-        {
-            await using (var tempWrite = new FileStream(
-                tempPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                System.IO.FileShare.None,
-                bufferSize: 81920,
-                options: FileOptions.Asynchronous | FileOptions.SequentialScan))
-            {
-                foreach (var vc in versionChunks)
-                {
-                    // Zero-byte chunk contributes nothing to the output; skip storage I/O.
-                    if (vc.FileChunk!.Size == 0)
-                        continue;
-
-                    var chunkStream = await _storageEngine.OpenReadStreamAsync(vc.FileChunk.StoragePath, cancellationToken);
-                    if (chunkStream is null)
-                    {
-                        _logger.LogWarning("Chunk blob missing from storage for hash '{ChunkHash}' in version {VersionId}.",
-                            vc.FileChunk.ChunkHash, versionId);
-                        throw new NotFoundException(
-                            $"File content is unavailable: chunk '{vc.FileChunk.ChunkHash[..8]}…' blob is missing from storage.");
-                    }
-
-                    await using (chunkStream)
-                    {
-                        await chunkStream.CopyToAsync(tempWrite, cancellationToken);
-                    }
-                }
-            }
-
-            _logger.LogDebug("Reconstructed file from {ChunkCount} chunks for version {VersionId} into temp file.",
-                versionChunks.Count, versionId);
-
-            return new FileStream(
-                tempPath,
-                FileMode.Open,
-                FileAccess.Read,
-                System.IO.FileShare.Read,
-                bufferSize: 81920,
-                options: FileOptions.Asynchronous | FileOptions.SequentialScan);
-        }
-        catch
         {
             try
             {
-                if (File.Exists(tempPath))
+                await using (var tempWrite = new FileStream(
+                    tempPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    System.IO.FileShare.None,
+                    bufferSize: 81920,
+                    options: FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
-                    File.Delete(tempPath);
+                    foreach (var vc in versionChunks)
+                    {
+                        // Zero-byte chunk contributes nothing to the output; skip storage I/O.
+                        if (vc.FileChunk!.Size == 0)
+                            continue;
+
+                        var chunkStream = await _storageEngine.OpenReadStreamAsync(vc.FileChunk.StoragePath, cancellationToken);
+                        if (chunkStream is null)
+                        {
+                            _logger.LogWarning("Chunk blob missing from storage for hash '{ChunkHash}' in version {VersionId}.",
+                                vc.FileChunk.ChunkHash, versionId);
+                            throw new NotFoundException(
+                                $"File content is unavailable: chunk '{vc.FileChunk.ChunkHash[..8]}…' blob is missing from storage.");
+                        }
+
+                        await using (chunkStream)
+                        {
+                            await chunkStream.CopyToAsync(tempWrite, cancellationToken);
+                        }
+                    }
                 }
+
+                _logger.LogDebug("Reconstructed file from {ChunkCount} chunks for version {VersionId} into temp file.",
+                    versionChunks.Count, versionId);
+
+                // DeleteOnClose: the temp copy must not outlive the response. Without it a 20 GB
+                // download pinned 20 GB until the 6-hourly cleanup pass ran.
+                return new FileStream(
+                    tempPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    System.IO.FileShare.Read,
+                    bufferSize: 81920,
+                    options: FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
             }
             catch
             {
-                // Best-effort cleanup only.
-            }
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup only.
+                }
 
-            throw;
+                throw;
+            }
+        }
+        finally
+        {
+            RebuildSlots.Release();
         }
     }
 }

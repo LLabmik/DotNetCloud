@@ -1,25 +1,22 @@
-using DotNetCloud.Core.Data.Entities.Identity;
-using Microsoft.AspNetCore.Identity;
+using DotNetCloud.Core.Auth.Security;
 
 namespace DotNetCloud.Core.Server.Middleware;
 
 /// <summary>
-/// Middleware that enforces password change for users with <see cref="ApplicationUser.PasswordChangeRequired"/> set.
-/// Redirects authenticated users to the change-password page unless the request path is in the allowed list.
+/// Middleware that enforces a pending password change. API and OIDC endpoints are refused and
+/// page requests are redirected until the user changes it.
 /// </summary>
 public sealed class PasswordChangeRequiredMiddleware
 {
     private readonly RequestDelegate _next;
 
-    // Path prefixes that remain accessible even when PasswordChangeRequired is true.
-    // Includes auth pages, API endpoints, OpenIddict, and static assets needed to render the change-password page.
+    // Paths that still work while a password change is pending: the change-password flow itself
+    // plus the static assets needed to render it.
     private static readonly HashSet<string> AllowedPathPrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
         "/auth/change-password",
         "/auth/logout",
         "/auth/session/change-password",
-        "/api/",
-        "/connect/",
         "/css/",
         "/js/",
         "/_framework/",
@@ -28,6 +25,10 @@ public sealed class PasswordChangeRequiredMiddleware
         "/health",
         "/metrics",
     };
+
+    // API and OIDC endpoints are refused outright (not redirected) while the password is pending.
+    // Letting them through would hand out tokens and API access for the temporary password.
+    private static readonly string[] BlockedPathPrefixes = ["/api/", "/connect/"];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PasswordChangeRequiredMiddleware"/> class.
@@ -42,30 +43,55 @@ public sealed class PasswordChangeRequiredMiddleware
     /// Invokes the middleware.
     /// </summary>
     /// <param name="context">The HTTP context.</param>
-    /// <param name="userManager">The ASP.NET Core Identity user manager, injected by the middleware pipeline.</param>
     /// <returns>A task representing the middleware execution.</returns>
-    public async Task InvokeAsync(HttpContext context, UserManager<ApplicationUser> userManager)
+    public async Task InvokeAsync(HttpContext context)
     {
-        // Only enforce for authenticated users
-        if (context.User.Identity?.IsAuthenticated == true)
+        // The claim is added by DotNetCloudClaimsTransformation from the user row, so this
+        // middleware does not need a database round-trip on every request.
+        if (context.User.Identity?.IsAuthenticated == true
+            && context.User.HasClaim(DotNetCloudClaimsTransformation.PasswordChangeRequiredClaim, "1"))
         {
             var path = context.Request.Path.Value ?? string.Empty;
 
+            if (IsBlocked(path))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    success = false,
+                    error = new
+                    {
+                        code = "PASSWORD_CHANGE_REQUIRED",
+                        message = "Change your password before using the API."
+                    }
+                });
+                return;
+            }
+
             if (!IsPathAllowed(path))
             {
-                var user = await userManager.GetUserAsync(context.User);
-                if (user?.PasswordChangeRequired == true)
-                {
-                    // Preserve the original return URL through the redirect chain
-                    var returnUrl = Uri.EscapeDataString(
-                        path + context.Request.QueryString.ToUriComponent());
-                    context.Response.Redirect($"/auth/change-password?returnUrl={returnUrl}");
-                    return;
-                }
+                // Preserve the original return URL through the redirect chain
+                var returnUrl = Uri.EscapeDataString(
+                    path + context.Request.QueryString.ToUriComponent());
+                context.Response.Redirect($"/auth/change-password?returnUrl={returnUrl}");
+                return;
             }
         }
 
         await _next(context);
+    }
+
+    private static bool IsBlocked(string path)
+    {
+        foreach (var prefix in BlockedPathPrefixes)
+        {
+            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -11,10 +11,12 @@ using DotNetCloud.Modules.Files.Data.Services;
 using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Host.Protos;
 using DotNetCloud.Modules.Files.Models;
+using DotNetCloud.Modules.Files.Options;
 using DotNetCloud.Modules.Files.Services;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Security.Claims;
 
 namespace DotNetCloud.Modules.Files.Host.Services;
@@ -37,6 +39,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
     private readonly IFileService? _fileService;
+    private readonly IQuotaService? _quotaService;
+    private readonly long _maxFileSizeBytes;
+    private readonly int _maxChunkSizeBytes;
+    private readonly FileSystemOptions _fileSystemOptions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FilesGrpcService"/> class.
@@ -52,7 +58,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         DefaultUserContentProvisioner? defaultUserContentProvisioner = null,
         DefaultUserContentQueue? defaultUserContentQueue = null,
         IDownloadService? downloadService = null,
-        IFileService? fileService = null)
+        IFileService? fileService = null,
+        IQuotaService? quotaService = null,
+        IOptions<FileUploadOptions>? uploadOptions = null,
+        IOptions<FileSystemOptions>? fileSystemOptions = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -65,6 +74,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
         _fileService = fileService;
+        _quotaService = quotaService;
+        _maxFileSizeBytes = uploadOptions?.Value.MaxFileSizeBytes ?? new FileUploadOptions().MaxFileSizeBytes;
+        _maxChunkSizeBytes = uploadOptions?.Value.MaxChunkSizeBytes ?? new FileUploadOptions().MaxChunkSizeBytes;
+        _fileSystemOptions = fileSystemOptions?.Value ?? new FileSystemOptions();
     }
 
     /// <inheritdoc />
@@ -680,6 +693,72 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new InitiateUploadResponse { Success = false, ErrorMessage = callerError };
         }
 
+        // The gRPC path is used by Email attachments, media import and third-party modules, so it
+        // must apply the same gates as the REST upload: no separators in the name, a real size
+        // ceiling, a consistent manifest, and reserved quota.
+        var fileNameError = ValidateUploadFileName(request.FileName);
+        if (fileNameError is not null)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = fileNameError };
+        }
+
+        try
+        {
+            FileService.ValidateFilenameCompatibility(request.FileName, _fileSystemOptions);
+        }
+        catch (DotNetCloudException ex)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = ex.Message };
+        }
+
+        if (request.TotalSize > _maxFileSizeBytes)
+        {
+            return new InitiateUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"File size {request.TotalSize:N0} bytes exceeds the maximum allowed size of {_maxFileSizeBytes:N0} bytes."
+            };
+        }
+
+        if (request.ChunkHashes.Count == 0 && request.TotalSize > 0)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = "At least one chunk hash is required." };
+        }
+
+        if (request.ChunkSizes.Count > 0)
+        {
+            if (request.ChunkSizes.Count != request.ChunkHashes.Count)
+            {
+                return new InitiateUploadResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"ChunkSizes ({request.ChunkSizes.Count}) must match ChunkHashes ({request.ChunkHashes.Count})."
+                };
+            }
+
+            var declaredTotal = request.ChunkSizes.Sum(size => (long)size);
+            if (declaredTotal != request.TotalSize)
+            {
+                return new InitiateUploadResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"Declared chunk sizes sum to {declaredTotal:N0} bytes but TotalSize is {request.TotalSize:N0} bytes."
+                };
+            }
+        }
+
+        var reservedQuota = false;
+        if (_quotaService is not null && request.TotalSize > 0)
+        {
+            // The REST path creates the quota row first; a module user may never have had one.
+            await _quotaService.GetOrCreateQuotaAsync(userId, UserCaller(userId), context.CancellationToken);
+            reservedQuota = await _quotaService.TryReserveQuotaAsync(userId, request.TotalSize, context.CancellationToken);
+            if (!reservedQuota)
+            {
+                return new InitiateUploadResponse { Success = false, ErrorMessage = "Insufficient storage quota for this upload." };
+            }
+        }
+
         // Check which chunks already exist (deduplication)
         var existingHashes = await _db.FileChunks
             .AsNoTracking()
@@ -728,8 +807,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             UserId = userId
         };
 
-        _db.UploadSessions.Add(session);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        try
+        {
+            _db.UploadSessions.Add(session);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
+        catch
+        {
+            if (reservedQuota && _quotaService is not null)
+            {
+                await _quotaService.AdjustUsedBytesAsync(userId, -request.TotalSize, context.CancellationToken);
+            }
+
+            throw;
+        }
 
         _logger.LogInformation(
             "Upload session {SessionId} initiated for '{FileName}' ({TotalChunks} chunks, {Existing} existing)",
@@ -778,6 +869,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new UploadChunkResponse { Success = false, ErrorMessage = "Upload session is not active." };
         }
 
+        if (request.ChunkData.Length > _maxChunkSizeBytes)
+        {
+            return new UploadChunkResponse
+            {
+                Success = false,
+                ErrorMessage = $"Chunk of {request.ChunkData.Length:N0} bytes exceeds the maximum chunk size of {_maxChunkSizeBytes:N0} bytes."
+            };
+        }
+
+        if (request.ChunkData.Length > session.TotalSize)
+        {
+            return new UploadChunkResponse { Success = false, ErrorMessage = "Chunk is larger than the declared file size for this session." };
+        }
+
         var manifest = System.Text.Json.JsonSerializer.Deserialize<List<string>>(session.ChunkManifest) ?? [];
         if (!manifest.Contains(request.ChunkHash, StringComparer.OrdinalIgnoreCase))
         {
@@ -805,9 +910,9 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                 await _storageEngine.WriteChunkAsync(existingChunk.StoragePath, request.ChunkData.ToByteArray(), context.CancellationToken);
             }
 
-            await ChunkReferenceHelper.IncrementAsync(_db, existingChunk.Id, context.CancellationToken);
-            if (!ChunkReferenceHelper.IsInMemoryProvider(_db))
-                _db.Entry(existingChunk).State = EntityState.Detached;
+            // Reference counts are raised once, at completion (same as the REST path). Counting
+            // here leaked a reference for every abandoned session, which the orphan GC
+            // (ReferenceCount <= 0) could then never reclaim.
         }
         else
         {
@@ -978,42 +1083,66 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         };
         _db.FileVersions.Add(version);
 
-        // Link chunks to the version
+        // Every chunk named by the manifest must be present. Silently skipping a missing one wrote a
+        // version whose recorded size and hash did not match its bytes, and the truncated file
+        // downloaded with HTTP 200.
+        var manifestChunks = await _db.FileChunks
+            .Where(c => chunkHashes.Contains(c.ChunkHash))
+            .ToDictionaryAsync(c => c.ChunkHash, context.CancellationToken);
+
+        var missingChunks = chunkHashes.Where(h => !manifestChunks.ContainsKey(h)).ToList();
+        if (missingChunks.Count > 0)
+        {
+            return new CompleteUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"Missing {missingChunks.Count} chunk(s). Upload them before completing."
+            };
+        }
+
+        var actualSize = chunkHashes.Sum(h => manifestChunks[h].Size);
+        if (actualSize != session.TotalSize)
+        {
+            return new CompleteUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"The uploaded chunks total {actualSize:N0} bytes but the session declared {session.TotalSize:N0} bytes."
+            };
+        }
+
         for (var i = 0; i < chunkHashes.Count; i++)
         {
-            var chunk = await _db.FileChunks
-                .FirstOrDefaultAsync(c => c.ChunkHash == chunkHashes[i], context.CancellationToken);
-
-            if (chunk is not null)
+            _db.FileVersionChunks.Add(new FileVersionChunk
             {
-                _db.FileVersionChunks.Add(new FileVersionChunk
-                {
-                    FileVersionId = version.Id,
-                    FileChunkId = chunk.Id,
-                    SequenceIndex = i
-                });
-            }
+                FileVersionId = version.Id,
+                FileChunkId = manifestChunks[chunkHashes[i]].Id,
+                SequenceIndex = i
+            });
         }
 
         // Mark session complete
         session.Status = UploadSessionStatus.Completed;
         session.UpdatedAt = DateTime.UtcNow;
 
-        // Update user quota (use delta for update case, full size for new file)
-        if (quotaDelta != 0)
-        {
-            var quota = await _db.FileQuotas
-                .FirstOrDefaultAsync(q => q.UserId == userId, context.CancellationToken);
-
-            if (quota is not null)
-            {
-                quota.UsedBytes += quotaDelta;
-                quota.LastCalculatedAt = DateTime.UtcNow;
-                quota.UpdatedAt = DateTime.UtcNow;
-            }
-        }
+        // Sync clients read only rows with a SyncSequence. Without this, files created through
+        // Email, media import or a module upload were invisible to desktop and Android sync.
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, fileNode, userId, null, context.CancellationToken);
 
         await _db.SaveChangesAsync(context.CancellationToken);
+
+        // Quota was reserved at initiate time; release the difference. For a new file the delta is
+        // zero; for a version update it releases the old size. A manual UsedBytes += lost updates
+        // under concurrent uploads and never reserved anything.
+        var finalQuotaAdjustment = quotaDelta - session.TotalSize;
+        if (_quotaService is not null && finalQuotaAdjustment != 0)
+        {
+            await _quotaService.AdjustUsedBytesAsync(userId, finalQuotaAdjustment, context.CancellationToken);
+        }
+
+        await ChunkReferenceHelper.IncrementBatchAsync(
+            _db,
+            chunkHashes.Select(h => manifestChunks[h].Id).ToList(),
+            context.CancellationToken);
 
         // Apply the version retention policy right after the new version is written.
         var retentionOptions = await _versioningSettings.GetAsync(context.CancellationToken);
@@ -1532,6 +1661,24 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         error = string.Empty;
         return true;
+    }
+
+    private static CallerContext UserCaller(Guid userId) =>
+        new(userId, [], CallerType.User);
+
+    private static string? ValidateUploadFileName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..")
+        {
+            return "File name is required.";
+        }
+
+        if (name.IndexOfAny(['/', '\\', '\0']) >= 0)
+        {
+            return "File name must not contain path separators.";
+        }
+
+        return null;
     }
 
     private static FileNodeMessage ToMessage(FileNode node)
