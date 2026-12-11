@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -16,15 +17,21 @@ namespace DotNetCloud.Core.Server.Controllers;
 public class MfaController : ControllerBase
 {
     private readonly IMfaService _mfaService;
+    private readonly IAdminSettingsService _adminSettings;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<MfaController> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MfaController"/> class.
     /// </summary>
-    public MfaController(IMfaService mfaService, IAuditLogger auditLogger, ILogger<MfaController> logger)
+    public MfaController(
+        IMfaService mfaService,
+        IAdminSettingsService adminSettings,
+        IAuditLogger auditLogger,
+        ILogger<MfaController> logger)
     {
         _mfaService = mfaService ?? throw new ArgumentNullException(nameof(mfaService));
+        _adminSettings = adminSettings ?? throw new ArgumentNullException(nameof(adminSettings));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -102,6 +109,23 @@ public class MfaController : ControllerBase
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
+        }
+
+        // When the administrator requires TOTP for all users, turning it off is not allowed —
+        // the user would simply be redirected back to the enrollment page on the next request.
+        var allUsersSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+        if (allUsersSetting?.Value == "true")
+        {
+            return StatusCode(403, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MFA_REQUIRED",
+                    message = "Two-factor authentication is required for all users by your administrator and cannot be disabled."
+                }
+            });
         }
 
         await _mfaService.DisableMfaAsync(userId);

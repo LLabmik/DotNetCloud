@@ -8180,6 +8180,29 @@ Global search now updates in near-real-time when searchable content changes (cre
 
 ---
 
+## Mandatory TOTP for All Users (2026-12-10)
+
+> **Reference:** `docs/MASTER_PROJECT_PLAN.md` → "Mandatory TOTP for All Users"
+
+### Phase A — Admin-Controlled TOTP Requirement ✅
+
+- ✓ `SystemSettingKeys.MfaRequiredForAllUsers` constant (+ default `"false"`)
+- ✓ Default `dotnetcloud.core / MfaRequiredForAllUsers` setting seeded by `DbInitializer`
+- ✓ Form login redirects unenrolled users to `/auth/mfa-setup?returnUrl=…`
+- ✓ `AuthService.LoginAsync` throws `MFA_SETUP_REQUIRED` (no tokens issued)
+- ✓ `AuthController` returns `403 MFA_SETUP_REQUIRED`
+- ✓ `MfaSetupRequiredMiddleware` redirects every page request while unenrolled (policy cached 30 s)
+- ✓ `POST /api/v1/core/auth/mfa/totp/disable` refused (`403 MFA_REQUIRED`) while the policy is on
+- ✓ Admin → Settings "Security" card toggle for "Require TOTP for all users"
+- ✓ Unit tests (`AuthServiceTests`) + integration tests (`MfaPolicyIntegrationTests`)
+- ✓ First-login verification: self-registered and admin-created users (after forced password change)
+  start TOTP setup; generated code verifies, session released, next login challenged (`/auth/mfa-verify`)
+- ✓ `MfaPolicyDisabledIntegrationTests`: policy off → no enrollment detour; `AdminMfaRequired` alone
+  does not affect non-administrators
+- ✓ `MFA_SETUP_REQUIRED` documented in `docs/api/AUTHENTICATION.md` and `docs/api/ERROR_HANDLING.md`
+
+---
+
 ## Virtual File Syncing — Files On-Demand
 
 > **Reference:** `docs/VIRTUAL_FILE_SYNCING_PLAN.md`

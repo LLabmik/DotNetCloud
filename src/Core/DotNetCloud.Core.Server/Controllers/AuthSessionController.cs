@@ -105,24 +105,16 @@ public sealed class AuthSessionController : ControllerBase
                     return LocalRedirect($"/auth/change-password?returnUrl={encodedReturn}");
                 }
 
-                // Redirect to MFA setup if AdminMfaRequired system setting is enabled
-                // and this admin user hasn't completed TOTP enrollment yet.
-                // This applies to ALL admin users (existing and future), unlike the
-                // per-user MfaSetupRequired flag which only worked for the first seeded admin.
-                if (user is not null && !await _userManager.GetTwoFactorEnabledAsync(user))
+                // Redirect to MFA setup when the administrator requires TOTP for all users
+                // (or for admins only) and this user hasn't completed enrollment yet.
+                // This applies to ALL users (existing and future), unlike the per-user
+                // MfaSetupRequired flag which only worked for the first seeded admin.
+                if (user is not null && await RequiresMfaSetupAsync(user))
                 {
-                    var isAdmin = await _userManager.IsInRoleAsync(user, SystemRoleNames.Administrator);
-                    if (isAdmin)
-                    {
-                        var mfaSetting = await _adminSettings.GetSettingAsync(
-                            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminMfaRequired);
-                        if (mfaSetting?.Value == "true")
-                        {
-                            _logger.LogInformation(
-                                "AdminMfaRequired enabled: redirecting admin user {UserId} to MFA setup", user.Id);
-                            return LocalRedirect("/auth/mfa-setup");
-                        }
-                    }
+                    var safeTarget = IsSafeLocalReturnUrl(returnUrl) ? returnUrl! : "/";
+                    _logger.LogInformation(
+                        "MFA setup required: redirecting user {UserId} to MFA setup", user.Id);
+                    return LocalRedirect($"/auth/mfa-setup?returnUrl={Uri.EscapeDataString(safeTarget)}");
                 }
 
                 var target = await ResolvePostLoginTargetAsync(username, returnUrl);
@@ -352,6 +344,38 @@ public sealed class AuthSessionController : ControllerBase
             && !returnUrl.StartsWith("//", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Determines whether the user must complete TOTP enrollment before continuing.
+    /// </summary>
+    /// <remarks>
+    /// Returns <see langword="false"/> when TOTP is already enabled. Otherwise the
+    /// <c>MfaRequiredForAllUsers</c> setting applies to every account, and the
+    /// <c>AdminMfaRequired</c> setting applies to administrators only.
+    /// </remarks>
+    private async Task<bool> RequiresMfaSetupAsync(ApplicationUser user)
+    {
+        if (await _userManager.GetTwoFactorEnabledAsync(user))
+        {
+            return false;
+        }
+
+        var allUsersSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+        if (allUsersSetting?.Value == "true")
+        {
+            return true;
+        }
+
+        if (!await _userManager.IsInRoleAsync(user, SystemRoleNames.Administrator))
+        {
+            return false;
+        }
+
+        var adminSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminMfaRequired);
+        return adminSetting?.Value == "true";
+    }
+
     private async Task<string> ResolvePostLoginTargetAsync(string username, string? returnUrl)
     {
         var safeTarget = IsSafeLocalReturnUrl(returnUrl) ? returnUrl! : "/";
@@ -422,11 +446,37 @@ public sealed class AuthSessionController : ControllerBase
         // the ApplicationUser already tracked by PasswordSignInAsync in the same DbContext scope.
         var now = DateTime.UtcNow;
         var normalizedUsername = _userManager.NormalizeName(username);
-        var updated = await _userManager.Users
-            .Where(u => u.NormalizedUserName == normalizedUsername)
-            .ExecuteUpdateAsync(s => s.SetProperty(u => u.LastLoginAt, now));
-        if (updated == 0)
+
+        try
+        {
+            var updated = await _userManager.Users
+                .Where(u => u.NormalizedUserName == normalizedUsername)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.LastLoginAt, now));
+            if (updated == 0)
+                _logger.LogWarning("Could not persist LastLoginAt: user not found");
+            return;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The in-memory provider used by integration tests does not implement
+            // ExecuteUpdate. Fall back to a tracked update so other providers and tests
+            // still stamp the last-login time.
+            _logger.LogDebug(ex, "Bulk LastLoginAt update unavailable; falling back to a tracked update");
+        }
+
+        var user = await _userManager.FindByNameAsync(username);
+        if (user is null)
+        {
             _logger.LogWarning("Could not persist LastLoginAt: user not found");
+            return;
+        }
+
+        user.LastLoginAt = now;
+        var result = await _userManager.UpdateAsync(user);
+        if (!result.Succeeded)
+        {
+            _logger.LogWarning("Could not persist LastLoginAt: tracked update failed");
+        }
     }
 
 }

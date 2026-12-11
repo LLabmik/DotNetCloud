@@ -66,87 +66,88 @@ shape instead:
 
 ### Authentication & Authorization
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `INVALID_CREDENTIALS` | 401 | Wrong username/password, disabled/locked account, or invalid TOTP |
-| `MFA_REQUIRED` | 202 | Valid credentials but a TOTP code is required |
-| `PASSWORD_CHANGE_REQUIRED` | 403 | Closed-system account must change password first |
-| `AUTH_UNAUTHORIZED` | 401 | Missing or invalid authentication |
-| `AUTH_FORBIDDEN` | 403 | Insufficient permissions |
-| `AUTH_INVALID_TOKEN` | 401 | Token is malformed or invalid |
-| `AUTH_EMAIL_NOT_CONFIRMED` | 401 | Email address not yet confirmed |
-| `INVALID_REFRESH_TOKEN` | 401 | Refresh token is invalid or expired |
+| Code                       | HTTP Status | Description                                                                                                                  |
+| -------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_CREDENTIALS`      | 401         | Wrong username/password, disabled/locked account, or invalid TOTP                                                            |
+| `MFA_REQUIRED`             | 202         | Valid credentials but a TOTP code is required                                                                                |
+| `MFA_SETUP_REQUIRED`       | 403         | An administrator requires TOTP for all users and this account has not enrolled yet — sign in through the web UI to set it up |
+| `PASSWORD_CHANGE_REQUIRED` | 403         | Closed-system account must change password first                                                                             |
+| `AUTH_UNAUTHORIZED`        | 401         | Missing or invalid authentication                                                                                            |
+| `AUTH_FORBIDDEN`           | 403         | Insufficient permissions                                                                                                     |
+| `AUTH_INVALID_TOKEN`       | 401         | Token is malformed or invalid                                                                                                |
+| `AUTH_EMAIL_NOT_CONFIRMED` | 401         | Email address not yet confirmed                                                                                              |
+| `INVALID_REFRESH_TOKEN`    | 401         | Refresh token is invalid or expired                                                                                          |
 
 ### User & Identity
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `USER_NOT_FOUND` | 404 | User does not exist |
-| `USER_ALREADY_EXISTS` | 409 | User already registered |
-| `USER_EMAIL_ALREADY_IN_USE` | 409 | Email address is taken |
-| `USER_INVALID_EMAIL_FORMAT` | 400 | Email format is invalid |
-| `USER_WEAK_PASSWORD` | 400 | Password does not meet requirements |
-| `USER_PASSWORD_MISMATCH` | 400 | Current password is incorrect |
+| Code                        | HTTP Status | Description                         |
+| --------------------------- | ----------- | ----------------------------------- |
+| `USER_NOT_FOUND`            | 404         | User does not exist                 |
+| `USER_ALREADY_EXISTS`       | 409         | User already registered             |
+| `USER_EMAIL_ALREADY_IN_USE` | 409         | Email address is taken              |
+| `USER_INVALID_EMAIL_FORMAT` | 400         | Email format is invalid             |
+| `USER_WEAK_PASSWORD`        | 400         | Password does not meet requirements |
+| `USER_PASSWORD_MISMATCH`    | 400         | Current password is incorrect       |
 
 ### Organization & Teams
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `ORG_NOT_FOUND` | 404 | Organization does not exist |
-| `ORG_ALREADY_EXISTS` | 409 | Organization name is taken |
-| `TEAM_NOT_FOUND` | 404 | Team does not exist |
-| `TEAM_ALREADY_EXISTS` | 409 | Team name is taken within org |
-| `TEAM_NOT_MEMBER` | 403 | User is not a member of the team |
+| Code                  | HTTP Status | Description                      |
+| --------------------- | ----------- | -------------------------------- |
+| `ORG_NOT_FOUND`       | 404         | Organization does not exist      |
+| `ORG_ALREADY_EXISTS`  | 409         | Organization name is taken       |
+| `TEAM_NOT_FOUND`      | 404         | Team does not exist              |
+| `TEAM_ALREADY_EXISTS` | 409         | Team name is taken within org    |
+| `TEAM_NOT_MEMBER`     | 403         | User is not a member of the team |
 
 ### Capabilities & Permissions
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `CAP_NOT_GRANTED` | 403 | Module does not have the required capability |
-| `CAP_NOT_FOUND` | 404 | Capability does not exist |
-| `CAP_FORBIDDEN` | 403 | Capability is in the Forbidden tier |
-| `PERM_NOT_FOUND` | 404 | Permission does not exist |
-| `ROLE_NOT_FOUND` | 404 | Role does not exist |
-| `ROLE_ALREADY_EXISTS` | 409 | Role name is taken |
-| `ROLE_CANNOT_DELETE_SYSTEM` | 403 | System roles cannot be deleted |
+| Code                        | HTTP Status | Description                                  |
+| --------------------------- | ----------- | -------------------------------------------- |
+| `CAP_NOT_GRANTED`           | 403         | Module does not have the required capability |
+| `CAP_NOT_FOUND`             | 404         | Capability does not exist                    |
+| `CAP_FORBIDDEN`             | 403         | Capability is in the Forbidden tier          |
+| `PERM_NOT_FOUND`            | 404         | Permission does not exist                    |
+| `ROLE_NOT_FOUND`            | 404         | Role does not exist                          |
+| `ROLE_ALREADY_EXISTS`       | 409         | Role name is taken                           |
+| `ROLE_CANNOT_DELETE_SYSTEM` | 403         | System roles cannot be deleted               |
 
 ### Modules
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `MODULE_NOT_FOUND` | 404 | Module is not installed |
-| `MODULE_ALREADY_INSTALLED` | 409 | Module is already installed |
-| `MODULE_LOAD_FAILED` | 500 | Module failed to load |
-| `MODULE_INIT_FAILED` | 500 | Module initialization error |
-| `MODULE_DEPENDENCY_NOT_SATISFIED` | 400 | Required dependency not available |
-| `MODULE_VERSION_MISMATCH` | 400 | Module version incompatible |
-| `MODULE_INVALID_MANIFEST` | 400 | Module manifest validation failed |
+| Code                              | HTTP Status | Description                       |
+| --------------------------------- | ----------- | --------------------------------- |
+| `MODULE_NOT_FOUND`                | 404         | Module is not installed           |
+| `MODULE_ALREADY_INSTALLED`        | 409         | Module is already installed       |
+| `MODULE_LOAD_FAILED`              | 500         | Module failed to load             |
+| `MODULE_INIT_FAILED`              | 500         | Module initialization error       |
+| `MODULE_DEPENDENCY_NOT_SATISFIED` | 400         | Required dependency not available |
+| `MODULE_VERSION_MISMATCH`         | 400         | Module version incompatible       |
+| `MODULE_INVALID_MANIFEST`         | 400         | Module manifest validation failed |
 
 ### Events
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `EVENT_BUS_ERROR` | 500 | Internal event bus error |
-| `EVENT_HANDLER_ERROR` | 500 | Event handler threw an exception |
-| `EVENT_SUBSCRIPTION_FAILED` | 500 | Failed to subscribe to event |
+| Code                        | HTTP Status | Description                      |
+| --------------------------- | ----------- | -------------------------------- |
+| `EVENT_BUS_ERROR`           | 500         | Internal event bus error         |
+| `EVENT_HANDLER_ERROR`       | 500         | Event handler threw an exception |
+| `EVENT_SUBSCRIPTION_FAILED` | 500         | Failed to subscribe to event     |
 
 ### Database & Data
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `DB_CONNECTION_FAILED` | 503 | Cannot connect to database |
-| `DB_ERROR` | 500 | General database error |
-| `DB_ENTITY_NOT_FOUND` | 404 | Record not found |
-| `DB_ENTITY_ALREADY_EXISTS` | 409 | Duplicate record |
-| `DB_CONCURRENCY_CONFLICT` | 409 | Concurrent update conflict |
-| `DB_INVALID_OPERATION` | 400 | Invalid database operation |
+| Code                       | HTTP Status | Description                |
+| -------------------------- | ----------- | -------------------------- |
+| `DB_CONNECTION_FAILED`     | 503         | Cannot connect to database |
+| `DB_ERROR`                 | 500         | General database error     |
+| `DB_ENTITY_NOT_FOUND`      | 404         | Record not found           |
+| `DB_ENTITY_ALREADY_EXISTS` | 409         | Duplicate record           |
+| `DB_CONCURRENCY_CONFLICT`  | 409         | Concurrent update conflict |
+| `DB_INVALID_OPERATION`     | 400         | Invalid database operation |
 
 ### Validation
 
-| Code | HTTP Status | Description |
-|---|---|---|
-| `VALIDATION_ERROR` | 400 | General validation failure |
-| `VALIDATION_REQUIRED_FIELD` | 400 | A required field is missing |
+| Code                        | HTTP Status | Description                 |
+| --------------------------- | ----------- | --------------------------- |
+| `VALIDATION_ERROR`          | 400         | General validation failure  |
+| `VALIDATION_REQUIRED_FIELD` | 400         | A required field is missing |
 
 ---
 
@@ -154,17 +155,17 @@ shape instead:
 
 The `GlobalExceptionHandlerMiddleware` maps .NET exception types to HTTP status codes:
 
-| Exception Type | HTTP Status | Error Code |
-|---|---|---|
-| `UnauthorizedException` | 401 | `UNAUTHORIZED` |
-| `CapabilityNotGrantedException` | 403 | `CAP_NOT_GRANTED` |
-| `ValidationException` | 400 | `VALIDATION_ERROR` |
-| `ModuleNotFoundException` | 404 | `MODULE_NOT_FOUND` |
-| `ArgumentNullException` | 400 | `INVALID_ARGUMENT` |
-| `ArgumentException` | 400 | `INVALID_ARGUMENT` |
-| `InvalidOperationException` | 409 | `INVALID_OPERATION` |
-| `NotImplementedException` | 501 | `NOT_IMPLEMENTED` |
-| All other exceptions | 500 | `INTERNAL_ERROR` |
+| Exception Type                  | HTTP Status | Error Code          |
+| ------------------------------- | ----------- | ------------------- |
+| `UnauthorizedException`         | 401         | `UNAUTHORIZED`      |
+| `CapabilityNotGrantedException` | 403         | `CAP_NOT_GRANTED`   |
+| `ValidationException`           | 400         | `VALIDATION_ERROR`  |
+| `ModuleNotFoundException`       | 404         | `MODULE_NOT_FOUND`  |
+| `ArgumentNullException`         | 400         | `INVALID_ARGUMENT`  |
+| `ArgumentException`             | 400         | `INVALID_ARGUMENT`  |
+| `InvalidOperationException`     | 409         | `INVALID_OPERATION` |
+| `NotImplementedException`       | 501         | `NOT_IMPLEMENTED`   |
+| All other exceptions            | 500         | `INTERNAL_ERROR`    |
 
 ---
 
@@ -212,24 +213,24 @@ ASP.NET Core model validation errors are automatically handled and returned as s
 
 DotNetCloud defines custom exception types in `DotNetCloud.Core.Errors`:
 
-| Exception | Purpose |
-|---|---|
-| `CapabilityNotGrantedException` | Module lacks a required capability |
-| `ModuleNotFoundException` | Referenced module is not installed |
-| `UnauthorizedException` | Caller is not authenticated or lacks permissions |
-| `ValidationException` | Input data fails business validation |
+| Exception                       | Purpose                                          |
+| ------------------------------- | ------------------------------------------------ |
+| `CapabilityNotGrantedException` | Module lacks a required capability               |
+| `ModuleNotFoundException`       | Referenced module is not installed               |
+| `UnauthorizedException`         | Caller is not authenticated or lacks permissions |
+| `ValidationException`           | Input data fails business validation             |
 
 ---
 
 ## Development vs Production
 
-| Behavior | Development | Production |
-|---|---|---|
-| Stack traces in response | ✅ Included in `details` | ❌ Omitted |
-| Exception type in response | ✅ Included | ❌ Omitted |
-| Inner exception message | ✅ Included | ❌ Omitted |
-| Error logging | ✅ Verbose | ✅ Structured (no PII) |
-| Swagger UI | ✅ Available | ❌ Disabled |
+| Behavior                   | Development              | Production             |
+| -------------------------- | ------------------------ | ---------------------- |
+| Stack traces in response   | ✅ Included in `details` | ❌ Omitted             |
+| Exception type in response | ✅ Included              | ❌ Omitted             |
+| Inner exception message    | ✅ Included              | ❌ Omitted             |
+| Error logging              | ✅ Verbose               | ✅ Structured (no PII) |
+| Swagger UI                 | ✅ Available             | ❌ Disabled            |
 
 ---
 
@@ -238,10 +239,10 @@ DotNetCloud defines custom exception types in `DotNetCloud.Core.Errors`:
 ### Recommended Pattern
 
 ```javascript
-const response = await fetch('/api/v1/core/auth/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ email, password })
+const response = await fetch("/api/v1/core/auth/login", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email, password }),
 });
 
 const result = await response.json();
@@ -252,10 +253,10 @@ if (result.success) {
 } else {
   // Handle error by code
   switch (result.error?.code) {
-    case 'MFA_REQUIRED':
+    case "MFA_REQUIRED":
       // Redirect to MFA verification
       break;
-    case 'INVALID_CREDENTIALS':
+    case "INVALID_CREDENTIALS":
       // Show invalid credentials message
       break;
     default:
@@ -267,18 +268,18 @@ if (result.success) {
 
 ### HTTP Status Code Quick Reference
 
-| Status | Meaning | Action |
-|---|---|---|
-| 200 | Success | Process `data` field |
-| 202 | Accepted (MFA required) | Redirect to MFA flow |
-| 400 | Bad Request | Show validation errors |
-| 401 | Unauthorized | Redirect to login or refresh token |
-| 403 | Forbidden | Show permission denied message |
-| 404 | Not Found | Show not found message |
-| 409 | Conflict | Show conflict message (duplicate, etc.) |
-| 429 | Too Many Requests | Retry after `Retry-After` header |
-| 500 | Server Error | Show generic error, log for support |
-| 503 | Service Unavailable | Retry with backoff |
+| Status | Meaning                 | Action                                  |
+| ------ | ----------------------- | --------------------------------------- |
+| 200    | Success                 | Process `data` field                    |
+| 202    | Accepted (MFA required) | Redirect to MFA flow                    |
+| 400    | Bad Request             | Show validation errors                  |
+| 401    | Unauthorized            | Redirect to login or refresh token      |
+| 403    | Forbidden               | Show permission denied message          |
+| 404    | Not Found               | Show not found message                  |
+| 409    | Conflict                | Show conflict message (duplicate, etc.) |
+| 429    | Too Many Requests       | Retry after `Retry-After` header        |
+| 500    | Server Error            | Show generic error, log for support     |
+| 503    | Service Unavailable     | Retry with backoff                      |
 
 ---
 

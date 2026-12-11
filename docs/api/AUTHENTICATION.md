@@ -132,11 +132,12 @@ Complete MFA by re-posting `/login` with `totpCode`. The `/mfa/totp/verify` endp
 
 ### Error Responses
 
-| Code                  | HTTP Status | Cause                                   |
-| --------------------- | ----------- | --------------------------------------- |
-| `INVALID_CREDENTIALS`       | 401 | Wrong username/password, disabled or locked account, or invalid TOTP |
-| `MFA_REQUIRED`              | 202 | Valid credentials but a TOTP code is required |
-| `PASSWORD_CHANGE_REQUIRED`  | 403 | Closed-system account must change password first |
+| Code                       | HTTP Status | Cause                                                                                                                        |
+| -------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_CREDENTIALS`      | 401         | Wrong username/password, disabled or locked account, or invalid TOTP                                                         |
+| `MFA_REQUIRED`             | 202         | Valid credentials but a TOTP code is required                                                                                |
+| `MFA_SETUP_REQUIRED`       | 403         | An administrator requires TOTP for all users and this account has not enrolled yet — sign in through the web UI to set it up |
+| `PASSWORD_CHANGE_REQUIRED` | 403         | Closed-system account must change password first                                                                             |
 
 ---
 
@@ -190,11 +191,11 @@ Codes are shown **once** and stored as SHA-256 hashes in the database.
 
 ### Token Types
 
-| Token             | Lifetime                      | Storage                                         |
-| ----------------- | ----------------------------- | ----------------------------------------------- |
-| **Access Token**  | Short-lived (default: 1 hour) | Client memory or `Authorization: Bearer` header |
-| **Refresh Token** | Long-lived (default: 7 days; shipped config sets 14) | Client secure storage      |
-| **ID Token**      | Short-lived                   | Client (OIDC identity claims)                   |
+| Token             | Lifetime                                             | Storage                                         |
+| ----------------- | ---------------------------------------------------- | ----------------------------------------------- |
+| **Access Token**  | Short-lived (default: 1 hour)                        | Client memory or `Authorization: Bearer` header |
+| **Refresh Token** | Long-lived (default: 7 days; shipped config sets 14) | Client secure storage                           |
+| **ID Token**      | Short-lived                                          | Client (OIDC identity claims)                   |
 
 ### First-Party Desktop OAuth Client (Auto-Registered)
 

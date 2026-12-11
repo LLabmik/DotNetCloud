@@ -501,6 +501,99 @@ public class AuthServiceTests
         Assert.AreEqual("MFA_REQUIRED", ex.Message);
     }
 
+    // ---------------------------------------------------------------------------
+    // LoginAsync — TOTP required for all users (administrator policy)
+    // ---------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task LoginAsync_TotpRequiredForAllUsersNotEnrolled_ThrowsMfaSetupRequired()
+    {
+        // Arrange
+        var user = new ApplicationUser
+        {
+            Id = Guid.CreateVersion7(),
+            DisplayName = "Unenrolled User",
+            Email = "unenrolled@example.com",
+            UserName = "unenrolled",
+            IsActive = true,
+        };
+        var request = new LoginRequest { Username = "unenrolled", Password = "P@ssw0rd!" };
+
+        _userManagerMock.Setup(m => m.FindByNameAsync(request.Username)).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.IsLockedOutAsync(user)).ReturnsAsync(false);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, request.Password)).ReturnsAsync(true);
+        _userManagerMock.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(false);
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(
+                SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.MfaRequiredForAllUsers,
+                Value = "true",
+            });
+
+        // Act & Assert
+        InvalidOperationException? captured = null;
+        try
+        {
+            await _service.LoginAsync(request, SystemCaller);
+        }
+        catch (InvalidOperationException ex)
+        {
+            captured = ex;
+        }
+
+        Assert.IsNotNull(captured, "Expected InvalidOperationException for an unenrolled account");
+        Assert.AreEqual("MFA_SETUP_REQUIRED", captured.Message);
+        _userManagerMock.Verify(m => m.UpdateAsync(It.IsAny<ApplicationUser>()), Times.Never,
+            "No token should be issued and no last-login stamp written while enrollment is required.");
+    }
+
+    [TestMethod]
+    public async Task LoginAsync_TotpRequiredForAllUsersAlreadyEnrolled_ReturnsLoginResponse()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser
+        {
+            Id = userId,
+            DisplayName = "Enrolled User",
+            Email = "enrolled@example.com",
+            UserName = "enrolled",
+            IsActive = true,
+        };
+        var request = new LoginRequest { Username = "enrolled", Password = "P@ssw0rd!", TotpCode = "123456" };
+
+        _userManagerMock.Setup(m => m.FindByNameAsync(request.Username)).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.IsLockedOutAsync(user)).ReturnsAsync(false);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, request.Password)).ReturnsAsync(true);
+        _userManagerMock.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(true);
+        _userManagerMock
+            .Setup(m => m.VerifyTwoFactorTokenAsync(
+                user, It.IsAny<string>(), request.TotpCode))
+            .ReturnsAsync(true);
+        _userManagerMock.Setup(m => m.UpdateAsync(user)).ReturnsAsync(IdentityResult.Success);
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(
+                SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.MfaRequiredForAllUsers,
+                Value = "true",
+            });
+
+        // Act
+        var response = await _service.LoginAsync(request, SystemCaller);
+
+        // Assert
+        Assert.AreEqual(userId, response.UserId);
+        Assert.AreEqual("Bearer", response.TokenType);
+    }
+
     private async Task<InvalidOperationException> GetMfaRequiredExceptionAsync()
     {
         try

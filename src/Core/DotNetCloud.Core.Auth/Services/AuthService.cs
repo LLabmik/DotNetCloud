@@ -360,6 +360,21 @@ public sealed class AuthService : IAuthService
             throw new InvalidOperationException("PASSWORD_CHANGE_REQUIRED");
         }
 
+        // When an administrator requires TOTP for all users, do not issue tokens until the
+        // account has enrolled. Enrollment is only offered by the web UI, so API clients must
+        // ask the user to complete setup there before their next sign-in attempt.
+        if (!await _userManager.GetTwoFactorEnabledAsync(user))
+        {
+            var allUsersMfaSetting = await _adminSettingsService.GetSettingAsync(
+                SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+            if (allUsersMfaSetting?.Value == "true")
+            {
+                _logger.LogWarning(
+                    "Login blocked for user {UserId}: TOTP enrollment required by administrator", user.Id);
+                throw new InvalidOperationException("MFA_SETUP_REQUIRED");
+            }
+        }
+
         user.LastLoginAt = DateTime.UtcNow;
         var lastLoginUpdate = await _userManager.UpdateAsync(user);
         if (!lastLoginUpdate.Succeeded)
