@@ -96,9 +96,15 @@ public partial class MfaSetup : ComponentBase
 
             // A fresh key would invalidate an authenticator that is currently in use, so only
             // honour the explicit regenerate request while MFA is off.
-            var regenerate = Regenerate == true && !await UserManager.GetTwoFactorEnabledAsync(user);
+            if (Regenerate == true && !await UserManager.GetTwoFactorEnabledAsync(user))
+            {
+                _setup = await MfaService.RegenerateTotpSetupAsync(user.Id);
+            }
+            else
+            {
+                _setup = await MfaService.GetTotpSetupAsync(user.Id);
+            }
 
-            _setup = await MfaService.GetTotpSetupAsync(user.Id, regenerate);
             _state = SetupState.Ready;
         }
         catch (Exception ex)
