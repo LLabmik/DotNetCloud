@@ -112,6 +112,20 @@ public class AuthController : ControllerBase
             });
             return Unauthorized(new { success = false, error = new { code = "INVALID_CREDENTIALS", message = "Invalid username or password" } });
         }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("MFA_SETUP_REQUIRED"))
+        {
+            _logger.LogInformation(
+                "TOTP enrollment required for {Username} (administrator policy)", LogSanitizer.Sanitize(request.Username));
+            return StatusCode(403, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MFA_SETUP_REQUIRED",
+                    message = "Two-factor authentication is required by your administrator. Sign in through the web interface to set it up."
+                }
+            });
+        }
         catch (InvalidOperationException ex) when (ex.Message.Contains("MFA"))
         {
             _logger.LogInformation("MFA required for {Username}", LogSanitizer.Sanitize(request.Username));

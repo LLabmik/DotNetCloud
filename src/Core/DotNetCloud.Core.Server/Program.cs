@@ -1079,6 +1079,11 @@ public class Program
         // identity is available, but before endpoint routing so the redirect happens early.
         app.UseMiddleware<PasswordChangeRequiredMiddleware>();
 
+        // Mandatory TOTP enrollment — when an administrator enables "require TOTP for all users",
+        // authenticated users without 2FA are redirected to /auth/mfa-setup on every page request
+        // (not just after login) so the policy cannot be bypassed by direct navigation.
+        app.UseMiddleware<MfaSetupRequiredMiddleware>();
+
         // Rate limiting — MUST come after UseAuthentication so the GlobalLimiter
         // can distinguish authenticated (200 req/60s per user) from anonymous
         // (20 req/60s per IP) requests.

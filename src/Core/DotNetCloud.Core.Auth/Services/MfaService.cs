@@ -37,9 +37,32 @@ public sealed class MfaService : IMfaService
     }
 
     /// <inheritdoc/>
-    public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId)
+    public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId, bool regenerateKey = false)
     {
         var user = await FindUserAsync(userId);
+
+        if (regenerateKey)
+        {
+            if (await _userManager.GetTwoFactorEnabledAsync(user))
+            {
+                throw new InvalidOperationException(
+                    "The authenticator key cannot be regenerated while two-factor authentication is enabled.");
+            }
+
+            await _userManager.ResetAuthenticatorKeyAsync(user);
+
+            // A fresh setup invalidates recovery codes that belonged to the previous key.
+            var staleCodes = await _dbContext.UserBackupCodes
+                .Where(c => c.UserId == userId)
+                .ToListAsync();
+            if (staleCodes.Count > 0)
+            {
+                _dbContext.UserBackupCodes.RemoveRange(staleCodes);
+                await _dbContext.SaveChangesAsync();
+            }
+
+            _logger.LogInformation("TOTP authenticator key regenerated for user {UserId}", userId);
+        }
 
         var key = await _userManager.GetAuthenticatorKeyAsync(user);
         if (string.IsNullOrEmpty(key))
@@ -58,6 +81,24 @@ public sealed class MfaService : IMfaService
         {
             SharedKey = FormatKey(key!),
             QrCodeUri = qrCodeUri,
+            RecoveryCodesRemaining = remainingCodes,
+        };
+    }
+
+    /// <inheritdoc/>
+    public async Task<MfaStatusResponse> GetStatusAsync(Guid userId)
+    {
+        var user = await FindUserAsync(userId);
+
+        var isEnabled = await _userManager.GetTwoFactorEnabledAsync(user);
+        var key = await _userManager.GetAuthenticatorKeyAsync(user);
+        var remainingCodes = await _dbContext.UserBackupCodes
+            .CountAsync(c => c.UserId == userId && !c.IsUsed);
+
+        return new MfaStatusResponse
+        {
+            IsMfaEnabled = isEnabled,
+            HasPreviousAuthenticator = !string.IsNullOrEmpty(key),
             RecoveryCodesRemaining = remainingCodes,
         };
     }
@@ -148,9 +189,11 @@ public sealed class MfaService : IMfaService
         var user = await FindUserAsync(userId);
 
         await _userManager.SetTwoFactorEnabledAsync(user, false);
-        await _userManager.ResetAuthenticatorKeyAsync(user);
 
-        // Remove all backup codes
+        // The authenticator key is deliberately kept: the user can re-enable MFA with the entry
+        // already in their authenticator app, or explicitly clear it by starting a fresh setup.
+        // Recovery codes are removed because they belong to the configuration being switched off.
+
         var codes = await _dbContext.UserBackupCodes
             .Where(c => c.UserId == userId)
             .ToListAsync();
@@ -158,7 +201,8 @@ public sealed class MfaService : IMfaService
         _dbContext.UserBackupCodes.RemoveRange(codes);
         await _dbContext.SaveChangesAsync();
 
-        _logger.LogInformation("MFA disabled for user {UserId}", userId);
+        _logger.LogInformation(
+            "MFA disabled for user {UserId}; authenticator key retained for reuse", userId);
     }
 
     // ---------------------------------------------------------------------------

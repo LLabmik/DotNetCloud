@@ -192,14 +192,24 @@ else
                         <span class="text-muted">None</span>
                     }
                 </dd>
-                <dt>MFA</dt>
-                <dd>
-                    <span class="badge @(_profile.IsMfaEnabled ? "badge-success" : "badge-muted")">
-                        @(_profile.IsMfaEnabled ? "Enabled" : "Disabled")
+                <dt>Two-Factor Authentication</dt>
+                <dd class="mfa-status-row">
+                    <span class="badge @(IsMfaEnabled ? "badge-success" : "badge-muted")">
+                        @(IsMfaEnabled ? "Enabled" : "Disabled")
                     </span>
-                    @if (!_profile.IsMfaEnabled)
+                    @if (_mfaStatus?.IsMfaRequiredForAllUsers == true)
                     {
-                        <a href="/auth/mfa-setup" class="btn btn-sm btn-outline" style="margin-left: 8px;">Set up</a>
+                        <span class="text-muted">Required by your administrator</span>
+                    }
+                    else if (IsMfaEnabled)
+                    {
+                        <button class="btn btn-sm btn-outline" @onclick="DisableMfaAsync"
+                                disabled="@_mfaBusy">Disable</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-sm btn-outline" @onclick="StartMfaSetupAsync"
+                                disabled="@_mfaBusy">Set up</button>
                     }
                 </dd>
                 <dt>Member Since</dt>
@@ -230,4 +240,30 @@ else
             <a href="/connected-apps" class="btn btn-sm btn-outline">Manage Connected Apps</a>
         </section>
     </div>
+
+    @if (_showMfaChoice)
+    {
+        <div class="dialog-overlay" @onclick="CancelMfaChoice">
+            <div class="dialog" @onclick:stopPropagation="true">
+                <div class="dialog-header">
+                    <h3>Authenticator Already Configured</h3>
+                    <button class="btn-icon" @onclick="CancelMfaChoice" aria-label="Close" title="Close">X</button>
+                </div>
+                <div class="dialog-body">
+                    <p>
+                        This account had an authenticator app configured previously. You can keep
+                        using the existing entry in your authenticator app, or start fresh with a new
+                        key. Starting fresh invalidates the old entry and requires scanning a new QR code.
+                    </p>
+                </div>
+                <div class="dialog-footer mfa-choice-actions">
+                    <button class="btn btn-primary" @onclick="UseExistingMfa">Use existing authenticator</button>
+                    <button class="btn btn-outline" @onclick="StartFreshMfa">Start fresh</button>
+                    <button class="btn btn-outline" @onclick="CancelMfaChoice">Cancel</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    <ConfirmDialog @ref="_confirmDialog" />
 }

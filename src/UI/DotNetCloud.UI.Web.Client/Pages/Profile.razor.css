@@ -2,3 +2,14 @@
     margin-top: 8px;
     font-size: 13px;
 }
+
+.mfa-status-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mfa-choice-actions {
+    flex-wrap: wrap;
+}

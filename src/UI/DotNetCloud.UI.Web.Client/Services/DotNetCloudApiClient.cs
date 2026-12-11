@@ -1781,6 +1781,45 @@ public sealed class DotNetCloudApiClient
     }
 
     // -----------------------------------------------------------------------
+    // Multi-factor authentication (self-service)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Gets the current user's MFA state: whether TOTP is enabled, whether a previous
+    /// authenticator key can be reused, and whether an administrator requires MFA for everyone.
+    /// </summary>
+    public async Task<MfaStatusResponse?> GetMfaStatusAsync(CancellationToken ct = default)
+    {
+        var envelope = await _http.GetFromJsonAsync<ApiEnvelope<MfaStatusResponse>>(
+            "api/v1/core/auth/mfa/status", JsonOptions, ct);
+        return envelope?.Data;
+    }
+
+    /// <summary>
+    /// Disables TOTP for the current user. The authenticator key is retained so MFA can be
+    /// re-enabled later with the same authenticator entry.
+    /// </summary>
+    public async Task<(bool Success, string? ErrorCode, string? ErrorMessage)> DisableMfaAsync(
+        CancellationToken ct = default)
+    {
+        var response = await _http.PostAsync("api/v1/core/auth/mfa/totp/disable", null, ct);
+        if (response.IsSuccessStatusCode)
+        {
+            return (true, null, null);
+        }
+
+        try
+        {
+            var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<object>>(JsonOptions, ct);
+            return (false, envelope?.Error?.Code, envelope?.Error?.Message);
+        }
+        catch
+        {
+            return (false, null, null);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Response envelope
     // -----------------------------------------------------------------------
 

@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Localization;
 using DotNetCloud.UI.Shared.Components.DataDisplay;
@@ -62,6 +63,12 @@ public partial class Settings : ComponentBase
         "Module store index URL (https). Empty uses Modules:Store:IndexUrl from server configuration; a saved value takes effect without a restart";
     private string _storeIndexUrl = string.Empty;
 
+    // Dedicated "Security" toggle (system setting dotnetcloud.core / MfaRequiredForAllUsers).
+    // When enabled, every account must complete TOTP enrollment before accessing the system.
+    private const string MfaRequiredForAllUsersDescription =
+        "When true, every user must set up multi-factor authentication (TOTP) before accessing the system";
+    private bool _mfaRequiredForAllUsers;
+
     protected override async Task OnInitializedAsync()
     {
         await TimeProvider.EnsureInitializedAsync();
@@ -69,6 +76,52 @@ public partial class Settings : ComponentBase
         await LoadOidcKeyRotationStatusAsync();
         await LoadPresenceIdleAsync();
         await LoadStoreIndexUrlAsync();
+        await LoadMfaRequiredForAllUsersAsync();
+    }
+
+    private async Task LoadMfaRequiredForAllUsersAsync()
+    {
+        try
+        {
+            var setting = await Api.GetSettingAsync(
+                SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+            _mfaRequiredForAllUsers = setting?.Value == "true";
+        }
+        catch
+        {
+            // A missing row or an unreachable API means the policy is off (the default).
+            _mfaRequiredForAllUsers = false;
+        }
+    }
+
+    private async Task SaveMfaRequiredAsync()
+    {
+        _actionInProgress = true;
+        try
+        {
+            var dto = new UpsertSystemSettingDto
+            {
+                Value = _mfaRequiredForAllUsers ? "true" : "false",
+                Description = MfaRequiredForAllUsersDescription
+            };
+
+            if (await Api.UpsertSettingAsync(
+                    SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers, dto))
+            {
+                Toast.ShowSuccess(_mfaRequiredForAllUsers
+                    ? "Two-factor authentication is now required for all users. Users who have not enrolled are sent to the MFA setup page."
+                    : "Two-factor authentication is no longer required for all users.");
+                await LoadSettingsAsync();
+            }
+            else
+            {
+                Toast.ShowError("Failed to save the two-factor authentication policy.");
+            }
+        }
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     private async Task LoadStoreIndexUrlAsync()
@@ -243,7 +296,8 @@ public partial class Settings : ComponentBase
 
     private async Task SaveSettingAsync()
     {
-        if (_editing is null) return;
+        if (_editing is null)
+            return;
         _actionInProgress = true;
         var dto = new UpsertSystemSettingDto
         {
@@ -256,7 +310,8 @@ public partial class Settings : ComponentBase
             _editing = null;
             await LoadSettingsAsync();
         }
-        else Toast.ShowError("Failed to update setting.");
+        else
+            Toast.ShowError("Failed to update setting.");
         _actionInProgress = false;
     }
 
@@ -270,7 +325,8 @@ public partial class Settings : ComponentBase
             Toast.ShowSuccess("Setting deleted.");
             await LoadSettingsAsync();
         }
-        else Toast.ShowError("Failed to delete setting.");
+        else
+            Toast.ShowError("Failed to delete setting.");
         _actionInProgress = false;
     }
 

@@ -132,11 +132,12 @@ Complete MFA by re-posting `/login` with `totpCode`. The `/mfa/totp/verify` endp
 
 ### Error Responses
 
-| Code                  | HTTP Status | Cause                                   |
-| --------------------- | ----------- | --------------------------------------- |
-| `INVALID_CREDENTIALS`       | 401 | Wrong username/password, disabled or locked account, or invalid TOTP |
-| `MFA_REQUIRED`              | 202 | Valid credentials but a TOTP code is required |
-| `PASSWORD_CHANGE_REQUIRED`  | 403 | Closed-system account must change password first |
+| Code                       | HTTP Status | Cause                                                                                                                        |
+| -------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_CREDENTIALS`      | 401         | Wrong username/password, disabled or locked account, or invalid TOTP                                                         |
+| `MFA_REQUIRED`             | 202         | Valid credentials but a TOTP code is required                                                                                |
+| `MFA_SETUP_REQUIRED`       | 403         | An administrator requires TOTP for all users and this account has not enrolled yet — sign in through the web UI to set it up |
+| `PASSWORD_CHANGE_REQUIRED` | 403         | Closed-system account must change password first                                                                             |
 
 ---
 
@@ -184,17 +185,34 @@ GET /api/v1/core/auth/mfa/backup-codes
 
 Codes are shown **once** and stored as SHA-256 hashes in the database.
 
+### User Self-Service (when no administrator policy applies)
+
+`GET /api/v1/core/auth/mfa/status` returns the caller's current state:
+
+| Field                       | Meaning                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `isMfaEnabled`              | TOTP is currently active for the account                                        |
+| `hasPreviousAuthenticator`  | An authenticator key exists (for example after disabling) and can be reused     |
+| `recoveryCodesRemaining`    | Unused backup codes                                                             |
+| `isMfaRequiredForAllUsers`  | An administrator requires TOTP for everyone — enrollment is mandatory and cannot be turned off |
+
+When the policy is off the user may disable TOTP with `POST /api/v1/core/auth/mfa/totp/disable`.
+The authenticator key is **kept** so the user can re-enable with the entry already in their
+authenticator app. To discard that configuration and start over, request a new key with
+`POST /api/v1/core/auth/mfa/totp/setup?regenerate=true` — this also deletes the old backup codes
+and is rejected with `MFA_ALREADY_ENABLED` while MFA is still enabled.
+
 ---
 
 ## Token Lifecycle
 
 ### Token Types
 
-| Token             | Lifetime                      | Storage                                         |
-| ----------------- | ----------------------------- | ----------------------------------------------- |
-| **Access Token**  | Short-lived (default: 1 hour) | Client memory or `Authorization: Bearer` header |
-| **Refresh Token** | Long-lived (default: 7 days; shipped config sets 14) | Client secure storage      |
-| **ID Token**      | Short-lived                   | Client (OIDC identity claims)                   |
+| Token             | Lifetime                                             | Storage                                         |
+| ----------------- | ---------------------------------------------------- | ----------------------------------------------- |
+| **Access Token**  | Short-lived (default: 1 hour)                        | Client memory or `Authorization: Bearer` header |
+| **Refresh Token** | Long-lived (default: 7 days; shipped config sets 14) | Client secure storage                           |
+| **ID Token**      | Short-lived                                          | Client (OIDC identity claims)                   |
 
 ### First-Party Desktop OAuth Client (Auto-Registered)
 

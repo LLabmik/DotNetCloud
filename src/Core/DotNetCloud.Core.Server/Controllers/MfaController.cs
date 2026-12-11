@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -16,15 +17,21 @@ namespace DotNetCloud.Core.Server.Controllers;
 public class MfaController : ControllerBase
 {
     private readonly IMfaService _mfaService;
+    private readonly IAdminSettingsService _adminSettings;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<MfaController> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MfaController"/> class.
     /// </summary>
-    public MfaController(IMfaService mfaService, IAuditLogger auditLogger, ILogger<MfaController> logger)
+    public MfaController(
+        IMfaService mfaService,
+        IAdminSettingsService adminSettings,
+        IAuditLogger auditLogger,
+        ILogger<MfaController> logger)
     {
         _mfaService = mfaService ?? throw new ArgumentNullException(nameof(mfaService));
+        _adminSettings = adminSettings ?? throw new ArgumentNullException(nameof(adminSettings));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -36,16 +43,37 @@ public class MfaController : ControllerBase
     /// <summary>
     /// Get TOTP authenticator setup information (shared key, QR code URI).
     /// </summary>
+    /// <param name="regenerate">
+    /// When <see langword="true"/>, discards the existing authenticator key and recovery codes and
+    /// returns a new key ("start fresh"). Rejected while MFA is enabled.
+    /// </param>
     /// <returns>TOTP setup response with shared key and provisioning URI.</returns>
     [HttpPost("totp/setup")]
-    public async Task<IActionResult> SetupTotpAsync()
+    public async Task<IActionResult> SetupTotpAsync([FromQuery] bool regenerate = false)
     {
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
-        var response = await _mfaService.GetTotpSetupAsync(userId);
+        if (regenerate)
+        {
+            var status = await _mfaService.GetStatusAsync(userId);
+            if (status.IsMfaEnabled)
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    error = new
+                    {
+                        code = "MFA_ALREADY_ENABLED",
+                        message = "Disable two-factor authentication before setting it up again."
+                    }
+                });
+            }
+        }
+
+        var response = await _mfaService.GetTotpSetupAsync(userId, regenerate);
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = BuildCaller(userId),
@@ -53,9 +81,10 @@ public class MfaController : ControllerBase
             Action = AuditAction.Update,
             EntityType = "User",
             EntityId = userId,
-            Description = "totp-setup",
+            Description = regenerate ? "totp-setup-regenerated" : "totp-setup",
         });
-        _logger.LogInformation("TOTP setup retrieved for user {UserId}", userId);
+        _logger.LogInformation(
+            "TOTP setup retrieved for user {UserId} (regenerate={Regenerate})", userId, regenerate);
         return Ok(new { success = true, data = response });
     }
 
@@ -102,6 +131,23 @@ public class MfaController : ControllerBase
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
+        }
+
+        // When the administrator requires TOTP for all users, turning it off is not allowed —
+        // the user would simply be redirected back to the enrollment page on the next request.
+        var allUsersSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+        if (allUsersSetting?.Value == "true")
+        {
+            return StatusCode(403, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MFA_REQUIRED",
+                    message = "Two-factor authentication is required for all users by your administrator and cannot be disabled."
+                }
+            });
         }
 
         await _mfaService.DisableMfaAsync(userId);
@@ -218,23 +264,23 @@ public class MfaController : ControllerBase
     /// <summary>
     /// Get MFA status for the current user.
     /// </summary>
-    /// <returns>Whether MFA is enabled and which methods are active.</returns>
+    /// <returns>
+    /// Whether MFA is enabled, whether a previous authenticator can be reused, and whether an
+    /// administrator requires MFA for all users (so the profile page can hide self-service controls).
+    /// </returns>
     [HttpGet("status")]
-    public IActionResult GetMfaStatus()
+    public async Task<IActionResult> GetMfaStatusAsync()
     {
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
-        var hasTwoFactor = User.HasClaim("amr", "mfa");
+        var status = await _mfaService.GetStatusAsync(userId);
 
-        var status = new
-        {
-            userId,
-            isMfaEnabled = hasTwoFactor,
-            methods = hasTwoFactor ? new[] { "totp" } : Array.Empty<string>()
-        };
+        var allUsersSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+        status.IsMfaRequiredForAllUsers = allUsersSetting?.Value == "true";
 
         return Ok(new { success = true, data = status });
     }

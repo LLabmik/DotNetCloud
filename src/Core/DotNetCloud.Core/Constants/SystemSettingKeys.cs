@@ -82,6 +82,28 @@ public static class SystemSettingKeys
     /// </summary>
     public const string AdminMfaRequiredDefault = "false";
 
+    /// <summary>
+    /// Setting key for requiring MFA on every account. When <c>"true"</c>, all users
+    /// (not just administrators) must set up multi-factor authentication (TOTP) before
+    /// they can access the system. Users who haven't set up MFA yet are redirected to
+    /// <c>/auth/mfa-setup</c> after login and on any subsequent page request.
+    /// </summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <see cref="bool"/> serialized as <c>"true"</c> or <c>"false"</c><br/>
+    /// <b>Default:</b> <c>"false"</c> (MFA optional for non-administrators)<br/>
+    /// <b>Effect:</b> Enforced by <c>MfaSetupRequiredMiddleware</c> for browser traffic and by
+    /// the login handlers for both form and API authentication. Toggled by an administrator on
+    /// the <c>/admin/settings</c> page. Takes effect within about 30 seconds (the setting is
+    /// cached in the request pipeline).
+    /// </remarks>
+    public const string MfaRequiredForAllUsers = "MfaRequiredForAllUsers";
+
+    /// <summary>
+    /// Default value for <see cref="MfaRequiredForAllUsers"/> when the setting is not present.
+    /// </summary>
+    public const string MfaRequiredForAllUsersDefault = "false";
+
     // ──────────────────────────────────────────────
     //  Retention / Disposal Settings (SOC 2 C2 / P6)
     // ──────────────────────────────────────────────

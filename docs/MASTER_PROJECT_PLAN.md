@@ -46,7 +46,7 @@
 > third-party modules without copying base64 into configuration. Revocation (`revokedKeys` / key `revokedAt`)
 > is blocking (`SIGNATURE_KEY_REVOKED`), cannot be bypassed with `--allow-unverified`, and wins over a local pin;
 > a registry that cannot be fetched or verified fails closed to locally pinned keys. `dotnetcloud module
-> trust-check <key-id>` and `module trust-list` report the store's verdict, and the review exposes
+trust-check <key-id>` and `module trust-list` report the store's verdict, and the review exposes
 > `TrustSource` (`pinned` / `store-approved` / `none`). Core, CLI and admin UI are implemented and tested
 > (47 packaging tests); the store must publish `publishers.json.sig` plus `revokedKeys` before instances see
 > approvals — see the store-side handoff prompt in `docs/modules/MODULE_STORE.md` §1.
@@ -167,7 +167,7 @@
 > truth-passed — the "planned, not implemented (A4)" caveat is gone, the inter-module dependency map now says there is **no**
 > module-to-module dependency, and the stale `FileUploaded` → Music/Photos/Video/Tracks subscription table is replaced by
 > the actual state: `events.subscribes` has no core→module delivery channel, so no module declares one, while the publishing
-> side *is* enforced (`MODULE_EVENT_REJECTED`). `docs/modules/{MODULE_SECURITY,MODULE_STORE,MODULE_UI_HOSTING,MODULE_PACKAGING}.md`
+> side _is_ enforced (`MODULE_EVENT_REJECTED`). `docs/modules/{MODULE_SECURITY,MODULE_STORE,MODULE_UI_HOSTING,MODULE_PACKAGING}.md`
 > already existed from A/B/C and were re-verified rather than rewritten — the only gap was the SQL Server containment
 > prerequisite, now in `MODULE_STORE.md` §3 beside `CREATEROLE`. Deployment coverage is complete: both engines'
 > provisioning prerequisites (incl. the schema-scoped DDL grants a contained user needs), socket/pipe vs
@@ -255,9 +255,9 @@
 > `/modules/dotnetcloud.tracks?card=…`. Tests: Tracks **272/272** (model drift + both provider schema-neutrality guards,
 > widget controller, UI asset guards), Core.Server **1690**, Core.Data **199**, UI.Shared **249**, Blazor standards gate
 > green. **Live (2026-11-11)**: deploy **15/15 targets** with every assembly hash verified; `/health/ready` **15/15** with
-> Tracks `Healthy`/`Running`/`Active`/`Isolated`/`Bundled`; adoption log — *"Moved 41 object(s) from the legacy schema
-> tracks of module dotnetcloud.tracks into dnc_dotnetcloud_tracks_10d1672d"* and *"Adopted the existing data store …
-> principal dnc_mod_dotnetcloud_tracks_10d1672d"*; the legacy schema now holds **0** relations, the module schema **41**
+> Tracks `Healthy`/`Running`/`Active`/`Isolated`/`Bundled`; adoption log — _"Moved 41 object(s) from the legacy schema
+> tracks of module dotnetcloud.tracks into dnc_dotnetcloud_tracks_10d1672d"_ and _"Adopted the existing data store …
+> principal dnc_mod_dotnetcloud_tracks_10d1672d"_; the legacy schema now holds **0** relations, the module schema **41**
 > business tables plus a 12-row history (`InitialCreate` … `AddSprintDiscussion`), and the principal is
 > `createdb=false`, `superuser=false` with `schema_usage=true` / `create_on_db=false`. Routes: `/apps/dotnetcloud.tracks/`
 > **401**, the widget and its API **401**, `/apps/tracks` **404**, `/modules/dotnetcloud.tracks` **302**, and the published
@@ -266,8 +266,8 @@
 > **Browser click-through (2026-11-11) — the framed app and widget work end to end, and eight defects no unit test could
 > see are fixed.** Signed in through the shell, the frame boots Blazor WebAssembly, the consent band requests `profile`
 > and approving it makes `api/v1/organizations` return both organizations, a product is created with its three default
-> swimlanes, a work item is added with a due date and an assignee, and the Home card renders *"Widget smoke item /
-> Nov 13"*. Fixes: (1) `ModuleAppResponsePolicy` sent `base-uri 'none'`, which blocks the app's `<base href>` — a frame is
+> swimlanes, a work item is added with a due date and an assignee, and the Home card renders _"Widget smoke item /
+> Nov 13"_. Fixes: (1) `ModuleAppResponsePolicy` sent `base-uri 'none'`, which blocks the app's `<base href>` — a frame is
 > an opaque origin, so the document base stayed `about:blank` and Blazor's `import("./dotnet.js")` resolved nowhere; it now
 > emits `base-uri *` (`frame-ancestors 'self'` still constrains framing). (2) Relative dynamic imports still failed, so
 > `wwwroot/js/tracks-boot.js` starts Blazor with `autostart="false"` and `loadBootResource` returning absolute URLs from
@@ -276,11 +276,11 @@
 > module's `app.css` (mapped onto the `--tracks-*` variables with `[data-theme]` blocks). (4) `MainLayout` wrote a second
 > `data-theme` (`light`) onto `.tracks-root` while `<html>` was already dark, so the first-run tour was white-on-white;
 > `<html>` is the single theme source again. (5) `GrpcOrganizationDirectory`/`GrpcTeamDirectory` guarded on the lazy
-> `_client` rather than `_coreEndpoint`, so the first call always threw *"DOTNETCLOUD_CORE_ENDPOINT is not set"* and the
+> `_client` rather than `_coreEndpoint`, so the first call always threw _"DOTNETCLOUD_CORE_ENDPOINT is not set"_ and the
 > org picker stayed empty. (6) A missing `profile` consent was swallowed into `[]`; the refusal now travels intact
 > (`IsConsentRequired` on the `MODULE_CONSENT_REQUIRED` trailer) and the host answers **403 `PROFILE_CONSENT_REQUIRED`**
 > with the `consent-scopes` trailer, which the frame turns into `bridge.requestConsent`. (7) `RequestConsentAsync(params
-> string[] scopes)` spread the array across `InvokeVoidAsync` arguments, silently dropping the request — fixed with an
+string[] scopes)` spread the array across `InvokeVoidAsync` arguments, silently dropping the request — fixed with an
 > `object` cast. (8) `TracksHttpApiClient` deserialised with `JsonSerializerDefaults.Web` while the host emits enum names,
 > so creating a product threw `DeserializeUnableToConvertValue` on `containerType`; the client now shares
 > `TracksApi.JsonOptions`. Tests: Tracks **277/277**, Core.Server **1693 passed / 2 skipped**, Blazor standards gate green.
@@ -292,7 +292,7 @@
 > policy/schema drift. Track C's module conversions are complete.
 >
 > **Install-from-store verified (2026-11-11).** `dotnetcloud module install dotnetcloud.tracks
-> --from-store --version 2.0.0 --yes` reviewed the package (hash + trusted signature), replaced the
+--from-store --version 2.0.0 --yes` reviewed the package (hash + trusted signature), replaced the
 > bundled copy, provisioned the isolated data store and reported `module info` **Trust tier: Store**,
 > **Sandbox: Active**, receipt `verified`. Two capability grants returned to Pending under store-tier
 > policy (`IUserDirectory`, `INotificationService`) and were re-approved; the frame and API then worked
@@ -308,7 +308,7 @@
 >
 > **Assignee names (2026-11-11, follow-up).** An assignment row carries only the user id and no path
 > consulted the core directory, so every payload shipped `displayName: null` and the assignee chip
-> rendered "?" (the product list was worse — it used the raw GUID *as* the name). New
+> rendered "?" (the product list was worse — it used the raw GUID _as_ the name). New
 > `UserDisplayNames` helper resolves names with one batched `IUserDirectory.GetDisplayNamesAsync`
 > call per payload, only for ids without a name, and degrades to a blank name when the capability is
 > absent or the directory fails. Wired into `WorkItemService` (`GetWorkItemAsync`, `AssignUserAsync`,
@@ -2281,7 +2281,7 @@ Location: src/Core/DotNetCloud.Core.Data/Entities/Modules/
 - ✓ **Pre-deploy backup** — copy-only compressed DB backup (md5-verified off-host), `/opt/dotnetcloud` binaries + module hosts, `/etc/dotnetcloud` config, and a byte-exact `storage/` copy (99,209,452,639 B / 36,288 files, verified against a manifest).
 - ✓ **Migrations rehearsed** — 4 new migrations applied to a restored copy; 86 populated tables row-identical afterwards.
 - ✓ **Adoption rehearsed on SQL Server** — five modules adopted (`ai` 2, `bookmarks` 3, `email` 9, `photos` 7, `tracks` 41 objects), contained users provisioned, legacy schemas emptied, rows preserved, `InstalledModules` `Bundled/Active/Isolated`, **14/14 healthy**.
-- ✓ **`AddModuleCapabilityDecisions_SqlServer` regenerated** — the shipped migration had empty `Up`/`Down` (PostgreSQL twin: 3 columns, 2 indexes, 1 FK) and the SQL Server snapshot was never updated, so `Insert` on `ModuleCapabilityGrants` threw *Invalid column name 'RejectedAtUtc'* and capability grants could not be written at all. New `20261113052102_AddModuleCapabilityDecisions_SqlServer` matches the PostgreSQL migration; snapshot updated (+27 lines, no unrelated drift).
+- ✓ **`AddModuleCapabilityDecisions_SqlServer` regenerated** — the shipped migration had empty `Up`/`Down` (PostgreSQL twin: 3 columns, 2 indexes, 1 FK) and the SQL Server snapshot was never updated, so `Insert` on `ModuleCapabilityGrants` threw _Invalid column name 'RejectedAtUtc'_ and capability grants could not be written at all. New `20261113052102_AddModuleCapabilityDecisions_SqlServer` matches the PostgreSQL migration; snapshot updated (+27 lines, no unrelated drift).
 - ✓ **Verified after the fix** — `ModuleCapabilityGrants` now holds **14 rows, all `Granted`**; no `PendingModelChangesWarning`; no "Failed to sync discovered modules"; data intact (photos 1 060, tracks 4, ai 67); 14/14 modules healthy.
 - ✓ **Guard tests** — `tests/DotNetCloud.Core.Data.Tests/Migrations/SqlServerMigrationParityTests.cs`: SQL Server model/snapshot drift guard (`HasPendingModelChanges`) plus "every SQL Server migration emits operations" (explicit allow-list for the two intentionally empty migrations). The emptiness guard was validated by generating a real empty migration and confirming the test fails.
 - ✓ **Tooling** — `dotnet-ef` aligned to the runtime (`10.0.14`; a `10.0.15` tool cannot load the `10.0.14` Design assembly) and pinned in `.config/dotnet-tools.json`.
@@ -2310,7 +2310,7 @@ capability call. Fix the publishing path so the failure cannot recur silently.
   `ITeamDirectory`/`IStorageProvider`/… call was rejected.
 - ✓ **Live mitigation** — 47 grants seeded from the repo manifests (all `Granted`); Music playback recovered immediately.
 - ✓ **Durable fix** — `<Content Include="..\manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest"
-  CopyToPublishDirectory="PreserveNewest" />` added to the About, Calendar, Chat, Contacts, Files, Music, Notes and Video
+CopyToPublishDirectory="PreserveNewest" />` added to the About, Calendar, Chat, Contacts, Files, Music, Notes and Video
   host projects (Tracks already had it).
 - ✓ **Deploy guard widened** — `scripts/deploy.sh` previously verified the deployed manifest only for modules whose
   manifest declared `"manifestVersion": 2`; it now checks **every** module with a `src/Modules/<M>/manifest.json` and
@@ -2327,7 +2327,7 @@ capability call. Fix the publishing path so the failure cannot recur silently.
 **Dependencies:** `third-party-module-sandbox-sqlserver-parity-2026-11-13` (the deploy that exposed it)
 **Blocking Issues:** None
 **Notes:** A missing `manifest.json` degraded silently to "this module may use no capabilities", which reads like a data
-or path bug at the feature layer — Video reported *FileNode … was not found* because the share-membership lookup behind a
+or path bug at the feature layer — Video reported _FileNode … was not found_ because the share-membership lookup behind a
 mounted folder returned null. The deploy guard and the publication test now make that state impossible to ship. Verification
 after the grants: 14/14 modules healthy; Music and Video both stream from the mounted `_dotnetcloud` virtual directories,
 which were confirmed intact (4 admin shares, 34 849 mounted-node entries). `Core.Server.Tests` consent suite 14/14.
@@ -2352,8 +2352,8 @@ from mounted admin shared folders, even though the media files were present on d
 - ✓ `OrganizationMembershipProvisionerTests` (5 tests) + `AuthServiceTests` registration wiring (`AddsNewUserToDefaultOrganization`, `WhenOrganizationMembershipFails_StillReturnsSuccess`); `Core.Auth.Tests` 187/187
 - ✓ Deployed and verified: the backfill added the two missing accounts and `All Users` now resolves for them
 - ✓ **Admin organization members panel `500`** — `ListMembersAsync` joined `_db.OrganizationMembers` against
-  `UserManager.Users`; `CoreDbContext` is transient, so the query spanned two context instances (*Cannot use multiple
-  context instances within a single query execution*). Join moved to `_db.Users`; `OrganizationsControllerTests` pins it
+  `UserManager.Users`; `CoreDbContext` is transient, so the query spanned two context instances (_Cannot use multiple
+  context instances within a single query execution_). Join moved to `_db.Users`; `OrganizationsControllerTests` pins it
 
 **Dependencies:** `third-party-module-manifest-publication-2026-11-13` (fail-closed share access)
 **Blocking Issues:** None
@@ -5924,6 +5924,174 @@ Reference plan: `docs/SHARED_FILE_FOLDER_IMPLEMENTATION_PLAN.md`
 
 ---
 
+## Mandatory TOTP for All Users (2026-12-10)
+
+**Reference:** `docs/api/AUTHENTICATION.md`
+
+An administrator can now require two-factor authentication for **every** account (not just
+administrators). Previously only the `AdminMfaRequired` setting existed, and it applied to the
+Administrator role only.
+
+### Quick Status
+
+| Phase   | Steps | Completed | In Progress | Pending |
+| ------- | ----- | --------- | ----------- | ------- |
+| Phase A | 6     | 6         | 0           | 0       |
+| Phase B | 4     | 4         | 0           | 0       |
+
+### Phase A: Admin-Controlled TOTP Requirement ✅
+
+**Status:** completed
+**Duration:** ~1.5 hours
+
+#### Step: phase-a.1 — Add the `MfaRequiredForAllUsers` setting
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `SystemSettingKeys.MfaRequiredForAllUsers` constant (`"MfaRequiredForAllUsers"`)
+- ✓ `SystemSettingKeys.MfaRequiredForAllUsersDefault` constant (`"false"`)
+- ✓ Default `dotnetcloud.core / MfaRequiredForAllUsers = "false"` seeded by `DbInitializer`
+  (additive — existing databases receive the row on next start)
+
+**File:** `src/Core/DotNetCloud.Core/Constants/SystemSettingKeys.cs`
+**File:** `src/Core/DotNetCloud.Core.Data/Initialization/DbInitializer.cs`
+
+#### Step: phase-a.2 — Enforce on form login and API login
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `AuthSessionController` redirects unenrolled users to `/auth/mfa-setup?returnUrl=…` after
+  a successful form login (policy for all users, or `AdminMfaRequired` for administrators)
+- ✓ `AuthService.LoginAsync` throws `MFA_SETUP_REQUIRED` instead of issuing tokens while the
+  account has not enrolled
+- ✓ `AuthController` returns `403 MFA_SETUP_REQUIRED` with a message pointing at the web UI
+
+**File:** `src/Core/DotNetCloud.Core.Server/Controllers/AuthSessionController.cs`
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
+**File:** `src/Core/DotNetCloud.Core.Server/Controllers/AuthController.cs`
+
+#### Step: phase-a.3 — Enforce on every page request (not just login)
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `MfaSetupRequiredMiddleware` redirects authenticated, unenrolled users to
+  `/auth/mfa-setup` on any page request so direct navigation cannot bypass the policy
+- ✓ Policy value cached for 30 seconds (`IMemoryCache`) — no per-request database read
+- ✓ Enrollment pages, auth/API/OpenIddict endpoints and static assets stay reachable
+- ✓ Registered after `PasswordChangeRequiredMiddleware` so the forced password change wins
+
+**File:** `src/Core/DotNetCloud.Core.Server/Middleware/MfaSetupRequiredMiddleware.cs` (new)
+**File:** `src/Core/DotNetCloud.Core.Server/Program.cs`
+
+#### Step: phase-a.4 — Prevent disabling TOTP while required
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `POST /api/v1/core/auth/mfa/totp/disable` returns `403 MFA_REQUIRED` while the policy is on
+
+**File:** `src/Core/DotNetCloud.Core.Server/Controllers/MfaController.cs`
+
+#### Step: phase-a.5 — Admin Settings UI
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ "Security" card on `/admin/settings` with a "Require two-factor authentication (TOTP) for
+  all users" toggle and Save button
+- ✓ Loads/saves `dotnetcloud.core / MfaRequiredForAllUsers`; changes take effect within ~30 s
+
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Admin/Settings.razor`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Admin/Settings.razor.cs`
+
+#### Step: phase-a.6 — Tests and docs
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `AuthServiceTests`: unenrolled login throws `MFA_SETUP_REQUIRED`; enrolled TOTP login succeeds
+- ✓ `MfaPolicyIntegrationTests` (new): API `403 MFA_SETUP_REQUIRED`, form-login redirect with
+  preserved `returnUrl`, direct page request redirect, disable-TOTP refused
+- ✓ First-login enrollment verified end-to-end: self-registered account and admin-created account
+  (after its forced password change) both start TOTP setup; a generated authenticator code verifies,
+  the enrolled session is released, and the next sign-in is challenged with `/auth/mfa-verify`
+- ✓ `MfaPolicyDisabledIntegrationTests` (new): with the policy off, first login is **not** sent to
+  TOTP setup and the admin-only `AdminMfaRequired` setting does not affect regular users
+- ✓ New `MFA_SETUP_REQUIRED` documented in `docs/api/AUTHENTICATION.md` and
+  `docs/api/ERROR_HANDLING.md`
+
+**Notes:** Policy is literal for all accounts (including demo/trial accounts). Administrators
+are covered by the same setting; the legacy admin-only `AdminMfaRequired` behaviour is unchanged
+when `MfaRequiredForAllUsers` is off.
+
+### Phase B: User Self-Service TOTP (policy off) ✅
+
+**Status:** completed
+**Duration:** ~2 hours
+
+When the administrator has **not** required TOTP, each user can turn it on and off from
+`/profile`. Disabling keeps the authenticator key so the user can re-enable without re-scanning;
+re-enabling offers a choice between the previous configuration and a fresh one.
+
+#### Step: phase-b.1 — Status and lifecycle in `IMfaService`
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `MfaStatusResponse` DTO (`isMfaEnabled`, `hasPreviousAuthenticator`, `recoveryCodesRemaining`,
+  `isMfaRequiredForAllUsers`)
+- ✓ `IMfaService.GetStatusAsync`
+- ✓ `GetTotpSetupAsync(userId, regenerateKey)` — reuses the key by default; `regenerateKey` resets
+  the key, deletes old recovery codes, and is rejected while MFA is enabled
+- ✓ `DisableMfaAsync` keeps the authenticator key (reuse) and removes recovery codes
+
+**File:** `src/Core/DotNetCloud.Core/DTOs/MfaDtos.cs`
+**File:** `src/Core/DotNetCloud.Core/Services/IMfaService.cs`
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/MfaService.cs`
+
+#### Step: phase-b.2 — API endpoints
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `GET /api/v1/core/auth/mfa/status` reports real state (was claim-based) plus the admin policy flag
+- ✓ `POST /api/v1/core/auth/mfa/totp/setup?regenerate=true` starts fresh; `400 MFA_ALREADY_ENABLED`
+  while MFA is enabled
+- ✓ `/auth/mfa-setup?regenerate=true` honoured by the setup page only when MFA is currently off
+
+**File:** `src/Core/DotNetCloud.Core.Server/Controllers/MfaController.cs`
+**File:** `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/MfaSetup.razor.cs`
+
+#### Step: phase-b.3 — Profile page controls
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ Profile shows the TOTP state and a **Set up** or **Disable** button
+- ✓ Controls hidden ("Required by your administrator") while `MfaRequiredForAllUsers` is on
+- ✓ **Disable** asks for confirmation and reports policy/API errors
+- ✓ Re-enabling when a previous authenticator exists asks: *Use existing authenticator* or
+  *Start fresh* (→ `/auth/mfa-setup?regenerate=true`)
+
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor.cs`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Services/DotNetCloudApiClient.cs`
+
+#### Step: phase-b.4 — Tests and docs
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `MfaServiceTests`: status, key retained on disable, reuse, regenerate, regenerate-while-enabled
+- ✓ `MfaSelfServiceIntegrationTests`: new-account status, disable→re-enable reuse vs regenerate,
+  regenerate-while-enabled rejected
+- ✓ `docs/api/AUTHENTICATION.md` and `docs/api/ERROR_HANDLING.md` updated
+
+---
+
 ## Demo Mode — Restricted Trial Accounts
 
 **Reference:** `docs/DEMO_MODE_PLAN.md`
@@ -7769,7 +7937,7 @@ The five sandboxed modules that still served plain JavaScript from their host's 
 WebAssembly apps, the same shape as Tracks. A new shared browser library (`src/SDK/DotNetCloud.Modules.Sdk.Web`)
 removes the duplication Tracks introduced: `ModuleFrameBridge` (theme, title, toast, navigate, open-external,
 consent, clipboard, scroll, SSE), `ModuleApiClient` (success-envelope unwrapping, consent refusal mapped to an
-exception, enum names *and* numbers accepted on read), `ModuleFrameAuthenticationStateProvider` (`GET
+exception, enum names _and_ numbers accepted on read), `ModuleFrameAuthenticationStateProvider` (`GET
 api/v1/me`, anonymous when the host has no such endpoint) and the shared `dncModuleFrame.js`/`dncModuleBoot.js`
 (bridge started before Blazor; absolute boot URLs for an opaque-origin frame).
 
@@ -7880,15 +8048,15 @@ modules** moved out of this repository and into it:
 
 ### What stayed, and why
 
-| Kept in this repository                | Reason                                                                                                 |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Required modules + Music/Video         | Ship with the server (`RequiredModules.cs`), share the `core` schema, can never be store packages      |
-| `scripts/pack-module-sdk.ps1`          | Produces the contract packages an out-of-tree module compiles against                                   |
-| `DotNetCloud.Core.Packaging`           | The `.dncpkg` format/archive/signature/verification primitives — now a standalone library               |
-| `scripts/lib/SiteDeployment.psm1`      | The release/junction/rollback/smoke machinery both site scripts call                                    |
-| `deploy/sites/www/web.config` + `scripts/deploy-sites.ps1` | The `www` site's own config and entry point                                         |
-| `Core.Server/Protos/<module>_service.proto` | The core is the gRPC *caller*; client-only copies of the five moved modules' contracts (vendored)   |
-| `DotNetCloud.Core.Events` chat/file events  | Cross-module contracts: a module must never reference another module's assembly                     |
+| Kept in this repository                                    | Reason                                                                                            |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Required modules + Music/Video                             | Ship with the server (`RequiredModules.cs`), share the `core` schema, can never be store packages |
+| `scripts/pack-module-sdk.ps1`                              | Produces the contract packages an out-of-tree module compiles against                             |
+| `DotNetCloud.Core.Packaging`                               | The `.dncpkg` format/archive/signature/verification primitives — now a standalone library         |
+| `scripts/lib/SiteDeployment.psm1`                          | The release/junction/rollback/smoke machinery both site scripts call                              |
+| `deploy/sites/www/web.config` + `scripts/deploy-sites.ps1` | The `www` site's own config and entry point                                                       |
+| `Core.Server/Protos/<module>_service.proto`                | The core is the gRPC _caller_; client-only copies of the five moved modules' contracts (vendored) |
+| `DotNetCloud.Core.Events` chat/file events                 | Cross-module contracts: a module must never reference another module's assembly                   |
 
 ### Follow-ups done in the same change
 
@@ -7958,4 +8126,3 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
-

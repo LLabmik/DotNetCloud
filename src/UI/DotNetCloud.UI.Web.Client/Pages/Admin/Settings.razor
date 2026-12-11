@@ -21,6 +21,27 @@
 
     <div class="settings-grid">
         <section class="settings-section">
+            <h2>Security</h2>
+            <div class="form-group">
+                <label class="toggle-row" for="mfa-required-all-users">
+                    <span class="toggle-text">
+                        <span class="toggle-title">Require two-factor authentication (TOTP) for all users</span>
+                        <span class="hint">
+                            When enabled, every account must set up an authenticator app before it can use
+                            the system. Users who have not enrolled are sent to the MFA setup page after
+                            signing in and on every page request until setup is complete. Takes effect
+                            within about 30 seconds — no restart needed.
+                        </span>
+                    </span>
+                    <input id="mfa-required-all-users" type="checkbox" class="toggle-input"
+                           @bind="_mfaRequiredForAllUsers" />
+                </label>
+            </div>
+            <button class="btn btn-primary btn-sm" @onclick="SaveMfaRequiredAsync"
+                    disabled="@_actionInProgress">Save</button>
+        </section>
+
+        <section class="settings-section">
             <h2>Online indicators</h2>
             <div class="form-group">
                 <label for="presence-idle-minutes">Idle threshold (minutes)</label>
