@@ -354,7 +354,7 @@ public class MfaServiceTests
     }
 
     [TestMethod]
-    public async Task GetTotpSetup_Regenerate_ReplacesKeyAndClearsBackupCodes()
+    public async Task RegenerateTotpSetup_WhileDisabled_ReplacesKeyAndClearsBackupCodes()
     {
         // Arrange
         var userId = Guid.CreateVersion7();
@@ -370,7 +370,7 @@ public class MfaServiceTests
         await _service.GenerateBackupCodesAsync(userId);
 
         // Act
-        var setup = await _service.GetTotpSetupAsync(userId, regenerateKey: true);
+        var setup = await _service.RegenerateTotpSetupAsync(userId);
 
         // Assert
         Assert.AreEqual("bbbb bbbb bbbb bbbb", setup.SharedKey,
@@ -381,7 +381,7 @@ public class MfaServiceTests
     }
 
     [TestMethod]
-    public async Task GetTotpSetup_RegenerateWhileEnabled_Throws()
+    public async Task RegenerateTotpSetup_WhileEnabled_Throws()
     {
         // Arrange
         var userId = Guid.CreateVersion7();
@@ -391,7 +391,7 @@ public class MfaServiceTests
 
         // Act & Assert
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => _service.GetTotpSetupAsync(userId, regenerateKey: true));
+            () => _service.RegenerateTotpSetupAsync(userId));
 
         _userManagerMock.Verify(
             m => m.ResetAuthenticatorKeyAsync(It.IsAny<ApplicationUser>()),

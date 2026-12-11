@@ -56,6 +56,7 @@ public class MfaController : ControllerBase
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
+        TotpSetupResponse response;
         if (regenerate)
         {
             var status = await _mfaService.GetStatusAsync(userId);
@@ -71,9 +72,14 @@ public class MfaController : ControllerBase
                     }
                 });
             }
+
+            response = await _mfaService.RegenerateTotpSetupAsync(userId);
+        }
+        else
+        {
+            response = await _mfaService.GetTotpSetupAsync(userId);
         }
 
-        var response = await _mfaService.GetTotpSetupAsync(userId, regenerate);
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = BuildCaller(userId),

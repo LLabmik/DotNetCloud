@@ -8204,7 +8204,8 @@ Global search now updates in near-real-time when searchable content changes (cre
 ### Phase B — User Self-Service TOTP (policy off) ✅
 
 - ✓ `MfaStatusResponse` DTO + `IMfaService.GetStatusAsync`
-- ✓ `GetTotpSetupAsync(userId, regenerateKey)` — reuse by default; fresh key on request; blocked while MFA is enabled
+- ✓ `GetTotpSetupAsync(userId)` — reuses the existing key
+- ✓ `RegenerateTotpSetupAsync(userId)` — explicit fresh key; blocked while MFA is enabled
 - ✓ `DisableMfaAsync` keeps the authenticator key for reuse and removes recovery codes
 - ✓ `GET /api/v1/core/auth/mfa/status` reports real state + `isMfaRequiredForAllUsers`
 - ✓ `POST /api/v1/core/auth/mfa/totp/setup?regenerate=true` (`400 MFA_ALREADY_ENABLED` while enabled)

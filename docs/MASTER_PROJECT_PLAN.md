@@ -6044,8 +6044,9 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 - ✓ `MfaStatusResponse` DTO (`isMfaEnabled`, `hasPreviousAuthenticator`, `recoveryCodesRemaining`,
   `isMfaRequiredForAllUsers`)
 - ✓ `IMfaService.GetStatusAsync`
-- ✓ `GetTotpSetupAsync(userId, regenerateKey)` — reuses the key by default; `regenerateKey` resets
-  the key, deletes old recovery codes, and is rejected while MFA is enabled
+- ✓ `GetTotpSetupAsync(userId)` — reuses the existing key
+- ✓ `RegenerateTotpSetupAsync(userId)` — explicit reset of the key and old recovery codes, rejected
+  while MFA is enabled (split into a separate method so a caller-supplied flag never gates the reset)
 - ✓ `DisableMfaAsync` keeps the authenticator key (reuse) and removes recovery codes
 
 **File:** `src/Core/DotNetCloud.Core/DTOs/MfaDtos.cs`

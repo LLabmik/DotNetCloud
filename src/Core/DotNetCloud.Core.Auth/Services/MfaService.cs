@@ -37,52 +37,38 @@ public sealed class MfaService : IMfaService
     }
 
     /// <inheritdoc/>
-    public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId, bool regenerateKey = false)
+    public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId)
+    {
+        var user = await FindUserAsync(userId);
+        return await BuildSetupResponseAsync(user);
+    }
+
+    /// <inheritdoc/>
+    public async Task<TotpSetupResponse> RegenerateTotpSetupAsync(Guid userId)
     {
         var user = await FindUserAsync(userId);
 
-        if (regenerateKey)
+        if (await _userManager.GetTwoFactorEnabledAsync(user))
         {
-            if (await _userManager.GetTwoFactorEnabledAsync(user))
-            {
-                throw new InvalidOperationException(
-                    "The authenticator key cannot be regenerated while two-factor authentication is enabled.");
-            }
-
-            await _userManager.ResetAuthenticatorKeyAsync(user);
-
-            // A fresh setup invalidates recovery codes that belonged to the previous key.
-            var staleCodes = await _dbContext.UserBackupCodes
-                .Where(c => c.UserId == userId)
-                .ToListAsync();
-            if (staleCodes.Count > 0)
-            {
-                _dbContext.UserBackupCodes.RemoveRange(staleCodes);
-                await _dbContext.SaveChangesAsync();
-            }
-
-            _logger.LogInformation("TOTP authenticator key regenerated for user {UserId}", userId);
+            throw new InvalidOperationException(
+                "The authenticator key cannot be regenerated while two-factor authentication is enabled.");
         }
 
-        var key = await _userManager.GetAuthenticatorKeyAsync(user);
-        if (string.IsNullOrEmpty(key))
+        await _userManager.ResetAuthenticatorKeyAsync(user);
+
+        // A fresh setup invalidates recovery codes that belonged to the previous key.
+        var staleCodes = await _dbContext.UserBackupCodes
+            .Where(c => c.UserId == userId)
+            .ToListAsync();
+        if (staleCodes.Count > 0)
         {
-            await _userManager.ResetAuthenticatorKeyAsync(user);
-            key = await _userManager.GetAuthenticatorKeyAsync(user);
+            _dbContext.UserBackupCodes.RemoveRange(staleCodes);
+            await _dbContext.SaveChangesAsync();
         }
 
-        var accountLabel = user.UserName ?? user.Email ?? userId.ToString();
-        var qrCodeUri = GenerateQrCodeUri(accountLabel, key!);
+        _logger.LogInformation("TOTP authenticator key regenerated for user {UserId}", userId);
 
-        var remainingCodes = await _dbContext.UserBackupCodes
-            .CountAsync(c => c.UserId == userId && !c.IsUsed);
-
-        return new TotpSetupResponse
-        {
-            SharedKey = FormatKey(key!),
-            QrCodeUri = qrCodeUri,
-            RecoveryCodesRemaining = remainingCodes,
-        };
+        return await BuildSetupResponseAsync(user);
     }
 
     /// <inheritdoc/>
@@ -218,6 +204,29 @@ public sealed class MfaService : IMfaService
         }
 
         return user;
+    }
+
+    private async Task<TotpSetupResponse> BuildSetupResponseAsync(ApplicationUser user)
+    {
+        var key = await _userManager.GetAuthenticatorKeyAsync(user);
+        if (string.IsNullOrEmpty(key))
+        {
+            await _userManager.ResetAuthenticatorKeyAsync(user);
+            key = await _userManager.GetAuthenticatorKeyAsync(user);
+        }
+
+        var accountLabel = user.UserName ?? user.Email ?? user.Id.ToString();
+        var qrCodeUri = GenerateQrCodeUri(accountLabel, key!);
+
+        var remainingCodes = await _dbContext.UserBackupCodes
+            .CountAsync(c => c.UserId == user.Id && !c.IsUsed);
+
+        return new TotpSetupResponse
+        {
+            SharedKey = FormatKey(key!),
+            QrCodeUri = qrCodeUri,
+            RecoveryCodesRemaining = remainingCodes,
+        };
     }
 
     private static string HashCode(string code)

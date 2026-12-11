@@ -8,20 +8,24 @@ namespace DotNetCloud.Core.Services;
 public interface IMfaService
 {
     /// <summary>
-    /// Retrieves TOTP authenticator setup information for a user.
+    /// Retrieves TOTP authenticator setup information for a user, reusing any existing key so the
+    /// user can keep the entry already in their authenticator app.
     /// </summary>
     /// <param name="userId">The ID of the user setting up TOTP.</param>
-    /// <param name="regenerateKey">
-    /// When <see langword="true"/>, discards any existing authenticator key and recovery codes and
-    /// returns a brand-new key ("start fresh"). When <see langword="false"/>, an existing key is
-    /// reused so the user can keep the entry already in their authenticator app.
-    /// </param>
     /// <returns>The shared secret key, QR code URI, and remaining backup code count.</returns>
+    Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId);
+
+    /// <summary>
+    /// Discards the user's existing authenticator key and recovery codes and returns a brand-new
+    /// key ("start fresh").
+    /// </summary>
+    /// <param name="userId">The ID of the user regenerating TOTP setup.</param>
+    /// <returns>The newly generated shared secret key, QR code URI, and remaining backup code count.</returns>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when <paramref name="regenerateKey"/> is <see langword="true"/> but two-factor
-    /// authentication is enabled — regenerating would invalidate the user's working authenticator.
+    /// Thrown when two-factor authentication is enabled — regenerating would invalidate the user's
+    /// working authenticator.
     /// </exception>
-    Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId, bool regenerateKey = false);
+    Task<TotpSetupResponse> RegenerateTotpSetupAsync(Guid userId);
 
     /// <summary>
     /// Gets the current multi-factor authentication state for a user.
