@@ -110,9 +110,28 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         await folder.OpenAsync(FolderAccess.ReadWrite, ct);
 
         var syncState = DeserializeSyncState(account);
-        var lastUid = syncState.GetValueOrDefault(mailbox.ProviderId, 0u);
+        var mailboxState = syncState.TryGetValue(mailbox.ProviderId, out var existingState)
+            ? existingState
+            : new MailboxSyncState();
+
+        // UIDs are only meaningful for one UIDVALIDITY. A rebuilt mailbox restarts at UID 1, so a
+        // stale watermark would make every later sync fetch nothing.
+        if (mailboxState.UidValidity != 0 && mailboxState.UidValidity != folder.UidValidity)
+        {
+            _logger.LogWarning(
+                "IMAP UIDVALIDITY changed for {Mailbox} ({Old} to {New}); rewinding the sync watermark.",
+                mailbox.ProviderId, mailboxState.UidValidity, folder.UidValidity);
+            mailboxState.LastUid = 0;
+        }
+
+        mailboxState.UidValidity = folder.UidValidity;
+        syncState[mailbox.ProviderId] = mailboxState;
+
+        var lastUid = mailboxState.LastUid;
         var result = new EmailSyncResult();
         var touchedThreadIds = new HashSet<Guid>();
+        uint? highestCommittedUid = null;
+        var encounteredFailure = false;
 
         // Fetch all messages by index range (more reliable than UID search across servers).
         // If we have a watermark, only fetch messages newer than the last known UID by
@@ -155,6 +174,7 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
 
         if (uids.Count == 0)
         {
+            result.SyncWatermark = JsonSerializer.Serialize(syncState);
             await folder.CloseAsync(cancellationToken: ct);
             return result;
         }
@@ -322,20 +342,29 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                 }
 
                 result.NewMessages++;
+
+                // Never move the watermark past a message that failed: that message would never be
+                // fetched again.
+                if (!encounteredFailure)
+                    highestCommittedUid = summary.UniqueId.Id;
             }
             catch (Exception ex)
             {
+                encounteredFailure = true;
                 _logger.LogWarning(ex, "Failed to normalize message UID={Uid} in mailbox {Mailbox}",
                     summary.UniqueId.Id, mailbox.ProviderId);
             }
         }
 
-        // Update sync watermark
-        if (fetchSummaries.Count > 0)
-        {
-            syncState[mailbox.ProviderId] = fetchSummaries.Max(m => m.UniqueId.Id);
-            result.SyncWatermark = JsonSerializer.Serialize(syncState);
-        }
+        // Update sync watermark to the highest contiguously committed UID.
+        if (highestCommittedUid.HasValue && highestCommittedUid.Value > mailboxState.LastUid)
+            mailboxState.LastUid = highestCommittedUid.Value;
+
+        syncState[mailbox.ProviderId] = mailboxState;
+        result.SyncWatermark = JsonSerializer.Serialize(syncState);
+
+        // Reconcile read state: messages read on another device must not stay "unread" forever.
+        await ReconcileReadStateAsync(account, mailbox, folder, ct);
 
         // Detect deleted messages
         var deleted = await folder.SearchAsync(SearchQuery.Deleted, ct);
@@ -455,8 +484,10 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         using var client = new SmtpClient();
 
         _logger.LogInformation("SMTP Send: connecting...");
+        // Honour the account setting. Auto would silently fall back to plaintext when the server
+        // does not advertise STARTTLS, sending the mailbox password in the clear.
         await client.ConnectAsync(creds.SmtpHost, creds.SmtpPort,
-            SecureSocketOptions.Auto, ct);
+            creds.SmtpUseStartTls ? SecureSocketOptions.StartTls : SecureSocketOptions.SslOnConnect, ct);
         _logger.LogInformation("SMTP Send: connected, authenticating...");
         await client.AuthenticateAsync(creds.Username, creds.Password, ct);
         _logger.LogInformation("SMTP Send: authenticated, sending message...");
@@ -496,8 +527,10 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                         await folder.RemoveFlagsAsync(uid, MessageFlags.Seen, true, ct);
                         break;
                     case EmailRuleActionType.Star:
-                    case EmailRuleActionType.Unstar:
                         await folder.AddFlagsAsync(uid, MessageFlags.Flagged, true, ct);
+                        break;
+                    case EmailRuleActionType.Unstar:
+                        await folder.RemoveFlagsAsync(uid, MessageFlags.Flagged, true, ct);
                         break;
                     case EmailRuleActionType.MoveToFolder when action.TargetValue is not null:
                         var target = await client.GetFolderAsync(action.TargetValue, ct);
@@ -592,13 +625,8 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                     return parentThread;
             }
 
-            // Check if a thread already references this parent by References
-            var refThread = await _db.EmailThreads
-                .FirstOrDefaultAsync(t => t.AccountId == accountId
-                    && t.Subject == subject
-                    && t.LastMessageAt >= DateTime.UtcNow.AddDays(-30), ct);
-            if (refThread is not null)
-                return refThread;
+            // A subject match is not a thread: two unrelated "Meeting" mails from different senders
+            // were merged into one conversation. Only Message-ID/References chains join a thread.
         }
 
         // Create new thread
@@ -860,11 +888,65 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         return JsonSerializer.Serialize(list);
     }
 
-    private static Dictionary<string, uint> DeserializeSyncState(EmailAccount account)
+    private static Dictionary<string, MailboxSyncState> DeserializeSyncState(EmailAccount account)
     {
         if (string.IsNullOrEmpty(account.SyncStateJson))
             return [];
-        return JsonSerializer.Deserialize<Dictionary<string, uint>>(account.SyncStateJson) ?? [];
+
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, MailboxSyncState>>(account.SyncStateJson) ?? [];
+        }
+        catch (JsonException)
+        {
+            // Older rows stored a bare UID per folder. Migrate them on read.
+            var legacy = JsonSerializer.Deserialize<Dictionary<string, uint>>(account.SyncStateJson) ?? [];
+            return legacy.ToDictionary(
+                kvp => kvp.Key,
+                kvp => new MailboxSyncState { LastUid = kvp.Value });
+        }
+    }
+
+    /// <summary>
+    /// Copies the server's \Seen state onto the stored messages. Without this a message read on a
+    /// phone stays unread in the web UI forever, because the incremental fetch never revisits it.
+    /// </summary>
+    private async Task ReconcileReadStateAsync(
+        EmailAccount account, EmailMailbox mailbox, IMailFolder folder, CancellationToken ct)
+    {
+        var seen = await folder.SearchAsync(SearchQuery.Seen, ct);
+        var unseen = await folder.SearchAsync(SearchQuery.NotSeen, ct);
+        var seenIds = seen.Select(u => u.Id.ToString()).ToHashSet(StringComparer.Ordinal);
+        var unseenIds = unseen.Select(u => u.Id.ToString()).ToHashSet(StringComparer.Ordinal);
+
+        var rows = await _db.EmailMessages
+            .AsNoTracking()
+            .Where(m => m.AccountId == account.Id && m.MailboxId == mailbox.Id && !m.IsDeleted)
+            .Select(m => new { m.Id, m.ProviderMessageId, m.IsRead })
+            .ToListAsync(ct);
+
+        var toMarkRead = rows
+            .Where(r => !r.IsRead && seenIds.Contains(r.ProviderMessageId))
+            .Select(r => r.Id)
+            .ToList();
+        var toMarkUnread = rows
+            .Where(r => r.IsRead && unseenIds.Contains(r.ProviderMessageId))
+            .Select(r => r.Id)
+            .ToList();
+
+        foreach (var chunk in toMarkRead.Chunk(1000))
+        {
+            var messages = await _db.EmailMessages.Where(m => chunk.Contains(m.Id)).ToListAsync(ct);
+            foreach (var message in messages)
+                message.IsRead = true;
+        }
+
+        foreach (var chunk in toMarkUnread.Chunk(1000))
+        {
+            var messages = await _db.EmailMessages.Where(m => chunk.Contains(m.Id)).ToListAsync(ct);
+            foreach (var message in messages)
+                message.IsRead = false;
+        }
     }
 
     private static readonly JsonSerializerOptions _credentialSerializerOptions = new()
@@ -934,6 +1016,12 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
 
         return depth;
     }
+}
+
+internal sealed class MailboxSyncState
+{
+    public uint LastUid { get; set; }
+    public uint UidValidity { get; set; }
 }
 
 internal sealed record ImapSmtpCredentials

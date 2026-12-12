@@ -132,7 +132,14 @@ public class EmailFilesController : EmailControllerBase
         var sizePolicy = _fileValidation.Validate(fileName, stored.Size, AllowedFileTypes.EmailAttachmentTypes);
         if (!sizePolicy.IsValid)
         {
-            await _attachmentStorage.DeleteAsync(stored.StorageKey, HttpContext.RequestAborted);
+            // Attachment storage is content-addressed and deduplicated: the same bytes may already
+            // belong to another message (a shared signature logo, for example). Only remove the
+            // blob when no stored attachment still references it.
+            var stillReferenced = await _db.EmailAttachments
+                .AnyAsync(a => a.StorageKey == stored.StorageKey, HttpContext.RequestAborted);
+
+            if (!stillReferenced)
+                await _attachmentStorage.DeleteAsync(stored.StorageKey, HttpContext.RequestAborted);
 
             return BadRequest(ErrorEnvelope(sizePolicy.ErrorCode!, sizePolicy.ErrorMessage!));
         }

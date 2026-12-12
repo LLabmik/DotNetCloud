@@ -17,6 +17,9 @@ public sealed class SyncStatus
     /// <summary>Number of unresolved conflicts.</summary>
     public int Conflicts { get; init; }
 
+    /// <summary>Number of operations that exhausted their retries and need attention.</summary>
+    public int FailedOperations { get; init; }
+
     /// <summary>Timestamp of the last successful sync.</summary>
     public DateTime? LastSyncedAt { get; init; }
 

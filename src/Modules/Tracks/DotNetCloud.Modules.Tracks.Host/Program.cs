@@ -14,6 +14,18 @@ using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The supervisor delivers the per-module credential on stdin. This host builds against the
+// published SDK, so read it here; the value is set in-process and never appears in the initial
+// process environment.
+if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN"))
+    && Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN_STDIN") == "1"
+    && Console.IsInputRedirected)
+{
+    var moduleToken = Console.In.ReadLine();
+    if (!string.IsNullOrWhiteSpace(moduleToken))
+        Environment.SetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN", moduleToken.Trim());
+}
+
 // Legacy shared config (DOTNETCLOUD_CONFIG_DIR) is only present when the supervisor launches this
 // module in compatibility mode. A sandboxed module gets the non-secret topology in module.json.
 var configDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");

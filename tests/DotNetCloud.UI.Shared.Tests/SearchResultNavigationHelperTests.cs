@@ -180,6 +180,26 @@ public class SearchResultNavigationHelperTests
         Assert.AreEqual("/modules/dotnetcloud.tracks?card=card-9", url);
     }
 
+    [TestMethod]
+    public void GetResultUrl_WhenUnknownModule_EscapesTheTitleInTheFallbackQuery()
+    {
+        var item = CreateItem(moduleId: "unknown", title: "Q&A #1");
+
+        var url = SearchResultNavigationHelper.GetResultUrl(item, navToken: 1);
+
+        Assert.AreEqual("/search?q=Q%26A%20%231", url);
+    }
+
+    [TestMethod]
+    public void GetResultUrl_WhenBookmarksResult_OpensTheFramedModuleApp()
+    {
+        var item = CreateItem(moduleId: "bookmarks", entityId: "bookmark-7");
+
+        var url = SearchResultNavigationHelper.GetResultUrl(item, navToken: 1);
+
+        Assert.AreEqual("/modules/dotnetcloud.bookmarks?bookmarkId=bookmark-7", url);
+    }
+
     private static SearchResultItem CreateItem(
         string moduleId,
         string entityId = "entity-1",

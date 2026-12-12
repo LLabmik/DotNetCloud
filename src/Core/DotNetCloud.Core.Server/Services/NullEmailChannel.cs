@@ -4,8 +4,8 @@ using Microsoft.Extensions.Logging;
 namespace DotNetCloud.Core.Server.Services;
 
 /// <summary>
-/// Placeholder email channel. Implement real email delivery later via
-/// IEmailApiClient + IUserDirectory + the user's "notifications.Email" setting.
+/// Placeholder email channel. Implement real email delivery later via the Email module
+/// + IUserDirectory + the user's "notifications.Email" setting.
 /// </summary>
 internal sealed class NullEmailChannel : INotificationChannel
 {

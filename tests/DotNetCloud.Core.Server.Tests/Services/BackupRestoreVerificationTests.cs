@@ -95,6 +95,27 @@ public sealed class BackupRestoreVerificationTests
         Assert.AreEqual(ModuleSandboxStatus.Error, row.SandboxStatus);
     }
 
+    [TestMethod]
+    public async Task RestoreBackupAsync_ChecksumMismatch_RefusesToRestore()
+    {
+        var dataDirectory = Path.Combine(_root, "live-data");
+        var backup = CreateBackup(dataDirectory);
+
+        // A truncated or tampered archive must never be extracted over the live tree.
+        await File.WriteAllTextAsync(
+            backup + ".sha256",
+            $"{new string('b', 64)}  {Path.GetFileName(backup)}{Environment.NewLine}");
+
+        var provider = CreateProvider(dataDirectory, trusted: true);
+
+        var result = await CreateBackupService(provider, dataDirectory).RestoreBackupAsync(
+            backup,
+            new RestoreOptions { DataDirectory = dataDirectory, RestoreDatabase = true });
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.ErrorMessage ?? string.Empty, "checksum");
+    }
+
     private BackupService CreateBackupService(ServiceProvider provider, string dataDirectory)
     {
         var tool = new Mock<IDatabaseBackupTool>();

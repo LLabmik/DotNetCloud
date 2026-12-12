@@ -51,7 +51,21 @@ public class PublicShareController : FilesControllerBase
     /// <param name="token">The URL-safe link token.</param>
     /// <param name="password">Optional password for password-protected links.</param>
     [HttpGet("{token}/download")]
-    public Task<IActionResult> DownloadAsync(string token, [FromQuery] string? password) => ExecuteAsync(async () =>
+    public Task<IActionResult> DownloadAsync(string token, [FromQuery] string? password) =>
+        DownloadCoreAsync(token, password);
+
+    /// <summary>
+    /// Downloads a password-protected public link without putting the password in the URL.
+    /// Browsers submit the password as a form field, so it never reaches access logs, history or
+    /// the <c>Referer</c> header.
+    /// </summary>
+    /// <param name="token">The URL-safe link token.</param>
+    /// <param name="password">Password for password-protected links, submitted in the form body.</param>
+    [HttpPost("{token}/download")]
+    public Task<IActionResult> DownloadWithPasswordAsync(string token, [FromForm] string? password) =>
+        DownloadCoreAsync(token, password);
+
+    private Task<IActionResult> DownloadCoreAsync(string token, string? password) => ExecuteAsync(async () =>
     {
         var share = await _shareService.ResolvePublicLinkAsync(token, password);
 

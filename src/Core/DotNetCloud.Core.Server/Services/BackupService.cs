@@ -96,9 +96,32 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             };
         }
 
+        // Every archive this project writes has a .sha256 sidecar. Refuse to overwrite live config
+        // and data from an archive that does not match it (truncated copy, bit rot, tampering).
+        var checksumSidecar = filePath + ".sha256";
+        if (File.Exists(checksumSidecar))
+        {
+            var expected = (await File.ReadAllTextAsync(checksumSidecar, cancellationToken))
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault();
+            var actual = await DotNetCloud.ModulePackaging.DeterministicPackageWriter
+                .ComputeSha256Async(filePath, cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(expected)
+                || !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+            {
+                return new BackupResult
+                {
+                    Success = false,
+                    ErrorMessage = "Backup archive checksum does not match its .sha256 file; restore aborted.",
+                };
+            }
+        }
+
         options ??= new RestoreOptions();
-        var archiveDir = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
-        var restoreDir = Path.Combine(archiveDir, ".restore-temp");
+        // A unique staging directory per run: reusing <archive>/.restore-temp let a killed restore
+        // leave files behind that the next restore copied into the live tree.
+        var restoreDir = Path.Combine(Path.GetTempPath(), "dnc-restore-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(restoreDir);
 
         try
@@ -398,6 +421,19 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             ? ResolveDefaultBackupDirectory()
             : options.BackupDirectory;
         Directory.CreateDirectory(backupDir);
+        if (!OperatingSystem.IsWindows())
+        {
+            // The archive contains the database password, TLS private key and API tokens.
+            try
+            {
+                File.SetUnixFileMode(backupDir,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not restrict permissions on the backup directory.");
+            }
+        }
 
         var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
         var backupFileName = $"dotnetcloud-backup-{timestamp}.zip";
@@ -601,7 +637,9 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Could not add system file to backup: {Source}", source);
+                    // A backup that silently omits config.json or the TLS key is not a backup.
+                    _logger.LogError(ex, "Could not add system file to backup: {Source}", source);
+                    throw;
                 }
             }
 
@@ -649,6 +687,20 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             var shaPath = backupPath + ".sha256";
             await File.WriteAllTextAsync(
                 shaPath, $"{archiveHash}  {Path.GetFileName(backupPath)}{Environment.NewLine}", cancellationToken);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                // Never leave an archive readable by another local account.
+                try
+                {
+                    File.SetUnixFileMode(backupPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    File.SetUnixFileMode(shaPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not restrict permissions on the backup archive.");
+                }
+            }
 
             // Step 3: Determine final file size
             var fileInfo = new FileInfo(backupPath);

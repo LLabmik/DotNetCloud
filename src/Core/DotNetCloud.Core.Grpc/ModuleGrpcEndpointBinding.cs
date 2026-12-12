@@ -42,6 +42,10 @@ public static class ModuleGrpcEndpointBinding
     {
         ArgumentNullException.ThrowIfNull(builder);
 
+        // The supervisor passes the per-module credential on stdin; read it before any caller can
+        // build outbound metadata. A developer run has no stdin and keeps the environment fallback.
+        ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded();
+
         var raw = Environment.GetEnvironmentVariable(GrpcEndpointVariable);
         if (string.IsNullOrWhiteSpace(raw))
         {

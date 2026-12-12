@@ -6,8 +6,8 @@
 import './setup';
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { startPushSync, stopPushSync } from '../src/sync/push-sync';
-import { bookmarksMock, resetMockFetch, clearFetchCalls } from './setup';
+import { startPushSync, stopPushSync, flushPendingOperations } from '../src/sync/push-sync';
+import { bookmarksMock, resetMockFetch, clearFetchCalls, getLastFetchCall, setMockFetchResponses } from './setup';
 
 describe('pushSync', () => {
   beforeEach(() => {
@@ -18,6 +18,40 @@ describe('pushSync', () => {
 
   afterEach(() => {
     stopPushSync();
+  });
+
+  // ─── Offline queue ─────────────────────────────────────────────────────
+
+  describe('flushPendingOperations', () => {
+    it('replays a queued removal instead of dropping the queue', async () => {
+      await chrome.storage.local.set({
+        auth: {
+          accessToken: 'token',
+          refreshToken: 'refresh',
+          expiresAt: Date.now() + 3_600_000,
+          serverUrl: 'https://server.example',
+        },
+        idMap: {
+          bookmarks: { 'chrome-1': 'server-1' },
+          folders: {},
+          reverseBookmarks: { 'server-1': 'chrome-1' },
+          reverseFolders: {},
+          syncCursor: 'cursor-1',
+        },
+        pendingPush: [{ type: 'remove', nodeId: 'chrome-1', data: {} }],
+      });
+
+      setMockFetchResponses([{ ok: true, status: 204, json: null }]);
+
+      await flushPendingOperations();
+
+      const call = getLastFetchCall();
+      assert.equal(call?.method, 'DELETE');
+      assert.match(call?.url ?? '', /\/api\/v1\/bookmarks\/server-1$/);
+
+      const stored = await chrome.storage.local.get('pendingPush');
+      assert.equal(stored['pendingPush'], undefined, 'a replayed operation must be removed from the queue');
+    });
   });
 
   // ─── Lifecycle ─────────────────────────────────────────────────────────

@@ -183,6 +183,8 @@ internal sealed class SplitZipWriter : IDisposable
             File.WriteAllText(
                 single.Path + ".sha256",
                 $"{single.Sha256}  {Path.GetFileName(single.Path)}{Environment.NewLine}");
+            SetOwnerOnlyMode(single.Path);
+            SetOwnerOnlyMode(single.Path + ".sha256");
             return [single.Path];
         }
 
@@ -191,6 +193,8 @@ internal sealed class SplitZipWriter : IDisposable
             File.WriteAllText(
                 part.Path + ".sha256",
                 $"{part.Sha256}  {Path.GetFileName(part.Path)}{Environment.NewLine}");
+            SetOwnerOnlyMode(part.Path);
+            SetOwnerOnlyMode(part.Path + ".sha256");
         }
 
         var manifest = new BackupSetManifest(
@@ -269,6 +273,22 @@ internal sealed class SplitZipWriter : IDisposable
         _stream = null;
         _current.SizeBytes = new FileInfo(_current.Path).Length;
         _current.Sha256 = DotNetCloud.ModulePackaging.DeterministicPackageWriter.ComputeSha256(_current.Path);
+    }
+
+    private static void SetOwnerOnlyMode(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            // The archive contains the database password, TLS private key and API tokens.
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        catch (IOException)
+        {
+            // Permission hardening is best-effort on filesystems that do not support it.
+        }
     }
 
     private void DeleteParts()
@@ -812,7 +832,33 @@ internal sealed class BackupSource : IDisposable
         if (fileName.EndsWith(".backupset.json", StringComparison.OrdinalIgnoreCase))
             return TryOpenSet(path, verifyParts, out source, out error);
 
-        // Single archive.
+        // Single archive: verify the sidecar this project writes next to every archive. A truncated
+        // or bit-rotted file must never be extracted over the live data directory.
+        var sidecar = path + ".sha256";
+        if (File.Exists(sidecar))
+        {
+            try
+            {
+                var expected = File.ReadAllText(sidecar)
+                    .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                    .FirstOrDefault();
+                using var hashStream = File.OpenRead(path);
+                var actual = Convert.ToHexStringLower(SHA256.HashData(hashStream));
+
+                if (string.IsNullOrWhiteSpace(expected)
+                    || !expected.Equals(actual, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = $"Backup archive '{fileName}' failed its SHA-256 check.";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = $"Could not verify '{fileName}': {ex.Message}";
+                return false;
+            }
+        }
+
         try
         {
             var archive = ZipFile.OpenRead(path);
@@ -876,7 +922,7 @@ internal sealed class BackupSource : IDisposable
                     return false;
                 }
 
-                if (verifyParts && !string.IsNullOrWhiteSpace(part.Sha256))
+                if (!string.IsNullOrWhiteSpace(part.Sha256))
                 {
                     using var stream = File.OpenRead(partPath);
                     var hash = Convert.ToHexStringLower(SHA256.HashData(stream));

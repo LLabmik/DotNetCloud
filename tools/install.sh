@@ -49,9 +49,15 @@ warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 fatal() { error "$*"; exit 1; }
 
+# Set when install_dotnetcloud creates its private download directory.
+TEMP_INSTALL_DIR=""
+
 # --- Cleanup on unexpected exit ---
 cleanup_on_error() {
     local EXIT_CODE=$?
+    if [[ -n "$TEMP_INSTALL_DIR" && -d "$TEMP_INSTALL_DIR" ]]; then
+        rm -rf "$TEMP_INSTALL_DIR" 2>/dev/null || true
+    fi
     if [[ $EXIT_CODE -ne 0 ]]; then
         echo ""
         error "Installation failed (exit code: $EXIT_CODE)."
@@ -63,8 +69,6 @@ cleanup_on_error() {
             info  "If this is a network issue, check your connection and try again."
             info  "For help, open an issue: https://github.com/${REPO}/issues"
         fi
-        # Clean up partial downloads
-        rm -f "/tmp/dotnetcloud-"*.tar.gz "/tmp/dotnetcloud-"*.sha256 2>/dev/null || true
     fi
 }
 trap cleanup_on_error EXIT
@@ -510,21 +514,22 @@ install_dotnetcloud() {
     local ARCHIVE_NAME="dotnetcloud-${LATEST_VERSION}-linux-x64.tar.gz"
     local ARCHIVE_URL="https://github.com/${REPO}/releases/download/v${LATEST_VERSION}/${ARCHIVE_NAME}"
     local CHECKSUM_URL="${ARCHIVE_URL}.sha256"
-    local TEMP_FILE="/tmp/${ARCHIVE_NAME}"
-    local TEMP_CHECKSUM="/tmp/${ARCHIVE_NAME}.sha256"
+    # A predictable /tmp name lets a local user pre-create a symlink that curl follows as root.
+    TEMP_INSTALL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotnetcloud-install.XXXXXXXX")" \
+        || fatal "Could not create a temporary download directory."
+    local TEMP_FILE="${TEMP_INSTALL_DIR}/${ARCHIVE_NAME}"
+    local TEMP_CHECKSUM="${TEMP_INSTALL_DIR}/${ARCHIVE_NAME}.sha256"
 
     info "Downloading DotNetCloud v${LATEST_VERSION}..."
     curl -fSL --retry 3 --retry-delay 5 "$ARCHIVE_URL" -o "$TEMP_FILE" \
         || fatal "Download failed after 3 attempts. Check your network connection and try again."
 
     info "Verifying checksum..."
-    if curl -fSL "$CHECKSUM_URL" -o "$TEMP_CHECKSUM" 2>/dev/null; then
-        (cd /tmp && sha256sum --check "$TEMP_CHECKSUM") || fatal "Checksum verification failed! The download may be corrupted."
-        ok "Checksum verified."
-        rm -f "$TEMP_CHECKSUM"
-    else
-        warn "Checksum file not available. Skipping verification."
-    fi
+    curl -fSL "$CHECKSUM_URL" -o "$TEMP_CHECKSUM" 2>/dev/null \
+        || fatal "Checksum could not be downloaded; refusing to install an unverified release."
+    (cd "$TEMP_INSTALL_DIR" && sha256sum --check "$TEMP_CHECKSUM") \
+        || fatal "Checksum verification failed! The download may be corrupted."
+    ok "Checksum verified."
 
     info "Creating service user..."
     if ! id "$SERVICE_USER" &>/dev/null; then
@@ -563,6 +568,9 @@ install_dotnetcloud() {
     info "Extracting to ${INSTALL_DIR}..."
     $SUDO tar -xzf "$TEMP_FILE" -C "$INSTALL_DIR" --strip-components=1 \
         || fatal "Extraction failed. The archive may be corrupted — try running the installer again."
+
+    rm -rf "$TEMP_INSTALL_DIR"
+    TEMP_INSTALL_DIR=""
 
     # Ensure the packaged development fallback certificate is in the server runtime path.
     # Some existing configs still reference certs/dotnetcloud-localhost.pfx (relative to

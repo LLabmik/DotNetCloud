@@ -295,7 +295,7 @@ public partial class Broadcast : ComponentBase, IAsyncDisposable
     private string StatusLabel(AdminBroadcastDto broadcast) => broadcast.Status switch
     {
         AdminBroadcastStatus.Scheduled when broadcast.ScheduledForUtc is not null =>
-            $"Scheduled {TimeProvider.FormatDateTime(broadcast.ScheduledForUtc.Value.ToLocalTime())}",
+            $"Scheduled {TimeProvider.FormatDateTime(broadcast.ScheduledForUtc.Value)}",
         _ => broadcast.Status.ToString(),
     };
 

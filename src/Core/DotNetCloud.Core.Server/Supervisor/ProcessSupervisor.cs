@@ -488,7 +488,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         // so a process that did not come from this supervisor cannot impersonate the module.
         var moduleToken = _credentials.Issue(moduleId);
 
-        var process = SpawnModuleProcess(
+        var process = await SpawnModuleProcess(
             discovered, manifest, grpcEndpoint, moduleToken, moduleConnectionString, sandboxSchema, useLegacyLayout);
         if (process is null)
         {
@@ -642,7 +642,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
     // ---- Process Spawning ----
 
-    private Process? SpawnModuleProcess(
+    private async Task<Process?> SpawnModuleProcess(
         DiscoveredModule discovered,
         ModuleManifestData manifest,
         string grpcEndpoint,
@@ -720,7 +720,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                RedirectStandardInput = true
             };
 
             if (isDll)
@@ -735,7 +736,9 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 // class reads it from the environment because a module host has no other channel for
                 // its own version.
                 ["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version,
-                [ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken,
+                // The credential is written to stdin below. Environment variables of one module
+                // are readable by every other process running as the same OS user.
+                [ModuleIdentityMetadata.ModuleTokenStdinEnvironmentVariable] = "1",
                 // Public half only: a module can verify a user assertion but cannot mint one.
                 ["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64,
                 // Socket (unix://… / net.pipe://…) or TCP (http://localhost:<port>) form, parsed by the
@@ -803,6 +806,22 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             {
                 _logger.LogError(
                     "Process.Start returned null for module {ModuleId}", SanitizeForLog(discovered.ModuleId));
+                return null;
+            }
+
+            // Hand over the credential on the private pipe, then close it. The module reads the
+            // first line during startup (ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded).
+            try
+            {
+                await process.StandardInput.WriteLineAsync(moduleToken);
+                await process.StandardInput.FlushAsync();
+                process.StandardInput.Close();
+            }
+            catch (IOException ex)
+            {
+                _logger.LogError(ex,
+                    "Could not deliver the credential to module {ModuleId}", SanitizeForLog(discovered.ModuleId));
+                try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
                 return null;
             }
 

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotNetCloud.Client.Android.Auth;
@@ -111,6 +112,7 @@ internal sealed class OfflineSyncService : IOfflineSyncService, IDisposable
 
             _logger.LogInformation("OfflineSync: flushing {Count} queued operation(s).", pending.Count);
             var flushed = new List<long>(pending.Count);
+            var rejected = new List<long>();
             foreach (var op in pending)
             {
                 ct.ThrowIfCancellationRequested();
@@ -119,17 +121,30 @@ internal sealed class OfflineSyncService : IOfflineSyncService, IDisposable
                     await DispatchAsync(serverUrl, token, op, ct).ConfigureAwait(false);
                     flushed.Add(op.RowId);
                 }
+                catch (HttpRequestException ex) when (IsPermanentRejection(ex.StatusCode))
+                {
+                    // A 4xx (deleted folder, validation) will never succeed on retry. Dropping the
+                    // row lets the rest of the queue drain instead of retrying it every 30 seconds
+                    // forever and blocking every later message.
+                    _logger.LogError(ex,
+                        "OfflineSync: operation {RowId} ({Type}) was permanently rejected and is being dropped.",
+                        op.RowId, op.OperationType);
+                    rejected.Add(op.RowId);
+                }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "OfflineSync: failed to flush operation {RowId} ({Type}); will retry later.", op.RowId, op.OperationType);
-                    break; // preserve ordering — stop on first failure
+                    break; // preserve ordering — stop on first transient failure
                 }
             }
 
-            if (flushed.Count > 0)
+            var completed = flushed.Concat(rejected).ToList();
+            if (completed.Count > 0)
             {
-                await _queue.RemoveAsync(flushed, ct).ConfigureAwait(false);
-                _logger.LogInformation("OfflineSync: delivered {Count} operation(s).", flushed.Count);
+                await _queue.RemoveAsync(completed, ct).ConfigureAwait(false);
+                _logger.LogInformation(
+                    "OfflineSync: delivered {Delivered} and dropped {Rejected} operation(s).",
+                    flushed.Count, rejected.Count);
             }
 
             return flushed.Count;
@@ -182,6 +197,11 @@ internal sealed class OfflineSyncService : IOfflineSyncService, IDisposable
             _logger.LogDebug(ex, "OfflineSync: periodic flush failed (will retry).");
         }
     }
+
+    private static bool IsPermanentRejection(HttpStatusCode? statusCode) =>
+        statusCode is >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError
+        && statusCode is not HttpStatusCode.RequestTimeout
+        && statusCode is not HttpStatusCode.TooManyRequests;
 
     private async Task DispatchAsync(string serverUrl, string token, QueuedOperation op, CancellationToken ct)
     {

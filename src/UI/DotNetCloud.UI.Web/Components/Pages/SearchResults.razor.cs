@@ -57,16 +57,26 @@ public partial class SearchResults : ComponentBase
 
     private int TotalPages => _result is null ? 1 : Math.Max(1, (int)Math.Ceiling((double)_result.TotalCount / _pageSize));
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
         _query = QueryParam ?? string.Empty;
         _moduleFilter = ModuleParam;
         _page = PageParam ?? 1;
 
-        if (!string.IsNullOrWhiteSpace(_query))
+        if (string.IsNullOrWhiteSpace(_query))
         {
-            await ExecuteSearch();
+            _result = null;
+            _hasSearched = false;
+            _lastQuery = string.Empty;
+            return;
         }
+
+        // The route is the same when only ?q= changes, so Blazor reuses this component. Without
+        // this comparison the address bar updates but the previous results stay on screen.
+        if (string.Equals(_query, _lastQuery, StringComparison.Ordinal) && _hasSearched)
+            return;
+
+        await ExecuteSearch();
     }
 
     private async Task OnQueryChanged()

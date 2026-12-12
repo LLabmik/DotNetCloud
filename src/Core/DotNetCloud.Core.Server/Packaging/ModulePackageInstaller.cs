@@ -652,16 +652,28 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
             if (isUpgrade && previousState is not null)
             {
-                // The previous binaries are back; restore their identity in the record and leave the
-                // module stopped so an operator can look at it instead of watching the supervisor
-                // restart-loop a broken build.
-                row.Version = previousState.Version;
-                row.TrustTier = previousState.TrustTier;
-                row.PublisherId = previousState.PublisherId;
-                row.SignedByKeyId = previousState.SignedByKeyId;
-                row.DataStoreMode = previousState.DataStoreMode;
-                row.SandboxStatus = ModuleSandboxStatus.Error;
-                row.Status = ModuleInstallStatus.Disabled;
+                if (rollback)
+                {
+                    // The previous binaries are back; restore their identity in the record and leave
+                    // the module stopped so an operator can look at it instead of watching the
+                    // supervisor restart-loop a broken build.
+                    row.Version = previousState.Version;
+                    row.TrustTier = previousState.TrustTier;
+                    row.PublisherId = previousState.PublisherId;
+                    row.SignedByKeyId = previousState.SignedByKeyId;
+                    row.DataStoreMode = previousState.DataStoreMode;
+                    row.SandboxStatus = ModuleSandboxStatus.Error;
+                    row.Status = ModuleInstallStatus.Disabled;
+                }
+                else
+                {
+                    // The restore of the previous build failed, so the new binaries are still on
+                    // disk. Keep the version that actually runs and mark it failed; writing the old
+                    // version here made every later check believe the old build was installed.
+                    row.Version = version;
+                    row.Status = ModuleInstallStatus.Failed;
+                    row.SandboxStatus = ModuleSandboxStatus.Error;
+                }
             }
             else if (!rollback)
             {
@@ -856,7 +868,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             {
                 return new ModuleInstallResultDto
                 {
-                    Success = true,
+                    // The rollback did not produce a running module: tell the operator (and any
+                    // automation) that it failed instead of printing a green success line.
+                    Success = false,
                     ModuleId = moduleId,
                     Version = retained.Value.Version,
                     PreviousVersion = currentVersion,

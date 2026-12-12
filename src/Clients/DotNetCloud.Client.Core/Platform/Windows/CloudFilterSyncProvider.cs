@@ -559,9 +559,23 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
         string parentRelativePath,
         List<CF_PLACEHOLDER_CREATE_INFO> placeholders)
     {
+        // A server-supplied name is a single path segment. Reject anything that could escape the
+        // sync root (rooted paths, separators, "..") before it reaches the cloud filter API.
+        if (!IsSafeNodeName(node.Name))
+        {
+            _logger.LogWarning("Skipping server node with unsafe name: {Name}", node.Name);
+            return;
+        }
+
         var relativePath = string.IsNullOrEmpty(parentRelativePath)
-            ? node.Name
-            : Path.Combine(parentRelativePath, node.Name);
+            ? node.Name!
+            : Path.Combine(parentRelativePath, node.Name!);
+
+        if (!IsWithinSyncRoot(relativePath))
+        {
+            _logger.LogWarning("Skipping server node outside the sync root: {Path}", relativePath);
+            return;
+        }
 
         var isFolder = string.Equals(node.NodeType, "Folder", StringComparison.OrdinalIgnoreCase);
 
@@ -597,6 +611,25 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
                 BuildPlaceholderList(child, relativePath, placeholders);
             }
         }
+    }
+
+    private static bool IsSafeNodeName(string? name) =>
+        !string.IsNullOrWhiteSpace(name)
+        && name is not "." and not ".."
+        && !Path.IsPathRooted(name)
+        && name.IndexOf(Path.DirectorySeparatorChar) < 0
+        && name.IndexOf(Path.AltDirectorySeparatorChar) < 0;
+
+    private bool IsWithinSyncRoot(string relativePath)
+    {
+        if (string.IsNullOrEmpty(_syncRootPath))
+            return false;
+
+        var root = Path.GetFullPath(_syncRootPath);
+        var candidate = Path.GetFullPath(Path.Combine(root, relativePath));
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        return string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase)
+            || candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private void AssertInitialized()

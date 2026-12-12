@@ -191,15 +191,16 @@ fi
 echo "[INFO] Step 2/3: Backing up current install/config/data to ${BACKUP_DIR}..."
 run_cmd mkdir -p "${BACKUP_DIR}"
 if [[ -n "$SUDO" ]]; then
-    run_cmd sudo cp -a /etc/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd sudo cp -a /opt/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd sudo cp -a /var/lib/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd sudo cp -a /var/log/dotnetcloud "${BACKUP_DIR}/" || true
+    # A failed copy must abort before step 3 deletes the live trees.
+    run_cmd sudo cp -a /etc/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd sudo cp -a /opt/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd sudo cp -a /var/lib/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd sudo cp -a /var/log/dotnetcloud "${BACKUP_DIR}/"
 else
-    run_cmd cp -a /etc/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd cp -a /opt/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd cp -a /var/lib/dotnetcloud "${BACKUP_DIR}/" || true
-    run_cmd cp -a /var/log/dotnetcloud "${BACKUP_DIR}/" || true
+    run_cmd cp -a /etc/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd cp -a /opt/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd cp -a /var/lib/dotnetcloud "${BACKUP_DIR}/"
+    run_cmd cp -a /var/log/dotnetcloud "${BACKUP_DIR}/"
 fi
 
 # Optional: prompt to drop the DotNetCloud database (default: keep data).

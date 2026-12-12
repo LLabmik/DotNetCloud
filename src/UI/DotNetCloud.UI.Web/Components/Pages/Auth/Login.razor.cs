@@ -1,3 +1,4 @@
+using DotNetCloud.UI.Shared.Security;
 using Microsoft.AspNetCore.Components;
 
 namespace DotNetCloud.UI.Web.Components.Pages.Auth;
@@ -14,17 +15,10 @@ public partial class Login : ComponentBase
     [SupplyParameterFromQuery]
     private string? Username { get; set; }
 
-    private string SafeReturnUrl => IsSafeLocalReturnUrl(ReturnUrl) ? ReturnUrl! : "/";
+    private string SafeReturnUrl => LocalReturnUrl.Get(ReturnUrl);
 
     protected override void OnParametersSet()
     {
         Username ??= string.Empty;
-    }
-
-    private static bool IsSafeLocalReturnUrl(string? returnUrl)
-    {
-        return !string.IsNullOrWhiteSpace(returnUrl)
-            && returnUrl.StartsWith("/", StringComparison.Ordinal)
-            && !returnUrl.StartsWith("//", StringComparison.Ordinal);
     }
 }

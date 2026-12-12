@@ -72,7 +72,10 @@ public static class SearchResultNavigationHelper
             "tracks" => $"/modules/dotnetcloud.tracks?card={item.EntityId}",
             // AI serves its own framed UI (Track C); the conversation id is forwarded into the frame.
             "ai" => $"/modules/dotnetcloud.ai?conversationId={item.EntityId}",
-            _ => $"/search?q={item.Title}"
+            "bookmarks" => $"/modules/dotnetcloud.bookmarks?bookmarkId={item.EntityId}",
+            "email" => $"/modules/dotnetcloud.email?messageId={item.EntityId}",
+            // Escape the title: an ampersand or # in a bookmark title used to corrupt the query.
+            _ => $"/search?q={Uri.EscapeDataString(item.Title)}"
         };
     }
 

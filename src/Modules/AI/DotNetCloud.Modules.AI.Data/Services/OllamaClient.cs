@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -41,9 +42,9 @@ public sealed class OllamaClient : IOllamaClient
     {
         try
         {
-            var baseUrl = await GetBaseUrlAsync(cancellationToken);
+            using var request = await CreateRequestAsync(HttpMethod.Get, string.Empty, null, cancellationToken);
             // Ollama exposes GET / (returns "Ollama is running"), not /health
-            var response = await _httpClient.GetAsync(new Uri(baseUrl, "/"), cancellationToken);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
@@ -58,13 +59,15 @@ public sealed class OllamaClient : IOllamaClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var baseUrl = await GetBaseUrlAsync(cancellationToken);
         var ollamaRequest = BuildChatRequest(request, stream: false);
 
         _logger.LogDebug("Sending chat request to Ollama: model={Model}, messages={Count}",
             request.Model, request.Messages.Count);
 
-        var response = await _httpClient.PostAsJsonAsync(new Uri(baseUrl, "/api/chat"), ollamaRequest, JsonOptions, cancellationToken);
+        using var timeoutCts = await CreateTimeoutCtsAsync(cancellationToken);
+        using var httpRequest = await CreateRequestAsync(
+            HttpMethod.Post, "api/chat", JsonContent.Create(ollamaRequest, options: JsonOptions), timeoutCts.Token);
+        using var response = await _httpClient.SendAsync(httpRequest, timeoutCts.Token);
         response.EnsureSuccessStatusCode();
 
         var ollamaResponse = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(JsonOptions, cancellationToken)
@@ -88,18 +91,17 @@ public sealed class OllamaClient : IOllamaClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var baseUrl = await GetBaseUrlAsync(cancellationToken);
         var ollamaRequest = BuildChatRequest(request, stream: true);
 
         _logger.LogDebug("Sending streaming chat request to Ollama: model={Model}, messages={Count}",
             request.Model, request.Messages.Count);
 
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUrl, "/api/chat"))
-        {
-            Content = JsonContent.Create(ollamaRequest, options: JsonOptions)
-        };
+        using var timeoutCts = await CreateTimeoutCtsAsync(cancellationToken);
+        var effectiveToken = timeoutCts.Token;
+        using var httpRequest = await CreateRequestAsync(
+            HttpMethod.Post, "api/chat", JsonContent.Create(ollamaRequest, options: JsonOptions), effectiveToken);
 
-        using var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
         response.EnsureSuccessStatusCode();
 
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -149,10 +151,11 @@ public sealed class OllamaClient : IOllamaClient
     /// <inheritdoc />
     public async Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(CancellationToken cancellationToken = default)
     {
-        var baseUrl = await GetBaseUrlAsync(cancellationToken);
-        _logger.LogDebug("Listing models from Ollama at {BaseUrl}", baseUrl);
+        _logger.LogDebug("Listing models from Ollama");
 
-        var response = await _httpClient.GetAsync(new Uri(baseUrl, "/api/tags"), cancellationToken);
+        using var timeoutCts = await CreateTimeoutCtsAsync(cancellationToken);
+        using var request = await CreateRequestAsync(HttpMethod.Get, "api/tags", null, timeoutCts.Token);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token);
         response.EnsureSuccessStatusCode();
 
         var tagsResponse = await response.Content.ReadFromJsonAsync<OllamaTagsResponse>(JsonOptions, cancellationToken);
@@ -212,6 +215,34 @@ public sealed class OllamaClient : IOllamaClient
     {
         var url = await _settingsProvider.GetApiBaseUrlAsync(cancellationToken);
         return new Uri(url.TrimEnd('/') + "/");
+    }
+
+    /// <summary>
+    /// Builds a request against the configured base URL, preserving any path prefix
+    /// (for example <c>https://host/ollama</c>), and attaches the configured API key.
+    /// </summary>
+    private async Task<HttpRequestMessage> CreateRequestAsync(
+        HttpMethod method, string path, HttpContent? content, CancellationToken cancellationToken)
+    {
+        var baseUrl = await GetBaseUrlAsync(cancellationToken);
+        var uri = new Uri(baseUrl.ToString().TrimEnd('/') + "/" + path.TrimStart('/'));
+        var request = new HttpRequestMessage(method, uri) { Content = content };
+
+        var apiKey = await _settingsProvider.GetApiKeyAsync(cancellationToken);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+        return request;
+    }
+
+    private async Task<CancellationTokenSource> CreateTimeoutCtsAsync(CancellationToken cancellationToken)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var seconds = await _settingsProvider.GetRequestTimeoutSecondsAsync(cancellationToken);
+        if (seconds > 0)
+            cts.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+        return cts;
     }
 
     // --- Ollama API DTOs (internal) ---
