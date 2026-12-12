@@ -142,6 +142,19 @@ public static class DeterministicPackageWriter
         return Convert.ToHexStringLower(hash);
     }
 
+    /// <summary>
+    /// Computes the lower-case hex SHA-256 of a file on the current thread.
+    /// </summary>
+    /// <param name="path">The file path.</param>
+    /// <returns>The hex digest.</returns>
+    public static string ComputeSha256(string path)
+    {
+        using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 81920);
+
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
     private static List<PackageIssue> FindInvalidSources(IReadOnlyList<PackageEntrySource> entries)
     {
         var issues = new List<PackageIssue>();

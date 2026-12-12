@@ -640,16 +640,7 @@ public partial class FilePreview : ComponentBase, IAsyncDisposable
     }
 
     /// <summary>Formats a byte count as a human-readable size string.</summary>
-    protected static string FormatSize(long bytes)
-    {
-        if (bytes < 1024)
-            return $"{bytes} B";
-        if (bytes < 1024 * 1024)
-            return $"{bytes / 1024.0:F1} KB";
-        if (bytes < 1024L * 1024 * 1024)
-            return $"{bytes / (1024.0 * 1024.0):F1} MB";
-        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
-    }
+    protected static string FormatSize(long bytes) => FileSizeFormatter.Format(bytes);
 
     /// <summary>Inline style for image previews, enabling pinch zoom transform.</summary>
     protected string GetImageStyle() => $"transform: scale({_imageZoom:F2}); transform-origin: center center;";

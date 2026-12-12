@@ -268,6 +268,7 @@ public sealed class AuthSessionController : ControllerBase
             // redeem the code and complete the ordinary cookie sign-in.
             var twoFactorUser = await _signInManager.GetTwoFactorAuthenticationUserAsync();
             if (twoFactorUser is not null
+                && MfaService.LooksLikeBackupCode(code)
                 && await _mfaService.UseBackupCodeAsync(twoFactorUser.Id, code))
             {
                 await _signInManager.SignInAsync(twoFactorUser, isPersistent: true);

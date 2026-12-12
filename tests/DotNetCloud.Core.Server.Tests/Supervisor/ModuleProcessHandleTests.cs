@@ -242,6 +242,43 @@ public class ModuleProcessHandleTests
     }
 
     [TestMethod]
+    public void RecordRestartAttemptThenCountMatchesThePersistentValue()
+    {
+        using var handle = CreateHandle();
+
+        handle.RecordRestartAttempt(4);
+        handle.RecordRestartAttempt(5);
+
+        Assert.AreEqual(5, handle.ConsecutiveRestarts);
+        Assert.AreEqual(2L, handle.TotalRestarts);
+    }
+
+    [TestMethod]
+    public void SeedRestartCountThenCountSurvivesAReplacementHandle()
+    {
+        using var first = CreateHandle();
+        first.RecordRestartAttempt(3);
+
+        using var replacement = CreateHandle();
+        replacement.SeedRestartCount(first.ConsecutiveRestarts);
+
+        Assert.AreEqual(3, replacement.ConsecutiveRestarts);
+        Assert.AreEqual(0L, replacement.TotalRestarts);
+    }
+
+    [TestMethod]
+    public void ResetHealthFailuresThenConsecutiveFailuresIsZero()
+    {
+        using var handle = CreateHandle();
+        handle.RecordHealthFailure();
+        handle.RecordHealthFailure();
+
+        handle.ResetHealthFailures();
+
+        Assert.AreEqual(0, handle.ConsecutiveHealthFailures);
+    }
+
+    [TestMethod]
     public void DisposeThenDoubleDisposeDoesNotThrow()
     {
         var handle = CreateHandle();

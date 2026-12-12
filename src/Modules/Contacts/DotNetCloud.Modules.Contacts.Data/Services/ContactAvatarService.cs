@@ -400,16 +400,8 @@ public sealed class ContactAvatarService : IContactAvatarService
         }
     }
 
-    private static string SanitizeFileName(string fileName)
-    {
-        // Strip path components and invalid chars
-        var name = Path.GetFileName(fileName);
-        foreach (var c in Path.GetInvalidFileNameChars())
-        {
-            name = name.Replace(c, '_');
-        }
-        return string.IsNullOrWhiteSpace(name) ? "file" : name;
-    }
+    private static string SanitizeFileName(string fileName) =>
+        DotNetCloud.Core.Security.FileNameSanitizer.Sanitize(fileName, "file");
 
     private static string GetExtensionForContentType(string contentType)
     {

@@ -638,7 +638,27 @@ internal sealed class DownloadService : IDownloadService
                 IsChunked = false
             };
             _db.FileVersions.Add(wholeFileVersion);
-            await _db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (DbExceptionClassifier.IsUniqueConstraintViolation(ex))
+            {
+                // A concurrent GET repaired this node first; return the row it created.
+                _db.ChangeTracker.Clear();
+                var repaired = await _db.FileVersions
+                    .AsNoTracking()
+                    .Where(v => v.FileNodeId == node.Id)
+                    .OrderByDescending(v => v.VersionNumber)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (repaired is not null)
+                {
+                    return repaired;
+                }
+
+                throw;
+            }
 
             _logger.LogInformation(
                 "Auto-repaired whole-file media FileNode {NodeId} '{Name}': created FileVersion {VersionId} backed by blob {StoragePath}.",
@@ -651,8 +671,12 @@ internal sealed class DownloadService : IDownloadService
             return null;
 
         // For single-chunk files, find a chunk whose manifest hash matches the node's ContentHash.
+        // Bounded and restricted to live chunks: this runs from a GET, so an unbounded scan of every
+        // same-size chunk in the instance made one old file slow down every download of it.
         var candidateChunks = await _db.FileChunks
-            .Where(c => c.Size == node.Size)
+            .AsNoTracking()
+            .Where(c => c.Size == node.Size && c.ReferenceCount > 0)
+            .Take(200)
             .ToListAsync(cancellationToken);
 
         FileChunk? matchedChunk = null;
@@ -696,7 +720,28 @@ internal sealed class DownloadService : IDownloadService
             ChunkSize = (int)matchedChunk.Size
         });
 
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbExceptionClassifier.IsUniqueConstraintViolation(ex))
+        {
+            // Two concurrent GETs both saw no version and both inserted VersionNumber = CurrentVersion.
+            // The unique index rejects the loser; return the winner's row instead of a 500.
+            _db.ChangeTracker.Clear();
+            var repaired = await _db.FileVersions
+                .AsNoTracking()
+                .Where(v => v.FileNodeId == node.Id)
+                .OrderByDescending(v => v.VersionNumber)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (repaired is not null)
+            {
+                return repaired;
+            }
+
+            throw;
+        }
 
         _logger.LogInformation("Auto-repaired FileNode {NodeId} '{Name}': created FileVersion {VersionId} linked to chunk {ChunkHash}.",
             node.Id, node.Name, version.Id, matchedChunk.ChunkHash[..12]);

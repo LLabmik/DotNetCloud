@@ -74,7 +74,12 @@ internal sealed class ModulesAggregateHealthCheck : IHealthCheck
         HealthCheckContext context,
         CancellationToken cancellationToken = default)
     {
-        var modules = _supervisor.GetAllModuleInfo();
+        var modules = _supervisor.GetAllModuleInfo()
+            // A stopped handle is not a fault: it may be a module the operator disabled, or one that
+            // was uninstalled (the supervisor has no remove operation). Counting it as unhealthy
+            // made /health/ready return 503 until the core itself restarted.
+            .Where(m => m.Status != ModuleProcessStatus.Stopped)
+            .ToList();
 
         if (modules.Count == 0)
         {

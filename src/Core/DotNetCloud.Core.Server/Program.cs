@@ -504,7 +504,6 @@ public class Program
         builder.Services.AddScoped<INotificationChannel, PushNotificationChannel>();
         builder.Services.AddScoped<INotificationChannel, NullEmailChannel>();
         builder.Services.AddScoped<DotNetCloud.Modules.Files.Services.IUserOrganizationResolver, UserOrganizationResolver>();
-        builder.Services.AddScoped<DotNetCloud.Core.Import.IImportPipeline, ImportPipelineService>();
         builder.Services.AddScoped<DotNetCloud.Core.Server.Services.MediaFolderImportService>();
         builder.Services.AddScoped<DotNetCloud.Core.Services.IMediaLibraryScanner>(sp =>
             sp.GetRequiredService<DotNetCloud.Core.Server.Services.MediaFolderImportService>());

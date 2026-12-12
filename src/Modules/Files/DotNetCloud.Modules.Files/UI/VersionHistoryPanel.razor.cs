@@ -143,14 +143,5 @@ public partial class VersionHistoryPanel : ComponentBase
     }
 
     /// <summary>Formats a byte count for display (e.g. "3.2 MB").</summary>
-    protected static string FormatSize(long bytes)
-    {
-        if (bytes < 1024)
-            return $"{bytes} B";
-        if (bytes < 1024 * 1024)
-            return $"{bytes / 1024.0:F1} KB";
-        if (bytes < 1024L * 1024 * 1024)
-            return $"{bytes / (1024.0 * 1024.0):F1} MB";
-        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
-    }
+    protected static string FormatSize(long bytes) => FileSizeFormatter.Format(bytes);
 }

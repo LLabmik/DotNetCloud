@@ -339,14 +339,6 @@ internal sealed class ChatArchiveExporter : IChatArchiveExporter
     }
 
     /// <summary>Keeps a display file name safe to use as a path segment.</summary>
-    private static string SanitizeFileName(string fileName, string fallback)
-    {
-        var name = string.IsNullOrWhiteSpace(fileName) ? fallback : Path.GetFileName(fileName.Trim());
-        foreach (var invalid in Path.GetInvalidFileNameChars())
-        {
-            name = name.Replace(invalid, '_');
-        }
-
-        return string.IsNullOrWhiteSpace(name) ? fallback : name;
-    }
+    private static string SanitizeFileName(string fileName, string fallback) =>
+        DotNetCloud.Core.Security.FileNameSanitizer.Sanitize(fileName, fallback);
 }

@@ -300,11 +300,11 @@ public class AuthController : ApiControllerBase
         try
         {
             await _authService.InitiatePasswordResetAsync(request.Identifier);
-            _logger.LogInformation("Password reset requested for {Identifier}", LogSanitizer.Sanitize(request.Identifier));
+            _logger.LogInformation("Password reset requested.");
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Password reset initiation error for {Identifier} (suppressed)", LogSanitizer.Sanitize(request.Identifier));
+            _logger.LogWarning(ex, "Password reset initiation failed (suppressed).");
         }
 
         return Ok(new { success = true, message = "If the account exists, a password reset email has been sent." });
@@ -326,7 +326,7 @@ public class AuthController : ApiControllerBase
             return BadRequest(new { success = false, error = new { code = "RESET_FAILED", message = "Invalid or expired reset token." } });
         }
 
-        _logger.LogInformation("Password reset for {Username}", LogSanitizer.Sanitize(request.Username));
+        _logger.LogInformation("Password was reset.");
         return Ok(new { success = true, message = "Password has been reset successfully." });
     }
 

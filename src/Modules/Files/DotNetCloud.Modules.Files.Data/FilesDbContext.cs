@@ -126,6 +126,27 @@ public class FilesDbContext : DbContext
         modelBuilder.ApplyConfiguration(new MountedNodeEntryConfiguration());
         modelBuilder.ApplyConfiguration(new AdminSharedFolderCleanupStatusConfiguration());
 
+        // A single HasFilter string cannot be valid for both providers. PostgreSQL needs
+        // "IsDeleted" = false; T-SQL has no boolean literal, and SQL Server needs [IsDeleted] = 0.
+        // CoreDbContext already chooses its IsDemoUser filter the same way, which is why the SQL
+        // Server core migration uses [IsDemoUser] = 1.
+        var isSqlServer = Database.ProviderName?.Contains("SqlServer", StringComparison.OrdinalIgnoreCase) == true;
+        var fileNode = modelBuilder.Entity<FileNode>();
+
+        fileNode.HasIndex(n => new { n.ParentId, n.Name })
+            .IsUnique()
+            .HasDatabaseName("uq_file_nodes_parent_name_active")
+            .HasFilter(isSqlServer
+                ? "[IsDeleted] = 0 AND [ParentId] IS NOT NULL"
+                : "\"IsDeleted\" = false AND \"ParentId\" IS NOT NULL");
+
+        fileNode.HasIndex(n => new { n.OwnerId, n.Name })
+            .IsUnique()
+            .HasDatabaseName("uq_file_nodes_root_name_active")
+            .HasFilter(isSqlServer
+                ? "[IsDeleted] = 0 AND [ParentId] IS NULL"
+                : "\"IsDeleted\" = false AND \"ParentId\" IS NULL");
+
         SequentialGuidConfigurationExtensions.ApplySequentialGuidDefaults(modelBuilder, _namingStrategy.Provider);
     }
 }

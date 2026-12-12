@@ -29,6 +29,9 @@ internal sealed class ChatHub : Hub
     // caller only provides the messageId and we need the channel group.
     private static readonly ConcurrentDictionary<Guid, Guid> MessageChannelMap = new();
 
+    /// <summary>Upper bound on the reaction-lookup cache; it is disposable, not authoritative.</summary>
+    private const int MaxCachedMessageChannels = 10_000;
+
     public ChatHub(
         IChatApiClient chatApiClient,
         IRealtimeBroadcaster broadcaster,
@@ -59,6 +62,13 @@ internal sealed class ChatHub : Hub
 
             // Track messageId → channelId for reaction lookups
             MessageChannelMap[message.Id] = channelId;
+
+            if (MessageChannelMap.Count > MaxCachedMessageChannels)
+            {
+                // The map is only a convenience for reaction broadcasts. Clearing it costs at most a
+                // skipped broadcast, while an unbounded map grew for the life of the process.
+                MessageChannelMap.Clear();
+            }
 
             await _broadcaster.BroadcastAsync(
                 ChannelGroup(channelId), "NewMessage",
@@ -110,6 +120,7 @@ internal sealed class ChatHub : Hub
 
             // Look up channelId from cache; if not found, proceed without broadcast
             MessageChannelMap.TryGetValue(messageId, out var channelId);
+            MessageChannelMap.TryRemove(messageId, out _);
 
             await _chatApiClient.DeleteMessageAsync(messageId, userId, Context.ConnectionAborted);
 

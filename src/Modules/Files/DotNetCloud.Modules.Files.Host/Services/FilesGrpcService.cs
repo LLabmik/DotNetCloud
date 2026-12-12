@@ -1,3 +1,4 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
 using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
@@ -28,6 +29,11 @@ namespace DotNetCloud.Modules.Files.Host.Services;
 /// </summary>
 public sealed class FilesGrpcService : FilesService.FilesServiceBase
 {
+    /// <summary>Deepest directory level a media scan will descend into.</summary>
+    private const int MaxMediaWalkDepth = 64;
+
+    /// <summary>Largest number of media candidates a single scan will collect.</summary>
+    private const int MaxMediaCandidates = 200_000;
     private readonly FilesDbContext _db;
     private readonly IEventBus _eventBus;
     private readonly IFileStorageEngine _storageEngine;
@@ -39,6 +45,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
     private readonly IFileService? _fileService;
+    private readonly ITrashService? _trashService;
     private readonly IQuotaService? _quotaService;
     private readonly long _maxFileSizeBytes;
     private readonly int _maxChunkSizeBytes;
@@ -60,6 +67,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         IDownloadService? downloadService = null,
         IFileService? fileService = null,
         IQuotaService? quotaService = null,
+        ITrashService? trashService = null,
         IOptions<FileUploadOptions>? uploadOptions = null,
         IOptions<FileSystemOptions>? fileSystemOptions = null)
     {
@@ -74,6 +82,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
         _fileService = fileService;
+        _trashService = trashService;
         _quotaService = quotaService;
         _maxFileSizeBytes = uploadOptions?.Value.MaxFileSizeBytes ?? new FileUploadOptions().MaxFileSizeBytes;
         _maxChunkSizeBytes = uploadOptions?.Value.MaxChunkSizeBytes ?? new FileUploadOptions().MaxChunkSizeBytes;
@@ -639,8 +648,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new PurgeNodeResponse { Success = false, ErrorMessage = "Trashed node not found." };
         }
 
-        _db.FileNodes.Remove(node);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        // Delegating to TrashService is what releases the chunk reference counts, the reserved quota
+        // and whole-file blobs. Removing the row directly left ReferenceCount above zero, so the
+        // bytes could never be collected.
+        if (_trashService is not null)
+        {
+            await _trashService.PermanentDeleteAsync(
+                nodeId, new CallerContext(userId, [], CallerType.User), context.CancellationToken);
+        }
+        else
+        {
+            _db.FileNodes.Remove(node);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
 
         _logger.LogInformation("Node {NodeId} permanently deleted", nodeId);
 
@@ -666,10 +686,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             .Where(n => n.OwnerId == userId && n.IsDeleted)
             .ToListAsync(context.CancellationToken);
 
-        _db.FileNodes.RemoveRange(trashedNodes);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        if (_trashService is not null)
+        {
+            // Same reason as PurgeNode: the service releases chunk refcounts, quota and blobs.
+            await _trashService.EmptyTrashAsync(
+                new CallerContext(userId, [], CallerType.User), context.CancellationToken);
+        }
+        else
+        {
+            _db.FileNodes.RemoveRange(trashedNodes);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
 
-        _logger.LogInformation("Trash emptied for user {UserId}: {Count} items purged", userId, trashedNodes.Count);
+        _logger.LogInformation("Trash emptied for user: {Count} items purged", trashedNodes.Count);
 
         return new EmptyTrashResponse { Success = true, PurgedCount = trashedNodes.Count };
     }
@@ -1951,17 +1980,30 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return;
         }
 
-        var basePath = folder.SourcePath;
+        var sharedFolderRoot = Path.GetFullPath(folder.SourcePath);
+        var basePath = sharedFolderRoot;
         if (!string.IsNullOrEmpty(source.RelativePath))
         {
-            basePath = Path.Combine(basePath, VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath));
+            basePath = Path.GetFullPath(Path.Combine(
+                sharedFolderRoot,
+                VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath)));
+        }
+
+        // RelativePath is a per-user setting and NormalizeRelativePath only trims slashes, so
+        // "../.." used to walk outside the admin shared folder and list any readable directory.
+        if (!IsPathWithinDirectory(sharedFolderRoot, basePath))
+        {
+            _logger.LogWarning(
+                "Shared mount source path escapes shared folder {SharedFolderId}; ignoring it.",
+                source.SharedFolderId);
+            return;
         }
 
         if (!Directory.Exists(basePath))
         {
             _logger.LogWarning(
                 "Shared mount source path does not exist: {SourcePath} (from shared folder {SharedFolderId})",
-                basePath, source.SharedFolderId);
+                LogSanitizer.Sanitize(basePath), source.SharedFolderId);
             return;
         }
 
@@ -1969,11 +2011,46 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Scanning filesystem for shared mount: {SourcePath} (sharedFolderId={SharedFolderId}, extensions={Extensions})",
-            basePath, source.SharedFolderId, string.Join(",", extensions));
+            LogSanitizer.Sanitize(basePath), source.SharedFolderId, string.Join(",", extensions));
 
         await WalkFilesystemForMediaAsync(
             basePath, source.SharedFolderId.Value, string.Empty,
-            extensions, candidates, sourceName, cancellationToken);
+            extensions, candidates, sourceName, cancellationToken, depth: 0);
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="candidatePath"/> is the root or lies beneath it.
+    /// </summary>
+    private static bool IsPathWithinDirectory(string rootPath, string candidatePath)
+    {
+        var root = Path.GetFullPath(rootPath);
+        var candidate = Path.GetFullPath(candidatePath);
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var rootWithSeparator = root.EndsWith(Path.DirectorySeparatorChar)
+            ? root
+            : root + Path.DirectorySeparatorChar;
+
+        return string.Equals(candidate, root, comparison)
+            || candidate.IndexOf(rootWithSeparator, comparison) == 0;
+    }
+
+    /// <summary>
+    /// Returns true for a symlink or other reparse point, or when the attributes cannot be read.
+    /// </summary>
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private async Task WalkFilesystemForMediaAsync(
@@ -1983,9 +2060,15 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         HashSet<string> extensions,
         List<MediaFileCandidateMessage> candidates,
         string? sourceName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int depth)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (depth > MaxMediaWalkDepth || candidates.Count >= MaxMediaCandidates)
+        {
+            return;
+        }
 
         try
         {
@@ -1993,6 +2076,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             foreach (var filePath in Directory.EnumerateFiles(currentPath))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // A symlinked file is not content the shared folder owns.
+                if (IsReparsePoint(filePath))
+                {
+                    continue;
+                }
 
                 var fileName = Path.GetFileName(filePath);
                 var extension = Path.GetExtension(fileName).ToLowerInvariant();
@@ -2024,6 +2113,13 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                // Directory symlinks are followed by EnumerateDirectories; a loop recursed until the
+                // module process died. Skip reparse points and stop at the depth cap.
+                if (IsReparsePoint(dirPath))
+                {
+                    continue;
+                }
+
                 var dirName = Path.GetFileName(dirPath);
                 var dirRelativePath = string.IsNullOrEmpty(relativePath)
                     ? dirName
@@ -2031,7 +2127,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
                 await WalkFilesystemForMediaAsync(
                     dirPath, sharedFolderId, dirRelativePath,
-                    extensions, candidates, sourceName, cancellationToken);
+                    extensions, candidates, sourceName, cancellationToken, depth + 1);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

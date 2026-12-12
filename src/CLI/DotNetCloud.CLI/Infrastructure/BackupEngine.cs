@@ -268,13 +268,7 @@ internal sealed class SplitZipWriter : IDisposable
         _archive = null;
         _stream = null;
         _current.SizeBytes = new FileInfo(_current.Path).Length;
-        _current.Sha256 = ComputeSha256(_current.Path);
-    }
-
-    private static string ComputeSha256(string path)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return Convert.ToHexStringLower(SHA256.HashData(stream));
+        _current.Sha256 = DotNetCloud.ModulePackaging.DeterministicPackageWriter.ComputeSha256(_current.Path);
     }
 
     private void DeleteParts()

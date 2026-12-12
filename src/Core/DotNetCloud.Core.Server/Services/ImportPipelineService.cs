@@ -8,7 +8,11 @@ namespace DotNetCloud.Core.Server.Services;
 /// <summary>
 /// Routes import requests to the appropriate <see cref="IImportProvider"/> and produces unified reports.
 /// </summary>
-public sealed class ImportPipelineService : IImportPipeline
+/// <remarks>
+/// Not registered in the host: nothing resolves it yet (there is no import caller). Keep the type
+/// and its unit tests ready, but do not wire a service that no request can reach.
+/// </remarks>
+public sealed class ImportPipelineService
 {
     private readonly IReadOnlyDictionary<ImportDataType, IImportProvider> _providers;
     private readonly ILogger<ImportPipelineService> _logger;

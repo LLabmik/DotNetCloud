@@ -219,6 +219,12 @@ public static class AuthServiceExtensions
             .AddValidation(options =>
             {
                 options.UseLocalServer();
+
+                // Access tokens are otherwise trusted until they expire. Without this a disabled or
+                // deleted account keeps working for up to AccessTokenLifetimeMinutes (60 by default),
+                // even though the invalidation path revoked its tokens.
+                options.EnableTokenEntryValidation();
+
                 options.UseAspNetCore();
             });
 

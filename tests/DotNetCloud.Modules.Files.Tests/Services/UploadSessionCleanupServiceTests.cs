@@ -229,4 +229,40 @@ public class UploadSessionCleanupServiceTests
         Assert.IsNotNull(updated);
         Assert.AreEqual(UploadSessionStatus.Expired, updated!.Status);
     }
+
+    [TestMethod]
+    public async Task CleanupAsync_ChunkNamedByActiveSession_IsNotDeleted()
+    {
+        using var db = CreateContext();
+
+        // A chunk of an upload that is still in progress: written with ReferenceCount = 0 and no
+        // version link yet, exactly the shape the collector used to treat as garbage.
+        db.FileChunks.Add(new FileChunk
+        {
+            ChunkHash = "active-hash",
+            StoragePath = "chunks/ac/ti/active-hash",
+            Size = 128,
+            ReferenceCount = 0
+        });
+
+        db.UploadSessions.Add(new ChunkedUploadSession
+        {
+            FileName = "in-flight.bin",
+            TotalChunks = 1,
+            ChunkManifest = "[\"active-hash\"]",
+            UserId = Guid.CreateVersion7(),
+            Status = UploadSessionStatus.InProgress,
+            ExpiresAt = DateTime.UtcNow.AddHours(12)
+        });
+        await db.SaveChangesAsync();
+
+        var storage = new Mock<IFileStorageEngine>();
+        var service = CreateService(db, storage.Object);
+        await service.CleanupAsync(CancellationToken.None);
+
+        Assert.IsNotNull(await db.FileChunks.FirstOrDefaultAsync(c => c.ChunkHash == "active-hash"));
+        storage.Verify(
+            s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 }

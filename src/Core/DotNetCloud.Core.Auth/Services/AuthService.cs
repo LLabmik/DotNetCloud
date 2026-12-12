@@ -519,7 +519,9 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to send password reset email to {Email}", user.Email);
+            // Never put the address in the log event: it is attacker-supplied on the forgot-password
+            // path and the repo rule forbids logging account identifiers at all.
+            _logger.LogError(ex, "Failed to send a password reset email.");
         }
     }
 

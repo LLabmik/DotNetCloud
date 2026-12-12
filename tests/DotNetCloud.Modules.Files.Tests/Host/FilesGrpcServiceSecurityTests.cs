@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Modules.Files.Data;
 using DotNetCloud.Modules.Files.Host.Protos;
@@ -24,9 +25,12 @@ public class FilesGrpcServiceSecurityTests
         return new FilesDbContext(options);
     }
 
-    private static FilesGrpcService CreateService(FilesDbContext db, IDownloadService? downloadService = null)
+    private static FilesGrpcService CreateService(
+        FilesDbContext db,
+        IDownloadService? downloadService = null,
+        ITrashService? trashService = null)
     {
-        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService);
+        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
     }
 
     [TestMethod]
@@ -295,6 +299,97 @@ public class FilesGrpcServiceSecurityTests
         {
             Items.Add(message);
             return Task.CompletedTask;
+        }
+    }
+
+    [TestMethod]
+    public async Task PurgeNode_WithTrashService_DelegatesInsteadOfDeletingTheRow()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+
+        var node = new FileNode
+        {
+            Name = "trashed.bin",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            IsDeleted = true
+        };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var trash = new Mock<ITrashService>();
+        var service = CreateService(db, trashService: trash.Object);
+
+        var response = await service.PurgeNode(new PurgeNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = userId.ToString()
+        }, CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        trash.Verify(
+            t => t.PermanentDeleteAsync(node.Id, It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // The fallback (direct row delete) must not run when TrashService is available; this is what
+        // keeps chunk reference counts and quota correct.
+        Assert.IsNotNull(await db.FileNodes.IgnoreQueryFilters().FirstOrDefaultAsync(n => n.Id == node.Id));
+    }
+
+    [TestMethod]
+    public async Task ScanMediaFolders_RelativePathEscapesSharedFolder_ReturnsNoCandidates()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+
+        var root = Path.Combine(Path.GetTempPath(), $"dnc-scan-{Guid.CreateVersion7():N}");
+        var shared = Directory.CreateDirectory(Path.Combine(root, "shared")).FullName;
+        var outside = Path.Combine(root, "outside.jpg");
+
+        try
+        {
+            await File.WriteAllBytesAsync(outside, [0xFF, 0xD8, 0xFF, 0xD9]);
+
+            var folder = new AdminSharedFolderDefinition
+            {
+                DisplayName = "media",
+                SourcePath = shared
+            };
+            db.AdminSharedFolders.Add(folder);
+            await db.SaveChangesAsync();
+
+            // RelativePath is a user setting. "../" resolves next to the shared root, where
+            // outside.jpg sits; before the containment check the scan listed that file.
+            var sourcesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    sourceKind = "SharedMount",
+                    sharedFolderId = folder.Id,
+                    relativePath = "../",
+                    enabled = true,
+                    displayName = "media"
+                }
+            });
+
+            var service = CreateService(db);
+            var response = await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "photos",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.IsTrue(response.Success);
+            Assert.AreEqual(0, response.TotalFound);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
     }
 

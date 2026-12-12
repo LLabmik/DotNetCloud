@@ -199,10 +199,17 @@ internal sealed class TrashCleanupService : BackgroundService
     ChunkGC:
 
         // GC unreferenced chunks (check both ReferenceCount AND actual FK references)
-        var orphanChunks = await db.FileChunks
-            .Where(c => c.ReferenceCount <= 0)
-            .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
-            .ToListAsync(cancellationToken);
+        // A chunk is written with ReferenceCount = 0 and only counted when the upload completes.
+        // Excluding chunks named by an active session keeps this cycle from deleting the chunks of
+        // an upload that is still running.
+        var activeChunkHashes = await ActiveUploadChunks.LoadAsync(db, DateTime.UtcNow, cancellationToken);
+
+        var orphanChunks = (await db.FileChunks
+                .Where(c => c.ReferenceCount <= 0)
+                .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
+                .ToListAsync(cancellationToken))
+            .Where(c => !activeChunkHashes.Contains(c.ChunkHash))
+            .ToList();
 
         if (orphanChunks.Count > 0)
         {
@@ -224,6 +231,13 @@ internal sealed class TrashCleanupService : BackgroundService
 
             foreach (var chunk in orphanChunks)
             {
+                // A concurrent upload of the same content can re-create the row and blob at the same
+                // content-addressed path between the save above and this unlink. Re-check first.
+                if (await db.FileChunks.AnyAsync(c => c.ChunkHash == chunk.ChunkHash, cancellationToken))
+                {
+                    continue;
+                }
+
                 try
                 {
                     await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);

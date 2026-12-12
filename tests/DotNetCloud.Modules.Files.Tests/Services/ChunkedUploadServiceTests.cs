@@ -71,6 +71,28 @@ public class ChunkedUploadServiceTests
     }
 
     [TestMethod]
+    public async Task InitiateUploadAsync_ManifestExceedsMaximumChunks_Throws()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var service = CreateService(db);
+
+        var uploadOptions = new FileUploadOptions();
+        var maxChunks = (int)(uploadOptions.MaxFileSizeBytes / uploadOptions.MaxChunkSizeBytes) + 1;
+        var hashes = Enumerable.Range(0, maxChunks + 1).Select(i => $"hash-{i}").ToList();
+
+        var dto = new InitiateUploadDto
+        {
+            FileName = "oversized-manifest.bin",
+            TotalSize = 1,
+            ChunkHashes = hashes
+        };
+
+        await Assert.ThrowsExactlyAsync<ValidationException>(
+            () => service.InitiateUploadAsync(dto, UserCaller(userId)));
+    }
+
+    [TestMethod]
     public async Task InitiateUploadAsync_WithDedup_IdentifiesExistingChunks()
     {
         using var db = CreateContext();

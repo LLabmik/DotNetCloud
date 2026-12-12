@@ -12,6 +12,7 @@ using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
+using DotNetCloud.Core.Server.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -43,8 +44,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly Quotas.ModuleQuotaResolver _quotas;
     private readonly ModuleEndpointAllocator _endpoints;
     private readonly ModuleOutputTail _outputTail;
+    private readonly DatabaseConnectivityState? _dbState;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
+
+    // Start/stop must be serialised per module: the batch paths take _startStopLock, but a CLI
+    // restart and the crash path can otherwise both pass the IsRunning check and spawn twice.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _moduleGates =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // Restart attempts survive the handle they were recorded on. A fresh ModuleProcessHandle is
+    // built on every start, so counting on the handle made MaxRestartAttempts unreachable and the
+    // backoff exponent always zero.
+    private readonly ConcurrentDictionary<string, int> _restartAttempts =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>When the current (or last) status reconcile pass started; used for diagnostics.</summary>
     private DateTime _lastStatusReconcileUtc = DateTime.MinValue;
@@ -75,7 +88,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         CoreDatabaseOptions database,
         Quotas.ModuleQuotaResolver quotas,
         ModuleEndpointAllocator endpoints,
-        ModuleOutputTail? outputTail = null)
+        ModuleOutputTail? outputTail = null,
+        DatabaseConnectivityState? dbState = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -95,6 +109,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         _database = database;
         _quotas = quotas;
         _endpoints = endpoints;
+        _dbState = dbState;
     }
 
     // ---- IProcessSupervisor ----
@@ -195,6 +210,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         // probe this module again from now on.
         _missingModuleDirectories.TryRemove(moduleId, out _);
 
+        // An explicit operator start is a new beginning: a module that exhausted its restart budget
+        // before the operator fixed it must not fail on its first crash again.
+        _restartAttempts.TryRemove(moduleId, out _);
+
         await StartModuleCoreAsync(discovered, cancellationToken);
     }
 
@@ -211,6 +230,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         ArgumentNullException.ThrowIfNull(moduleId);
 
         _logger.LogInformation("Restarting module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+        _restartAttempts.TryRemove(moduleId, out _);
         await StopModuleCoreAsync(moduleId, cancellationToken);
 
         var discovered = _discoveryService.DiscoverModule(moduleId);
@@ -317,7 +337,24 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
     // ---- Start / Stop Core ----
 
+    private SemaphoreSlim GetModuleGate(string moduleId) =>
+        _moduleGates.GetOrAdd(moduleId, static _ => new SemaphoreSlim(1, 1));
+
     private async Task StartModuleCoreAsync(DiscoveredModule discovered, CancellationToken cancellationToken)
+    {
+        var gate = GetModuleGate(discovered.ModuleId);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await StartModuleCoreLockedAsync(discovered, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StartModuleCoreLockedAsync(DiscoveredModule discovered, CancellationToken cancellationToken)
     {
         var moduleId = discovered.ModuleId;
 
@@ -438,6 +475,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             MaxRestartAttempts = _options.MaxRestartAttempts
         };
 
+        // Carry the attempts recorded on the previous handle so the cap and the backoff survive a
+        // restart. The cap was unreachable while the count lived on the discarded handle.
+        if (_restartAttempts.TryGetValue(moduleId, out var priorAttempts))
+        {
+            handle.SeedRestartCount(priorAttempts);
+        }
+
         handle.SetStatus(ModuleProcessStatus.Starting);
 
         // Mint a fresh credential for this launch. The module echoes it on every capability call,
@@ -522,6 +566,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     }
 
     private async Task StopModuleCoreAsync(string moduleId, CancellationToken cancellationToken)
+    {
+        var gate = GetModuleGate(moduleId);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await StopModuleCoreLockedAsync(moduleId, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StopModuleCoreLockedAsync(string moduleId, CancellationToken cancellationToken)
     {
         if (!_modules.TryGetValue(moduleId, out var handle))
         {
@@ -1046,10 +1104,28 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 DateTime.UtcNow - handle.StartedAt.Value >= _options.RestartCounterResetPeriod)
             {
                 handle.ResetRestartCount();
+                _restartAttempts.TryRemove(moduleId, out _);
             }
         }
         else
         {
+            // A database outage makes every module's health probe fail. Restarting the whole fleet
+            // on a database blip (the documented rule is to restart only on process exit) left
+            // nothing running and flooded the log; keep the process up and reap it later.
+            if (_dbState is not null && !_dbState.IsAvailable)
+            {
+                handle.ResetHealthFailures();
+                if (handle.Status != ModuleProcessStatus.Degraded)
+                {
+                    handle.SetStatus(ModuleProcessStatus.Degraded, "Database unavailable");
+                }
+
+                _logger.LogDebug(
+                    "Skipping restart of module {ModuleId}: the database is unavailable",
+                    SanitizeForLog(moduleId));
+                return;
+            }
+
             var failures = handle.RecordHealthFailure();
             _logger.LogWarning(
                 "Health check failed for module {ModuleId} ({Failures}/{Threshold})",
@@ -1252,7 +1328,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
         await _channelManager.RemoveChannelAsync(moduleId);
         _credentials.Revoke(moduleId);
-        handle.IncrementRestartCount();
+
+        // The handle is replaced on the next start, so the attempt count must live outside it.
+        var attempts = _restartAttempts.AddOrUpdate(moduleId, 1, static (_, current) => current + 1);
+        handle.RecordRestartAttempt(attempts);
 
         // The crashed host may have left its socket behind; a stale file blocks the re-bind.
         if (ModuleEndpoint.TryParse(handle.GrpcEndpoint, out var crashedEndpoint))
@@ -1269,7 +1348,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        if (handle.ConsecutiveRestarts >= handle.MaxRestartAttempts)
+        if (attempts >= handle.MaxRestartAttempts)
         {
             _logger.LogError(
                 "Module {ModuleId} exceeded max restart attempts ({Max}). Entering failed state.",
@@ -1279,7 +1358,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        var delay = ComputeRestartDelay(handle);
+        var delay = ComputeRestartDelay(handle.RestartPolicy, attempts);
         _logger.LogInformation(
             "Restarting module {ModuleId} in {Delay}s (attempt {Attempt}/{Max})",
             moduleId, delay.TotalSeconds, handle.ConsecutiveRestarts, handle.MaxRestartAttempts);
@@ -1306,13 +1385,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         }
     }
 
-    private TimeSpan ComputeRestartDelay(ModuleProcessHandle handle)
+    private TimeSpan ComputeRestartDelay(RestartPolicy policy, int consecutiveRestarts)
     {
-        if (handle.RestartPolicy == RestartPolicy.Immediate)
+        if (policy == RestartPolicy.Immediate)
             return TimeSpan.Zero;
 
         // Exponential backoff: initialDelay * 2^(attempt-1), capped at max
-        var exponent = Math.Max(0, handle.ConsecutiveRestarts - 1);
+        var exponent = Math.Max(0, consecutiveRestarts - 1);
         var delayMs = _options.InitialRestartDelay.TotalMilliseconds * Math.Pow(2, exponent);
         return TimeSpan.FromMilliseconds(Math.Min(delayMs, _options.MaxRestartDelay.TotalMilliseconds));
     }

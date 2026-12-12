@@ -103,6 +103,21 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         if (dto.ChunkHashes.Count == 0 && dto.TotalSize > 0)
             throw new Core.Errors.ValidationException("ChunkHashes", "At least one chunk hash is required.");
 
+        // The manifest is serialised into a text column and re-parsed on every chunk PUT. Bound it to
+        // what the maximum file size can actually contain, and reject a zero-byte upload that claims
+        // several chunks (the only legitimate zero-size manifest is empty).
+        var maxManifestChunks = _maxChunkSizeBytes > 0
+            ? (_maxFileSizeBytes / _maxChunkSizeBytes) + 1
+            : _maxFileSizeBytes;
+
+        if (dto.ChunkHashes.Count > maxManifestChunks)
+            throw new Core.Errors.ValidationException("ChunkHashes",
+                $"The chunk manifest declares {dto.ChunkHashes.Count:N0} chunks, more than the maximum file size allows.");
+
+        if (dto.TotalSize == 0 && dto.ChunkHashes.Count > 1)
+            throw new Core.Errors.ValidationException("ChunkHashes",
+                "A zero-byte upload cannot declare more than one chunk.");
+
         if (dto.ChunkSizes is { Count: > 0 })
         {
             if (dto.ChunkSizes.Count != dto.ChunkHashes.Count)

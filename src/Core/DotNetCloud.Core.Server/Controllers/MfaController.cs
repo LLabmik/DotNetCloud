@@ -109,9 +109,10 @@ public class MfaController : ApiControllerBase
         var verified = await _mfaService.VerifyTotpAsync(userId, request.Code);
         var usedBackupCode = false;
 
-        if (!verified)
+        if (!verified && MfaService.LooksLikeBackupCode(request.Code))
         {
             // A recovery code is accepted in place of the authenticator code, and consumes the code.
+            // The shape check keeps a wrong 6-digit code from running ten PBKDF2 verifications.
             usedBackupCode = await _mfaService.UseBackupCodeAsync(userId, request.Code);
             verified = usedBackupCode;
         }

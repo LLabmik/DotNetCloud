@@ -645,7 +645,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             // do it when the method returns, i.e. after the hash and the stat.
             await zipStream.DisposeAsync();
 
-            var archiveHash = await ComputeSha256Async(backupPath, cancellationToken);
+            var archiveHash = await DotNetCloud.ModulePackaging.DeterministicPackageWriter.ComputeSha256Async(backupPath, cancellationToken);
             var shaPath = backupPath + ".sha256";
             await File.WriteAllTextAsync(
                 shaPath, $"{archiveHash}  {Path.GetFileName(backupPath)}{Environment.NewLine}", cancellationToken);
@@ -838,14 +838,6 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
         }
 
         return false;
-    }
-
-    /// <summary>Computes the SHA-256 checksum of a file.</summary>
-    private static async Task<string> ComputeSha256Async(string filePath, CancellationToken cancellationToken)
-    {
-        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var hash = await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken);
-        return Convert.ToHexStringLower(hash);
     }
 
     /// <summary>

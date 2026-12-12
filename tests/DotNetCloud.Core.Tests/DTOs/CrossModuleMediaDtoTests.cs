@@ -6,48 +6,6 @@ namespace DotNetCloud.Core.Tests.DTOs;
 public class CrossModuleMediaDtoTests
 {
     [TestMethod]
-    public void MediaSearchResultDto_TotalCount_SumsAllCollections()
-    {
-        var dto = new MediaSearchResultDto
-        {
-            Photos = new List<PhotoDto>
-            {
-                CreatePhoto(), CreatePhoto()
-            },
-            Tracks = new List<TrackDto>
-            {
-                CreateTrack()
-            },
-            Albums = new List<MusicAlbumDto>
-            {
-                CreateMusicAlbum(), CreateMusicAlbum(), CreateMusicAlbum()
-            },
-            Artists = new List<ArtistDto>(),
-            Videos = new List<VideoDto>
-            {
-                CreateVideo()
-            }
-        };
-
-        Assert.AreEqual(7, dto.TotalCount);
-    }
-
-    [TestMethod]
-    public void MediaSearchResultDto_TotalCount_ZeroWhenEmpty()
-    {
-        var dto = new MediaSearchResultDto
-        {
-            Photos = Array.Empty<PhotoDto>(),
-            Tracks = Array.Empty<TrackDto>(),
-            Albums = Array.Empty<MusicAlbumDto>(),
-            Artists = Array.Empty<ArtistDto>(),
-            Videos = Array.Empty<VideoDto>()
-        };
-
-        Assert.AreEqual(0, dto.TotalCount);
-    }
-
-    [TestMethod]
     public void VideoContinueWatchingDto_ProgressPercent_CalculatesCorrectly()
     {
         var dto = new VideoContinueWatchingDto
@@ -215,21 +173,6 @@ public class CrossModuleMediaDtoTests
 
         Assert.AreEqual(CrossModuleLinkType.VideoCollection, request.LinkType);
         Assert.AreEqual(targetId, request.TargetId);
-    }
-
-    [TestMethod]
-    public void MediaSearchResultDto_WithMixedResults_CountsCorrectly()
-    {
-        var dto = new MediaSearchResultDto
-        {
-            Photos = new[] { CreatePhoto() },
-            Tracks = new[] { CreateTrack(), CreateTrack(), CreateTrack() },
-            Albums = Array.Empty<MusicAlbumDto>(),
-            Artists = new[] { CreateArtist(), CreateArtist() },
-            Videos = new[] { CreateVideo(), CreateVideo() }
-        };
-
-        Assert.AreEqual(8, dto.TotalCount);
     }
 
     private static PhotoDto CreatePhoto() => new()

@@ -48,14 +48,6 @@ public class SignalROptionsTests
     }
 
     [TestMethod]
-    public void WhenCreatedThenDefaultMaxConnectionsIsUnlimited()
-    {
-        var options = new SignalROptions();
-
-        Assert.AreEqual(0, options.MaxConnections);
-    }
-
-    [TestMethod]
     public void WhenCreatedThenDefaultHubPathIsHubsCore()
     {
         var options = new SignalROptions();
@@ -90,14 +82,6 @@ public class SignalROptionsTests
     }
 
     [TestMethod]
-    public void WhenCreatedThenPresenceCleanupIntervalIs60Seconds()
-    {
-        var options = new SignalROptions();
-
-        Assert.AreEqual(60, options.PresenceCleanupIntervalSeconds);
-    }
-
-    [TestMethod]
     public void WhenCustomizedThenValuesArePreserved()
     {
         var options = new SignalROptions
@@ -107,14 +91,12 @@ public class SignalROptionsTests
             HandshakeTimeoutSeconds = 5,
             MaximumParallelInvocationsPerClient = 5,
             MaximumReceiveMessageSize = 65536,
-            MaxConnections = 1000,
             HubPath = "/custom/hub",
             EnableDetailedErrors = true,
             WebSocketKeepAliveSeconds = 15,
             EnableWebSockets = true,
             EnableServerSentEvents = false,
-            EnableLongPolling = false,
-            PresenceCleanupIntervalSeconds = 120
+            EnableLongPolling = false
         };
 
         Assert.AreEqual(5, options.KeepAliveIntervalSeconds);
@@ -122,13 +104,11 @@ public class SignalROptionsTests
         Assert.AreEqual(5, options.HandshakeTimeoutSeconds);
         Assert.AreEqual(5, options.MaximumParallelInvocationsPerClient);
         Assert.AreEqual(65536, options.MaximumReceiveMessageSize);
-        Assert.AreEqual(1000, options.MaxConnections);
         Assert.AreEqual("/custom/hub", options.HubPath);
         Assert.IsTrue(options.EnableDetailedErrors);
         Assert.AreEqual(15, options.WebSocketKeepAliveSeconds);
         Assert.IsTrue(options.EnableWebSockets);
         Assert.IsFalse(options.EnableServerSentEvents);
         Assert.IsFalse(options.EnableLongPolling);
-        Assert.AreEqual(120, options.PresenceCleanupIntervalSeconds);
     }
 }

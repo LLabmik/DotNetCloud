@@ -18,6 +18,7 @@ public sealed class MfaService : IMfaService
 {
     private const int BackupCodeCount = 10;
     private const int BackupCodeLength = 10;
+    private const string BackupCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     // A salted, deliberately-slow PBKDF2 hash. The old bare SHA-256 let a leaked table be
     // brute-forced offline in minutes; this makes each guess expensive even with the data.
@@ -211,23 +212,72 @@ public sealed class MfaService : IMfaService
     /// <inheritdoc/>
     public async Task<bool> VerifyReauthenticationAsync(Guid userId, string? password, string? code)
     {
+        if (string.IsNullOrWhiteSpace(password) && string.IsNullOrWhiteSpace(code))
+        {
+            return false;
+        }
+
+        var user = await FindUserAsync(userId);
+
+        if (await _userManager.IsLockedOutAsync(user))
+        {
+            _logger.LogWarning("Re-authentication refused for user {UserId}: the account is locked out", userId);
+            return false;
+        }
+
+        var verified = false;
+
         if (!string.IsNullOrWhiteSpace(code))
         {
-            if (await VerifyTotpAsync(userId, code))
-            {
-                return true;
-            }
-
-            return await UseBackupCodeAsync(userId, code);
+            verified = await VerifyTotpAsync(userId, code)
+                || (LooksLikeBackupCode(code) && await UseBackupCodeAsync(userId, code));
         }
-
-        if (!string.IsNullOrWhiteSpace(password))
+        else if (!string.IsNullOrWhiteSpace(password))
         {
-            var user = await FindUserAsync(userId);
-            return await _userManager.CheckPasswordAsync(user, password);
+            verified = await _userManager.CheckPasswordAsync(user, password);
         }
 
+        if (verified)
+        {
+            await _userManager.ResetAccessFailedCountAsync(user);
+            return true;
+        }
+
+        // The same failure budget as the login endpoint. Without it a stolen session could guess the
+        // account password (or a 6-digit code) at the authenticated rate limit with no lockout.
+        await _userManager.AccessFailedAsync(user);
+        _logger.LogWarning("Re-authentication failed for user {UserId}", userId);
         return false;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="code"/> has the shape of a generated
+    /// recovery code. Lets callers skip the ten PBKDF2 verifications for ordinary 6-digit guesses.
+    /// </summary>
+    /// <param name="code">The submitted verification code.</param>
+    /// <returns>True when the value can only be a recovery code.</returns>
+    public static bool LooksLikeBackupCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return false;
+        }
+
+        var normalized = NormalizeCode(code);
+        if (normalized.Length != BackupCodeLength)
+        {
+            return false;
+        }
+
+        foreach (var ch in normalized)
+        {
+            if (BackupCodeAlphabet.IndexOf(ch) < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // ---------------------------------------------------------------------------
@@ -280,14 +330,13 @@ public sealed class MfaService : IMfaService
 
     private static string GenerateRandomCode(int length)
     {
-        const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         var result = new char[length];
         using var rng = RandomNumberGenerator.Create();
         var buffer = new byte[length];
         rng.GetBytes(buffer);
         for (var i = 0; i < length; i++)
         {
-            result[i] = chars[buffer[i] % chars.Length];
+            result[i] = BackupCodeAlphabet[buffer[i] % BackupCodeAlphabet.Length];
         }
 
         return new string(result);
