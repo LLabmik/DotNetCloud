@@ -70,6 +70,21 @@ public class ModuleSandboxLayoutTests
     }
 
     [TestMethod]
+    public void DeleteModuleData_RemovesTheModuleSandboxDirectory()
+    {
+        var layout = ModuleSandboxLayout.Create(_dataRoot, "org.example.customapp");
+        layout.EnsureCreated();
+        File.WriteAllText(Path.Combine(layout.DataDirectory, "upload.bin"), "data");
+
+        var removed = ModuleSandboxLayout.DeleteModuleData(_dataRoot, "org.example.customapp");
+
+        Assert.IsTrue(removed);
+        Assert.IsFalse(Directory.Exists(layout.ConfigDirectory));
+        Assert.IsFalse(Directory.Exists(layout.DataDirectory));
+        Assert.IsFalse(Directory.Exists(layout.RunDirectory));
+    }
+
+    [TestMethod]
     public void Create_RejectsUnsafeModuleIds()
     {
         Assert.ThrowsExactly<ArgumentException>(

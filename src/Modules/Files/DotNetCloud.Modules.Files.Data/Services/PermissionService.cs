@@ -54,6 +54,16 @@ internal sealed class PermissionService : IPermissionService
         var idsToCheck = ParseAncestorIds(node.MaterializedPath);
         idsToCheck.Add(nodeId);
 
+        // Owning a parent folder means owning everything inside it (and covers files created
+        // before ownership inheritance was added). Without this check, a file a sharee creates in a
+        // shared folder becomes invisible to the folder owner.
+        var ownsAncestor = await _db.FileNodes
+            .AsNoTracking()
+            .AnyAsync(n => idsToCheck.Contains(n.Id) && n.OwnerId == caller.UserId, cancellationToken);
+
+        if (ownsAncestor)
+            return SharePermission.Full;
+
         var now = DateTime.UtcNow;
         var memberships = _membershipResolver is null
             ? ShareAccessMembership.Empty

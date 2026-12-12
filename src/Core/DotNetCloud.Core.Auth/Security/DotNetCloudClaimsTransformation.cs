@@ -28,6 +28,14 @@ public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
 
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// Gets the memory-cache key holding the additional claims for a user. Role and password changes
+    /// must remove this key, otherwise the old roles survive until the cache expires.
+    /// </summary>
+    /// <param name="userId">The user identifier.</param>
+    /// <returns>The cache key.</returns>
+    public static string GetCacheKey(string userId) => $"claims:{userId}";
+
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly IMemoryCache _cache;
     private readonly ILogger<DotNetCloudClaimsTransformation> _logger;
@@ -56,7 +64,7 @@ public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
             return principal;
         }
 
-        var cacheKey = $"claims:{userId}";
+        var cacheKey = GetCacheKey(userId);
         if (!_cache.TryGetValue(cacheKey, out IReadOnlyList<Claim>? additionalClaims))
         {
             additionalClaims = await BuildAdditionalClaimsAsync(userId);

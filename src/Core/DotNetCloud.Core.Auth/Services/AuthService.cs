@@ -428,35 +428,6 @@ public sealed class AuthService : IAuthService
     }
 
     /// <inheritdoc/>
-    public async Task<TokenResponse> RefreshTokenAsync(RefreshTokenRequest request, CallerContext caller)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        // Validate the refresh token exists and is not revoked
-        var token = await _tokenManager.FindByReferenceIdAsync(request.RefreshToken);
-        if (token is null)
-        {
-            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
-        }
-
-        var status = await _tokenManager.GetStatusAsync(token);
-        if (status != OpenIddictConstants.Statuses.Valid)
-        {
-            throw new UnauthorizedAccessException("Refresh token has been revoked or is no longer valid.");
-        }
-
-        // Real token issuance happens at the HTTP endpoint layer.
-        // Return placeholder; the endpoint layer uses OpenIddict to issue new tokens.
-        return new TokenResponse
-        {
-            AccessToken = string.Empty,
-            RefreshToken = string.Empty,
-            ExpiresIn = 0,
-            TokenType = "Bearer",
-        };
-    }
-
-    /// <inheritdoc/>
     public async Task<bool> ConfirmEmailAsync(Guid userId, string token)
     {
         var user = await _userManager.FindByIdAsync(userId.ToString());

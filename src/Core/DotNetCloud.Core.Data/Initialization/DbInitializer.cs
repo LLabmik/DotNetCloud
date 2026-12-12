@@ -139,38 +139,43 @@ public class DbInitializer
 
             if (!dbExists)
             {
-                // Try to create the database (requires CREATEDB on PostgreSQL,
-                // CREATE DATABASE on SQL Server, etc.)
+                _logger.LogInformation(
+                    "Database does not exist — migrating will create it (requires CREATEDB / CREATE DATABASE).");
+
                 try
                 {
-                    _logger.LogInformation("Database does not exist — attempting to create...");
-                    await _context.Database.EnsureCreatedAsync(cancellationToken);
-                    _logger.LogInformation("Database created successfully.");
+                    // MigrateAsync creates the database when it is missing and then applies the
+                    // migration history. Do not call EnsureCreatedAsync first: it builds the schema
+                    // without __EFMigrationsHistory, so the first migration then replays against
+                    // existing tables and fails forever with "already exists".
+                    await _context.Database.MigrateAsync(cancellationToken);
                 }
                 catch (Exception ex)
                 {
                     throw new InvalidOperationException(
-                        "The database does not exist and the configured user lacks permission to create it. "
-                        + "Create the database manually or run 'dotnetcloud setup' to configure it. "
-                        + $"Underlying error: {ex.Message}", ex);
+                        "The database does not exist and could not be created. The configured user may "
+                        + "lack CREATEDB / CREATE DATABASE permission. Create the database manually or run "
+                        + $"'dotnetcloud setup'. Underlying error: {ex.Message}", ex);
                 }
-            }
 
-            // Check if there are any pending migrations
-            var pendingMigrations = await _context.Database.GetPendingMigrationsAsync(cancellationToken);
-
-            if (pendingMigrations.Any())
-            {
-                _logger.LogInformation("Applying {Count} pending migrations...", pendingMigrations.Count());
-
-                // Apply all pending migrations
-                await _context.Database.MigrateAsync(cancellationToken);
-
-                _logger.LogInformation("Migrations applied successfully.");
+                _logger.LogInformation("Database created and migrations applied successfully.");
             }
             else
             {
-                _logger.LogInformation("Database is up to date. No pending migrations.");
+                // Check if there are any pending migrations. This query needs a live connection, so
+                // it runs only after the database is known to exist.
+                var pendingMigrations = await _context.Database.GetPendingMigrationsAsync(cancellationToken);
+
+                if (pendingMigrations.Any())
+                {
+                    _logger.LogInformation("Applying {Count} pending migrations...", pendingMigrations.Count());
+                    await _context.Database.MigrateAsync(cancellationToken);
+                    _logger.LogInformation("Migrations applied successfully.");
+                }
+                else
+                {
+                    _logger.LogInformation("Database is up to date. No pending migrations.");
+                }
             }
         }
         else

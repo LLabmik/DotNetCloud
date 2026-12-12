@@ -64,6 +64,14 @@ public static class ModuleSchemaInitializer
         }
         catch (Exception ex) when (ex is InvalidOperationException or DbException)
         {
+            // Only "the object is already there" means the history was missing and the schema can be
+            // baselined. Any other failure (a rejected data change, a cascade-path problem, a bad
+            // column) must stop the module instead of recording the migration as applied.
+            if (!IsBenignCreateConflict(ex.Message))
+            {
+                throw;
+            }
+
             logger?.LogWarning(
                 ex,
                 "Migrations could not be replayed for module {ModuleId}; baselining the existing schema " +
@@ -138,12 +146,11 @@ public static class ModuleSchemaInitializer
     {
         ArgumentNullException.ThrowIfNull(message);
 
+        // Only "the object already exists" is a safe conflict. "duplicate" can also be a duplicate
+        // key in a data-changing statement, and a cascade-path or SET-options error means the table
+        // was never created — treating those as benign silently leaves the schema incomplete.
         return message.Contains("already exists", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("already an object", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("duplicate", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("cycles or multiple cascade", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("SET options", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("Incorrect WHERE clause", StringComparison.OrdinalIgnoreCase);
+            || message.Contains("already an object", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -297,11 +304,17 @@ public static class ModuleSchemaInitializer
                 {
                     logger?.LogWarning("  Failed batch: {Batch}", batch[..Math.Min(batch.Length, 300)]);
                 }
+
+                // Do not return with a half-created schema: the module would start and fail every
+                // query against the missing table. Let the host go unhealthy instead.
+                throw new InvalidOperationException(
+                    $"Could not create {failedBatches.Count} table batch(es) for module '{moduleId}' after retries.");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogWarning(ex, "Failed to create tables for module {ModuleId}", moduleId);
+            logger?.LogError(ex, "Failed to create tables for module {ModuleId}", moduleId);
+            throw;
         }
     }
 }

@@ -72,6 +72,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly ConcurrentDictionary<string, byte> _missingModuleDirectories =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Modules with a health probe in flight. A probe that enters a restart backoff can take minutes;
+    /// the next tick must not queue another one behind it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _healthChecksInFlight =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public ProcessSupervisor(
         ILogger<ProcessSupervisor> logger,
         IOptions<ProcessSupervisorOptions> options,
@@ -886,7 +893,33 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 if (handle.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping)
                     continue;
 
-                await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
+                // Run the probe off the loop. CheckModuleHealthAsync can await a restart backoff of
+                // up to five minutes; awaiting it here stopped every other module from being probed.
+                if (!_healthChecksInFlight.TryAdd(moduleId, 0))
+                    continue;
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Shutdown.
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(
+                            ex,
+                            "Health check for module {ModuleId} failed",
+                            SanitizeForLog(moduleId));
+                    }
+                    finally
+                    {
+                        _healthChecksInFlight.TryRemove(moduleId, out _);
+                    }
+                }, CancellationToken.None);
             }
         }
 

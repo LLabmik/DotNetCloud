@@ -813,13 +813,38 @@ internal sealed class AdminModuleService : IAdminModuleService
             .AsNoTracking()
             .CountAsync(c => c.ModuleId == moduleId, cancellationToken);
 
-        // 5. Binaries. Path containment and the id check live in the discovery service.
+        // 5. The module's private sandbox directory holds uploaded blobs and module state. A plain
+        //    "RemoveFiles" only deletes the binaries, so "destroy data" used to leave this behind
+        //    (and a later module with the same id inherited it).
+        if (dto.DestroyData)
+        {
+            try
+            {
+                var dataRemoved = ModuleSandboxLayout.DeleteModuleData(
+                    ModuleSandboxLayout.GetDataRoot(), moduleId);
+                if (dataRemoved)
+                {
+                    _logger.LogInformation(
+                        "Removed the sandbox data directory for module {ModuleId}",
+                        LogSanitizer.Sanitize(moduleId));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not remove the sandbox data directory for module {ModuleId}; it must be deleted manually",
+                    LogSanitizer.Sanitize(moduleId));
+            }
+        }
+
+        // 6. Binaries. Path containment and the id check live in the discovery service.
         if (dto.RemoveFiles)
         {
             result.FilesRemoved = _discovery.RemoveModuleDirectory(moduleId);
         }
 
-        // 6. Installation record. Capability grants, quotas, settings and consents cascade.
+        // 7. Installation record. Capability grants, quotas, settings and consents cascade.
         _dbContext.InstalledModules.Remove(module);
         await _dbContext.SaveChangesAsync(cancellationToken);
 

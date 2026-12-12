@@ -12,7 +12,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 /// Provides helper methods for caller context creation and envelope responses.
 /// </summary>
 [ApiController]
-[Authorize(AuthenticationSchemes = "Identity.Application")]
+[Authorize]
 public abstract class SearchControllerBase : ControllerBase
 {
     /// <summary>

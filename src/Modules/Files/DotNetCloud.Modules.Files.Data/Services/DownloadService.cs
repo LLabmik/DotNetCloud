@@ -16,12 +16,6 @@ namespace DotNetCloud.Modules.Files.Data.Services;
 /// </summary>
 internal sealed class DownloadService : IDownloadService
 {
-    /// <summary>
-    /// Caps simultaneous chunk reconstructions per host. Each one holds a full temporary copy of the
-    /// file, so an unbounded number can fill the data volume and break every user's uploads.
-    /// </summary>
-    private static readonly SemaphoreSlim RebuildSlots = new(3, 3);
-
     private readonly FilesDbContext _db;
     private readonly IFileStorageEngine _storageEngine;
     private readonly ILogger<DownloadService> _logger;
@@ -913,77 +907,249 @@ internal sealed class DownloadService : IDownloadService
         if (versionChunks.All(vc => vc.FileChunk!.Size == 0))
             return Stream.Null;
 
-        var tempPath = Path.Combine(_tmpPath, $"dotnetcloud-download-{versionId:N}-{Guid.CreateVersion7():N}.bin");
+        var parts = versionChunks
+            .Where(vc => vc.FileChunk!.Size > 0)
+            .Select(vc => new ChunkSequenceStream.Part(vc.FileChunk!.StoragePath, vc.FileChunk.Size))
+            .ToList();
 
-        await RebuildSlots.WaitAsync(cancellationToken);
-        try
+        // Open the first blob now so a lost first chunk still produces a clean 404 before the
+        // response starts. Later chunks are opened as the stream reaches them.
+        var firstStream = await _storageEngine.OpenReadStreamAsync(parts[0].StoragePath, cancellationToken);
+        if (firstStream is null)
         {
-            try
+            _logger.LogWarning(
+                "Chunk blob missing from storage for version {VersionId} at {StoragePath}.",
+                versionId, parts[0].StoragePath);
+            throw new NotFoundException("File content is unavailable: a chunk blob is missing from storage.");
+        }
+
+        _logger.LogDebug(
+            "Streaming {ChunkCount} chunks for version {VersionId} directly from storage.",
+            parts.Count, versionId);
+
+        return new ChunkSequenceStream(_storageEngine, parts, _logger, firstStream);
+    }
+}
+
+/// <summary>
+/// A seekable read-only stream over an ordered list of stored chunks. It opens one chunk at a
+/// time, so a 20 GiB download neither copies the file to temp storage nor opens thousands of file
+/// handles at once.
+/// </summary>
+internal sealed class ChunkSequenceStream : Stream
+{
+    internal readonly record struct Part(string StoragePath, long Length);
+
+    private readonly IFileStorageEngine _storage;
+    private readonly IReadOnlyList<Part> _parts;
+    private readonly ILogger _logger;
+    private readonly long[] _starts;
+    private long _position;
+    private int _currentIndex = -1;
+    private Stream? _current;
+
+    internal ChunkSequenceStream(
+        IFileStorageEngine storage,
+        IReadOnlyList<Part> parts,
+        ILogger logger,
+        Stream? firstStream = null)
+    {
+        _storage = storage;
+        _parts = parts;
+        _logger = logger;
+        _starts = new long[parts.Count + 1];
+        for (var i = 0; i < parts.Count; i++)
+        {
+            _starts[i + 1] = _starts[i] + parts[i].Length;
+        }
+
+        if (firstStream is not null)
+        {
+            _current = firstStream;
+            _currentIndex = 0;
+        }
+    }
+
+    /// <inheritdoc />
+    public override bool CanRead => true;
+
+    /// <inheritdoc />
+    public override bool CanSeek => true;
+
+    /// <inheritdoc />
+    public override bool CanWrite => false;
+
+    /// <inheritdoc />
+    public override long Length => _starts[^1];
+
+    /// <inheritdoc />
+    public override long Position
+    {
+        get => _position;
+        set => Seek(value, SeekOrigin.Begin);
+    }
+
+    /// <inheritdoc />
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _position + offset,
+            SeekOrigin.End => Length + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin))
+        };
+
+        if (target < 0)
+            throw new IOException("Cannot seek before the beginning of the stream.");
+
+        _position = Math.Min(target, Length);
+        return _position;
+    }
+
+    /// <inheritdoc />
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var totalRead = 0;
+
+        while (totalRead < buffer.Length && _position < Length)
+        {
+            var index = FindPart(_position);
+            if (index < 0)
+                break;
+
+            if (_current is null || _currentIndex != index)
             {
-                await using (var tempWrite = new FileStream(
-                    tempPath,
-                    FileMode.CreateNew,
-                    FileAccess.Write,
-                    System.IO.FileShare.None,
-                    bufferSize: 81920,
-                    options: FileOptions.Asynchronous | FileOptions.SequentialScan))
-                {
-                    foreach (var vc in versionChunks)
-                    {
-                        // Zero-byte chunk contributes nothing to the output; skip storage I/O.
-                        if (vc.FileChunk!.Size == 0)
-                            continue;
-
-                        var chunkStream = await _storageEngine.OpenReadStreamAsync(vc.FileChunk.StoragePath, cancellationToken);
-                        if (chunkStream is null)
-                        {
-                            _logger.LogWarning("Chunk blob missing from storage for hash '{ChunkHash}' in version {VersionId}.",
-                                vc.FileChunk.ChunkHash, versionId);
-                            throw new NotFoundException(
-                                $"File content is unavailable: chunk '{vc.FileChunk.ChunkHash[..8]}…' blob is missing from storage.");
-                        }
-
-                        await using (chunkStream)
-                        {
-                            await chunkStream.CopyToAsync(tempWrite, cancellationToken);
-                        }
-                    }
-                }
-
-                _logger.LogDebug("Reconstructed file from {ChunkCount} chunks for version {VersionId} into temp file.",
-                    versionChunks.Count, versionId);
-
-                // DeleteOnClose: the temp copy must not outlive the response. Without it a 20 GB
-                // download pinned 20 GB until the 6-hourly cleanup pass ran.
-                return new FileStream(
-                    tempPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    System.IO.FileShare.Read,
-                    bufferSize: 81920,
-                    options: FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+                await OpenPartAsync(index, cancellationToken);
             }
-            catch
+            else
             {
-                try
+                // A Seek may have moved the logical position inside the current chunk.
+                var within = _position - _starts[index];
+                if (within > 0 && (!_current.CanSeek || _current.Position != within))
                 {
-                    if (File.Exists(tempPath))
-                    {
-                        File.Delete(tempPath);
-                    }
-                }
-                catch
-                {
-                    // Best-effort cleanup only.
-                }
+                    if (!_current.CanSeek)
+                        throw new NotSupportedException("The storage provider returned a non-seekable chunk stream.");
 
-                throw;
+                    _current.Seek(within, SeekOrigin.Begin);
+                }
+            }
+
+            var read = await _current!.ReadAsync(buffer[totalRead..], cancellationToken);
+            if (read == 0)
+            {
+                // End of this chunk: move to the next one instead of reporting end-of-stream.
+                await ReleaseCurrentAsync();
+                _position = _starts[index + 1];
+                continue;
+            }
+
+            _position += read;
+            totalRead += read;
+        }
+
+        return totalRead;
+    }
+
+    /// <inheritdoc />
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    /// <inheritdoc />
+    public override int Read(byte[] buffer, int offset, int count) =>
+        ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public override void Flush() { }
+
+    /// <inheritdoc />
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    private int FindPart(long position)
+    {
+        // Binary search for the part whose [start, start + length) contains the position.
+        var low = 0;
+        var high = _parts.Count - 1;
+        while (low <= high)
+        {
+            var mid = (low + high) / 2;
+            if (position < _starts[mid])
+            {
+                high = mid - 1;
+            }
+            else if (position >= _starts[mid + 1])
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                return mid;
             }
         }
-        finally
+
+        return -1;
+    }
+
+    private async Task OpenPartAsync(int index, CancellationToken cancellationToken)
+    {
+        await ReleaseCurrentAsync();
+
+        var part = _parts[index];
+        var stream = await _storage.OpenReadStreamAsync(part.StoragePath, cancellationToken);
+        if (stream is null)
         {
-            RebuildSlots.Release();
+            _logger.LogWarning("Chunk blob missing from storage at {StoragePath}.", part.StoragePath);
+            throw new NotFoundException(
+                "File content is unavailable: a chunk blob is missing from storage.");
         }
+
+        _current = stream;
+        _currentIndex = index;
+
+        var within = _position - _starts[index];
+        if (within > 0)
+        {
+            if (!stream.CanSeek)
+            {
+                await ReleaseCurrentAsync();
+                throw new NotSupportedException("The storage provider returned a non-seekable chunk stream.");
+            }
+
+            stream.Seek(within, SeekOrigin.Begin);
+        }
+    }
+
+    private async Task ReleaseCurrentAsync()
+    {
+        if (_current is not null)
+        {
+            await _current.DisposeAsync();
+            _current = null;
+        }
+
+        _currentIndex = -1;
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _current?.Dispose();
+            _current = null;
+        }
+
+        base.Dispose(disposing);
+    }
+
+    /// <inheritdoc />
+    public override async ValueTask DisposeAsync()
+    {
+        await ReleaseCurrentAsync();
+        GC.SuppressFinalize(this);
     }
 }
 

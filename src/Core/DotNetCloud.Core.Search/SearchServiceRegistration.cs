@@ -1,5 +1,5 @@
 using DotNetCloud.Core.Capabilities;
-using DotNetCloud.Core.Data.Infrastructure;
+using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.Search.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;

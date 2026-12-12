@@ -96,6 +96,36 @@ internal sealed class ModuleSandboxLayout
             Path.Combine(resolvedModuleRoot, "run"));
     }
 
+    /// <summary>
+    /// Deletes the module's sandbox directory (config, data and run) when the module is uninstalled
+    /// with "destroy data". The path is resolved and containment-checked before deletion.
+    /// </summary>
+    /// <param name="dataRoot">The server data directory.</param>
+    /// <param name="moduleId">The module id.</param>
+    /// <returns><see langword="true"/> when a directory was deleted.</returns>
+    public static bool DeleteModuleData(string dataRoot, string moduleId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+
+        var layout = Create(dataRoot, moduleId);
+        var modulesRoot = Path.GetFullPath(Path.Combine(dataRoot, "modules"));
+        var moduleRoot = Path.GetDirectoryName(layout.ConfigDirectory)!;
+
+        if (!PathContainment.TryResolveWithin(modulesRoot, moduleRoot, out var resolved))
+        {
+            return false;
+        }
+
+        if (!Directory.Exists(resolved))
+        {
+            return false;
+        }
+
+        Directory.Delete(resolved, recursive: true);
+        return true;
+    }
+
     /// <summary>Creates the three directories with owner-only permissions.</summary>
     public void EnsureCreated()
     {

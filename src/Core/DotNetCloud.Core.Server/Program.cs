@@ -1013,6 +1013,8 @@ public class Program
                 "/api/v1/music/",
                 "/api/v1/ai/",
                 "/api/v1/files/",
+                "/api/v1/photos/",
+                "/api/v1/email/",
             ];
         });
 

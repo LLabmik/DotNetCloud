@@ -25,6 +25,10 @@ using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Public-link download counting keeps short-lived transfer ids per share. Without a memory cache
+// the controller cannot tell a counted transfer from a forged Range request.
+builder.Services.AddMemoryCache();
+
 // Load shared config from DOTNETCLOUD_CONFIG_DIR
 var configDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");
 if (!string.IsNullOrEmpty(configDir))

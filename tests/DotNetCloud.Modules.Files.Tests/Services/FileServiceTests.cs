@@ -112,6 +112,41 @@ public class FileServiceTests
     }
 
     [TestMethod]
+    public async Task CreateFolderAsync_InSharedFolder_OwnerIsFolderOwner()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+
+        var parent = new FileNode
+        {
+            Name = "Shared",
+            NodeType = FileNodeType.Folder,
+            OwnerId = ownerId,
+            Depth = 0
+        };
+        parent.MaterializedPath = $"/{parent.Id}";
+        db.FileNodes.Add(parent);
+        db.FileShares.Add(new FilesFileShare
+        {
+            FileNodeId = parent.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.ReadWrite,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = shareeId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var result = await service.CreateFolderAsync(
+            new CreateFolderDto { Name = "FromSharee", ParentId = parent.Id },
+            UserCaller(shareeId));
+
+        Assert.AreEqual(ownerId, result.OwnerId,
+            "a folder created in someone else's shared folder belongs to that folder's owner");
+    }
+
+    [TestMethod]
     public async Task ResolveMountedNodeAsync_ReconstructsMountedFileAfterRegistryColdStart()
     {
         using var db = CreateContext();
@@ -647,7 +682,7 @@ public class FileServiceTests
     }
 
     [TestMethod]
-    public async Task DeleteAsync_RemovesSharesWhenTrashing()
+    public async Task DeleteAsync_KeepsSharesWhenTrashing()
     {
         using var db = CreateContext();
         var userId = Guid.CreateVersion7();
@@ -669,12 +704,13 @@ public class FileServiceTests
         var service = CreateService(db);
         await service.DeleteAsync(node.Id, UserCaller(userId));
 
-        // Share should be removed
-        Assert.AreEqual(0, await db.FileShares.CountAsync());
+        // The node is hidden by the soft-delete filter, but the share is kept so restoring the
+        // item brings its collaborators back. Permanent delete removes the share rows.
+        Assert.AreEqual(1, await db.FileShares.CountAsync());
     }
 
     [TestMethod]
-    public async Task DeleteAsync_FolderWithSharedDescendants_RemovesAllShares()
+    public async Task DeleteAsync_FolderWithSharedDescendants_KeepsAllShares()
     {
         using var db = CreateContext();
         var userId = Guid.CreateVersion7();
@@ -708,8 +744,8 @@ public class FileServiceTests
         var service = CreateService(db);
         await service.DeleteAsync(folder.Id, UserCaller(userId));
 
-        // Both shares should be removed
-        Assert.AreEqual(0, await db.FileShares.CountAsync());
+        // Both shares are kept for a restore; permanent delete removes them.
+        Assert.AreEqual(2, await db.FileShares.CountAsync());
     }
 
     [TestMethod]

@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Auth.Security;
 using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Constants;
@@ -206,7 +207,8 @@ public sealed class AuthSessionController : ControllerBase
         // The claims transformation caches the "password change required" claim for five
         // minutes. Drop it now so the next request sees the cleared flag instead of being
         // bounced back to this page (which also blocked the MFA setup redirect).
-        HttpContext.RequestServices.GetService<IMemoryCache>()?.Remove($"claims:{user.Id}");
+        HttpContext.RequestServices.GetService<IMemoryCache>()?
+            .Remove(DotNetCloudClaimsTransformation.GetCacheKey(user.Id.ToString()));
 
         // Everything issued under the old password must stop working: OpenIddict access and
         // refresh tokens included. The request token is deliberately not used — closing the tab

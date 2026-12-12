@@ -175,27 +175,6 @@ public class AuthController : ApiControllerBase
     }
 
     /// <summary>
-    /// Refresh an access token using a refresh token.
-    /// </summary>
-    /// <param name="request">Refresh token request.</param>
-    /// <returns>New token pair.</returns>
-    [HttpPost("refresh")]
-    [AllowAnonymous]
-    public async Task<IActionResult> RefreshTokenAsync([FromBody] RefreshTokenRequest request)
-    {
-        try
-        {
-            var caller = BuildCallerContext();
-            var response = await _authService.RefreshTokenAsync(request, caller);
-            return Ok(new { success = true, data = response });
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Unauthorized(new { success = false, error = new { code = "INVALID_REFRESH_TOKEN", message = "Invalid or expired refresh token" } });
-        }
-    }
-
-    /// <summary>
     /// Get the current authenticated user's profile information.
     /// </summary>
     /// <returns>User profile information.</returns>

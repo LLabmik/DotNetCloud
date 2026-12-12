@@ -41,14 +41,6 @@ public interface IAuthService
     Task LogoutAsync(Guid userId, string? refreshToken, CallerContext caller);
 
     /// <summary>
-    /// Exchanges a valid refresh token for a new access/refresh token pair.
-    /// </summary>
-    /// <param name="request">The refresh token to exchange.</param>
-    /// <param name="caller">Context identifying the caller.</param>
-    /// <returns>A new token pair, or an error if the refresh token is invalid or expired.</returns>
-    Task<TokenResponse> RefreshTokenAsync(RefreshTokenRequest request, CallerContext caller);
-
-    /// <summary>
     /// Confirms a user's email address using the token sent to their inbox.
     /// </summary>
     /// <param name="userId">The ID of the user whose email is being confirmed.</param>

@@ -27,6 +27,7 @@ internal sealed class WopiService : IWopiService
     private readonly IFileVersioningSettingsProvider _versioningSettings;
     private readonly ISyncChangeNotifier _syncNotifier;
     private readonly IUserDirectory? _userDirectory;
+    private readonly IQuotaService? _quotaService;
 
     public WopiService(
         FilesDbContext db,
@@ -37,7 +38,8 @@ internal sealed class WopiService : IWopiService
         ILogger<WopiService> logger,
         IFileVersioningSettingsProvider versioningSettings,
         ISyncChangeNotifier syncNotifier,
-        IUserDirectory? userDirectory = null)
+        IUserDirectory? userDirectory = null,
+        IQuotaService? quotaService = null)
     {
         _db = db;
         _downloadService = downloadService;
@@ -48,6 +50,7 @@ internal sealed class WopiService : IWopiService
         _versioningSettings = versioningSettings;
         _syncNotifier = syncNotifier;
         _userDirectory = userDirectory;
+        _quotaService = quotaService;
     }
 
     /// <inheritdoc />
@@ -157,64 +160,137 @@ internal sealed class WopiService : IWopiService
 
         await _permissionService.RequirePermissionAsync(fileId, caller, SharePermission.ReadWrite, cancellationToken);
 
-        // Read all content and chunk it
-        var chunks = await ContentHasher.ChunkAndHashAsync(content, ContentHasher.DefaultChunkSize, cancellationToken);
+        // Stream the save to a private temp file while hashing 4 MiB chunks. The old code kept every
+        // chunk as a byte[] in a list, so a 1.5 GiB .ods save allocated more than 1.5 GiB of managed
+        // memory before touching the database.
+        var chunkHashes = new List<string>();
+        var chunkSizes = new List<int>();
+        long totalSize = 0;
+        var tempPath = Path.Combine(Path.GetTempPath(), $"dnc-wopi-{Guid.NewGuid():N}.tmp");
+        var quotaDelta = 0L;
+        var reservedQuota = false;
+        string manifestHash;
+        Dictionary<string, FileChunk> chunksByHash;
 
-        var chunkHashes = chunks.Select(c => c.Hash).ToList();
-        var manifestHash = ContentHasher.ComputeManifestHash(chunkHashes);
-        long totalSize = chunks.Sum(c => (long)c.Data.Length);
-
-        // Byte-identical saves must not grow the version history. Collabora autosaves every
-        // AutoSaveIntervalSeconds and flushes again on close, so without this guard a single editing
-        // session adds several identical FileVersion rows. Refresh UpdatedAt so the returned
-        // LastModifiedTime still advances (hosts treat a stale value as a failed save and retry), but
-        // leave the version counter, size and content hash untouched, and skip the chunk storage and
-        // change events — nothing about the content changed.
-        if (!string.IsNullOrEmpty(node.ContentHash)
-            && string.Equals(node.ContentHash, manifestHash, StringComparison.Ordinal))
+        try
         {
-            node.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation(
-                "WOPI PutFile: {FileId} ({FileName}) content unchanged (v{Version}, {Size} bytes, hash {Hash}); skipped new version.",
-                fileId, node.Name, node.CurrentVersion, node.Size, manifestHash);
-
-            return node.UpdatedAt.ToString("O");
-        }
-
-        // Store new chunks (deduplication: skip existing) and track by hash for mapping
-        var chunksByHash = new Dictionary<string, FileChunk>(chunkHashes.Count);
-        foreach (var (hash, data) in chunks)
-        {
-            var existing = await _db.FileChunks
-                .FirstOrDefaultAsync(c => c.ChunkHash == hash, cancellationToken);
-
-            if (existing is not null)
+            await using (var tempWrite = new FileStream(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                System.IO.FileShare.None,
+                bufferSize: 81920,
+                options: FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                await ChunkReferenceHelper.IncrementAsync(_db, existing.Id, cancellationToken);
-                if (!ChunkReferenceHelper.IsInMemoryProvider(_db))
-                    _db.Entry(existing).State = EntityState.Detached;
-
-                // Re-fetch as no-tracking for the mapping dictionary.
-                chunksByHash[hash] = existing;
-            }
-            else
-            {
-                var storagePath = ContentHasher.GetChunkStoragePath(hash);
-                await _storageEngine.WriteChunkAsync(storagePath, data, cancellationToken);
-
-                var newChunk = new FileChunk
+                var buffer = new byte[ContentHasher.DefaultChunkSize];
+                int bytesRead;
+                while ((bytesRead = await ContentHasher.ReadFullChunkAsync(content, buffer, cancellationToken)) > 0)
                 {
-                    ChunkHash = hash,
-                    Size = data.Length,
-                    StoragePath = storagePath,
-                    ReferenceCount = 1
-                };
-                _db.FileChunks.Add(newChunk);
-                chunksByHash[hash] = newChunk;
+                    chunkHashes.Add(ContentHasher.ComputeHash(buffer.AsSpan(0, bytesRead)));
+                    chunkSizes.Add(bytesRead);
+                    totalSize += bytesRead;
+                    await tempWrite.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                }
+            }
+
+            manifestHash = ContentHasher.ComputeManifestHash(chunkHashes);
+
+            // Byte-identical saves must not grow the version history. Collabora autosaves every
+            // AutoSaveIntervalSeconds and flushes again on close, so without this guard a single
+            // editing session adds several identical FileVersion rows. Refresh UpdatedAt so the
+            // returned LastModifiedTime still advances (hosts treat a stale value as a failed save
+            // and retry), but leave the version counter, size and content hash untouched, and skip
+            // the chunk storage and change events — nothing about the content changed.
+            if (!string.IsNullOrEmpty(node.ContentHash)
+                && string.Equals(node.ContentHash, manifestHash, StringComparison.Ordinal))
+            {
+                node.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync(cancellationToken);
+                TryDeleteFile(tempPath);
+
+                _logger.LogInformation(
+                    "WOPI PutFile: {FileId} ({FileName}) content unchanged (v{Version}, {Size} bytes, hash {Hash}); skipped new version.",
+                    fileId, node.Name, node.CurrentVersion, node.Size, manifestHash);
+
+                return node.UpdatedAt.ToString("O");
+            }
+
+            // A web-editor save grows the user's stored bytes just like an upload. Reserve the
+            // increase atomically before storing anything; a decrease is released after the save.
+            quotaDelta = totalSize - node.Size;
+            if (quotaDelta > 0 && _quotaService is not null)
+            {
+                if (!await _quotaService.TryReserveQuotaAsync(node.OwnerId, quotaDelta, cancellationToken))
+                    throw new Core.Errors.ValidationException("Quota", "Insufficient storage quota for this save.");
+
+                reservedQuota = true;
+            }
+
+            // Store new chunks (deduplication: skip existing) and track by hash for mapping. Chunks
+            // are read back from the temp file one at a time, so memory stays at one chunk.
+            chunksByHash = new Dictionary<string, FileChunk>(chunkHashes.Count, StringComparer.Ordinal);
+            await using (var tempRead = new FileStream(
+                tempPath,
+                FileMode.Open,
+                FileAccess.Read,
+                System.IO.FileShare.Read,
+                bufferSize: 81920,
+                options: FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                for (var i = 0; i < chunkHashes.Count; i++)
+                {
+                    var hash = chunkHashes[i];
+                    var data = new byte[chunkSizes[i]];
+                    await tempRead.ReadExactlyAsync(data, cancellationToken);
+
+                    if (chunksByHash.TryGetValue(hash, out var repeated))
+                    {
+                        // The same content appears again in this save; count the extra reference.
+                        if (_db.Entry(repeated).State == EntityState.Added)
+                            repeated.ReferenceCount++;
+                        else
+                            await ChunkReferenceHelper.IncrementAsync(_db, repeated.Id, cancellationToken);
+                        continue;
+                    }
+
+                    var existing = await _db.FileChunks
+                        .FirstOrDefaultAsync(c => c.ChunkHash == hash, cancellationToken);
+
+                    if (existing is not null)
+                    {
+                        await ChunkReferenceHelper.IncrementAsync(_db, existing.Id, cancellationToken);
+                        if (!ChunkReferenceHelper.IsInMemoryProvider(_db))
+                            _db.Entry(existing).State = EntityState.Detached;
+
+                        chunksByHash[hash] = existing;
+                    }
+                    else
+                    {
+                        var storagePath = ContentHasher.GetChunkStoragePath(hash);
+                        await _storageEngine.WriteChunkAsync(storagePath, data, cancellationToken);
+
+                        var newChunk = new FileChunk
+                        {
+                            ChunkHash = hash,
+                            Size = data.Length,
+                            StoragePath = storagePath,
+                            ReferenceCount = 1
+                        };
+                        _db.FileChunks.Add(newChunk);
+                        chunksByHash[hash] = newChunk;
+                    }
+                }
             }
         }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            if (reservedQuota && _quotaService is not null)
+                await _quotaService.AdjustUsedBytesAsync(node.OwnerId, -quotaDelta, cancellationToken);
+            throw;
+        }
+
+        TryDeleteFile(tempPath);
 
         // Create new version
         var newVersionNumber = node.CurrentVersion + 1;
@@ -230,15 +306,20 @@ internal sealed class WopiService : IWopiService
         };
         _db.FileVersions.Add(fileVersion);
 
-        // Create version-chunk mappings using tracked entities
+        // Create version-chunk mappings using tracked entities. Record the byte offset and size so a
+        // reader can seek within the reconstructed file without re-deriving them.
+        long chunkOffset = 0;
         for (int i = 0; i < chunkHashes.Count; i++)
         {
             _db.FileVersionChunks.Add(new FileVersionChunk
             {
                 FileVersionId = fileVersion.Id,
                 FileChunkId = chunksByHash[chunkHashes[i]].Id,
-                SequenceIndex = i
+                SequenceIndex = i,
+                Offset = chunkOffset,
+                ChunkSize = chunkSizes[i]
             });
+            chunkOffset += chunkSizes[i];
         }
 
         // Update node metadata
@@ -255,7 +336,20 @@ internal sealed class WopiService : IWopiService
         node.OriginatingDeviceId = null;
         await SyncCursorHelper.AssignNextSequenceAsync(_db, node, node.OwnerId, _syncNotifier, cancellationToken);
 
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            if (reservedQuota && _quotaService is not null)
+                await _quotaService.AdjustUsedBytesAsync(node.OwnerId, -quotaDelta, cancellationToken);
+            throw;
+        }
+
+        // The increase was reserved above; release a shrink now that the new size is durable.
+        if (quotaDelta < 0 && _quotaService is not null)
+            await _quotaService.AdjustUsedBytesAsync(node.OwnerId, quotaDelta, cancellationToken);
 
         // Apply the version policy immediately so a disabled or capped policy takes effect on save.
         var retentionOptions = await _versioningSettings.GetAsync(cancellationToken);
@@ -296,5 +390,18 @@ internal sealed class WopiService : IWopiService
         }, caller);
 
         return node.UpdatedAt.ToString("O");
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort cleanup only; the original save result is what matters.
+        }
     }
 }

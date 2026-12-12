@@ -83,6 +83,7 @@ internal sealed class FileService : IFileService
 
         string parentPath;
         int parentDepth;
+        var ownerId = caller.UserId;
 
         if (dto.ParentId.HasValue)
         {
@@ -97,6 +98,9 @@ internal sealed class FileService : IFileService
 
             parentPath = parent.MaterializedPath;
             parentDepth = parent.Depth;
+            // A folder created inside someone else's shared folder belongs to that folder's owner,
+            // so it survives the creator leaving and is charged to the right storage quota.
+            ownerId = parent.OwnerId;
         }
         else
         {
@@ -113,7 +117,7 @@ internal sealed class FileService : IFileService
             Name = dto.Name,
             NodeType = FileNodeType.Folder,
             ParentId = dto.ParentId,
-            OwnerId = caller.UserId,
+            OwnerId = ownerId,
             Depth = parentDepth + 1,
             OriginatingDeviceId = _deviceContext.DeviceId
         };
@@ -122,7 +126,7 @@ internal sealed class FileService : IFileService
             : $"{parentPath}/{folder.Id}";
 
         _db.FileNodes.Add(folder);
-        await SyncCursorHelper.AssignNextSequenceAsync(_db, folder, caller.UserId, _syncNotifier, cancellationToken);
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, folder, folder.OwnerId, _syncNotifier, cancellationToken);
 
         try
         {
@@ -637,12 +641,9 @@ internal sealed class FileService : IFileService
             }
         }
 
-        // Remove shares for all affected nodes (trashed items should not remain shared)
-        var shares = await _db.FileShares
-            .Where(s => allNodeIds.Contains(s.FileNodeId))
-            .ToListAsync(cancellationToken);
-        _db.FileShares.RemoveRange(shares);
-
+        // Shares are deliberately kept while the item is in the trash. The node is hidden by the
+        // soft-delete query filter, so the share rows grant nothing while trashed, and restoring the
+        // item brings its collaborators back. Permanent delete removes the share rows.
         await _db.SaveChangesAsync(cancellationToken);
 
         // Starter content the user deleted is remembered as RemovedByUser so convergence never

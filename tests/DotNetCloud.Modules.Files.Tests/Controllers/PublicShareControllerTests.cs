@@ -4,6 +4,7 @@ using DotNetCloud.Modules.Files.Host.Controllers;
 using DotNetCloud.Modules.Files.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Moq;
 
 namespace DotNetCloud.Modules.Files.Tests.Controllers;
@@ -46,7 +47,11 @@ public class PublicShareControllerTests
         downloads.Setup(d => d.DownloadCurrentAsync(share.FileNodeId, It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MemoryStream());
 
-        var controller = new PublicShareController(shares.Object, files.Object, downloads.Object)
+        var controller = new PublicShareController(
+            shares.Object,
+            files.Object,
+            downloads.Object,
+            new MemoryCache(new MemoryCacheOptions()))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -82,15 +87,42 @@ public class PublicShareControllerTests
     }
 
     [TestMethod]
-    public async Task DownloadAsync_RangeContinuingTransfer_DoesNotCountAgain()
+    public async Task DownloadAsync_RangeWithoutCountedTransfer_CountsOneDownload()
+    {
+        // A forged Range header used to skip the counter entirely, so a one-download link was
+        // unlimited. Without a server-issued transfer cookie the request must count.
+        var (controller, shares) = CreateController();
+        controller.HttpContext.Request.Headers.Range = "bytes=1024-2047";
+        shares.Setup(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var result = await controller.DownloadAsync(Token, password: null);
+
+        Assert.IsInstanceOfType(result, typeof(FileStreamResult));
+        shares.Verify(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task DownloadAsync_RangeContinuingCountedTransfer_DoesNotCountAgain()
     {
         var (controller, shares) = CreateController();
+        shares.Setup(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        // First request starts and counts the transfer, and receives a transfer cookie.
+        await controller.DownloadAsync(Token, password: null);
+        var setCookie = controller.HttpContext.Response.Headers.SetCookie.ToString();
+        var cookiePair = setCookie.Split(';', 2)[0];
+        Assert.IsFalse(string.IsNullOrWhiteSpace(cookiePair));
+
+        // The continuation presents the cookie and a non-zero range, so it does not count again.
+        controller.HttpContext.Request.Headers.Cookie = cookiePair;
         controller.HttpContext.Request.Headers.Range = "bytes=1024-2047";
 
         var result = await controller.DownloadAsync(Token, password: null);
 
         Assert.IsInstanceOfType(result, typeof(FileStreamResult));
-        shares.Verify(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        shares.Verify(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [TestMethod]

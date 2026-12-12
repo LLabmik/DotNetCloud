@@ -2,6 +2,7 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Modules.Files.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace DotNetCloud.Modules.Files.Host.Controllers;
 
@@ -12,18 +13,27 @@ namespace DotNetCloud.Modules.Files.Host.Controllers;
 [Route("api/v1/files/public/shares")]
 public class PublicShareController : FilesControllerBase
 {
+    private const string TransferCookiePrefix = "dnc_public_transfer_";
+    private static readonly TimeSpan TransferLifetime = TimeSpan.FromHours(12);
+
     private readonly IShareService _shareService;
     private readonly IFileService _fileService;
     private readonly IDownloadService _downloadService;
+    private readonly IMemoryCache _transferCache;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PublicShareController"/> class.
     /// </summary>
-    public PublicShareController(IShareService shareService, IFileService fileService, IDownloadService downloadService)
+    public PublicShareController(
+        IShareService shareService,
+        IFileService fileService,
+        IDownloadService downloadService,
+        IMemoryCache transferCache)
     {
         _shareService = shareService;
         _fileService = fileService;
         _downloadService = downloadService;
+        _transferCache = transferCache;
     }
 
     /// <summary>
@@ -77,13 +87,36 @@ public class PublicShareController : FilesControllerBase
         if (node is null)
             return NotFound(ErrorEnvelope("FILE_NOT_FOUND", "The shared file no longer exists."));
 
-        // A ranged request (download resume, video seek) usually belongs to a transfer that is
-        // already counted. Counting every chunk would burn a limited share's allowance several
-        // times for one download, so only a request that starts at byte 0 counts. The increment
-        // is also the last limit check, so a concurrent pair cannot slip past the cap between the
-        // lookup above and the write.
-        if (StartsNewTransfer(Request) && !await _shareService.TryIncrementDownloadCountAsync(share.Id))
+        // A ranged request (download resume, video seek) normally continues a transfer that is
+        // already counted. "Normally" must be proven: a client that sends "Range: bytes=1-" used to
+        // skip the counter forever, so a one-download link was unlimited. The first counted request
+        // issues a random, server-side transfer id in a cookie; only a request presenting a valid
+        // id is treated as a continuation.
+        var cookieName = TransferCookiePrefix + share.Id.ToString("N");
+        var transferId = Request.Cookies[cookieName];
+        var hasContinuation = !string.IsNullOrEmpty(transferId)
+            && _transferCache.TryGetValue(TransferCacheKey(share.Id, transferId), out _);
+
+        var startsNewTransfer = StartsNewTransfer(Request);
+        var counted = startsNewTransfer || !hasContinuation;
+
+        if (counted && !await _shareService.TryIncrementDownloadCountAsync(share.Id))
             return NotFound(ErrorEnvelope("SHARE_NOT_FOUND", "Public link not found, expired, or download limit reached."));
+
+        if (counted)
+        {
+            var newTransferId = Guid.NewGuid().ToString("N");
+            _transferCache.Set(TransferCacheKey(share.Id, newTransferId), true, TransferLifetime);
+            Response.Cookies.Append(cookieName, newTransferId, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = Request.IsHttps,
+                SameSite = SameSiteMode.Lax,
+                Path = $"/api/v1/files/public/shares/{token}",
+                MaxAge = TransferLifetime,
+                IsEssential = true,
+            });
+        }
 
         var stream = await _downloadService.DownloadCurrentAsync(share.FileNodeId, systemCaller);
         var mime = string.IsNullOrWhiteSpace(node.MimeType) ? "application/octet-stream" : node.MimeType;
@@ -101,4 +134,7 @@ public class PublicShareController : FilesControllerBase
 
         return range.ToString().StartsWith("bytes=0-", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static string TransferCacheKey(Guid shareId, string transferId) =>
+        $"public-share-transfer:{shareId:N}:{transferId}";
 }
