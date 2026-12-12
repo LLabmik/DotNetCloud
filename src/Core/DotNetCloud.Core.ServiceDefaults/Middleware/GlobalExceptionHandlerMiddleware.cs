@@ -58,6 +58,14 @@ public class GlobalExceptionHandlerMiddleware
 
         var (statusCode, errorCode, message) = MapException(exception);
 
+        // A streaming response may already have started; the error handler cannot replace it. Log
+        // and leave the connection to end instead of throwing a second exception here.
+        if (context.Response.HasStarted)
+        {
+            _logger.LogError(exception, "Exception after the response started; cannot write an error body.");
+            return;
+        }
+
         context.Response.Clear();
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json";
@@ -113,10 +121,13 @@ public class GlobalExceptionHandlerMiddleware
                 "MODULE_NOT_FOUND",
                 exception.Message),
 
+            // ArgumentException and InvalidOperationException are used internally with messages
+            // that contain database and identity detail. Return a generic message and keep the real
+            // one in the log; only the DotNetCloud error types above are designed to be shown.
             ArgumentNullException or ArgumentException => (
                 (int)HttpStatusCode.BadRequest,
                 "INVALID_ARGUMENT",
-                exception.Message),
+                "The request was invalid."),
 
             NameConflictException => (
                 (int)HttpStatusCode.Conflict,
@@ -126,7 +137,7 @@ public class GlobalExceptionHandlerMiddleware
             System.InvalidOperationException => (
                 (int)HttpStatusCode.Conflict,
                 "INVALID_OPERATION",
-                exception.Message),
+                "The operation could not be completed."),
 
             NotImplementedException => (
                 (int)HttpStatusCode.NotImplemented,

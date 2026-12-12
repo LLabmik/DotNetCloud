@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using DotNetCloud.Core.Modules.Supervisor;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -42,6 +43,15 @@ public static class ModuleGrpcEndpointBinding
     {
         ArgumentNullException.ThrowIfNull(builder);
 
+        // On Linux a host has no parent-death watch by default. If the core is SIGKILLed or OOM-killed,
+        // the module kept running, the next core unlinked its socket and spawned a second host for the
+        // same schema. Ask the kernel to terminate this process when its parent dies.
+        ParentProcessWatch.EnsureDiesWithParent();
+
+        // The supervisor passes the per-module credential on stdin; read it before any caller can
+        // build outbound metadata. A developer run has no stdin and keeps the environment fallback.
+        ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded();
+
         var raw = Environment.GetEnvironmentVariable(GrpcEndpointVariable);
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -57,6 +67,45 @@ public static class ModuleGrpcEndpointBinding
 
         builder.WebHost.ConfigureKestrel(kestrel => Bind(kestrel, endpoint));
         return endpoint;
+    }
+
+    /// <summary>
+    /// Terminates a module host when the core process that launched it dies. Linux only; Windows
+    /// already relies on the supervisor's job object (KILL_ON_JOB_CLOSE).
+    /// </summary>
+    private static class ParentProcessWatch
+    {
+        private const int PrSetPdeathsig = 1;
+        private const int SigTerm = 15;
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int prctl(int option, ulong arg2, ulong arg3, ulong arg4, ulong arg5);
+
+        [DllImport("libc")]
+        private static extern int getppid();
+
+        public static void EnsureDiesWithParent()
+        {
+            if (!OperatingSystem.IsLinux())
+            {
+                return;
+            }
+
+            try
+            {
+                // The parent died between fork and this call; there is nobody to serve.
+                if (getppid() == 1)
+                {
+                    Environment.Exit(1);
+                }
+
+                _ = prctl(PrSetPdeathsig, SigTerm, 0, 0, 0);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                // A libc without prctl: keep the old behaviour rather than refusing to start.
+            }
+        }
     }
 
     /// <summary>

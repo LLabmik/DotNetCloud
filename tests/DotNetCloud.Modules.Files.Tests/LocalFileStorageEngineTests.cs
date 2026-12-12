@@ -55,6 +55,32 @@ public class LocalFileStorageEngineTests
     }
 
     [TestMethod]
+    public async Task ReadChunkAsync_AbsolutePath_Throws()
+    {
+        // Path.Combine would discard the storage root for a rooted second argument.
+        await Assert.ThrowsExactlyAsync<ArgumentException>(
+            () => _engine.ReadChunkAsync("/etc/passwd"));
+    }
+
+    [TestMethod]
+    public async Task WriteChunkAsync_TraversalPath_Throws()
+    {
+        await Assert.ThrowsExactlyAsync<ArgumentException>(
+            () => _engine.WriteChunkAsync("chunks/../../escape", "x"u8.ToArray()));
+    }
+
+    [TestMethod]
+    public async Task WriteChunkAsync_DotDotInsideName_IsAllowed()
+    {
+        // The old guard rejected any name containing ".."; only real traversal must be refused.
+        var path = "chunks/ab/cd/a..b";
+
+        await _engine.WriteChunkAsync(path, "x"u8.ToArray());
+
+        Assert.IsTrue(await _engine.ExistsAsync(path));
+    }
+
+    [TestMethod]
     public async Task WhenChunkDoesNotExistThenReadReturnsNull()
     {
         var result = await _engine.ReadChunkAsync("chunks/no/pe/nonexistent");

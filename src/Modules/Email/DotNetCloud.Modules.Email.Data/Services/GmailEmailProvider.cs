@@ -25,6 +25,13 @@ namespace DotNetCloud.Modules.Email.Data.Services;
 /// </summary>
 public sealed class GmailEmailProvider : IEmailProvider
 {
+    /// <summary>
+    /// Shared client for OAuth token refreshes. A new <see cref="HttpClient"/> per refresh would
+    /// create a fresh connection pool each time; the short timeout keeps a hung token endpoint from
+    /// stalling the mail sync loop.
+    /// </summary>
+    private static readonly HttpClient TokenRefreshClient = new() { Timeout = TimeSpan.FromSeconds(15) };
+
     private readonly EmailDbContext _db;
     private readonly EmailCredentialEncryptionService _encryption;
     private readonly IEventBus _eventBus;
@@ -673,7 +680,7 @@ public sealed class GmailEmailProvider : IEmailProvider
         // Check if token is expired and needs refresh
         if (token.ExpiresAtUtc is not null && token.ExpiresAtUtc <= DateTime.UtcNow)
         {
-            token = await RefreshAccessTokenAsync(token);
+            token = await RefreshAccessTokenAsync(token, ct);
             // Persist updated token
             var json = JsonSerializer.Serialize(token);
             account.EncryptedCredentialBlob = _encryption.Protect(
@@ -690,12 +697,11 @@ public sealed class GmailEmailProvider : IEmailProvider
         });
     }
 
-    private static async Task<GmailToken> RefreshAccessTokenAsync(GmailToken token)
+    private static async Task<GmailToken> RefreshAccessTokenAsync(GmailToken token, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(token.RefreshToken))
             throw new InvalidOperationException("Gmail token expired and no refresh token available.");
 
-        using var http = new HttpClient();
         var content = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["client_id"] = token.ClientId ?? "",
@@ -704,10 +710,10 @@ public sealed class GmailEmailProvider : IEmailProvider
             ["grant_type"] = "refresh_token"
         });
 
-        var response = await http.PostAsync("https://oauth2.googleapis.com/token", content);
+        using var response = await TokenRefreshClient.PostAsync("https://oauth2.googleapis.com/token", content, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(responseJson);
         var root = doc.RootElement;
 

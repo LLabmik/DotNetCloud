@@ -294,8 +294,10 @@ public partial class Broadcast : ComponentBase, IAsyncDisposable
     /// </summary>
     private string StatusLabel(AdminBroadcastDto broadcast) => broadcast.Status switch
     {
+        // ScheduledForUtc is written to the API as a UTC DateTime; use the UTC overload so the
+        // browser's time zone converts it (the DateTime overload performs no conversion).
         AdminBroadcastStatus.Scheduled when broadcast.ScheduledForUtc is not null =>
-            $"Scheduled {TimeProvider.FormatDateTime(broadcast.ScheduledForUtc.Value.ToLocalTime())}",
+            $"Scheduled {TimeProvider.FormatDateTimeUtc(broadcast.ScheduledForUtc.Value)}",
         _ => broadcast.Status.ToString(),
     };
 

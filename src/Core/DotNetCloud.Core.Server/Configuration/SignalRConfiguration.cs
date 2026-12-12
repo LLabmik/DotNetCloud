@@ -49,12 +49,6 @@ public sealed class SignalROptions
     public int MaximumReceiveMessageSize { get; set; } = 512 * 1024;
 
     /// <summary>
-    /// Gets or sets the maximum number of concurrent connections allowed.
-    /// Zero means unlimited. Defaults to 0 (unlimited).
-    /// </summary>
-    public int MaxConnections { get; set; }
-
-    /// <summary>
     /// Gets or sets the hub endpoint path. Defaults to "/hubs/core".
     /// </summary>
     public string HubPath { get; set; } = "/hubs/core";
@@ -85,10 +79,4 @@ public sealed class SignalROptions
     /// Gets or sets whether to enable the Long Polling transport. Defaults to true.
     /// </summary>
     public bool EnableLongPolling { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the interval (in seconds) for periodic presence cleanup of stale connections.
-    /// Defaults to 60 seconds.
-    /// </summary>
-    public int PresenceCleanupIntervalSeconds { get; set; } = 60;
 }

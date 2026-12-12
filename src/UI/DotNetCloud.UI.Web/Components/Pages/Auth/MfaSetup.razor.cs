@@ -12,6 +12,7 @@ using DotNetCloud.UI.Shared.Components.Layout;
 using DotNetCloud.UI.Shared.Components.Navigation;
 using DotNetCloud.UI.Shared.Components.Notifications;
 using DotNetCloud.UI.Shared.Resources;
+using DotNetCloud.UI.Shared.Security;
 using DotNetCloud.UI.Shared.Services;
 using DotNetCloud.UI.Web.Client.Services;
 using DotNetCloud.UI.Web.Client.Shared;
@@ -66,7 +67,7 @@ public partial class MfaSetup : ComponentBase
 
     protected override async Task OnInitializedAsync()
     {
-        _returnUrl = IsSafeLocalReturnUrl(ReturnUrl) ? ReturnUrl! : "/";
+        _returnUrl = LocalReturnUrl.Get(ReturnUrl);
         await InitSetupAsync();
     }
 
@@ -191,13 +192,6 @@ public partial class MfaSetup : ComponentBase
         {
             _submitting = false;
         }
-    }
-
-    private static bool IsSafeLocalReturnUrl(string? returnUrl)
-    {
-        return !string.IsNullOrWhiteSpace(returnUrl)
-            && returnUrl.StartsWith("/", StringComparison.Ordinal)
-            && !returnUrl.StartsWith("//", StringComparison.Ordinal);
     }
 
     private async Task CopyBackupCodesAsync()

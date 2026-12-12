@@ -84,7 +84,7 @@ public class MfaEndpointTests
     public async Task GetBackupCodes_Authenticated_ReturnsOk()
     {
         // Act
-        var response = await _authClient.GetAsync("/api/v1/core/auth/mfa/backup-codes");
+        var response = await _authClient.PostAsync("/api/v1/core/auth/mfa/backup-codes", null);
 
         // Assert
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode,
@@ -121,7 +121,7 @@ public class MfaEndpointTests
     public async Task BackupCodes_WithoutAuth_ReturnsUnauthorized()
     {
         // Act
-        var response = await _anonClient.GetAsync("/api/v1/core/auth/mfa/backup-codes");
+        var response = await _anonClient.PostAsync("/api/v1/core/auth/mfa/backup-codes", null);
 
         // Assert
         Assert.AreNotEqual(HttpStatusCode.OK, response.StatusCode,

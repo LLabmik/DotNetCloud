@@ -232,6 +232,18 @@ internal sealed class VersionService : IVersionService
         if (versionCount <= 1)
             throw new Core.Errors.InvalidOperationException("Cannot delete the only remaining version of a file.");
 
+        // The newest version is the file's current content: downloads resolve the highest version
+        // number, so deleting it silently serves older content and lets its unique chunks be reaped.
+        var newestVersionId = await _db.FileVersions
+            .Where(v => v.FileNodeId == version.FileNodeId)
+            .OrderByDescending(v => v.VersionNumber)
+            .Select(v => v.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (newestVersionId == versionId)
+            throw new Core.Errors.InvalidOperationException(
+                "Cannot delete the current (newest) version of a file. Upload a new version or restore an older one instead.");
+
         // Decrement refcounts on chunks
         var versionChunks = await _db.FileVersionChunks
             .Where(vc => vc.FileVersionId == versionId)

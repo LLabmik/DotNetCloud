@@ -1,3 +1,4 @@
+using DotNetCloud.UI.Shared.Security;
 using Microsoft.AspNetCore.Components;
 
 namespace DotNetCloud.UI.Web.Components.Pages.Auth;
@@ -14,12 +15,5 @@ public partial class ChangePassword : ComponentBase
     [SupplyParameterFromQuery(Name = "changed")]
     private bool Changed { get; set; }
 
-    private string SafeReturnUrl => IsSafeLocalReturnUrl(ReturnUrl) ? ReturnUrl! : "/";
-
-    private static bool IsSafeLocalReturnUrl(string? returnUrl)
-    {
-        return !string.IsNullOrWhiteSpace(returnUrl)
-            && returnUrl.StartsWith("/", StringComparison.Ordinal)
-            && !returnUrl.StartsWith("//", StringComparison.Ordinal);
-    }
+    private string SafeReturnUrl => LocalReturnUrl.Get(ReturnUrl);
 }

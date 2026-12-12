@@ -504,7 +504,6 @@ public class Program
         builder.Services.AddScoped<INotificationChannel, PushNotificationChannel>();
         builder.Services.AddScoped<INotificationChannel, NullEmailChannel>();
         builder.Services.AddScoped<DotNetCloud.Modules.Files.Services.IUserOrganizationResolver, UserOrganizationResolver>();
-        builder.Services.AddScoped<DotNetCloud.Core.Import.IImportPipeline, ImportPipelineService>();
         builder.Services.AddScoped<DotNetCloud.Core.Server.Services.MediaFolderImportService>();
         builder.Services.AddScoped<DotNetCloud.Core.Services.IMediaLibraryScanner>(sp =>
             sp.GetRequiredService<DotNetCloud.Core.Server.Services.MediaFolderImportService>());
@@ -665,8 +664,6 @@ public class Program
             builder.Configuration.GetSection(DotNetCloud.Core.Server.Grpc.Clients.VideoGrpcClientOptions.SectionName));
         builder.Services.Configure<DotNetCloud.Core.Server.Grpc.Clients.BookmarksGrpcClientOptions>(
             builder.Configuration.GetSection(DotNetCloud.Core.Server.Grpc.Clients.BookmarksGrpcClientOptions.SectionName));
-        builder.Services.Configure<DotNetCloud.Core.Server.Grpc.Clients.EmailGrpcClientOptions>(
-            builder.Configuration.GetSection(DotNetCloud.Core.Server.Grpc.Clients.EmailGrpcClientOptions.SectionName));
         builder.Services.Configure<DotNetCloud.Core.Server.Grpc.Clients.AboutGrpcClientOptions>(
             builder.Configuration.GetSection(DotNetCloud.Core.Server.Grpc.Clients.AboutGrpcClientOptions.SectionName));
         builder.Services.Configure<DotNetCloud.Core.Server.Grpc.Clients.AiGrpcClientOptions>(
@@ -715,7 +712,6 @@ public class Program
         builder.Services.AddScoped<DotNetCloud.Core.Services.ModuleApis.IBookmarksApiClient, DotNetCloud.Core.Server.Grpc.Clients.BookmarksGrpcApiClient>();
         // gRPC clients — Tracks and Email modules are process-isolated with full proto support
         builder.Services.AddScoped<DotNetCloud.Core.Services.ModuleApis.ITracksApiClient, DotNetCloud.Core.Server.Grpc.Clients.TracksGrpcApiClient>();
-        builder.Services.AddScoped<DotNetCloud.Core.Services.ModuleApis.IEmailApiClient, DotNetCloud.Core.Server.Grpc.Clients.EmailGrpcApiClient>();
 
         // Typed HttpClient for server prerendering of client components (NotificationBell, etc.).
         // During static SSR, HttpClient from the .Client project has no BaseAddress.
@@ -891,6 +887,10 @@ public class Program
         // Register backup services
         builder.Services.AddDotNetCloudBackupServices();
 
+        // Per-user Subsonic app password (encrypted at rest). The Music module verifies
+        // credentials through the SubsonicAuth gRPC service rather than the core identity store.
+        builder.Services.AddScoped<ISubsonicCredentialService, SubsonicCredentialService>();
+
         // Register demo account cleanup service
         builder.Services.AddHostedService<DemoAccountCleanupService>();
 
@@ -1013,6 +1013,8 @@ public class Program
                 "/api/v1/music/",
                 "/api/v1/ai/",
                 "/api/v1/files/",
+                "/api/v1/photos/",
+                "/api/v1/email/",
             ];
         });
 
@@ -1046,6 +1048,7 @@ public class Program
                     endpoints.MapGrpcService<CoreCapabilitiesServiceImpl>();
                     endpoints.MapGrpcService<ModuleApiV1Service>();
                     endpoints.MapGrpcService<TokenIntrospectionServiceImpl>();
+                    endpoints.MapGrpcService<SubsonicAuthServiceImpl>();
                     endpoints.MapGrpcService<FilesUploadStreamService>();
                 });
             });
@@ -1112,6 +1115,10 @@ public class Program
         // be framed by ModuleAppHost. Registered before MapRazorComponents so the shell's catch-all
         // route does not swallow it.
         Proxy.ModuleAppProxy.MapModuleAppProxies(app);
+
+        // Subsonic clients talk to the Music module at /rest/** with their own app-password
+        // credential. The proxy is anonymous; the controller verifies every request.
+        Proxy.SubsonicProxy.MapSubsonicProxy(app);
 
         // Internal JSON facade for module backends without a gRPC client. Same credential, caller
         // assertion, rate limits and capability evaluation as the gRPC listener.

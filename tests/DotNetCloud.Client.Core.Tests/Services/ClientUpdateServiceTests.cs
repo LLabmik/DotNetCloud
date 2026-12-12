@@ -279,6 +279,8 @@ public sealed class ClientUpdateServiceTests
             Name = "test-update.tar.gz",
             DownloadUrl = "https://example.com/test-update.tar.gz",
             Size = content.Length,
+            Sha256Checksum = "sha256:" + Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(content)).ToLowerInvariant(),
         };
 
         var path = await svc.DownloadUpdateAsync(asset, new Progress<double>(p => progressValues.Add(p)));
@@ -298,6 +300,40 @@ public sealed class ClientUpdateServiceTests
 
         await Assert.ThrowsExactlyAsync<ArgumentNullException>(
             () => svc.DownloadUpdateAsync(null!, (IProgress<double>?)null));
+    }
+
+    [TestMethod]
+    public async Task DownloadUpdateAsync_MissingChecksum_Throws()
+    {
+        var content = new byte[128];
+        new Random(11).NextBytes(content);
+
+        var handler = new Mock<HttpMessageHandler>();
+        handler.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(content)
+                {
+                    Headers = { ContentLength = content.Length }
+                }
+            });
+
+        var svc = new ClientUpdateService(
+            new HttpClient(handler.Object), NullLogger<ClientUpdateService>.Instance);
+
+        var asset = new ReleaseAsset
+        {
+            Name = "test-update.tar.gz",
+            DownloadUrl = "https://example.com/test-update.tar.gz",
+            Size = content.Length,
+        };
+
+        // An update that cannot be verified must be refused, not downloaded and offered.
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => svc.DownloadUpdateAsync(asset, (IProgress<double>?)null));
     }
 
     [TestMethod]
@@ -329,6 +365,8 @@ public sealed class ClientUpdateServiceTests
             Name = "dotnetcloud-desktop-client-linux-x64-1.2.3.tar.gz",
             DownloadUrl = "https://example.com/update.tar.gz",
             Size = content.Length,
+            Sha256Checksum = "sha256:" + Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(content)).ToLowerInvariant(),
         };
 
         var result = await svc.DownloadUpdateAsync(
@@ -351,11 +389,13 @@ public sealed class ClientUpdateServiceTests
         Assert.IsTrue(File.Exists(result.FilePath));
         Assert.AreEqual(content.Length, result.SizeBytes);
         Assert.IsTrue(result.FilePath.StartsWith(destDir, StringComparison.Ordinal));
-        Assert.IsFalse(result.Sha256Verified);
+        Assert.IsTrue(result.Sha256Verified);
+        Assert.IsTrue(File.Exists(result.FilePath + ".sha256"));
         Assert.IsTrue(snapshots.Count > 0);
         Assert.IsTrue(snapshots.Any(p => p.BytesDownloaded > 0));
         Assert.AreEqual(1.0, snapshots[^1].Percent);
 
+        File.Delete(result.FilePath + ".sha256");
         File.Delete(result.FilePath);
         Directory.Delete(destDir, recursive: true);
     }

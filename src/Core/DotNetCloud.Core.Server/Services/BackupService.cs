@@ -96,9 +96,43 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             };
         }
 
+        // Every archive this project writes has a .sha256 sidecar. Refuse to overwrite live config
+        // and data from an archive that does not match it (truncated copy, bit rot, tampering).
+        // A missing sidecar is not "verified": old or hand-copied archives must be restored with
+        // the CLI, which explains how to supply the expected hash.
+        var checksumSidecar = filePath + ".sha256";
+        if (!File.Exists(checksumSidecar))
+        {
+            return new BackupResult
+            {
+                Success = false,
+                ErrorMessage = "Backup archive has no .sha256 checksum file; restore aborted. "
+                    + "Restore only an archive whose checksum sidecar is present.",
+            };
+        }
+
+        {
+            var expected = (await File.ReadAllTextAsync(checksumSidecar, cancellationToken))
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault();
+            var actual = await DotNetCloud.ModulePackaging.DeterministicPackageWriter
+                .ComputeSha256Async(filePath, cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(expected)
+                || !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+            {
+                return new BackupResult
+                {
+                    Success = false,
+                    ErrorMessage = "Backup archive checksum does not match its .sha256 file; restore aborted.",
+                };
+            }
+        }
+
         options ??= new RestoreOptions();
-        var archiveDir = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
-        var restoreDir = Path.Combine(archiveDir, ".restore-temp");
+        // A unique staging directory per run: reusing <archive>/.restore-temp let a killed restore
+        // leave files behind that the next restore copied into the live tree.
+        var restoreDir = Path.Combine(Path.GetTempPath(), "dnc-restore-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(restoreDir);
 
         try
@@ -110,6 +144,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
 
             // Restore configuration to the live configuration directory.
             var configDir = Path.Combine(restoreDir, "config");
+            var failedConfigFiles = new List<string>();
             if (Directory.Exists(configDir))
             {
                 var destinationRoot = ResolveConfigDirectory();
@@ -129,8 +164,10 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                     catch (Exception ex)
                     {
                         // The hardened service unit can read /etc/dotnetcloud but cannot always write
-                        // root-owned files. Full system restore is the CLI's job.
+                        // root-owned files. Full system restore is the CLI's job — but the caller must
+                        // not be told the restore succeeded with last week's config still in place.
                         _logger.LogWarning(ex, "Could not restore config file: {File}", relativePath);
+                        failedConfigFiles.Add(relativePath);
                     }
                 }
             }
@@ -175,6 +212,20 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             }
 
             _logger.LogInformation("Restore completed successfully from: {FilePath}", filePath);
+
+            if (failedConfigFiles.Count > 0)
+            {
+                return new BackupResult
+                {
+                    Success = false,
+                    FilePath = filePath,
+                    ErrorMessage =
+                        $"Data and database were restored, but {failedConfigFiles.Count} configuration " +
+                        $"file(s) could not be written and still hold their previous contents: " +
+                        string.Join(", ", failedConfigFiles),
+                };
+            }
+
             return new BackupResult
             {
                 Success = true,
@@ -381,6 +432,19 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             ? ResolveDefaultBackupDirectory()
             : options.BackupDirectory;
         Directory.CreateDirectory(backupDir);
+        if (!OperatingSystem.IsWindows())
+        {
+            // The archive contains the database password, TLS private key and API tokens.
+            try
+            {
+                File.SetUnixFileMode(backupDir,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not restrict permissions on the backup directory.");
+            }
+        }
 
         var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
         var backupFileName = $"dotnetcloud-backup-{timestamp}.zip";
@@ -584,7 +648,9 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Could not add system file to backup: {Source}", source);
+                    // A backup that silently omits config.json or the TLS key is not a backup.
+                    _logger.LogError(ex, "Could not add system file to backup: {Source}", source);
+                    throw;
                 }
             }
 
@@ -628,10 +694,24 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             // do it when the method returns, i.e. after the hash and the stat.
             await zipStream.DisposeAsync();
 
-            var archiveHash = await ComputeSha256Async(backupPath, cancellationToken);
+            var archiveHash = await DotNetCloud.ModulePackaging.DeterministicPackageWriter.ComputeSha256Async(backupPath, cancellationToken);
             var shaPath = backupPath + ".sha256";
             await File.WriteAllTextAsync(
                 shaPath, $"{archiveHash}  {Path.GetFileName(backupPath)}{Environment.NewLine}", cancellationToken);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                // Never leave an archive readable by another local account.
+                try
+                {
+                    File.SetUnixFileMode(backupPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    File.SetUnixFileMode(shaPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not restrict permissions on the backup archive.");
+                }
+            }
 
             // Step 3: Determine final file size
             var fileInfo = new FileInfo(backupPath);
@@ -821,14 +901,6 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
         }
 
         return false;
-    }
-
-    /// <summary>Computes the SHA-256 checksum of a file.</summary>
-    private static async Task<string> ComputeSha256Async(string filePath, CancellationToken cancellationToken)
-    {
-        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var hash = await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken);
-        return Convert.ToHexStringLower(hash);
     }
 
     /// <summary>

@@ -6,6 +6,7 @@ using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Models;
 using DotNetCloud.Modules.Files.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Modules.Files.Data.Services;
@@ -169,6 +170,12 @@ internal sealed class TrashService : ITrashService
             .Where(n => n.NodeType == FileNodeType.File)
             .Sum(n => n.Size);
 
+        // The chunk reference decrements commit immediately (ExecuteUpdateAsync) while the node and
+        // version rows only commit with SaveChangesAsync. Without one transaction a failure between
+        // them lowers the counts while the rows still point at the chunks, and the cleanup pass then
+        // deletes content another file still uses.
+        await using var transaction = await BeginTransactionIfSupportedAsync(cancellationToken);
+
         foreach (var n in nodesToDelete)
         {
             await PermanentDeleteNodeAsync(n, cancellationToken);
@@ -181,6 +188,11 @@ internal sealed class TrashService : ITrashService
         await DecrementQuotaAsync(node.OwnerId, totalDeletedSize, cancellationToken);
 
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         await _eventBus.PublishAsync(new FileDeletedEvent
         {
@@ -212,6 +224,8 @@ internal sealed class TrashService : ITrashService
             .Where(n => n.NodeType == FileNodeType.File)
             .Sum(n => n.Size);
 
+        await using var transaction = await BeginTransactionIfSupportedAsync(cancellationToken);
+
         foreach (var item in trashItems)
         {
             await PermanentDeleteNodeAsync(item, cancellationToken);
@@ -222,6 +236,11 @@ internal sealed class TrashService : ITrashService
         await DecrementQuotaAsync(caller.UserId, totalDeletedSize, cancellationToken);
 
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         _logger.LogInformation("Trash emptied for user {UserId}. {Count} items permanently deleted.",
             caller.UserId, trashItems.Count);
@@ -240,6 +259,17 @@ internal sealed class TrashService : ITrashService
             .AsNoTracking()
             .Where(n => n.IsDeleted && n.OwnerId == caller.UserId)
             .SumAsync(n => n.Size, cancellationToken);
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfSupportedAsync(CancellationToken cancellationToken)
+    {
+        // The in-memory provider used by tests has no transactions.
+        if (_db.Database.ProviderName?.Contains("InMemory", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return null;
+        }
+
+        return await _db.Database.BeginTransactionAsync(cancellationToken);
     }
 
     private async Task PermanentDeleteNodeAsync(FileNode node, CancellationToken cancellationToken)

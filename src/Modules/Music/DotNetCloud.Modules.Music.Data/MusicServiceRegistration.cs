@@ -25,8 +25,10 @@ public static class MusicServiceRegistration
     /// </summary>
     public static IServiceCollection AddMusicServices(this IServiceCollection services, IConfiguration configuration)
     {
-        // Register Files data services (provides IDownloadService needed by MusicAlbumService)
-        services.AddFilesServices(configuration);
+        // Register Files data services (provides IDownloadService needed by MusicAlbumService).
+        // Background workers stay with the Files host — running them here made every cleanup pass
+        // execute three times against the same rows.
+        services.AddFilesServices(configuration, includeBackgroundServices: false);
 
         // Business services (forward-registered for concrete + interface injection)
         services.AddScoped<ArtistService>();

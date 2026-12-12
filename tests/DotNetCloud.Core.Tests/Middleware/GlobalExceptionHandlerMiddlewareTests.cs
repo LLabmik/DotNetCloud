@@ -49,6 +49,27 @@ public class GlobalExceptionHandlerMiddlewareTests
         Assert.AreEqual("UNAUTHORIZED", await ReadErrorCodeAsync(context));
     }
 
+    [TestMethod]
+    public async Task InvokeAsync_InvalidOperationException_ReturnsGenericMessage()
+    {
+        // Internal service messages can contain identity or database detail; they must be logged,
+        // not returned to an unauthenticated caller.
+        var context = CreateContext();
+        // Explicitly the BCL type: DotNetCloud.Core.Errors also has an InvalidOperationException
+        // that is a designed API error and keeps its message.
+        var middleware = CreateThrowingMiddleware(
+            new System.InvalidOperationException("Registration failed: DuplicateUserName: 'admin' is taken"));
+
+        await middleware.InvokeAsync(context);
+
+        Assert.AreEqual(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        Assert.AreEqual("INVALID_OPERATION", await ReadErrorCodeAsync(context));
+        var message = await ReadMessageAsync(context);
+        Assert.IsNotNull(message);
+        Assert.AreEqual("The operation could not be completed.", message);
+        Assert.IsFalse(message!.Contains("admin", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static DefaultHttpContext CreateContext()
     {
         var context = new DefaultHttpContext();
@@ -68,5 +89,12 @@ public class GlobalExceptionHandlerMiddlewareTests
         context.Response.Body.Position = 0;
         using var json = await JsonDocument.ParseAsync(context.Response.Body);
         return json.RootElement.GetProperty("code").GetString();
+    }
+
+    private static async Task<string?> ReadMessageAsync(HttpContext context)
+    {
+        context.Response.Body.Position = 0;
+        using var json = await JsonDocument.ParseAsync(context.Response.Body);
+        return json.RootElement.GetProperty("message").GetString();
     }
 }

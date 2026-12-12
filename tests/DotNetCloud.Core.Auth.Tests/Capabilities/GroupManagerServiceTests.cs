@@ -76,6 +76,32 @@ public class GroupManagerServiceTests
     }
 
     [TestMethod]
+    public async Task CreateGroupAsync_WhenNameBelongsToDeletedGroup_ReactivatesTheRow()
+    {
+        var deleted = new Group
+        {
+            Id = Guid.CreateVersion7(),
+            OrganizationId = _organization.Id,
+            Name = "Editors",
+            CreatedAt = DateTime.UtcNow,
+            IsDeleted = true,
+            DeletedAt = DateTime.UtcNow
+        };
+        _dbContext.Groups.Add(deleted);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.CreateGroupAsync(_organization.Id, "Editors", "Back again");
+
+        Assert.AreEqual(deleted.Id, result.Id);
+        Assert.AreEqual("Back again", result.Description);
+
+        var rows = await _dbContext.Groups.IgnoreQueryFilters().ToListAsync();
+        Assert.AreEqual(1, rows.Count);
+        Assert.IsFalse(rows[0].IsDeleted);
+        Assert.IsNull(rows[0].DeletedAt);
+    }
+
+    [TestMethod]
     public async Task CreateGroupAsync_WhenDuplicateNameExists_ThrowsInvalidOperationException()
     {
         _dbContext.Groups.Add(new Group

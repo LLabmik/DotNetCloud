@@ -147,6 +147,9 @@ internal sealed class GitHubUpdateService : IUpdateService
                     Size = a.Size,
                     ContentType = a.ContentType,
                     Platform = InferPlatform(a.Name),
+                    // GitHub publishes "sha256:<hex>" once an asset has been digested. Without
+                    // this the client had no checksum and skipped verification entirely.
+                    Sha256Checksum = a.Digest,
                 })
                 .ToList()
                 .AsReadOnly(),
@@ -306,8 +309,16 @@ internal sealed class GitHubUpdateService : IUpdateService
     private sealed class GitHubAsset
     {
         public string Name { get; set; } = null!;
+
+        [System.Text.Json.Serialization.JsonPropertyName("browser_download_url")]
         public string BrowserDownloadUrl { get; set; } = null!;
+
         public long Size { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("content_type")]
         public string? ContentType { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("digest")]
+        public string? Digest { get; set; }
     }
 }

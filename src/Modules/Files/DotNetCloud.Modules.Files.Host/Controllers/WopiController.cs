@@ -258,9 +258,11 @@ public class WopiController : FilesControllerBase
         var proofOld = Request.Headers["X-WOPI-Proof-Old"].FirstOrDefault();
         var timestamp = Request.Headers["X-WOPI-TimeStamp"].FirstOrDefault();
 
-        // If Collabora does not send proof headers, skip validation (allows non-Collabora clients)
+        // Proof validation is enabled: a request without proof headers is rejected. The earlier
+        // "allow non-Collabora clients" escape hatch let anyone who obtained the access_token from
+        // the editor URL read or overwrite the file with no signature at all.
         if (string.IsNullOrEmpty(proof) && string.IsNullOrEmpty(timestamp))
-            return true;
+            return false;
 
         var requestUrl = $"{Request.Scheme}://{Request.Host}{Request.Path}{Request.QueryString}";
         return await _proofKeyValidator.ValidateAsync(accessToken, requestUrl, proof, proofOld, timestamp);

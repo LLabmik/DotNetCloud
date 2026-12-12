@@ -120,6 +120,12 @@ public sealed record EmailAction
     /// <summary>Target message provider IDs.</summary>
     public required IReadOnlyList<string> MessageProviderIds { get; init; }
 
+    /// <summary>
+    /// Provider id of the folder the target messages live in. IMAP UIDs are numbered per folder,
+    /// so an action must name the folder as well as the id, or it acts on a different message.
+    /// </summary>
+    public string? MailboxProviderId { get; init; }
+
     /// <summary>Optional target value (mailbox name, label, etc.).</summary>
     public string? TargetValue { get; init; }
 }

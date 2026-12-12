@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.Email.Models;
@@ -131,9 +132,33 @@ public sealed class EmailAccountService : IEmailAccountService
             .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == caller.UserId, ct);
     }
 
+    private static readonly JsonSerializerOptions CredentialJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
     /// <inheritdoc />
     public async Task<EmailAccount> CreateAsync(CreateEmailAccountRequest request, CallerContext caller, CancellationToken ct = default)
     {
+        if (request.ProviderType == EmailProviderType.ImapSmtp && request.CredentialsJson is not null)
+        {
+            // Validate the endpoints only when the blob is an IMAP/SMTP credential object. Other
+            // shapes stay opaque (and cannot reach a connection without failing to deserialize).
+            ImapSmtpCredentials? credentials = null;
+            try
+            {
+                credentials = JsonSerializer.Deserialize<ImapSmtpCredentials>(
+                    request.CredentialsJson, CredentialJsonOptions);
+            }
+            catch (JsonException)
+            {
+                // Not an IMAP/SMTP credential object; leave it for the provider to reject.
+            }
+
+            if (credentials is not null)
+                await EmailEndpointValidator.ValidateAsync(credentials, ct);
+        }
+
         var account = new EmailAccount
         {
             OwnerId = caller.UserId,

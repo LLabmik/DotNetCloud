@@ -29,7 +29,7 @@ using static Microsoft.AspNetCore.Components.Web.RenderMode;
 namespace DotNetCloud.UI.Web.Client.Pages.Admin;
 
 /// <summary>Code-behind for the <see cref="Organizations"/> component.</summary>
-public partial class Organizations : ComponentBase
+public partial class Organizations : ComponentBase, IDisposable
 {
     private bool _loading = true;
     private bool _showCreate;
@@ -288,6 +288,7 @@ public partial class Organizations : ComponentBase
             return;
         }
 
+        var term = _addMemberSearch;
         _searchDebounce = new System.Timers.Timer(300);
         _searchDebounce.AutoReset = false;
         _searchDebounce.Elapsed += async (_, _) =>
@@ -298,7 +299,11 @@ public partial class Organizations : ComponentBase
                 StateHasChanged();
                 try
                 {
-                    _nonMembers = await Api.ListNonMembersAsync(_membersOrgId, _addMemberSearch);
+                    var results = await Api.ListNonMembersAsync(_membersOrgId, term);
+
+                    // A slow response for "ab" must not replace the list for "abc".
+                    if (string.Equals(term, _addMemberSearch, StringComparison.Ordinal))
+                        _nonMembers = results;
                 }
                 catch (Exception ex)
                 {
@@ -340,5 +345,13 @@ public partial class Organizations : ComponentBase
         {
             _saving = false;
         }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _searchDebounce?.Stop();
+        _searchDebounce?.Dispose();
+        _searchDebounce = null;
     }
 }

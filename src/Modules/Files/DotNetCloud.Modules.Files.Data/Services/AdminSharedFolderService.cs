@@ -98,7 +98,7 @@ internal sealed class AdminSharedFolderService : IAdminSharedFolderService
             {
                 Name = Path.GetFileName(path),
                 SourcePath = path,
-                RelativePath = GetNormalizedRelativePath(resolvedPath.RootPath, path),
+                RelativePath = AdminSharedFolderPathValidator.GetNormalizedRelativePath(resolvedPath.RootPath, path),
             })
             .ToList();
 
@@ -678,16 +678,6 @@ internal sealed class AdminSharedFolderService : IAdminSharedFolderService
         }
 
         return NormalizeUtc(requestedNextScheduledScanAt) ?? referenceUtc.AddHours(24);
-    }
-
-    private static string GetNormalizedRelativePath(string rootPath, string candidatePath)
-    {
-        var relativePath = Path.GetRelativePath(rootPath, candidatePath)
-            .Replace('\\', '/');
-
-        return relativePath == "."
-            ? string.Empty
-            : relativePath;
     }
 
     private sealed record ResolvedScope

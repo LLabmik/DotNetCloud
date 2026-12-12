@@ -486,6 +486,13 @@ public sealed class LocalStateDb : ILocalStateDb
     }
 
     /// <inheritdoc/>
+    public async Task<int> GetFailedOperationCountAsync(string dbPath, CancellationToken cancellationToken = default)
+    {
+        await using var ctx = CreateContext(dbPath);
+        return await ctx.FailedOperations.CountAsync(cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task<bool> HasRecentTerminalDownloadFailureAsync(
         string dbPath,
         Guid nodeId,

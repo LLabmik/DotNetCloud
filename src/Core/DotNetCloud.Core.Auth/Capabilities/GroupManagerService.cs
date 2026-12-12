@@ -34,11 +34,26 @@ public sealed class GroupManagerService : IGroupManager
                 throw new InvalidOperationException("No organization exists. Create an organization first.");
         }
 
-        var exists = await _dbContext.Groups
-            .AnyAsync(g => g.OrganizationId == organizationId && g.Name == normalizedName, cancellationToken);
+        // The unique index covers soft-deleted rows, so a plain insert after a delete violated it and
+        // returned a 500. Reuse the deleted row instead: the name is free again.
+        var existing = await _dbContext.Groups
+            .IgnoreQueryFilters()
+            .AsTracking()
+            .FirstOrDefaultAsync(
+                g => g.OrganizationId == organizationId && g.Name == normalizedName,
+                cancellationToken);
 
-        if (exists)
-            throw new InvalidOperationException($"A group named '{normalizedName}' already exists in the organization.");
+        if (existing is not null)
+        {
+            if (!existing.IsDeleted)
+                throw new InvalidOperationException($"A group named '{normalizedName}' already exists in the organization.");
+
+            existing.IsDeleted = false;
+            existing.DeletedAt = null;
+            existing.Description = NormalizeDescription(description);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return MapGroup(existing, memberCount: 0);
+        }
 
         var group = new Group
         {

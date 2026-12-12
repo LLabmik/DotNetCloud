@@ -195,7 +195,7 @@ public sealed class AiChatService : IAiChatService
         _db.ConversationMessages.Add(userMsg);
 
         // Build LLM request from conversation history
-        var llmRequest = BuildLlmRequest(conversation);
+        var llmRequest = await BuildLlmRequestAsync(conversation, cancellationToken);
 
         // Call Ollama through the FIFO queue so only one inference runs at a time.
         var response = await _queue.EnqueueTaskAsync(
@@ -252,7 +252,7 @@ public sealed class AiChatService : IAiChatService
         await _db.SaveChangesAsync(cancellationToken);
 
         // Build LLM request from conversation history
-        var llmRequest = BuildLlmRequest(conversation);
+        var llmRequest = await BuildLlmRequestAsync(conversation, cancellationToken);
 
         // Enqueue the Ollama streaming call through the FIFO queue. The queue serializes
         // inference and emits a Generating marker once this request reaches the front.
@@ -265,6 +265,8 @@ public sealed class AiChatService : IAiChatService
         int? evalCount = null;
         var startedGenerating = false;
 
+        try
+        {
         // Interleave live queue-position updates while waiting for the turn, then
         // forward the streamed content once generation begins.
         while (!cancellationToken.IsCancellationRequested)
@@ -319,24 +321,28 @@ public sealed class AiChatService : IAiChatService
             // else: generating is in flight but the first token hasn't arrived yet —
             // keep waiting silently so the client stays in its "thinking" state.
         }
-
-        // Persist the complete assistant response
-        var assistantMsg = new ConversationMessage
+        }
+        finally
         {
-            Id = Guid.CreateVersion7(),
-            ConversationId = conversationId,
-            Role = "assistant",
-            Content = fullContent.ToString(),
-            TokenCount = evalCount,
-            CreatedAt = DateTime.UtcNow
-        };
-        _db.ConversationMessages.Add(assistantMsg);
+            // Persist whatever was produced, even when the client disconnected or the provider
+            // errored. Otherwise the user turn stays in the history with no answer, and a retry
+            // appends a second copy of the same question.
+            var assistantMsg = new ConversationMessage
+            {
+                Id = Guid.CreateVersion7(),
+                ConversationId = conversationId,
+                Role = "assistant",
+                Content = fullContent.ToString(),
+                TokenCount = evalCount,
+                CreatedAt = DateTime.UtcNow
+            };
+            _db.ConversationMessages.Add(assistantMsg);
 
-        // Auto-title from first user message if still default
-        UpdateTitleFromFirstMessage(conversation, userMessage);
+            UpdateTitleFromFirstMessage(conversation, userMessage);
+            conversation.UpdatedAt = DateTime.UtcNow;
 
-        conversation.UpdatedAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync(cancellationToken);
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
     }
 
     /// <inheritdoc />
@@ -347,18 +353,44 @@ public sealed class AiChatService : IAiChatService
         return await _ollamaClient.ListModelsAsync(cancellationToken);
     }
 
-    private static LlmRequest BuildLlmRequest(Conversation conversation)
+    // Roughly 12k tokens. Keeping the newest turns means a long conversation still works instead
+    // of permanently failing once it exceeds the model's context window.
+    private const int MaxPromptCharacters = 48_000;
+
+    private async Task<LlmRequest> BuildLlmRequestAsync(Conversation conversation, CancellationToken cancellationToken)
     {
-        var messages = conversation.Messages
+        var ordered = conversation.Messages
             .OrderBy(m => m.CreatedAt)
+            .ToList();
+
+        var selected = new List<ConversationMessage>();
+        var characters = 0;
+        for (var i = ordered.Count - 1; i >= 0; i--)
+        {
+            var message = ordered[i];
+            var length = message.Content.Length;
+
+            if (selected.Count > 0 && characters + length > MaxPromptCharacters)
+                break;
+
+            selected.Add(message);
+            characters += length;
+        }
+
+        selected.Reverse();
+
+        var messages = selected
             .Select(m => new LlmMessage(m.Role, m.Content))
             .ToList();
+
+        var maxTokens = await _settingsProvider.GetMaxTokensAsync(cancellationToken);
 
         return new LlmRequest
         {
             Model = conversation.Model,
             Messages = messages,
-            SystemPrompt = conversation.SystemPrompt
+            SystemPrompt = conversation.SystemPrompt,
+            MaxTokens = maxTokens > 0 ? maxTokens : null
         };
     }
 

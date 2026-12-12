@@ -72,6 +72,43 @@ public class TeamManagerServiceTests
     }
 
     [TestMethod]
+    public async Task CreateTeamAsync_WhenNameBelongsToDeletedTeam_ReactivatesTheRow()
+    {
+        using var db = CreateNoTrackingContext();
+        var org = new Organization
+        {
+            Id = Guid.CreateVersion7(),
+            Name = "Acme",
+            CreatedAt = DateTime.UtcNow
+        };
+        var deleted = new Team
+        {
+            Id = Guid.CreateVersion7(),
+            OrganizationId = org.Id,
+            Name = "Engineering",
+            CreatedAt = DateTime.UtcNow,
+            IsDeleted = true,
+            DeletedAt = DateTime.UtcNow
+        };
+        db.Organizations.Add(org);
+        db.Teams.Add(deleted);
+        await db.SaveChangesAsync();
+
+        var service = new TeamManagerService(db);
+        var userId = Guid.CreateVersion7();
+
+        var result = await service.CreateTeamAsync(org.Id, "Engineering", "Back again", userId);
+
+        Assert.AreEqual(deleted.Id, result.Id);
+        Assert.AreEqual(1, result.MemberCount);
+
+        var rows = await db.Teams.IgnoreQueryFilters().ToListAsync();
+        Assert.AreEqual(1, rows.Count);
+        Assert.IsFalse(rows[0].IsDeleted);
+        Assert.IsNull(rows[0].DeletedAt);
+    }
+
+    [TestMethod]
     public async Task DeleteTeamAsync_PersistsSoftDelete()
     {
         Guid teamId;

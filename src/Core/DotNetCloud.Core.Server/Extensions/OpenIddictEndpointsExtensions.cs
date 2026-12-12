@@ -92,7 +92,7 @@ public static class OpenIddictEndpointsExtensions
         var request = context.GetOpenIddictServerRequest()
             ?? throw new InvalidOperationException("The OpenID Connect request cannot be retrieved.");
 
-        if (!context.User.Identity?.IsAuthenticated == true)
+        if (context.User.Identity?.IsAuthenticated != true)
         {
             return Results.Challenge(
                 authenticationSchemes: [IdentityConstants.ApplicationScheme],
@@ -360,7 +360,7 @@ public static class OpenIddictEndpointsExtensions
     private static async Task<IResult> HandleUserInfoEndpoint(HttpContext context)
     {
         // Verify the access token (OpenIddict validates the bearer token via passthrough)
-        if (!context.User.Identity?.IsAuthenticated == true)
+        if (context.User.Identity?.IsAuthenticated != true)
         {
             return Results.Unauthorized();
         }

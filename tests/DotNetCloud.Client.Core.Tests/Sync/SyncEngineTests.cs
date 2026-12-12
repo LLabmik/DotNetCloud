@@ -1346,7 +1346,7 @@ public class SyncEngineTests
     }
 
     [TestMethod]
-    public async Task SyncAsync_RemoteChangeWithTraversalName_SetsErrorStateAndSkipsQueueing()
+    public async Task SyncAsync_RemoteChangeWithTraversalName_SkipsChangeWithoutErrorState()
     {
         _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SyncTreeNodeResponse { NodeId = Guid.Empty, Name = "/", NodeType = "Folder" });
@@ -1374,9 +1374,8 @@ public class SyncEngineTests
 
         await _engine.StopAsync();
 
-        Assert.AreEqual(SyncState.Error, status.State);
-        Assert.IsNotNull(status.LastError);
-        StringAssert.Contains(status.LastError, "escapes sync folder");
+        // The bad name must not abort the pass (that would stop the cursor advancing forever).
+        Assert.AreNotEqual(SyncState.Error, status.State);
         _stateDbMock.Verify(db => db.QueueOperationAsync(
             It.IsAny<string>(),
             It.IsAny<PendingOperationRecord>(),
@@ -2013,6 +2012,44 @@ public class SyncEngineTests
     }
 
     [TestMethod]
+    public async Task SyncAsync_EmptySyncRootWithManyTrackedFiles_DoesNotPropagateDeletes()
+    {
+        // Arrange: the sync root is present but empty (unmounted drive, restored home directory)
+        // while many files are still tracked. This must not be treated as "the user deleted all".
+        var records = Enumerable.Range(0, 25)
+            .Select(i => new LocalFileRecord
+            {
+                LocalPath = Path.Combine(_tempDir, $"vanished-{i}.txt"),
+                NodeId = Guid.CreateVersion7(),
+                ContentHash = $"hash{i}",
+                LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+                LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            })
+            .ToList();
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(records);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        var status = await _engine.GetStatusAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.IsAny<PendingDelete>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        Assert.AreNotEqual(SyncState.Error, status.State);
+    }
+
+    [TestMethod]
     public async Task SyncAsync_LocallyDeletedFile_ExecutesPendingDelete_CallsServerDelete()
     {
         // Arrange: a PendingDelete in the queue; verify it calls _api.DeleteAsync + removes the record.
@@ -2516,6 +2553,166 @@ public class SyncEngineTests
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [TestMethod]
+    public async Task SyncAsync_RemoteFileDeletion_UntrackedLocalFile_IsKept()
+    {
+        // Arrange: a file created since the last scan has no state-database record yet.
+        var nodeId = Guid.CreateVersion7();
+        var localPath = Path.Combine(_tempDir, "new.txt");
+        File.WriteAllText(localPath, "unsynced work");
+
+        _stateDbMock.Setup(db => db.GetFileRecordAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock.Setup(db => db.RemoveFileRecordAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _apiMock.Setup(a => a.GetChangesSinceAsync(
+                It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = nodeId,
+                        Name = "new.txt",
+                        NodeType = "File",
+                        IsDeleted = true,
+                        ParentId = null,
+                    },
+                ],
+                NextCursor = "cursor-1",
+                HasMore = false,
+            });
+
+        await _engine.StartAsync(_context);
+
+        // Act
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the untracked file was not deleted by the remote-deletion pass.
+        Assert.IsTrue(File.Exists(localPath), "An untracked local file must survive a remote deletion.");
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_RemoteFolderDeletion_FolderWithUntrackedFile_IsKept()
+    {
+        // Arrange: the folder holds one tracked file and one file created since the last scan.
+        var musicFolderNodeId = Guid.CreateVersion7();
+        var folderNodeId = Guid.CreateVersion7();
+        var trackedFileId = Guid.CreateVersion7();
+        var folderPath = Path.Combine(_tempDir, "Music", "Tool");
+        var trackedPath = Path.Combine(folderPath, "track.mp3");
+        var untrackedPath = Path.Combine(folderPath, "new-photo.jpg");
+        Directory.CreateDirectory(folderPath);
+        File.WriteAllText(trackedPath, "audio");
+        File.WriteAllText(untrackedPath, "photo");
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new LocalFileRecord
+                {
+                    LocalPath = trackedPath,
+                    NodeId = trackedFileId,
+                    ContentHash = "abc123",
+                    LastSyncedAt = DateTime.UtcNow.AddHours(1),
+                    LocalModifiedAt = File.GetLastWriteTimeUtc(trackedPath),
+                },
+            ]);
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock.Setup(db => db.RemoveFileRecordsUnderPathAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children = [new SyncTreeNodeResponse { NodeId = musicFolderNodeId, Name = "Music", NodeType = "Folder" }],
+            });
+        _apiMock.Setup(a => a.GetChangesSinceAsync(
+                It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = folderNodeId,
+                        Name = "Tool",
+                        NodeType = "Folder",
+                        IsDeleted = true,
+                        ParentId = musicFolderNodeId,
+                    },
+                ],
+                NextCursor = "cursor-1",
+                HasMore = false,
+            });
+        _stateDbMock.Setup(db => db.GetFileRecordByNodeIdAsync(
+                It.IsAny<string>(), folderNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+
+        await _engine.StartAsync(_context);
+
+        // Act
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the folder and the untracked file are still there.
+        Assert.IsTrue(Directory.Exists(folderPath), "A folder containing an untracked file must not be deleted.");
+        Assert.IsTrue(File.Exists(untrackedPath), "The untracked file must survive a remote folder deletion.");
+        _stateDbMock.Verify(db => db.RemoveFileRecordsUnderPathAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_RemoteFileNameEscapesSyncRoot_IsSkipped()
+    {
+        // Arrange: a hostile server names a node with a path traversal.
+        _apiMock.Setup(a => a.GetChangesSinceAsync(
+                It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = Guid.CreateVersion7(),
+                        Name = "../dnc-escape-" + Guid.NewGuid().ToString("N") + ".txt",
+                        NodeType = "File",
+                        IsDeleted = false,
+                        ParentId = null,
+                    },
+                ],
+                NextCursor = "cursor-1",
+                HasMore = false,
+            });
+
+        await _engine.StartAsync(_context);
+
+        // Act (must not throw)
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: nothing was written outside the sync root.
+        var escapedPath = Path.GetFullPath(Path.Combine(_tempDir, "..", "dnc-escape-*.txt"));
+        var directory = Path.GetDirectoryName(escapedPath)!;
+        var pattern = Path.GetFileName(escapedPath);
+        Assert.AreEqual(0, Directory.GetFiles(directory, pattern).Length,
+            "A server-supplied name must never write outside the sync root.");
+    }
+
     // ── Reverse reconciliation (tracked file absent from server tree) ───────
 
     [TestMethod]
@@ -2539,13 +2736,24 @@ public class SyncEngineTests
         _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([trackedRecord]);
 
-        // Server tree is empty — file was deleted remotely.
+        // Server still has one file, but not this one — the tracked file was deleted remotely.
         _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SyncTreeNodeResponse
             {
                 NodeId = Guid.Empty,
                 Name = "/",
                 NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = Guid.CreateVersion7(),
+                        Name = "still-there.txt",
+                        NodeType = "File",
+                        Size = 1,
+                        ContentHash = "other-hash",
+                    },
+                ],
             });
 
         _stateDbMock.Setup(db => db.RemoveFileRecordAsync(
@@ -2566,6 +2774,45 @@ public class SyncEngineTests
             _context.StateDatabasePath,
             filePath,
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_ReverseReconciliation_EmptyServerTree_KeepsLocalFile()
+    {
+        // A tree with no nodes while records are tracked is a failed/partial fetch, not a mass delete.
+        var nodeId = Guid.CreateVersion7();
+        var filePath = Path.Combine(_tempDir, "keep-me.txt");
+        File.WriteAllText(filePath, "content");
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = filePath,
+            NodeId = nodeId,
+            ContentHash = "hash123",
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = File.GetLastWriteTimeUtc(filePath),
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+            });
+
+        await _engine.StartAsync(_context);
+
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        Assert.IsTrue(File.Exists(filePath), "An empty server tree must never delete tracked local files.");
+        _stateDbMock.Verify(
+            db => db.RemoveFileRecordAsync(_context.StateDatabasePath, filePath, It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [TestMethod]

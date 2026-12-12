@@ -2,6 +2,7 @@ using DotNetCloud.Core.Auth.Authorization;
 using DotNetCloud.Core.Auth.Introspection;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Grpc;
+using DotNetCloud.Core.Grpc.Subsonic;
 using DotNetCloud.Core.Data.Extensions;
 using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Modules.Files.Data;
@@ -36,8 +37,16 @@ if (!string.IsNullOrEmpty(configDir))
 // Bind the endpoint the supervisor assigned: a Unix socket, a named pipe or loopback TCP.
 DotNetCloud.Core.Grpc.ModuleGrpcEndpointBinding.ConfigureModuleGrpcEndpoint(builder);
 
-// Share DataProtection keys with Core.Server so auth cookies from the proxy are valid.
-var dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
+// Persist DataProtection keys in a writable directory. A sandboxed module gets its own data
+// directory (DOTNETCLOUD_MODULE_DATA_DIR); required modules may still receive the legacy shared
+// data directory. The install directory is read-only under the service sandbox, so it is only a
+// fallback for a developer run.
+var dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DATA_DIR");
+if (string.IsNullOrWhiteSpace(dataProtectionDir))
+{
+    dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
+}
+
 var dpKeysPath = !string.IsNullOrWhiteSpace(dataProtectionDir)
     ? Path.Combine(dataProtectionDir, "data-protection-keys")
     : Path.Combine(builder.Environment.ContentRootPath, "data-protection-keys");
@@ -49,6 +58,10 @@ builder.Services.AddDataProtection()
 // Register token introspection client (replaces local JWT key validation).
 // Bearer tokens are validated by calling Core.Server's TokenIntrospection gRPC service.
 builder.Services.AddTokenIntrospection();
+
+// Subsonic clients authenticate with a per-user app password, which this host cannot verify
+// itself (it has no core identity store). Ask the core over the internal gRPC channel.
+builder.Services.AddSubsonicAuthClient("dotnetcloud.music");
 
 // Register the gRPC-backed audit logger (SOC 2 CC4) — routes to Core.Server.
 builder.Services.AddAuditLogger();
@@ -218,6 +231,7 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
     KnownProxies = { System.Net.IPAddress.Loopback, System.Net.IPAddress.IPv6Loopback },
 });
 app.UseAuthentication();
+app.UseSubsonicAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 

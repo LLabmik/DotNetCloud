@@ -947,7 +947,6 @@ public class ChatController : ChatControllerBase
 
     /// <summary>Serves an uploaded chat image.</summary>
     [HttpGet("~/api/v1/chat/uploads/{fileName}")]
-    [AllowAnonymous]
     public async Task<IActionResult> GetChatUploadAsync(string fileName)
     {
         try

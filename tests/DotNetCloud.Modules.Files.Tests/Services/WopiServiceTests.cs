@@ -32,7 +32,8 @@ public class WopiServiceTests
         IEventBus? eventBus = null,
         VersionRetentionOptions? retention = null,
         ISyncChangeNotifier? syncNotifier = null,
-        IUserDirectory? userDirectory = null)
+        IUserDirectory? userDirectory = null,
+        IQuotaService? quota = null)
     {
         return new WopiService(
             db,
@@ -43,7 +44,8 @@ public class WopiServiceTests
             NullLogger<WopiService>.Instance,
             TestFileVersioningSettings.From(retention ?? new VersionRetentionOptions { MaxVersionCount = 0 }),
             syncNotifier ?? Mock.Of<ISyncChangeNotifier>(),
-            userDirectory);
+            userDirectory,
+            quota);
     }
 
     private static IDownloadService CreateMockDownloadService()
@@ -429,6 +431,95 @@ public class WopiServiceTests
         eventBusMock.Verify(
             e => e.PublishAsync(It.IsAny<Events.FileUploadedEvent>(), It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [TestMethod]
+    public async Task PutFileAsync_FileGrows_ReservesQuotaForOwner()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "grow.docx",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            Size = 5,
+            ContentHash = "old-hash",
+            CurrentVersion = 1
+        };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var quota = new Mock<IQuotaService>();
+        quota.Setup(q => q.TryReserveQuotaAsync(userId, 5, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var service = CreateService(db, quota: quota.Object);
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        await service.PutFileAsync(node.Id, content, UserCaller(userId));
+
+        quota.Verify(q => q.TryReserveQuotaAsync(userId, 5, It.IsAny<CancellationToken>()), Times.Once);
+        quota.Verify(q => q.AdjustUsedBytesAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task PutFileAsync_FileShrinks_ReleasesQuotaForOwner()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "shrink.docx",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            Size = 100,
+            ContentHash = "old-hash",
+            CurrentVersion = 1
+        };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var quota = new Mock<IQuotaService>();
+
+        var service = CreateService(db, quota: quota.Object);
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        await service.PutFileAsync(node.Id, content, UserCaller(userId));
+
+        quota.Verify(q => q.TryReserveQuotaAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
+        quota.Verify(q => q.AdjustUsedBytesAsync(userId, -90, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task PutFileAsync_QuotaExceeded_ThrowsAndDoesNotCreateVersion()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "too-big.docx",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            Size = 5,
+            ContentHash = "old-hash",
+            CurrentVersion = 1
+        };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var quota = new Mock<IQuotaService>();
+        quota.Setup(q => q.TryReserveQuotaAsync(userId, 5, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var service = CreateService(db, quota: quota.Object);
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        await Assert.ThrowsExactlyAsync<Core.Errors.ValidationException>(
+            () => service.PutFileAsync(node.Id, content, UserCaller(userId)));
+
+        var unchanged = await db.FileNodes.FindAsync(node.Id);
+        Assert.AreEqual(1, unchanged!.CurrentVersion);
     }
 
     [TestMethod]

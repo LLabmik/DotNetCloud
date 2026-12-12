@@ -395,11 +395,26 @@ public partial class WorkItemListView : ComponentBase, IDisposable
         finally { _isExporting = false; }
     }
 
+    // This browser assembly consumes the published module SDK, not the Core project, so it cannot
+    // see DotNetCloud.Core.Security.FileNameSanitizer until the SDK is republished. Keep the logic
+    // identical to that helper.
     private static string SanitizeFileName(string name)
     {
-        var invalid = System.IO.Path.GetInvalidFileNameChars();
-        var sanitized = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
-        return string.IsNullOrWhiteSpace(sanitized) ? "export" : sanitized.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "export";
+        }
+
+        var fileName = System.IO.Path.GetFileName(name.Trim());
+        foreach (var invalid in System.IO.Path.GetInvalidFileNameChars())
+        {
+            fileName = fileName.Replace(invalid, '_');
+        }
+
+        // A leading dot-segment survives GetFileName when the input was exactly "..".
+        fileName = fileName.Replace("..", "_", StringComparison.Ordinal).Trim();
+
+        return string.IsNullOrWhiteSpace(fileName) ? "export" : fileName;
     }
 
     // ── Grouping ─────────────────────────────────────────────

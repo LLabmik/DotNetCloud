@@ -9,10 +9,14 @@ namespace DotNetCloud.Modules.Files.Data.Services;
 internal sealed class CollaboraHealthCheck : IHealthCheck
 {
     private readonly ICollaboraDiscoveryService _discoveryService;
+    private readonly ICollaboraSettingsProvider _settings;
 
-    public CollaboraHealthCheck(ICollaboraDiscoveryService discoveryService)
+    public CollaboraHealthCheck(
+        ICollaboraDiscoveryService discoveryService,
+        ICollaboraSettingsProvider settings)
     {
         _discoveryService = discoveryService;
+        _settings = settings;
     }
 
     /// <inheritdoc />
@@ -20,6 +24,15 @@ internal sealed class CollaboraHealthCheck : IHealthCheck
     {
         try
         {
+            // Collabora is an optional integration and several modules reuse the Files service
+            // registration without configuring it. "Not configured" is not a failure — only a
+            // configured server that cannot be reached is.
+            var options = _settings.Current;
+            if (!options.Enabled && string.IsNullOrWhiteSpace(options.ServerUrl))
+            {
+                return HealthCheckResult.Healthy("Collabora Online is not configured.");
+            }
+
             var isAvailable = await _discoveryService.IsAvailableAsync(cancellationToken);
 
             return isAvailable

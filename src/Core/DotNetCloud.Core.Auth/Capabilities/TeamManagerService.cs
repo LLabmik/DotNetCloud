@@ -38,6 +38,52 @@ public sealed class TeamManagerService : ITeamManager
             organizationId = defaultOrg;
         }
 
+        // The unique index covers soft-deleted rows. Reuse a deleted team with the same name so the
+        // name can be used again instead of failing the insert with a unique-constraint error.
+        var existing = await _dbContext.Teams
+            .IgnoreQueryFilters()
+            .AsTracking()
+            .FirstOrDefaultAsync(
+                t => t.OrganizationId == organizationId && t.Name == name,
+                cancellationToken);
+
+        if (existing is not null)
+        {
+            if (!existing.IsDeleted)
+                throw new InvalidOperationException($"A team named '{name}' already exists in the organization.");
+
+            existing.IsDeleted = false;
+            existing.DeletedAt = null;
+            existing.Description = description;
+
+            var creatorIsMember = await _dbContext.TeamMembers
+                .AnyAsync(tm => tm.TeamId == existing.Id && tm.UserId == createdByUserId, cancellationToken);
+            if (!creatorIsMember)
+            {
+                _dbContext.TeamMembers.Add(new TeamMember
+                {
+                    TeamId = existing.Id,
+                    UserId = createdByUserId,
+                    JoinedAt = DateTime.UtcNow
+                });
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            var memberCount = await _dbContext.TeamMembers
+                .CountAsync(tm => tm.TeamId == existing.Id, cancellationToken);
+
+            return new TeamInfo
+            {
+                Id = existing.Id,
+                OrganizationId = existing.OrganizationId,
+                Name = existing.Name,
+                Description = existing.Description,
+                MemberCount = memberCount,
+                CreatedAt = existing.CreatedAt
+            };
+        }
+
         var team = new Team
         {
             Id = Guid.CreateVersion7(),

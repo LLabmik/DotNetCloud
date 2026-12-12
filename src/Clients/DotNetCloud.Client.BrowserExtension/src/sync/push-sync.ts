@@ -62,25 +62,11 @@ function handleCreated(id: string, node: chrome.bookmarks.BookmarkTreeNode): voi
       return;
     }
 
-    const client = new ApiClient(tokens.serverUrl);
-
     try {
-      if (node.url) {
-        // Bookmark node
-        const created = await client.createBookmark({
-          url: node.url,
-          title: node.title,
-          folderId: await resolveFolderId(node.parentId, client),
-        });
-        await mappingStore.setMapping(id, created.id, 'bookmark');
-      } else {
-        // Folder node
-        const created = await client.createFolder({
-          name: node.title,
-          parentId: node.parentId ? await resolveFolderId(node.parentId, client) : null,
-        });
-        await mappingStore.setMapping(id, created.id, 'folder');
-      }
+      await applyPendingOperation(
+        { type: 'create', nodeId: id, data: { node } },
+        new ApiClient(tokens.serverUrl),
+      );
     } catch (err) {
       console.error('Push sync: failed to handle bookmark creation:', id, err);
     }
@@ -94,24 +80,18 @@ function handleRemoved(id: string, _removeInfo: chrome.bookmarks.BookmarkRemoveI
 
   debounce(id, async () => {
     const tokens = await TokenManager.getTokens();
-    if (!tokens) return;
-
-    const client = new ApiClient(tokens.serverUrl);
+    if (!tokens) {
+      // Without a token the deletion would be lost (and pull sync would resurrect the bookmark),
+      // so queue it like the other handlers do.
+      await enqueuePendingOperation('remove', id, {});
+      return;
+    }
 
     try {
-      // Try bookmark first, then folder
-      const serverBookmarkId = await mappingStore.getServerId(id, 'bookmark');
-      if (serverBookmarkId) {
-        await client.deleteBookmark(serverBookmarkId);
-        await mappingStore.removeMapping(id, 'bookmark');
-        return;
-      }
-
-      const serverFolderId = await mappingStore.getServerId(id, 'folder');
-      if (serverFolderId) {
-        await client.deleteFolder(serverFolderId);
-        await mappingStore.removeMapping(id, 'folder');
-      }
+      await applyPendingOperation(
+        { type: 'remove', nodeId: id, data: {} },
+        new ApiClient(tokens.serverUrl),
+      );
     } catch (err) {
       console.error('Push sync: failed to handle bookmark removal:', id, err);
     }
@@ -130,25 +110,11 @@ function handleChanged(id: string, changeInfo: chrome.bookmarks.BookmarkChangeIn
       return;
     }
 
-    const client = new ApiClient(tokens.serverUrl);
-
     try {
-      const serverBookmarkId = await mappingStore.getServerId(id, 'bookmark');
-      if (serverBookmarkId) {
-        await client.updateBookmark(serverBookmarkId, {
-          title: changeInfo.title,
-          ...(changeInfo.url !== undefined ? { url: changeInfo.url } : {}),
-        });
-        return;
-      }
-
-      // Could be a folder title change
-      const serverFolderId = await mappingStore.getServerId(id, 'folder');
-      if (serverFolderId) {
-        await client.updateFolder(serverFolderId, {
-          name: changeInfo.title,
-        });
-      }
+      await applyPendingOperation(
+        { type: 'change', nodeId: id, data: { changeInfo } },
+        new ApiClient(tokens.serverUrl),
+      );
     } catch (err) {
       console.error('Push sync: failed to handle bookmark change:', id, err);
     }
@@ -170,28 +136,11 @@ function handleMoved(
       return;
     }
 
-    const client = new ApiClient(tokens.serverUrl);
-
     try {
-      const serverBookmarkId = await mappingStore.getServerId(id, 'bookmark');
-      if (serverBookmarkId) {
-        const newFolderServerId = await resolveFolderId(moveInfo.parentId, client);
-        await client.updateBookmark(serverBookmarkId, {
-          folderId: newFolderServerId,
-        });
-        return;
-      }
-
-      // Folder move
-      const serverFolderId = await mappingStore.getServerId(id, 'folder');
-      if (serverFolderId) {
-        const newParentServerId = moveInfo.parentId
-          ? await resolveFolderId(moveInfo.parentId, client)
-          : null;
-        await client.updateFolder(serverFolderId, {
-          parentId: newParentServerId,
-        });
-      }
+      await applyPendingOperation(
+        { type: 'move', nodeId: id, data: { moveInfo } },
+        new ApiClient(tokens.serverUrl),
+      );
     } catch (err) {
       console.error('Push sync: failed to handle bookmark move:', id, err);
     }
@@ -233,7 +182,7 @@ async function resolveFolderId(
 // ─── Pending Operations Queue ────────────────────────────────────────────
 
 interface PendingOp {
-  type: 'create' | 'change' | 'move';
+  type: 'create' | 'change' | 'move' | 'remove';
   nodeId: string;
   data: Record<string, unknown>;
 }
@@ -252,8 +201,88 @@ async function enqueuePendingOperation(
 }
 
 /**
+ * Applies one queued operation. Used by both the live handlers and the offline queue so the two
+ * paths can never drift.
+ */
+async function applyPendingOperation(op: PendingOp, client: ApiClient): Promise<void> {
+  switch (op.type) {
+    case 'create': {
+      const node = op.data.node as chrome.bookmarks.BookmarkTreeNode;
+      if (node.url) {
+        const created = await client.createBookmark({
+          url: node.url,
+          title: node.title,
+          folderId: await resolveFolderId(node.parentId, client),
+        });
+        await mappingStore.setMapping(op.nodeId, created.id, 'bookmark');
+      } else {
+        const created = await client.createFolder({
+          name: node.title,
+          parentId: node.parentId ? await resolveFolderId(node.parentId, client) : null,
+        });
+        await mappingStore.setMapping(op.nodeId, created.id, 'folder');
+      }
+      return;
+    }
+
+    case 'change': {
+      const changeInfo = op.data.changeInfo as chrome.bookmarks.BookmarkChangeInfo;
+      const serverBookmarkId = await mappingStore.getServerId(op.nodeId, 'bookmark');
+      if (serverBookmarkId) {
+        await client.updateBookmark(serverBookmarkId, {
+          title: changeInfo.title,
+          ...(changeInfo.url !== undefined ? { url: changeInfo.url } : {}),
+        });
+        return;
+      }
+
+      const serverFolderId = await mappingStore.getServerId(op.nodeId, 'folder');
+      if (serverFolderId) {
+        await client.updateFolder(serverFolderId, { name: changeInfo.title });
+      }
+      return;
+    }
+
+    case 'move': {
+      const moveInfo = op.data.moveInfo as chrome.bookmarks.BookmarkMoveInfo;
+      const serverBookmarkId = await mappingStore.getServerId(op.nodeId, 'bookmark');
+      if (serverBookmarkId) {
+        const newFolderServerId = await resolveFolderId(moveInfo.parentId, client);
+        await client.updateBookmark(serverBookmarkId, { folderId: newFolderServerId });
+        return;
+      }
+
+      const serverFolderId = await mappingStore.getServerId(op.nodeId, 'folder');
+      if (serverFolderId) {
+        const newParentServerId = moveInfo.parentId
+          ? await resolveFolderId(moveInfo.parentId, client)
+          : null;
+        await client.updateFolder(serverFolderId, { parentId: newParentServerId });
+      }
+      return;
+    }
+
+    case 'remove': {
+      const serverBookmarkId = await mappingStore.getServerId(op.nodeId, 'bookmark');
+      if (serverBookmarkId) {
+        await client.deleteBookmark(serverBookmarkId);
+        await mappingStore.removeMapping(op.nodeId, 'bookmark');
+        return;
+      }
+
+      const serverFolderId = await mappingStore.getServerId(op.nodeId, 'folder');
+      if (serverFolderId) {
+        await client.deleteFolder(serverFolderId);
+        await mappingStore.removeMapping(op.nodeId, 'folder');
+      }
+      return;
+    }
+  }
+}
+
+/**
  * Processes any pending push operations that were queued while offline.
- * Call this after authentication is restored.
+ * Call this after authentication is restored. Operations that still fail are kept for the next run.
  */
 export async function flushPendingOperations(): Promise<void> {
   const result = await chrome.storage.local.get(PENDING_STORAGE_KEY);
@@ -264,6 +293,23 @@ export async function flushPendingOperations(): Promise<void> {
   const tokens = await TokenManager.getTokens();
   if (!tokens) return; // Still offline; keep queued
 
-  await chrome.storage.local.remove(PENDING_STORAGE_KEY);
-  console.log(`Push sync: flushing ${queue.length} pending operations`);
+  const client = new ApiClient(tokens.serverUrl);
+  const remaining: PendingOp[] = [];
+
+  for (const op of queue) {
+    try {
+      await applyPendingOperation(op, client);
+    } catch (err) {
+      console.error('Push sync: pending operation failed, keeping it queued:', op.type, op.nodeId, err);
+      remaining.push(op);
+    }
+  }
+
+  if (remaining.length > 0) {
+    await chrome.storage.local.set({ [PENDING_STORAGE_KEY]: remaining });
+  } else {
+    await chrome.storage.local.remove(PENDING_STORAGE_KEY);
+  }
+
+  console.log(`Push sync: replayed ${queue.length - remaining.length}/${queue.length} pending operations`);
 }

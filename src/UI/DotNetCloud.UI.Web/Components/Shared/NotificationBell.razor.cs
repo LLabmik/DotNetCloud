@@ -10,6 +10,7 @@ using DotNetCloud.UI.Shared.Components.Layout;
 using DotNetCloud.UI.Shared.Components.Navigation;
 using DotNetCloud.UI.Shared.Components.Notifications;
 using DotNetCloud.UI.Shared.Resources;
+using DotNetCloud.UI.Shared.Security;
 using DotNetCloud.UI.Shared.Services;
 using DotNetCloud.UI.Web.Client.Services;
 using DotNetCloud.UI.Web.Client.Shared;
@@ -125,6 +126,11 @@ public partial class NotificationBell : ComponentBase, IAsyncDisposable
                 _notifications.Clear();
                 _notifications.AddRange(await ApiClient.GetUnreadNotificationsAsync(25));
             }
+            catch
+            {
+                // A server restart or 5xx must not take the circuit down; show an empty list.
+                _notifications.Clear();
+            }
             finally
             {
                 _isLoading = false;
@@ -140,20 +146,38 @@ public partial class NotificationBell : ComponentBase, IAsyncDisposable
 
     private async Task OpenNotificationAsync(NotificationDto notification)
     {
-        await ApiClient.MarkNotificationReadAsync(notification.Id);
-        _notifications.RemoveAll(n => n.Id == notification.Id);
-        await RefreshUnreadCountAsync();
+        try
+        {
+            await ApiClient.MarkNotificationReadAsync(notification.Id);
+            _notifications.RemoveAll(n => n.Id == notification.Id);
+            await RefreshUnreadCountAsync();
+        }
+        catch
+        {
+            // The notification may already have been read on another device (404), or the server
+            // may be restarting. Navigation should still work.
+        }
 
-        Navigation.NavigateTo(string.IsNullOrWhiteSpace(notification.ActionUrl)
-            ? "/"
-            : notification.ActionUrl);
+        // A notification is supplied by a module. Only allow an app-relative destination so a
+        // compromised module cannot turn a notification click into an off-site redirect.
+        var target = notification.ActionUrl;
+        Navigation.NavigateTo(!string.IsNullOrWhiteSpace(target) && LocalReturnUrl.IsSafeLocal(target)
+            ? target
+            : "/");
     }
 
     private async Task MarkAllReadAsync()
     {
-        await ApiClient.MarkAllNotificationsReadAsync();
-        _notifications.Clear();
-        await RefreshUnreadCountAsync();
+        try
+        {
+            await ApiClient.MarkAllNotificationsReadAsync();
+            _notifications.Clear();
+            await RefreshUnreadCountAsync();
+        }
+        catch
+        {
+            // Keep the page alive; the next refresh will reconcile the unread count.
+        }
     }
 
     public async ValueTask DisposeAsync()

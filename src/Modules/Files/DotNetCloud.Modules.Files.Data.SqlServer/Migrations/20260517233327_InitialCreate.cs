@@ -544,7 +544,7 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                 table: "FileNodes",
                 columns: new[] { "ParentId", "Name" },
                 unique: true,
-                filter: "\"IsDeleted\" = false AND \"ParentId\" IS NOT NULL");
+                filter: "[IsDeleted] = 0 AND [ParentId] IS NOT NULL");
 
             migrationBuilder.CreateIndex(
                 name: "uq_file_nodes_root_name_active",
@@ -552,7 +552,7 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                 table: "FileNodes",
                 columns: new[] { "OwnerId", "Name" },
                 unique: true,
-                filter: "\"IsDeleted\" = false AND \"ParentId\" IS NULL");
+                filter: "[IsDeleted] = 0 AND [ParentId] IS NULL");
 
             migrationBuilder.CreateIndex(
                 name: "ix_file_quotas_user_id",

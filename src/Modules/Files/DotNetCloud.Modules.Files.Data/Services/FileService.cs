@@ -83,6 +83,7 @@ internal sealed class FileService : IFileService
 
         string parentPath;
         int parentDepth;
+        var ownerId = caller.UserId;
 
         if (dto.ParentId.HasValue)
         {
@@ -97,6 +98,9 @@ internal sealed class FileService : IFileService
 
             parentPath = parent.MaterializedPath;
             parentDepth = parent.Depth;
+            // A folder created inside someone else's shared folder belongs to that folder's owner,
+            // so it survives the creator leaving and is charged to the right storage quota.
+            ownerId = parent.OwnerId;
         }
         else
         {
@@ -113,7 +117,7 @@ internal sealed class FileService : IFileService
             Name = dto.Name,
             NodeType = FileNodeType.Folder,
             ParentId = dto.ParentId,
-            OwnerId = caller.UserId,
+            OwnerId = ownerId,
             Depth = parentDepth + 1,
             OriginatingDeviceId = _deviceContext.DeviceId
         };
@@ -122,7 +126,7 @@ internal sealed class FileService : IFileService
             : $"{parentPath}/{folder.Id}";
 
         _db.FileNodes.Add(folder);
-        await SyncCursorHelper.AssignNextSequenceAsync(_db, folder, caller.UserId, _syncNotifier, cancellationToken);
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, folder, folder.OwnerId, _syncNotifier, cancellationToken);
 
         try
         {
@@ -535,9 +539,12 @@ internal sealed class FileService : IFileService
             await _permissions.RequirePermissionAsync(targetParentId.Value, caller, SharePermission.ReadWrite, cancellationToken);
         }
 
-        // Check quota before copying
+        // Reserve quota atomically before writing. A read-only check let two concurrent copies
+        // both see free space and both add to UsedBytes afterwards, exceeding the quota.
         var copySize = await CalculateSubtreeSizeAsync(nodeId, source, cancellationToken);
-        if (!await _quotaService.HasSufficientQuotaAsync(caller.UserId, copySize, cancellationToken))
+        var quotaReserved = copySize > 0
+            && await _quotaService.TryReserveQuotaAsync(caller.UserId, copySize, cancellationToken);
+        if (copySize > 0 && !quotaReserved)
             throw new Core.Errors.ValidationException("Quota", "Insufficient storage quota to copy this item.");
 
         var copyName = await GetCopyNameAsync(targetParentId, source.Name, cancellationToken);
@@ -559,20 +566,35 @@ internal sealed class FileService : IFileService
             ? $"{targetParent.MaterializedPath}/{copy.Id}"
             : $"/{copy.Id}";
 
-        await SyncCursorHelper.AssignNextSequenceAsync(_db, copy, caller.UserId, _syncNotifier, cancellationToken);
-        _db.FileNodes.Add(copy);
-
-        // Deep copy children for folders
-        if (source.NodeType == FileNodeType.Folder)
+        try
         {
-            await CopyChildrenAsync(nodeId, copy, caller, cancellationToken);
+            await SyncCursorHelper.AssignNextSequenceAsync(_db, copy, caller.UserId, _syncNotifier, cancellationToken);
+            _db.FileNodes.Add(copy);
+
+            // A copy needs its own version row (and, for chunked content, its own chunk mappings with
+            // raised reference counts). Without it the copy has nothing to download and its blobs can
+            // be garbage-collected together with the source.
+            await CreateVersionForCopyAsync(source, copy, caller.UserId, cancellationToken);
+
+            // Deep copy children for folders
+            if (source.NodeType == FileNodeType.Folder)
+            {
+                await CopyChildrenAsync(nodeId, copy, caller, cancellationToken);
+            }
+
+            await _db.SaveChangesAsync(cancellationToken);
         }
+        catch
+        {
+            // The copy failed: release the reservation so the user is not charged for bytes
+            // that were never written.
+            if (quotaReserved)
+            {
+                await _quotaService.AdjustUsedBytesAsync(caller.UserId, -copySize, cancellationToken);
+            }
 
-        await _db.SaveChangesAsync(cancellationToken);
-
-        // Update quota for the copied content
-        if (copySize > 0)
-            await _quotaService.AdjustUsedBytesAsync(caller.UserId, copySize, cancellationToken);
+            throw;
+        }
 
         _logger.LogInformation("Node {SourceId} copied to {TargetParentId} as {CopyId} by {UserId}",
             nodeId, targetParentId, copy.Id, caller.UserId);
@@ -619,12 +641,9 @@ internal sealed class FileService : IFileService
             }
         }
 
-        // Remove shares for all affected nodes (trashed items should not remain shared)
-        var shares = await _db.FileShares
-            .Where(s => allNodeIds.Contains(s.FileNodeId))
-            .ToListAsync(cancellationToken);
-        _db.FileShares.RemoveRange(shares);
-
+        // Shares are deliberately kept while the item is in the trash. The node is hidden by the
+        // soft-delete query filter, so the share rows grant nothing while trashed, and restoring the
+        // item brings its collaborators back. Permanent delete removes the share rows.
         await _db.SaveChangesAsync(cancellationToken);
 
         // Starter content the user deleted is remembered as RemovedByUser so convergence never
@@ -828,11 +847,81 @@ internal sealed class FileService : IFileService
             childCopy.MaterializedPath = $"{copyParent.MaterializedPath}/{childCopy.Id}";
 
             _db.FileNodes.Add(childCopy);
+            await CreateVersionForCopyAsync(child, childCopy, caller.UserId, cancellationToken);
 
             if (child.NodeType == FileNodeType.Folder)
             {
                 await CopyChildrenAsync(child.Id, childCopy, caller, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>
+    /// Creates the first version row for a copied file and, when the source version is chunked,
+    /// copies its version-chunk mappings and raises each chunk's reference count. Legacy files
+    /// that predate versioning have no source version; their copies keep the previous behaviour
+    /// and rely on the download-time auto-repair.
+    /// </summary>
+    private async Task CreateVersionForCopyAsync(FileNode source, FileNode copy, Guid userId, CancellationToken cancellationToken)
+    {
+        if (copy.NodeType != FileNodeType.File)
+            return;
+
+        var sourceVersion = await _db.FileVersions
+            .AsNoTracking()
+            .Where(v => v.FileNodeId == source.Id)
+            .OrderByDescending(v => v.VersionNumber)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (sourceVersion is null)
+            return;
+
+        var newVersion = new FileVersion
+        {
+            FileNodeId = copy.Id,
+            VersionNumber = 1,
+            Size = sourceVersion.Size,
+            ContentHash = sourceVersion.ContentHash,
+            StoragePath = sourceVersion.StoragePath,
+            MimeType = sourceVersion.MimeType,
+            CreatedByUserId = userId,
+            CreatedAt = DateTime.UtcNow,
+            Label = sourceVersion.Label,
+            ScanStatus = sourceVersion.ScanStatus,
+            PosixMode = sourceVersion.PosixMode,
+            IsChunked = sourceVersion.IsChunked
+        };
+        _db.FileVersions.Add(newVersion);
+
+        // Whole-file versions share the blob at StoragePath; that blob is reaped only when no
+        // version references it, so no per-chunk bookkeeping is needed.
+        if (!sourceVersion.IsChunked)
+            return;
+
+        var sourceChunks = await _db.FileVersionChunks
+            .AsNoTracking()
+            .Where(vc => vc.FileVersionId == sourceVersion.Id)
+            .OrderBy(vc => vc.SequenceIndex)
+            .ToListAsync(cancellationToken);
+
+        foreach (var sourceChunk in sourceChunks)
+        {
+            _db.FileVersionChunks.Add(new FileVersionChunk
+            {
+                FileVersionId = newVersion.Id,
+                FileChunkId = sourceChunk.FileChunkId,
+                SequenceIndex = sourceChunk.SequenceIndex,
+                Offset = sourceChunk.Offset,
+                ChunkSize = sourceChunk.ChunkSize
+            });
+        }
+
+        if (sourceChunks.Count > 0)
+        {
+            await ChunkReferenceHelper.IncrementBatchAsync(
+                _db,
+                sourceChunks.Select(c => c.FileChunkId).ToList(),
+                cancellationToken);
         }
     }
 
@@ -866,7 +955,7 @@ internal sealed class FileService : IFileService
     private async Task<Dictionary<Guid, long>> GetSubtreeSizesAsync(List<FileNode> nodes, CancellationToken ct)
     {
         var folders = nodes
-            .Where(n => n.NodeType == FileNodeType.Folder)
+            .Where(n => n.NodeType == FileNodeType.Folder && !string.IsNullOrEmpty(n.MaterializedPath))
             .ToList();
 
         if (folders.Count == 0)
@@ -874,19 +963,60 @@ internal sealed class FileService : IFileService
 
         var result = new Dictionary<Guid, long>(folders.Count);
 
-        foreach (var folder in folders)
+        // One query per distinct parent folder instead of one per child folder. The old loop ran a
+        // SUM with a LIKE prefix per subfolder, which PostgreSQL answers with a full scan; opening a
+        // folder with 300 subfolders meant 300 scans of the node table.
+        foreach (var siblingGroup in folders.GroupBy(f => GetMaterializedParentPath(f.MaterializedPath)))
         {
-            var size = await _db.FileNodes
+            var prefix = siblingGroup.Key.Length == 0 ? "/" : siblingGroup.Key + "/";
+
+            // Map the first path segment below the parent to the child folder it belongs to.
+            var folderIdBySegment = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            foreach (var folder in siblingGroup)
+            {
+                if (!folder.MaterializedPath.StartsWith(prefix, StringComparison.Ordinal))
+                    continue;
+
+                var remainder = folder.MaterializedPath[prefix.Length..];
+                var slash = remainder.IndexOf('/');
+                var segment = slash < 0 ? remainder : remainder[..slash];
+                if (segment.Length > 0)
+                    folderIdBySegment[segment] = folder.Id;
+            }
+
+            if (folderIdBySegment.Count == 0)
+                continue;
+
+            // Materialsed paths are "/{id}/{id}/…" with the default 36-character Guid form, so the
+            // first segment below the parent starts right after the prefix and is always 36 chars
+            // long. Group and sum in SQL: the old version pulled every descendant row of every
+            // sibling group into memory (a 500k-file account opened a folder and materialised it all).
+            var sums = await _db.FileNodes
                 .AsNoTracking()
-                .Where(n => n.MaterializedPath.StartsWith(folder.MaterializedPath + "/")
+                .Where(n => n.MaterializedPath.StartsWith(prefix)
                             && n.NodeType == FileNodeType.File
                             && !n.IsDeleted)
-                .SumAsync(n => n.Size, ct);
+                .GroupBy(n => n.MaterializedPath.Substring(prefix.Length, GuidSegmentLength))
+                .Select(g => new { Segment = g.Key, Total = g.Sum(n => n.Size) })
+                .ToListAsync(ct);
 
-            result[folder.Id] = size;
+            foreach (var row in sums)
+            {
+                if (folderIdBySegment.TryGetValue(row.Segment, out var folderId))
+                    result[folderId] = result.GetValueOrDefault(folderId) + row.Total;
+            }
         }
 
         return result;
+    }
+
+    private const int GuidSegmentLength = 36;
+
+    private static string GetMaterializedParentPath(string materializedPath)
+    {
+        var trimmed = materializedPath.TrimEnd('/');
+        var lastSlash = trimmed.LastIndexOf('/');
+        return lastSlash <= 0 ? string.Empty : trimmed[..lastSlash];
     }
 
     /// <summary>Batch-fetches child counts for all folder nodes in a single query.</summary>

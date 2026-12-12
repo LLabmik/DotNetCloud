@@ -73,7 +73,7 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         return new DncModuleRestClient(
             new Uri(environment.CoreRestEndpoint, UriKind.Absolute),
             environment.ModuleId,
-            Environment.GetEnvironmentVariable(ModuleIdentityMetadata.ModuleTokenEnvironmentVariable));
+            ModuleIdentityMetadata.GetModuleToken());
     }
 
     /// <inheritdoc />

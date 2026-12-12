@@ -146,7 +146,9 @@ internal static class MiscCommands
                     ConsoleOutput.WriteInfo("  5. Start the server: dotnetcloud serve");
                 }
 
-                return 1; // Exit code 1 = update available
+                // An available update is a successful check, not an error: build scripts and
+                // monitoring treated a pending release the same as an unreachable server.
+                return 0;
             }
             else
             {

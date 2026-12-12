@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Constants;
@@ -14,11 +15,12 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/auth/mfa")]
 [Authorize]
-public class MfaController : ControllerBase
+public class MfaController : ApiControllerBase
 {
     private readonly IMfaService _mfaService;
     private readonly IAdminSettingsService _adminSettings;
     private readonly IAuditLogger _auditLogger;
+    private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<MfaController> _logger;
 
     /// <summary>
@@ -28,11 +30,13 @@ public class MfaController : ControllerBase
         IMfaService mfaService,
         IAdminSettingsService adminSettings,
         IAuditLogger auditLogger,
+        IAccountCredentialInvalidator credentialInvalidator,
         ILogger<MfaController> logger)
     {
         _mfaService = mfaService ?? throw new ArgumentNullException(nameof(mfaService));
         _adminSettings = adminSettings ?? throw new ArgumentNullException(nameof(adminSettings));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
+        _credentialInvalidator = credentialInvalidator ?? throw new ArgumentNullException(nameof(credentialInvalidator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -57,28 +61,23 @@ public class MfaController : ControllerBase
         }
 
         TotpSetupResponse response;
-        if (regenerate)
+        var status = await _mfaService.GetStatusAsync(userId);
+        if (status.IsMfaEnabled)
         {
-            var status = await _mfaService.GetStatusAsync(userId);
-            if (status.IsMfaEnabled)
+            return BadRequest(new
             {
-                return BadRequest(new
+                success = false,
+                error = new
                 {
-                    success = false,
-                    error = new
-                    {
-                        code = "MFA_ALREADY_ENABLED",
-                        message = "Disable two-factor authentication before setting it up again."
-                    }
-                });
-            }
+                    code = "MFA_ALREADY_ENABLED",
+                    message = "Disable two-factor authentication before setting it up again."
+                }
+            });
+        }
 
-            response = await _mfaService.RegenerateTotpSetupAsync(userId);
-        }
-        else
-        {
-            response = await _mfaService.GetTotpSetupAsync(userId);
-        }
+        response = regenerate
+            ? await _mfaService.RegenerateTotpSetupAsync(userId)
+            : await _mfaService.GetTotpSetupAsync(userId);
 
         await _auditLogger.LogAsync(new AuditEntry
         {
@@ -108,10 +107,19 @@ public class MfaController : ControllerBase
         }
 
         var verified = await _mfaService.VerifyTotpAsync(userId, request.Code);
+        var usedBackupCode = false;
+
+        if (!verified && MfaService.LooksLikeBackupCode(request.Code))
+        {
+            // A recovery code is accepted in place of the authenticator code, and consumes the code.
+            // The shape check keeps a wrong 6-digit code from running ten PBKDF2 verifications.
+            usedBackupCode = await _mfaService.UseBackupCodeAsync(userId, request.Code);
+            verified = usedBackupCode;
+        }
 
         if (!verified)
         {
-            return BadRequest(new { success = false, error = new { code = "INVALID_CODE", message = "The TOTP code is invalid or expired." } });
+            return BadRequest(new { success = false, error = new { code = "INVALID_CODE", message = "The verification code is invalid or expired." } });
         }
 
         await _auditLogger.LogAsync(new AuditEntry
@@ -121,22 +129,54 @@ public class MfaController : ControllerBase
             Action = AuditAction.Update,
             EntityType = "User",
             EntityId = userId,
-            Description = "totp-verified",
+            Description = usedBackupCode ? "backup-code-verified" : "totp-verified",
         });
-        _logger.LogInformation("TOTP verified for user {UserId}", userId);
+        _logger.LogInformation("MFA verified for user {UserId} (backup code: {UsedBackupCode})",
+            userId, usedBackupCode);
         return Ok(new { success = true, message = "TOTP verified successfully." });
     }
 
     /// <summary>
     /// Disable TOTP authentication for the current user.
     /// </summary>
+    /// <param name="request">Proof of identity: an authenticator/recovery code or the password.</param>
     /// <returns>Confirmation that TOTP was disabled.</returns>
     [HttpPost("totp/disable")]
-    public async Task<IActionResult> DisableTotpAsync()
+    public async Task<IActionResult> DisableTotpAsync([FromBody] DisableMfaRequest? request)
     {
         if (!TryGetUserId(out var userId))
         {
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
+        }
+
+        if (request is null
+            || (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.Password)))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "REAUTH_REQUIRED",
+                    message = "Enter your authenticator code, a recovery code, or your password to disable two-factor authentication."
+                }
+            });
+        }
+
+        // A session token alone is not proof the account owner is present: a stolen session could
+        // otherwise switch the second factor off and leave the password as the only barrier.
+        if (!await _mfaService.VerifyReauthenticationAsync(userId, request.Password, request.Code))
+        {
+            _logger.LogWarning("MFA disable re-authentication failed for user {UserId}", userId);
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "INVALID_REAUTH",
+                    message = "The supplied authenticator code, recovery code, or password is not valid."
+                }
+            });
         }
 
         // When the administrator requires TOTP for all users, turning it off is not allowed —
@@ -157,6 +197,7 @@ public class MfaController : ControllerBase
         }
 
         await _mfaService.DisableMfaAsync(userId);
+        await _credentialInvalidator.InvalidateAsync(userId, "mfa-disabled", HttpContext.RequestAborted);
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = BuildCaller(userId),
@@ -169,6 +210,7 @@ public class MfaController : ControllerBase
         _logger.LogInformation("TOTP disabled for user {UserId}", userId);
         return Ok(new { success = true, message = "TOTP has been disabled." });
     }
+
 
     // ---------------------------------------------------------------------------
     // Passkey (FIDO2/WebAuthn) — skeleton endpoints
@@ -240,8 +282,9 @@ public class MfaController : ControllerBase
     /// <summary>
     /// Generate new backup codes for account recovery.
     /// </summary>
-    /// <returns>New backup codes (shown once, stored as SHA-256 hashes).</returns>
-    [HttpGet("backup-codes")]
+    /// <returns>New backup codes (shown once, stored as salted password hashes).</returns>
+    /// <remarks>POST, not GET: generating codes invalidates the existing set.</remarks>
+    [HttpPost("backup-codes")]
     public async Task<IActionResult> GenerateBackupCodesAsync()
     {
         if (!TryGetUserId(out var userId))
@@ -291,12 +334,6 @@ public class MfaController : ControllerBase
         return Ok(new { success = true, data = status });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private CallerContext BuildCaller(Guid userId)
     {

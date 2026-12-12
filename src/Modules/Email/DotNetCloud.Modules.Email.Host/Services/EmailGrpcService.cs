@@ -48,6 +48,18 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
     private static CallerContext SystemCaller => CallerContext.CreateSystemContext();
 
+    /// <summary>
+    /// The caller for account- and rule-scoped operations: the verified end user from the core's
+    /// assertion, so rows are not created with <see cref="Guid.Empty"/> as owner.
+    /// </summary>
+    private CallerContext GetCaller()
+    {
+        var userId = _userAssertionAccessor.GetCurrentUserId();
+        return userId is { } id && id != Guid.Empty
+            ? new CallerContext(id, Array.Empty<string>(), CallerType.User)
+            : SystemCaller;
+    }
+
     // ─── Accounts ───────────────────────────────────────────────────────────
 
     public override async Task<ListAccountsResponse> ListAccounts(
@@ -77,7 +89,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         if (!Guid.TryParse(request.AccountId, out var id))
             return new AccountResponse { Success = false, ErrorMessage = "Invalid ID." };
 
-        var account = await _accountService.GetAsync(id, SystemCaller, context.CancellationToken);
+        var account = await _accountService.GetAsync(id, GetCaller(), context.CancellationToken);
         return account is null
             ? new AccountResponse { Success = false, ErrorMessage = "Not found." }
             : new AccountResponse { Success = true, Account = ToAccountMessage(account) };
@@ -95,7 +107,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
                 EmailAddress = request.EmailAddress,
                 CredentialsJson = string.IsNullOrEmpty(request.CredentialsJson) ? null : request.CredentialsJson
             };
-            var account = await _accountService.CreateAsync(dto, SystemCaller, context.CancellationToken);
+            var account = await _accountService.CreateAsync(dto, GetCaller(), context.CancellationToken);
             return new AccountResponse { Success = true, Account = ToAccountMessage(account) };
         }
         catch (Exception ex)
@@ -118,7 +130,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
                 DisplayName = string.IsNullOrEmpty(request.DisplayName) ? null : request.DisplayName,
                 IsEnabled = request.IsEnabled
             };
-            var account = await _accountService.UpdateAsync(id, dto, SystemCaller, context.CancellationToken);
+            var account = await _accountService.UpdateAsync(id, dto, GetCaller(), context.CancellationToken);
             return new AccountResponse { Success = true, Account = ToAccountMessage(account) };
         }
         catch (Exception ex)
@@ -136,7 +148,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
         try
         {
-            await _accountService.DeleteAsync(id, SystemCaller, context.CancellationToken);
+            await _accountService.DeleteAsync(id, GetCaller(), context.CancellationToken);
             return new DeleteAccountResponse { Success = true };
         }
         catch (Exception ex)
@@ -156,7 +168,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
         try
         {
-            var mailboxes = await _accountService.ListMailboxesAsync(accountId, SystemCaller, context.CancellationToken);
+            var mailboxes = await _accountService.ListMailboxesAsync(accountId, GetCaller(), context.CancellationToken);
             var response = new ListMailboxesResponse { Success = true };
             response.Mailboxes.AddRange(mailboxes.Select(ToMailboxMessage));
             return response;
@@ -312,10 +324,15 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
         try
         {
+            var ownerId = _userAssertionAccessor.GetCurrentUserId();
+            if (ownerId is not { } userId)
+                return new ListMessagesResponse { Success = false, ErrorMessage = "A user assertion is required." };
+
             var messages = await _db.EmailMessages
                 .AsNoTracking()
                 .Include(m => m.Attachments)
-                .Where(m => m.ThreadId == threadId)
+                .Where(m => m.ThreadId == threadId
+                            && _db.EmailAccounts.Any(a => a.Id == m.AccountId && a.OwnerId == userId))
                 .OrderBy(m => m.DateReceived)
                 .ToListAsync(context.CancellationToken);
 
@@ -338,9 +355,16 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
         try
         {
+            var ownerId = _userAssertionAccessor.GetCurrentUserId();
+            if (ownerId is not { } userId)
+                return new MessageBodyResponse { Success = false };
+
             var message = await _db.EmailMessages
                 .AsNoTracking()
-                .FirstOrDefaultAsync(m => m.Id == messageId, context.CancellationToken);
+                .FirstOrDefaultAsync(
+                    m => m.Id == messageId
+                         && _db.EmailAccounts.Any(a => a.Id == m.AccountId && a.OwnerId == userId),
+                    context.CancellationToken);
 
             return message is null
                 ? new MessageBodyResponse { Success = false }
@@ -383,7 +407,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
                     ContentType = "application/octet-stream"
                 }).ToList()
             };
-            await _sendService.SendAsync(accountId, dto, SystemCaller, context.CancellationToken);
+            await _sendService.SendAsync(accountId, dto, GetCaller(), context.CancellationToken);
             return new SendEmailResponse { Success = true };
         }
         catch (Exception ex)
@@ -503,7 +527,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         try
         {
             Guid? accountId = Guid.TryParse(request.AccountId, out var aid) ? aid : null;
-            var rules = await _ruleService.ListAsync(SystemCaller, accountId, context.CancellationToken);
+            var rules = await _ruleService.ListAsync(GetCaller(), accountId, context.CancellationToken);
             var response = new ListRulesResponse { Success = true };
             response.Rules.AddRange(rules.Select(ToRuleMessage));
             return response;
@@ -521,7 +545,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         if (!Guid.TryParse(request.RuleId, out var id))
             return new RuleResponse { Success = false, ErrorMessage = "Invalid ID." };
 
-        var rule = await _ruleService.GetAsync(id, SystemCaller, context.CancellationToken);
+        var rule = await _ruleService.GetAsync(id, GetCaller(), context.CancellationToken);
         return rule is null
             ? new RuleResponse { Success = false, ErrorMessage = "Not found." }
             : new RuleResponse { Success = true, Rule = ToRuleMessage(rule) };
@@ -542,7 +566,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
                 ConditionGroups = [],
                 Actions = []
             };
-            var rule = await _ruleService.CreateAsync(dto, SystemCaller, context.CancellationToken);
+            var rule = await _ruleService.CreateAsync(dto, GetCaller(), context.CancellationToken);
             return new RuleResponse { Success = true, Rule = ToRuleMessage(rule) };
         }
         catch (Exception ex)
@@ -567,7 +591,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
                 Priority = request.Priority,
                 StopProcessing = request.StopProcessing
             };
-            var rule = await _ruleService.UpdateAsync(id, dto, SystemCaller, context.CancellationToken);
+            var rule = await _ruleService.UpdateAsync(id, dto, GetCaller(), context.CancellationToken);
             return new RuleResponse { Success = true, Rule = ToRuleMessage(rule) };
         }
         catch (Exception ex)
@@ -585,7 +609,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
 
         try
         {
-            await _ruleService.DeleteAsync(id, SystemCaller, context.CancellationToken);
+            await _ruleService.DeleteAsync(id, GetCaller(), context.CancellationToken);
             return new DeleteRuleResponse { Success = true };
         }
         catch (Exception ex)
@@ -602,7 +626,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         {
             Guid? accountId = Guid.TryParse(request.AccountId, out var aid) ? aid : null;
             Guid? mailboxId = Guid.TryParse(request.MailboxId, out var mid) ? mid : null;
-            var count = await _ruleService.RunRulesAsync(SystemCaller, accountId, mailboxId, context.CancellationToken);
+            var count = await _ruleService.RunRulesAsync(GetCaller(), accountId, mailboxId, context.CancellationToken);
             return new RunRulesResponse { Success = true, MatchedCount = count };
         }
         catch (Exception ex)

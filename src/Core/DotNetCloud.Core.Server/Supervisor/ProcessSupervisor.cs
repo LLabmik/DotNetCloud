@@ -12,6 +12,7 @@ using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
+using DotNetCloud.Core.Server.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -43,8 +44,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly Quotas.ModuleQuotaResolver _quotas;
     private readonly ModuleEndpointAllocator _endpoints;
     private readonly ModuleOutputTail _outputTail;
+    private readonly DatabaseConnectivityState? _dbState;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
+
+    // Start/stop must be serialised per module: the batch paths take _startStopLock, but a CLI
+    // restart and the crash path can otherwise both pass the IsRunning check and spawn twice.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _moduleGates =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // Restart attempts survive the handle they were recorded on. A fresh ModuleProcessHandle is
+    // built on every start, so counting on the handle made MaxRestartAttempts unreachable and the
+    // backoff exponent always zero.
+    private readonly ConcurrentDictionary<string, int> _restartAttempts =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>When the current (or last) status reconcile pass started; used for diagnostics.</summary>
     private DateTime _lastStatusReconcileUtc = DateTime.MinValue;
@@ -57,6 +70,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     /// says it once per module rather than once per pass. An entry is dropped when the binaries show up.
     /// </summary>
     private readonly ConcurrentDictionary<string, byte> _missingModuleDirectories =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Modules with a health probe in flight. A probe that enters a restart backoff can take minutes;
+    /// the next tick must not queue another one behind it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _healthChecksInFlight =
         new(StringComparer.OrdinalIgnoreCase);
 
     public ProcessSupervisor(
@@ -75,7 +95,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         CoreDatabaseOptions database,
         Quotas.ModuleQuotaResolver quotas,
         ModuleEndpointAllocator endpoints,
-        ModuleOutputTail? outputTail = null)
+        ModuleOutputTail? outputTail = null,
+        DatabaseConnectivityState? dbState = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -95,6 +116,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         _database = database;
         _quotas = quotas;
         _endpoints = endpoints;
+        _dbState = dbState;
     }
 
     // ---- IProcessSupervisor ----
@@ -195,6 +217,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         // probe this module again from now on.
         _missingModuleDirectories.TryRemove(moduleId, out _);
 
+        // An explicit operator start is a new beginning: a module that exhausted its restart budget
+        // before the operator fixed it must not fail on its first crash again.
+        _restartAttempts.TryRemove(moduleId, out _);
+
         await StartModuleCoreAsync(discovered, cancellationToken);
     }
 
@@ -211,6 +237,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         ArgumentNullException.ThrowIfNull(moduleId);
 
         _logger.LogInformation("Restarting module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+        _restartAttempts.TryRemove(moduleId, out _);
         await StopModuleCoreAsync(moduleId, cancellationToken);
 
         var discovered = _discoveryService.DiscoverModule(moduleId);
@@ -317,7 +344,24 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
     // ---- Start / Stop Core ----
 
+    private SemaphoreSlim GetModuleGate(string moduleId) =>
+        _moduleGates.GetOrAdd(moduleId, static _ => new SemaphoreSlim(1, 1));
+
     private async Task StartModuleCoreAsync(DiscoveredModule discovered, CancellationToken cancellationToken)
+    {
+        var gate = GetModuleGate(discovered.ModuleId);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await StartModuleCoreLockedAsync(discovered, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StartModuleCoreLockedAsync(DiscoveredModule discovered, CancellationToken cancellationToken)
     {
         var moduleId = discovered.ModuleId;
 
@@ -438,13 +482,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             MaxRestartAttempts = _options.MaxRestartAttempts
         };
 
+        // Carry the attempts recorded on the previous handle so the cap and the backoff survive a
+        // restart. The cap was unreachable while the count lived on the discarded handle.
+        if (_restartAttempts.TryGetValue(moduleId, out var priorAttempts))
+        {
+            handle.SeedRestartCount(priorAttempts);
+        }
+
         handle.SetStatus(ModuleProcessStatus.Starting);
 
         // Mint a fresh credential for this launch. The module echoes it on every capability call,
         // so a process that did not come from this supervisor cannot impersonate the module.
         var moduleToken = _credentials.Issue(moduleId);
 
-        var process = SpawnModuleProcess(
+        var process = await SpawnModuleProcess(
             discovered, manifest, grpcEndpoint, moduleToken, moduleConnectionString, sandboxSchema, useLegacyLayout);
         if (process is null)
         {
@@ -523,6 +574,20 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
     private async Task StopModuleCoreAsync(string moduleId, CancellationToken cancellationToken)
     {
+        var gate = GetModuleGate(moduleId);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await StopModuleCoreLockedAsync(moduleId, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StopModuleCoreLockedAsync(string moduleId, CancellationToken cancellationToken)
+    {
         if (!_modules.TryGetValue(moduleId, out var handle))
         {
             _logger.LogDebug("Module {ModuleId} not found in supervisor", SanitizeForLog(moduleId));
@@ -584,7 +649,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
     // ---- Process Spawning ----
 
-    private Process? SpawnModuleProcess(
+    private async Task<Process?> SpawnModuleProcess(
         DiscoveredModule discovered,
         ModuleManifestData manifest,
         string grpcEndpoint,
@@ -662,7 +727,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                RedirectStandardInput = true
             };
 
             if (isDll)
@@ -670,22 +736,27 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 startInfo.ArgumentList.Add(executablePath);
             }
 
-            startInfo.Environment["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId;
-            // The contract's lifecycle service reports this in its health response, and the base
-            // class reads it from the environment because a module host has no other channel for
-            // its own version.
-            startInfo.Environment["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version;
-            startInfo.Environment[ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken;
-            // Public half only: a module can verify a user assertion but cannot mint one.
-            startInfo.Environment["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64;
-            // Socket (unix://… / net.pipe://…) or TCP (http://localhost:<port>) form, parsed by the
-            // shared host binding helper. Never rewritten to http:// here.
-            startInfo.Environment["DOTNETCLOUD_GRPC_ENDPOINT"] = ForceHttpForInternalGrpc(grpcEndpoint);
-            startInfo.Environment["DOTNETCLOUD_CORE_ENDPOINT"] = ForceHttpForInternalGrpc(BuildCoreEndpoint());
+            var moduleVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["DOTNETCLOUD_MODULE_ID"] = discovered.ModuleId,
+                // The contract's lifecycle service reports this in its health response, and the base
+                // class reads it from the environment because a module host has no other channel for
+                // its own version.
+                ["DOTNETCLOUD_MODULE_VERSION"] = manifest.Version,
+                // The credential is written to stdin below. Environment variables of one module
+                // are readable by every other process running as the same OS user.
+                [ModuleIdentityMetadata.ModuleTokenStdinEnvironmentVariable] = "1",
+                // Public half only: a module can verify a user assertion but cannot mint one.
+                ["DOTNETCLOUD_ASSERTION_PUBLIC_KEY"] = _assertions.PublicKeyBase64,
+                // Socket (unix://… / net.pipe://…) or TCP (http://localhost:<port>) form, parsed by the
+                // shared host binding helper. Never rewritten to http:// here.
+                ["DOTNETCLOUD_GRPC_ENDPOINT"] = ForceHttpForInternalGrpc(grpcEndpoint),
+                ["DOTNETCLOUD_CORE_ENDPOINT"] = ForceHttpForInternalGrpc(BuildCoreEndpoint()),
+            };
 
             // The JSON facade lives on the core's own listener, so a module backend without a gRPC
             // client reaches it at the same address under /internal/moduleapi/v1.
-            startInfo.Environment[ModuleIdentityMetadata.CoreRestEndpointEnvironmentVariable] =
+            moduleVariables[ModuleIdentityMetadata.CoreRestEndpointEnvironmentVariable] =
                 ForceHttpForInternalGrpc(BuildCoreEndpoint()) + Extensions.ModuleRestEndpointExtensions.Prefix + "/";
 
             var launchEnvironment = ModuleLaunchEnvironment.Resolve(
@@ -700,7 +771,23 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             foreach (var (name, value) in launchEnvironment.Variables)
             {
-                startInfo.Environment[name] = value;
+                moduleVariables[name] = value;
+            }
+
+            // ProcessStartInfo inherits the core process's environment. Replace it with an allow-list
+            // so a module cannot read the core connection string or core config/data directories.
+            // The module's own configuration section (Files__, Video__, …) is forwarded so settings
+            // that exist only in the core's env file still reach it.
+            ModuleChildEnvironment.Apply(startInfo, moduleVariables, discovered.ModuleId);
+
+            // Transitional compatibility: module packages built before the stdin token transport
+            // (store catalogue 0.7.6 and earlier, and sideloaded third-party hosts) read
+            // DOTNETCLOUD_MODULE_TOKEN from the environment. Supply it only when the module's own
+            // SDK cannot read stdin; fully rebuilt modules get the token on stdin alone.
+            // Remove once every packaged module ships the new SDK.
+            if (!ModuleLaunchEnvironment.SupportsStdinTokenTransport(discovered.ModuleDirectory))
+            {
+                startInfo.Environment[ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken;
             }
 
             if (launchEnvironment.Layout is { } layout)
@@ -738,6 +825,22 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             {
                 _logger.LogError(
                     "Process.Start returned null for module {ModuleId}", SanitizeForLog(discovered.ModuleId));
+                return null;
+            }
+
+            // Hand over the credential on the private pipe, then close it. The module reads the
+            // first line during startup (ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded).
+            try
+            {
+                await process.StandardInput.WriteLineAsync(moduleToken);
+                await process.StandardInput.FlushAsync();
+                process.StandardInput.Close();
+            }
+            catch (IOException ex)
+            {
+                _logger.LogError(ex,
+                    "Could not deliver the credential to module {ModuleId}", SanitizeForLog(discovered.ModuleId));
+                try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
                 return null;
             }
 
@@ -802,7 +905,33 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 if (handle.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping)
                     continue;
 
-                await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
+                // Run the probe off the loop. CheckModuleHealthAsync can await a restart backoff of
+                // up to five minutes; awaiting it here stopped every other module from being probed.
+                if (!_healthChecksInFlight.TryAdd(moduleId, 0))
+                    continue;
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Shutdown.
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(
+                            ex,
+                            "Health check for module {ModuleId} failed",
+                            SanitizeForLog(moduleId));
+                    }
+                    finally
+                    {
+                        _healthChecksInFlight.TryRemove(moduleId, out _);
+                    }
+                }, CancellationToken.None);
             }
         }
 
@@ -1039,10 +1168,28 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 DateTime.UtcNow - handle.StartedAt.Value >= _options.RestartCounterResetPeriod)
             {
                 handle.ResetRestartCount();
+                _restartAttempts.TryRemove(moduleId, out _);
             }
         }
         else
         {
+            // A database outage makes every module's health probe fail. Restarting the whole fleet
+            // on a database blip (the documented rule is to restart only on process exit) left
+            // nothing running and flooded the log; keep the process up and reap it later.
+            if (_dbState is not null && !_dbState.IsAvailable)
+            {
+                handle.ResetHealthFailures();
+                if (handle.Status != ModuleProcessStatus.Degraded)
+                {
+                    handle.SetStatus(ModuleProcessStatus.Degraded, "Database unavailable");
+                }
+
+                _logger.LogDebug(
+                    "Skipping restart of module {ModuleId}: the database is unavailable",
+                    SanitizeForLog(moduleId));
+                return;
+            }
+
             var failures = handle.RecordHealthFailure();
             _logger.LogWarning(
                 "Health check failed for module {ModuleId} ({Failures}/{Threshold})",
@@ -1245,7 +1392,10 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
         await _channelManager.RemoveChannelAsync(moduleId);
         _credentials.Revoke(moduleId);
-        handle.IncrementRestartCount();
+
+        // The handle is replaced on the next start, so the attempt count must live outside it.
+        var attempts = _restartAttempts.AddOrUpdate(moduleId, 1, static (_, current) => current + 1);
+        handle.RecordRestartAttempt(attempts);
 
         // The crashed host may have left its socket behind; a stale file blocks the re-bind.
         if (ModuleEndpoint.TryParse(handle.GrpcEndpoint, out var crashedEndpoint))
@@ -1262,7 +1412,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        if (handle.ConsecutiveRestarts >= handle.MaxRestartAttempts)
+        if (attempts >= handle.MaxRestartAttempts)
         {
             _logger.LogError(
                 "Module {ModuleId} exceeded max restart attempts ({Max}). Entering failed state.",
@@ -1272,7 +1422,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        var delay = ComputeRestartDelay(handle);
+        var delay = ComputeRestartDelay(handle.RestartPolicy, attempts);
         _logger.LogInformation(
             "Restarting module {ModuleId} in {Delay}s (attempt {Attempt}/{Max})",
             moduleId, delay.TotalSeconds, handle.ConsecutiveRestarts, handle.MaxRestartAttempts);
@@ -1299,13 +1449,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         }
     }
 
-    private TimeSpan ComputeRestartDelay(ModuleProcessHandle handle)
+    private TimeSpan ComputeRestartDelay(RestartPolicy policy, int consecutiveRestarts)
     {
-        if (handle.RestartPolicy == RestartPolicy.Immediate)
+        if (policy == RestartPolicy.Immediate)
             return TimeSpan.Zero;
 
         // Exponential backoff: initialDelay * 2^(attempt-1), capped at max
-        var exponent = Math.Max(0, handle.ConsecutiveRestarts - 1);
+        var exponent = Math.Max(0, consecutiveRestarts - 1);
         var delayMs = _options.InitialRestartDelay.TotalMilliseconds * Math.Pow(2, exponent);
         return TimeSpan.FromMilliseconds(Math.Min(delayMs, _options.MaxRestartDelay.TotalMilliseconds));
     }
@@ -1784,13 +1934,18 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             var isStoreTier = trustTiers.TryGetValue(module.ModuleId, out var trustTier)
                 && trustTier == ModuleTrustTier.Store;
 
+            // Only IDs compiled into this product may be auto-granted. A directory that appeared in
+            // modules/ without an installer record is not "bundled" just because it exists: its
+            // requests stay Pending until an administrator approves them.
+            var mayAutoGrant = BundledModules.IsBundled(module.ModuleId) && !isStoreTier;
+
             // The installer writes the same rows on install/upgrade; this pass covers modules that
             // were already on disk before the grant table existed, or added without the installer.
             var seeded = await Sandbox.ModuleGrantSeeder.EnsureGrantsAsync(
                 dbContext,
                 module.ModuleId,
                 LoadManifest(module).EffectiveCapabilities,
-                isStoreTier,
+                isStoreTier: !mayAutoGrant,
                 _logger,
                 cancellationToken);
 

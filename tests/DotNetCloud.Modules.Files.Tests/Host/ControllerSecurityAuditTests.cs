@@ -89,6 +89,25 @@ public class ControllerSecurityAuditTests
     }
 
     [TestMethod]
+    public async Task CheckFileInfo_ProofValidationEnabled_NoProofHeaders_ReturnsUnauthorized()
+    {
+        // Proof validation used to return true when both headers were absent, so anyone who got
+        // the access_token from the editor URL could read or overwrite the file with no signature.
+        var fileId = Guid.CreateVersion7();
+        var userId = Guid.CreateVersion7();
+        var tokenMock = ValidToken(fileId, userId);
+
+        var controller = CreateWopiController(
+            tokenServiceMock: tokenMock,
+            proofValidationEnabled: true);
+        SetAnonymousRequestContext(controller);
+
+        var result = await controller.CheckFileInfoAsync(fileId, "token");
+
+        Assert.IsInstanceOfType<UnauthorizedResult>(result);
+    }
+
+    [TestMethod]
     public async Task CheckFileInfo_WithinCapacity_StartsSessionAndReturnsOk()
     {
         var fileId = Guid.CreateVersion7();
@@ -394,7 +413,8 @@ public class ControllerSecurityAuditTests
     private static WopiController CreateWopiController(
         Mock<IWopiSessionTracker>? sessionTrackerMock = null,
         Mock<IWopiService>? wopiServiceMock = null,
-        Mock<IWopiTokenService>? tokenServiceMock = null)
+        Mock<IWopiTokenService>? tokenServiceMock = null,
+        bool proofValidationEnabled = false)
     {
         return new WopiController(
             wopiServiceMock?.Object ?? Mock.Of<IWopiService>(),
@@ -402,7 +422,10 @@ public class ControllerSecurityAuditTests
             Mock.Of<ICollaboraDiscoveryService>(),
             Mock.Of<IWopiProofKeyValidator>(),
             sessionTrackerMock?.Object ?? Mock.Of<IWopiSessionTracker>(),
-            TestCollaboraSettings.From(Microsoft.Extensions.Options.Options.Create(new CollaboraOptions())),
+            // Most tests exercise token/session behaviour, not proof-key signatures. Proof
+            // validation is on by default and now correctly rejects requests without the headers.
+            TestCollaboraSettings.From(Microsoft.Extensions.Options.Options.Create(
+                new CollaboraOptions { EnableProofKeyValidation = proofValidationEnabled })),
             NullLogger<WopiController>.Instance);
     }
 

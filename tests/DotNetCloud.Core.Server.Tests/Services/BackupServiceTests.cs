@@ -174,9 +174,24 @@ public class BackupServiceTests
         Assert.IsTrue(backup.Success, backup.ErrorMessage);
 
         var restoreTarget = Path.Combine(_root, "data-restored");
-        var restore = await CreateService().RestoreBackupAsync(
-            outputPath,
-            new RestoreOptions { DataDirectory = restoreTarget, RestoreDatabase = false });
+        var configTarget = Path.Combine(_root, "config-restored");
+        Directory.CreateDirectory(configTarget);
+
+        // The restore writes the archive's config files to DOTNETCLOUD_CONFIG_DIR (default
+        // /etc/dotnetcloud). Point it at a writable temp directory so the restore is complete.
+        var previousConfigDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");
+        Environment.SetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR", configTarget);
+        BackupResult restore;
+        try
+        {
+            restore = await CreateService().RestoreBackupAsync(
+                outputPath,
+                new RestoreOptions { DataDirectory = restoreTarget, RestoreDatabase = false });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR", previousConfigDir);
+        }
 
         Assert.IsTrue(restore.Success, restore.ErrorMessage);
 

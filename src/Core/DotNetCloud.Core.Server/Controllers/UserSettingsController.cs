@@ -12,7 +12,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/user-settings")]
 [Authorize(Policy = AuthorizationPolicies.RequireAuthenticated)]
-public sealed class UserSettingsController : ControllerBase
+public sealed class UserSettingsController : ApiControllerBase
 {
     private readonly IUserSettingsService _userSettingsService;
     private readonly ILogger<UserSettingsController> _logger;
@@ -57,21 +57,28 @@ public sealed class UserSettingsController : ControllerBase
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
+        // The Subsonic app password is encrypted by the core and returned only once. Writing it
+        // through the generic settings API would store plaintext and silently break the client.
+        if (string.Equals(module, Services.SubsonicCredentialService.ModuleName, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(key, Services.SubsonicCredentialService.SettingKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MANAGED_SETTING",
+                    message = "Use the Subsonic credential endpoint to create or rotate this value.",
+                },
+            });
+        }
+
         var setting = await _userSettingsService.UpsertSettingAsync(userId, module, key, dto);
 
         _logger.LogInformation("User setting {Module}:{Key} updated for user {UserId}", SanitizeForLog(module), SanitizeForLog(key), userId);
         return Ok(new { success = true, data = setting });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        userId = Guid.Empty;
-
-        var claimValue = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-
-        return claimValue is not null && Guid.TryParse(claimValue, out userId);
-    }
 
     private static string SanitizeForLog(string? value)
     {

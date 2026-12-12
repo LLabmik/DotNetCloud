@@ -8,6 +8,52 @@
 
 ---
 
+## Recent Fix — Repository audit, second pass: twenty findings fixed (2026-12-11, `chore/ponytail-audit`)
+
+Report: `docs/audits/2026-12-11-ponytail-audit-2.md`.
+
+- ✓ Chat message reads require channel membership (REST and gRPC); chat images no longer accept SVG
+  and the fetch endpoint requires authentication.
+- ✓ Files: a copy gets its own version and chunk references; chunk upload no longer allocates from
+  `Content-Length`; repeated chunk hashes complete and count every reference.
+- ✓ Files: retention purge releases quota, clears starter tombstones and publishes the delete;
+  folder listing computes subtree sizes in one query; gRPC copy/delete delegate to `FileService`.
+- ✓ MFA: the setup endpoint refuses to return a live secret; the policy now blocks `/api/` and
+  `/connect/` with 403 and covers the admin policy; a wrong TOTP code counts toward lockout; a form
+  password change revokes OpenIddict tokens.
+- ✓ Email: rule actions carry the message's folder instead of assuming INBOX.
+- ✓ Sync client: a vanished sync root no longer deletes the server library; downloads are written to a
+  temp file and renamed; a name the OS rejects no longer stops the pass; FUSE writes reach disk and
+  rename works.
+- ✓ Lean: one shared `ApiControllerBase.TryGetUserId`; four one-off Python repair scripts removed.
+- ✓ Tests: chat read authorisation (3), chat SVG rejection, MFA secret guard, MFA API policy
+  integration, copy version/chunk reference, repeated-chunk upload, folder recursive size, trash purge
+  quota/event, email rule folder, sync mass-delete guard.
+- ✓ Build: `DotNetCloud.CI.slnf`, SyncTray and Client.Core build with 0 errors. Tests: Core.Server
+  1879, Core.Auth 199, Chat 1506, Files 1028, Email 110, Client.Core 313, SyncTray 149, MFA integration 8.
+
+---
+
+## Recent Fix — Repository audit: ten findings fixed (2026-12-11, `chore/ponytail-audit`)
+
+Report: `docs/audits/2026-12-11-ponytail-audit.md`.
+
+- ✓ Public-link download counter now counts one transfer, ignores ranged continuations and does an
+  atomic check-and-increment (`PublicShareController`, `ShareService.TryIncrementDownloadCountAsync`).
+- ✓ Admin restart no longer binds the delayed shutdown to `HttpContext.RequestAborted`.
+- ✓ Gmail OAuth refresh uses one shared `HttpClient` with a 15 s timeout and the caller's token.
+- ✓ Video temp sweep runs once at a time, not once per stream request.
+- ✓ Tracks sprint velocity loads in 3 queries instead of 31.
+- ✓ The three Files settings providers share one cache helper and no longer cache a failed read over
+  the administrator's values.
+- ✓ `TracksGrpcApiClient` split into nine partial-class files by job (largest 23 KB, was 158 KB).
+- ✓ Dead `tests/SignalRPayloadValidator.cs` (99 lines, in no project) removed.
+- ✓ New tests: `PublicShareControllerTests`, `PublicShareDownloadCountTests`.
+- ✓ Build: every affected project 0 errors. Tests: Core.Server 1879/1882, Files 1024/1024, Tracks
+  303/303, Video 227/227, Email 109/109.
+
+---
+
 ## Recent Fix — Music import: FLAC tracks import far faster (2026-12-10, `fix/multiple-issues`)
 
 > Importing a FLAC library was dominated by per-track tag work, not by the database or the download. Every new

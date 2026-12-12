@@ -25,6 +25,10 @@ using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Public-link download counting keeps short-lived transfer ids per share. Without a memory cache
+// the controller cannot tell a counted transfer from a forged Range request.
+builder.Services.AddMemoryCache();
+
 // Load shared config from DOTNETCLOUD_CONFIG_DIR
 var configDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");
 if (!string.IsNullOrEmpty(configDir))
@@ -243,7 +247,9 @@ builder.Services.AddRateLimiter(limiterOptions =>
 
         limiterOptions.AddPolicy(policyName, context =>
         {
-            var userId = context.User?.FindFirst("sub")?.Value ?? "anonymous";
+            var userId = context.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                ?? context.User?.FindFirst("sub")?.Value
+                ?? "anonymous";
             var partitionKey = perDevice
                 ? $"{moduleName}:{userId}:{context.Request.Headers["X-Device-Id"].FirstOrDefault() ?? "no-device"}"
                 : $"{moduleName}:{userId}";
@@ -332,8 +338,12 @@ var app = builder.Build();
 // Adopt the core-signed end-user assertion before anything can call back into the core.
 app.UseModuleUserAssertion();
 
-// Show full exception details for debugging; remove in production.
-app.UseDeveloperExceptionPage();
+// Show full exception details for debugging only. In production this would hand server paths and
+// stack traces to every caller that hits an unexpected error.
+if (app.Environment.IsDevelopment())
+{
+    app.UseDeveloperExceptionPage();
+}
 
 // --- Middleware ---
 
@@ -352,11 +362,10 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
     ForwardedHeaders = ForwardedHeaders.XForwardedProto,
     KnownProxies = { System.Net.IPAddress.Loopback, System.Net.IPAddress.IPv6Loopback },
 });
-// Rate limiting middleware (after auth, before controllers)
-app.UseRateLimiter();
-
+// Rate limiting middleware (after auth so the partition key is the authenticated user)
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 
 // Health check endpoint

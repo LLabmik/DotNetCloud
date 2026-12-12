@@ -1797,12 +1797,18 @@ public sealed class DotNetCloudApiClient
 
     /// <summary>
     /// Disables TOTP for the current user. The authenticator key is retained so MFA can be
-    /// re-enabled later with the same authenticator entry.
+    /// re-enabled later with the same authenticator entry. A current authenticator code or
+    /// recovery code is required: a live session alone must not switch the second factor off.
     /// </summary>
     public async Task<(bool Success, string? ErrorCode, string? ErrorMessage)> DisableMfaAsync(
+        string code,
         CancellationToken ct = default)
     {
-        var response = await _http.PostAsync("api/v1/core/auth/mfa/totp/disable", null, ct);
+        var response = await _http.PostAsJsonAsync(
+            "api/v1/core/auth/mfa/totp/disable",
+            new { code },
+            JsonOptions,
+            ct);
         if (response.IsSuccessStatusCode)
         {
             return (true, null, null);

@@ -118,6 +118,14 @@ internal sealed class WholeFileBlobSweepService : BackgroundService
             if (referencedPaths.Contains(path))
                 continue;
 
+            // Re-check against live rows immediately before unlinking. The snapshot above was taken
+            // before the disk walk; a blob written and committed in between is not garbage.
+            if (await db.FileVersions.AnyAsync(v => v.StoragePath == path, cancellationToken)
+                || await db.FileNodes.AnyAsync(n => n.StoragePath == path, cancellationToken))
+            {
+                continue;
+            }
+
             try
             {
                 await storageEngine.DeleteAsync(path, cancellationToken);

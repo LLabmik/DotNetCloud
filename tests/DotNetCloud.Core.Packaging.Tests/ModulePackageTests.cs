@@ -24,6 +24,23 @@ public class ModulePackageTests
         AllowUnsigned = allowUnsigned,
     };
 
+    [TestMethod]
+    [DataRow("dotnetcloud.example", "1.0.0-/../../../../tmp/pwned")]
+    [DataRow("dotnetcloud.example", @"1.0.0\..\..\x")]
+    [DataRow("org.evil/../x", "1.0.0")]
+    public void BuildFileName_PathSeparatorInIdOrVersion_Throws(string id, string version)
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => ModulePackageFormat.BuildFileName(id, version));
+    }
+
+    [TestMethod]
+    public void BuildFileName_NormalVersion_ReturnsCanonicalName()
+    {
+        Assert.AreEqual(
+            "dotnetcloud.example-1.0.0-beta.1.dncpkg",
+            ModulePackageFormat.BuildFileName("dotnetcloud.example", "1.0.0-beta.1"));
+    }
+
     // -----------------------------------------------------------------------
     // Determinism
     // -----------------------------------------------------------------------

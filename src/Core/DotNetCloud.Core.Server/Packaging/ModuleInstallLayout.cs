@@ -102,6 +102,14 @@ internal sealed class ModuleInstallLayout
             }
 
             target = Path.Combine(previousRoot, version ?? "unknown");
+
+            // The version comes from a package manifest: the retained slot must stay inside the
+            // rollback directory (a value containing ".." would otherwise walk out of it).
+            if (!PathContainment.TryResolveWithin(previousRoot, target, out _))
+            {
+                throw new ModulePackageException(
+                    $"Module version '{version}' resolves outside the rollback directory.");
+            }
         }
         else
         {

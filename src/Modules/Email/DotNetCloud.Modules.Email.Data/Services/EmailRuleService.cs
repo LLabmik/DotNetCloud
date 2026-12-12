@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Errors;
@@ -74,7 +75,15 @@ public sealed class EmailRuleService : IEmailRuleService
         {
             var group = new EmailRuleConditionGroup { MatchMode = cg.MatchMode };
             foreach (var c in cg.Conditions)
+            {
+                if (c.Operator == EmailRuleOperator.Regex)
+                {
+                    ValidateRegexPattern(c.Value);
+                }
+
                 group.Conditions.Add(new EmailRuleCondition { Field = c.Field, Operator = c.Operator, Value = c.Value });
+            }
+
             rule.ConditionGroups.Add(group);
         }
 
@@ -160,7 +169,16 @@ public sealed class EmailRuleService : IEmailRuleService
             .OrderBy(r => r.Priority)
             .ToListAsync(ct);
 
-        var appliedActions = new List<EmailAction>();
+        // The provider id of the message's folder travels with every action: IMAP UIDs are
+        // numbered per folder, so acting on INBOX with an id from another folder would hit an
+        // unrelated message.
+        var mailboxProviderId = message.MailboxId is Guid mailboxId
+            ? await _db.EmailMailboxes
+                .AsNoTracking()
+                .Where(m => m.Id == mailboxId)
+                .Select(m => m.ProviderId)
+                .FirstOrDefaultAsync(ct)
+            : null;
 
         foreach (var rule in rules)
         {
@@ -171,11 +189,10 @@ public sealed class EmailRuleService : IEmailRuleService
                     {
                         ActionType = a.ActionType,
                         MessageProviderIds = new List<string> { message.ProviderMessageId },
+                        MailboxProviderId = mailboxProviderId,
                         TargetValue = a.TargetValue
                     })
                     .ToList();
-
-                appliedActions.AddRange(actions);
 
                 triggered.Add(new EmailRuleTriggeredEvent
                 {
@@ -189,17 +206,19 @@ public sealed class EmailRuleService : IEmailRuleService
                         .ToList()
                 });
 
-                // Apply actions via provider
-                if (appliedActions.Count > 0)
+                // Apply only this rule's actions. Passing the accumulated list re-issued the first
+                // rule's move for every later rule, and the second move always failed.
+                if (actions.Count > 0)
                 {
                     var provider = _providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
                     if (provider is not null)
                     {
                         try
                         {
-                            await provider.ApplyActionsAsync(account, appliedActions, ct);
+                            await provider.ApplyActionsAsync(account, actions, ct);
+                            await ApplyLocalActionStateAsync(message, account, rule.Actions, ct);
                             _logger.LogInformation("Rule '{RuleName}' applied {ActionCount} actions to message {MessageId}",
-                                rule.Name, appliedActions.Count, message.Id);
+                                rule.Name, actions.Count, message.Id);
                         }
                         catch (Exception ex)
                         {
@@ -214,7 +233,56 @@ public sealed class EmailRuleService : IEmailRuleService
             }
         }
 
+        message.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
         return triggered;
+    }
+
+    /// <summary>
+    /// Mirrors the actions that were applied to the IMAP server onto the local row, so the UI stops
+    /// showing moved/read mail in its old state.
+    /// </summary>
+    private async Task ApplyLocalActionStateAsync(
+        EmailMessage message,
+        EmailAccount account,
+        IEnumerable<EmailRuleAction> actions,
+        CancellationToken ct)
+    {
+        foreach (var action in actions)
+        {
+            switch (action.ActionType)
+            {
+                case EmailRuleActionType.MarkRead:
+                    message.IsRead = true;
+                    break;
+                case EmailRuleActionType.MarkUnread:
+                    message.IsRead = false;
+                    break;
+                case EmailRuleActionType.Star:
+                    message.IsStarred = true;
+                    break;
+                case EmailRuleActionType.Unstar:
+                    message.IsStarred = false;
+                    break;
+                case EmailRuleActionType.Archive:
+                case EmailRuleActionType.MoveToFolder:
+                    var targetName = action.ActionType == EmailRuleActionType.Archive
+                        ? "Archive"
+                        : action.TargetValue;
+
+                    if (string.IsNullOrWhiteSpace(targetName))
+                        break;
+
+                    var targetMailbox = await _db.EmailMailboxes.FirstOrDefaultAsync(
+                        m => m.AccountId == account.Id
+                             && (m.ProviderId == targetName || m.DisplayName == targetName),
+                        ct);
+
+                    if (targetMailbox is not null)
+                        message.MailboxId = targetMailbox.Id;
+                    break;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -233,9 +301,15 @@ public sealed class EmailRuleService : IEmailRuleService
 
         foreach (var account in accounts)
         {
-            // Get recent unread messages
-            var messages = await _db.EmailMessages
-                .Where(m => m.AccountId == account.Id && !m.IsRead && !m.IsDeleted)
+            // Get recent unread messages, including attachments so HasAttachment rules work.
+            var messageQuery = _db.EmailMessages
+                .Include(m => m.Attachments)
+                .Where(m => m.AccountId == account.Id && !m.IsRead && !m.IsDeleted);
+
+            if (mailboxId.HasValue)
+                messageQuery = messageQuery.Where(m => m.MailboxId == mailboxId.Value);
+
+            var messages = await messageQuery
                 .OrderByDescending(m => m.DateReceived)
                 .Take(200)
                 .ToListAsync(ct);
@@ -308,9 +382,42 @@ public sealed class EmailRuleService : IEmailRuleService
             EmailRuleOperator.EndsWith =>
                 value.EndsWith(condition.Value, StringComparison.OrdinalIgnoreCase),
             EmailRuleOperator.Regex =>
-                System.Text.RegularExpressions.Regex.IsMatch(value, condition.Value, System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                IsRegexMatch(value, condition.Value),
             _ => false
         };
+    }
+
+    // A rule pattern is user-supplied and runs on every incoming message. Without a timeout a
+    // pattern such as (a+)+$ pins the single email module process and stalls every mailbox sync.
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    private static bool IsRegexMatch(string value, string pattern)
+    {
+        try
+        {
+            return Regex.IsMatch(value, pattern, RegexOptions.IgnoreCase, RegexTimeout);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            // A rule saved before validation existed must not break message processing.
+            return false;
+        }
+    }
+
+    private static void ValidateRegexPattern(string pattern)
+    {
+        try
+        {
+            _ = new Regex(pattern, RegexOptions.IgnoreCase, RegexTimeout);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ArgumentException($"Invalid regular expression in rule condition: {ex.Message}", nameof(pattern), ex);
+        }
     }
 
     private static string? GetFieldValue(EmailRuleField field, EmailMessage message)

@@ -22,6 +22,7 @@ public class EmailController : EmailControllerBase
     private readonly IEmailSyncService _syncService;
     private readonly IAttachmentStorage _attachmentStorage;
     private readonly IFileValidationService _fileValidation;
+    private readonly IEnumerable<IEmailProvider> _providers;
     private readonly EmailDbContext _db;
     private readonly ILogger<EmailController> _logger;
 
@@ -35,6 +36,7 @@ public class EmailController : EmailControllerBase
         IEmailSyncService syncService,
         IAttachmentStorage attachmentStorage,
         IFileValidationService fileValidation,
+        IEnumerable<IEmailProvider> providers,
         EmailDbContext db,
         ILogger<EmailController> logger)
     {
@@ -44,6 +46,7 @@ public class EmailController : EmailControllerBase
         _syncService = syncService;
         _attachmentStorage = attachmentStorage;
         _fileValidation = fileValidation;
+        _providers = providers;
         _db = db;
         _logger = logger;
     }
@@ -586,6 +589,61 @@ public class EmailController : EmailControllerBase
             Response.Headers.Append("Content-Disposition", $"{disposition}; filename=\"{attachment.FileName}\"");
 
             return File(stream, attachment.ContentType, attachment.FileName);
+        }
+        catch (ValidationException ex)
+        {
+            return BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
+        }
+    }
+
+    /// <summary>Request body for marking a message read or unread.</summary>
+    public sealed record SetMessageReadRequest(bool IsRead);
+
+    /// <summary>Marks a message read or unread on the mail server and in the local mailbox.</summary>
+    [HttpPatch("messages/{id:guid}/read")]
+    public async Task<IActionResult> SetMessageRead(Guid id, [FromBody] SetMessageReadRequest request)
+    {
+        try
+        {
+            var caller = GetAuthenticatedCaller();
+            var message = await _db.EmailMessages
+                .FirstOrDefaultAsync(m => m.Id == id && !m.IsDeleted);
+
+            if (message is null)
+                return NotFound(ErrorEnvelope("message_not_found", "Message not found."));
+
+            var account = await _db.EmailAccounts
+                .FirstOrDefaultAsync(a => a.Id == message.AccountId && a.OwnerId == caller.UserId);
+
+            if (account is null)
+                return NotFound(ErrorEnvelope(ErrorCodes.EmailAccountNotFound, "Message not found."));
+
+            var mailbox = message.MailboxId is Guid mailboxId
+                ? await _db.EmailMailboxes.AsNoTracking().FirstOrDefaultAsync(m => m.Id == mailboxId)
+                : null;
+
+            var provider = _providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
+            if (provider is not null)
+            {
+                await provider.ApplyActionsAsync(
+                    account,
+                    [
+                        new EmailAction
+                        {
+                            ActionType = request.IsRead
+                                ? EmailRuleActionType.MarkRead
+                                : EmailRuleActionType.MarkUnread,
+                            MessageProviderIds = [message.ProviderMessageId],
+                            MailboxProviderId = mailbox?.ProviderId
+                        }
+                    ]);
+            }
+
+            message.IsRead = request.IsRead;
+            message.UpdatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(HttpContext.RequestAborted);
+
+            return Ok(Envelope(new { message.Id, message.IsRead }));
         }
         catch (ValidationException ex)
         {

@@ -92,10 +92,50 @@ public class OrganizationsController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Name))
             return BadRequest(new { success = false, error = new { code = "VALIDATION", message = "Name is required." } });
 
+        var name = dto.Name.Trim();
+
+        // The unique index covers soft-deleted rows. Reuse a deleted organization with the same name
+        // instead of failing the insert with a unique-constraint error.
+        var existing = await _db.Organizations
+            .IgnoreQueryFilters()
+            .AsTracking()
+            .FirstOrDefaultAsync(o => o.Name == name, ct);
+
+        if (existing is not null)
+        {
+            if (!existing.IsDeleted)
+            {
+                return Conflict(new
+                {
+                    success = false,
+                    error = new { code = "NAME_CONFLICT", message = $"An organization named '{name}' already exists." }
+                });
+            }
+
+            existing.IsDeleted = false;
+            existing.DeletedAt = null;
+            existing.Description = dto.Description?.Trim();
+            await _db.SaveChangesAsync(ct);
+
+            _logger.LogInformation("Organization '{Name}' ({Id}) reactivated by admin", SanitizeForLog(existing.Name), existing.Id);
+
+            return Created($"api/v1/core/admin/organizations/{existing.Id}", new
+            {
+                success = true,
+                data = new OrganizationDto
+                {
+                    Id = existing.Id,
+                    Name = existing.Name,
+                    Description = existing.Description,
+                    CreatedAt = existing.CreatedAt
+                }
+            });
+        }
+
         var org = new Organization
         {
             Id = Guid.CreateVersion7(),
-            Name = dto.Name.Trim(),
+            Name = name,
             Description = dto.Description?.Trim(),
             CreatedAt = DateTime.UtcNow
         };

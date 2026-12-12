@@ -327,9 +327,6 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedAccessException("Invalid credentials.");
         }
 
-        // Reset failed count on successful password check
-        await _userManager.ResetAccessFailedCountAsync(user);
-
         // If user has MFA enabled and no TOTP code was supplied, signal that MFA is required
         if (await _userManager.GetTwoFactorEnabledAsync(user) &&
             string.IsNullOrEmpty(request.TotpCode))
@@ -347,10 +344,17 @@ public sealed class AuthService : IAuthService
 
             if (!totpValid)
             {
+                // Count the failure: a wrong code must move the account toward lockout just
+                // like a wrong password. Resetting the counter below would otherwise let an
+                // attacker brute-force the six-digit code forever with a phished password.
+                await _userManager.AccessFailedAsync(user);
                 _logger.LogWarning("Login failed: invalid TOTP code for user {UserId}", user.Id);
                 throw new UnauthorizedAccessException("Invalid MFA code.");
             }
         }
+
+        // Every credential step succeeded — only now clear the failure counter.
+        await _userManager.ResetAccessFailedCountAsync(user);
 
         // In closed system mode, do not issue tokens until password is changed
         if (user.PasswordChangeRequired)
@@ -424,35 +428,6 @@ public sealed class AuthService : IAuthService
     }
 
     /// <inheritdoc/>
-    public async Task<TokenResponse> RefreshTokenAsync(RefreshTokenRequest request, CallerContext caller)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        // Validate the refresh token exists and is not revoked
-        var token = await _tokenManager.FindByReferenceIdAsync(request.RefreshToken);
-        if (token is null)
-        {
-            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
-        }
-
-        var status = await _tokenManager.GetStatusAsync(token);
-        if (status != OpenIddictConstants.Statuses.Valid)
-        {
-            throw new UnauthorizedAccessException("Refresh token has been revoked or is no longer valid.");
-        }
-
-        // Real token issuance happens at the HTTP endpoint layer.
-        // Return placeholder; the endpoint layer uses OpenIddict to issue new tokens.
-        return new TokenResponse
-        {
-            AccessToken = string.Empty,
-            RefreshToken = string.Empty,
-            ExpiresIn = 0,
-            TokenType = "Bearer",
-        };
-    }
-
-    /// <inheritdoc/>
     public async Task<bool> ConfirmEmailAsync(Guid userId, string token)
     {
         var user = await _userManager.FindByIdAsync(userId.ToString());
@@ -515,7 +490,9 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to send password reset email to {Email}", user.Email);
+            // Never put the address in the log event: it is attacker-supplied on the forgot-password
+            // path and the repo rule forbids logging account identifiers at all.
+            _logger.LogError(ex, "Failed to send a password reset email.");
         }
     }
 

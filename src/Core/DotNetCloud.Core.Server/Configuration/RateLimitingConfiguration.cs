@@ -42,6 +42,17 @@ public sealed class RateLimitingOptions
     public int AuthenticatedWindowSeconds { get; set; } = 60;
 
     /// <summary>
+    /// Gets or sets the per-IP limit for anonymous public-share link access (password guessing).
+    /// Defaults to 30 requests per window.
+    /// </summary>
+    public int PublicSharePermitLimit { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets the public-share limit window in seconds. Defaults to 60.
+    /// </summary>
+    public int PublicShareWindowSeconds { get; set; } = 60;
+
+    /// <summary>
     /// Gets or sets per-module rate limits (module name → permits per window).
     /// </summary>
     public Dictionary<string, ModuleRateLimitConfig> ModuleLimits { get; set; } = new();
@@ -127,6 +138,22 @@ public static class RateLimitingConfiguration
                 if (!IsRateLimitedPath(context))
                 {
                     return RateLimitPartition.GetNoLimiter(string.Empty);
+                }
+
+                // Public share links are anonymous and password-protected links can be guessed. They
+                // get their own tighter per-IP bucket instead of the general anonymous allowance.
+                if (context.Request.Path.StartsWithSegments("/api/v1/files/public/shares"))
+                {
+                    var shareClientIp = GetClientIpAddress(context);
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: $"public-share:{shareClientIp}",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = options.PublicSharePermitLimit,
+                            Window = TimeSpan.FromSeconds(options.PublicShareWindowSeconds),
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                            QueueLimit = 0
+                        });
                 }
 
                 var isAuthenticated = context.User?.Identity?.IsAuthenticated == true;
@@ -323,6 +350,9 @@ public static class RateLimitingConfiguration
     [
         "/api/",
         "/auth/session/",
+        // OpenIddict endpoints: /connect/device is unauthenticated and writes a row per call, and
+        // token/refresh handling is otherwise free to hammer.
+        "/connect/",
     ];
 
     private static bool IsRateLimitedPath(HttpContext context)
@@ -346,15 +376,9 @@ public static class RateLimitingConfiguration
 
     private static string GetClientIpAddress(HttpContext context)
     {
-        // Check for forwarded headers first (reverse proxy scenario)
-        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-        if (!string.IsNullOrEmpty(forwardedFor))
-        {
-            // Take the first IP which is the client's original IP
-            var firstIp = forwardedFor.Split(',', StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-            return firstIp;
-        }
-
+        // Use the connection address, never the raw header. UseForwardedHeaders has already
+        // rewritten RemoteIpAddress for trusted proxies, so this stays proxy-correct while a
+        // caller cannot pick its own rate-limit bucket by forging X-Forwarded-For.
         return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
     }
 

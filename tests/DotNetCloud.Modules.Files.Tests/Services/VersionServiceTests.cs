@@ -273,6 +273,34 @@ public class VersionServiceTests
     }
 
     [TestMethod]
+    public async Task DeleteVersionAsync_NewestVersion_ThrowsInvalidOperationException()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var (node, _, _) = SeedFileWithVersion(db, userId);
+
+        var v2 = new FileVersion
+        {
+            FileNodeId = node.Id,
+            VersionNumber = 2,
+            Size = 200,
+            ContentHash = "hash_v2",
+            StoragePath = "files/v2",
+            CreatedByUserId = userId
+        };
+        db.FileVersions.Add(v2);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+
+        // The newest version is what a download serves; deleting it silently fell back to v1.
+        await Assert.ThrowsExactlyAsync<Core.Errors.InvalidOperationException>(
+            () => service.DeleteVersionAsync(v2.Id, UserCaller(userId)));
+
+        Assert.IsNotNull(await db.FileVersions.FindAsync(v2.Id));
+    }
+
+    [TestMethod]
     public async Task DeleteAllVersionsAsync_MultipleVersions_KeepsNewestAndDecrementsRefcount()
     {
         using var db = CreateContext();

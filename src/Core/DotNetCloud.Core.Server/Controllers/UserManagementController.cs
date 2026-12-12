@@ -1,5 +1,7 @@
 using DotNetCloud.Core.Auth.Authorization;
 using DotNetCloud.Core.Auth.Extensions;
+using DotNetCloud.Core.Auth.Security;
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Entities.Identity;
@@ -9,6 +11,7 @@ using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace DotNetCloud.Core.Server.Controllers;
 
@@ -18,13 +21,15 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/users")]
 [Authorize]
-public class UserManagementController : ControllerBase
+public class UserManagementController : ApiControllerBase
 {
     private readonly IUserManagementService _userManagementService;
     private readonly IFileValidationService _fileValidation;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<UserManagementController> _logger;
+    private readonly IMemoryCache? _cache;
+    private readonly IAccountCredentialInvalidator? _credentialInvalidator;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UserManagementController"/> class.
@@ -34,13 +39,17 @@ public class UserManagementController : ControllerBase
         IFileValidationService fileValidation,
         UserManager<ApplicationUser> userManager,
         IAuditLogger auditLogger,
-        ILogger<UserManagementController> logger)
+        ILogger<UserManagementController> logger,
+        IMemoryCache? cache = null,
+        IAccountCredentialInvalidator? credentialInvalidator = null)
     {
         _userManagementService = userManagementService ?? throw new ArgumentNullException(nameof(userManagementService));
         _fileValidation = fileValidation ?? throw new ArgumentNullException(nameof(fileValidation));
         _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _cache = cache;
+        _credentialInvalidator = credentialInvalidator;
     }
 
     /// <summary>
@@ -306,11 +315,28 @@ public class UserManagementController : ControllerBase
         _logger.LogInformation("Roles updated for user {UserId}: added [{Added}], removed [{Removed}]",
             userId, string.Join(", ", toAdd), string.Join(", ", toRemove));
 
+        await InvalidateAuthorizationCacheAsync(userId);
+
         return Ok(new
         {
             success = true,
             data = new { roles = await _userManager.GetRolesAsync(user) }
         });
+    }
+
+    /// <summary>
+    /// Evicts the cached per-user claims and invalidates the user's existing tokens and cookie
+    /// tickets, so a role removal takes effect immediately instead of after the 5-minute cache TTL.
+    /// </summary>
+    private async Task InvalidateAuthorizationCacheAsync(Guid userId)
+    {
+        _cache?.Remove(DotNetCloudClaimsTransformation.GetCacheKey(userId.ToString()));
+
+        if (_credentialInvalidator is not null)
+        {
+            await _credentialInvalidator.InvalidateAsync(
+                userId, "role changed", HttpContext.RequestAborted);
+        }
     }
 
     /// <summary>
@@ -336,6 +362,8 @@ public class UserManagementController : ControllerBase
         }
 
         _logger.LogInformation("Role '{Role}' removed from user {UserId}", roleName, userId);
+
+        await InvalidateAuthorizationCacheAsync(userId);
 
         return Ok(new
         {
@@ -513,12 +541,6 @@ public class UserManagementController : ControllerBase
             : Path.Combine(Directory.GetCurrentDirectory(), "storage", "avatars");
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private bool IsCurrentUser(Guid userId)
     {

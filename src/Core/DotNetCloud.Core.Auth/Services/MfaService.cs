@@ -17,7 +17,12 @@ namespace DotNetCloud.Core.Auth.Services;
 public sealed class MfaService : IMfaService
 {
     private const int BackupCodeCount = 10;
-    private const int BackupCodeLength = 8;
+    private const int BackupCodeLength = 10;
+    private const string BackupCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    // A salted, deliberately-slow PBKDF2 hash. The old bare SHA-256 let a leaked table be
+    // brute-forced offline in minutes; this makes each guess expensive even with the data.
+    private static readonly PasswordHasher<ApplicationUser> BackupCodeHasher = new();
 
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly CoreDbContext _dbContext;
@@ -40,6 +45,16 @@ public sealed class MfaService : IMfaService
     public async Task<TotpSetupResponse> GetTotpSetupAsync(Guid userId)
     {
         var user = await FindUserAsync(userId);
+
+        // A live authenticator key must never be readable through this path: anyone holding a
+        // stolen session could copy the seed and satisfy MFA forever. Re-setup requires
+        // disabling MFA first (or using the regenerate path while it is off).
+        if (await _userManager.GetTwoFactorEnabledAsync(user))
+        {
+            throw new InvalidOperationException(
+                "The authenticator key cannot be read while two-factor authentication is enabled.");
+        }
+
         return await BuildSetupResponseAsync(user);
     }
 
@@ -149,11 +164,14 @@ public sealed class MfaService : IMfaService
     /// <inheritdoc/>
     public async Task<bool> UseBackupCodeAsync(Guid userId, string code)
     {
-        var hash = HashCode(code);
-
-        var backupCode = await _dbContext.UserBackupCodes
+        // Hashes are salted, so the stored value cannot be compared in the query; check the
+        // (at most ten) unused codes for this user instead.
+        var unusedCodes = await _dbContext.UserBackupCodes
             .AsTracking()
-            .FirstOrDefaultAsync(c => c.UserId == userId && c.CodeHash == hash && !c.IsUsed);
+            .Where(c => c.UserId == userId && !c.IsUsed)
+            .ToListAsync();
+
+        var backupCode = unusedCodes.FirstOrDefault(c => VerifyCode(c.CodeHash, code));
 
         if (backupCode is null)
         {
@@ -189,6 +207,77 @@ public sealed class MfaService : IMfaService
 
         _logger.LogInformation(
             "MFA disabled for user {UserId}; authenticator key retained for reuse", userId);
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> VerifyReauthenticationAsync(Guid userId, string? password, string? code)
+    {
+        if (string.IsNullOrWhiteSpace(password) && string.IsNullOrWhiteSpace(code))
+        {
+            return false;
+        }
+
+        var user = await FindUserAsync(userId);
+
+        if (await _userManager.IsLockedOutAsync(user))
+        {
+            _logger.LogWarning("Re-authentication refused for user {UserId}: the account is locked out", userId);
+            return false;
+        }
+
+        var verified = false;
+
+        if (!string.IsNullOrWhiteSpace(code))
+        {
+            verified = await VerifyTotpAsync(userId, code)
+                || (LooksLikeBackupCode(code) && await UseBackupCodeAsync(userId, code));
+        }
+        else if (!string.IsNullOrWhiteSpace(password))
+        {
+            verified = await _userManager.CheckPasswordAsync(user, password);
+        }
+
+        if (verified)
+        {
+            await _userManager.ResetAccessFailedCountAsync(user);
+            return true;
+        }
+
+        // The same failure budget as the login endpoint. Without it a stolen session could guess the
+        // account password (or a 6-digit code) at the authenticated rate limit with no lockout.
+        await _userManager.AccessFailedAsync(user);
+        _logger.LogWarning("Re-authentication failed for user {UserId}", userId);
+        return false;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="code"/> has the shape of a generated
+    /// recovery code. Lets callers skip the ten PBKDF2 verifications for ordinary 6-digit guesses.
+    /// </summary>
+    /// <param name="code">The submitted verification code.</param>
+    /// <returns>True when the value can only be a recovery code.</returns>
+    public static bool LooksLikeBackupCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return false;
+        }
+
+        var normalized = NormalizeCode(code);
+        if (normalized.Length != BackupCodeLength)
+        {
+            return false;
+        }
+
+        foreach (var ch in normalized)
+        {
+            if (BackupCodeAlphabet.IndexOf(ch) < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // ---------------------------------------------------------------------------
@@ -229,22 +318,25 @@ public sealed class MfaService : IMfaService
         };
     }
 
-    private static string HashCode(string code)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(code.ToUpperInvariant()));
-        return Convert.ToHexString(bytes);
-    }
+    private static string NormalizeCode(string code) =>
+        code.Trim().Replace("-", string.Empty).Replace(" ", string.Empty).ToUpperInvariant();
+
+    private static string HashCode(string code) =>
+        BackupCodeHasher.HashPassword(null!, NormalizeCode(code));
+
+    private static bool VerifyCode(string storedHash, string code) =>
+        BackupCodeHasher.VerifyHashedPassword(null!, storedHash, NormalizeCode(code))
+        != PasswordVerificationResult.Failed;
 
     private static string GenerateRandomCode(int length)
     {
-        const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         var result = new char[length];
         using var rng = RandomNumberGenerator.Create();
         var buffer = new byte[length];
         rng.GetBytes(buffer);
         for (var i = 0; i < length; i++)
         {
-            result[i] = chars[buffer[i] % chars.Length];
+            result[i] = BackupCodeAlphabet[buffer[i] % BackupCodeAlphabet.Length];
         }
 
         return new string(result);

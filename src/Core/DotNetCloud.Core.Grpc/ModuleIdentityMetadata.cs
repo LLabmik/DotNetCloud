@@ -28,9 +28,64 @@ public static class ModuleIdentityMetadata
     public const string ModuleTokenHeader = "dnc-module-token";
 
     /// <summary>
-    /// The environment variable the process supervisor uses to hand a module host its token.
+    /// The environment variable used by developer runs to hand a module host its token.
+    /// The supervisor now writes the token to the child's standard input instead, because an
+    /// environment variable is readable by every process running as the same OS user.
     /// </summary>
     public const string ModuleTokenEnvironmentVariable = "DOTNETCLOUD_MODULE_TOKEN";
+
+    /// <summary>
+    /// Non-secret marker set by the supervisor when it delivers the token on the child's stdin.
+    /// Without it a host started by a test harness or container would block reading stdin.
+    /// </summary>
+    public const string ModuleTokenStdinEnvironmentVariable = "DOTNETCLOUD_MODULE_TOKEN_STDIN";
+
+    private static string? _moduleToken;
+    private static int _stdinReadAttempted;
+
+    /// <summary>
+    /// Returns the supervisor-issued module token, if one has been provided.
+    /// </summary>
+    public static string? GetModuleToken() =>
+        _moduleToken ?? Environment.GetEnvironmentVariable(ModuleTokenEnvironmentVariable);
+
+    /// <summary>
+    /// Reads the module token from the first line of standard input when the host was launched by
+    /// the supervisor. Safe to call more than once; a no-op for developer runs and the core.
+    /// </summary>
+    public static void ReadTokenFromStandardInputIfNeeded()
+    {
+        if (_moduleToken is not null)
+            return;
+
+        if (Environment.GetEnvironmentVariable(ModuleTokenEnvironmentVariable) is { Length: > 0 })
+            return;
+
+        if (Interlocked.Exchange(ref _stdinReadAttempted, 1) != 0)
+            return;
+
+        try
+        {
+            // Only the supervisor sets this marker. A test harness or container may redirect
+            // stdin without ever writing or closing it, and ReadLine would then block startup.
+            if (!string.Equals(
+                    Environment.GetEnvironmentVariable(ModuleTokenStdinEnvironmentVariable),
+                    "1",
+                    StringComparison.Ordinal)
+                || !Console.IsInputRedirected)
+            {
+                return;
+            }
+
+            var line = Console.In.ReadLine();
+            if (!string.IsNullOrWhiteSpace(line))
+                _moduleToken = line.Trim();
+        }
+        catch (IOException)
+        {
+            // No stdin (developer run, or the pipe closed); fall back to the environment.
+        }
+    }
 
     /// <summary>
     /// The metadata key carrying a core-signed assertion of the end user a module is acting for.
@@ -69,7 +124,7 @@ public static class ModuleIdentityMetadata
 
         var metadata = new Metadata { { ModuleIdHeader, moduleId } };
 
-        var token = Environment.GetEnvironmentVariable(ModuleTokenEnvironmentVariable);
+        var token = GetModuleToken();
         if (!string.IsNullOrEmpty(token))
         {
             metadata.Add(ModuleTokenHeader, token);

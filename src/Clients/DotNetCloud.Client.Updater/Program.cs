@@ -49,6 +49,41 @@ try
         return 1;
     }
 
+    // This helper runs elevated and its arguments come from whoever launched it. Restrict the write
+    // and relaunch targets to the real installation so the vendor signature cannot be used as a
+    // generic "write to System32 and run my exe as admin" tool.
+    var fullTarget = Path.GetFullPath(target!);
+    if (!IsMachineInstallLocation(fullTarget))
+    {
+        Log($"Refusing target in a user-writable location: {fullTarget}");
+        return 3;
+    }
+
+    if (!File.Exists(Path.Combine(fullTarget, "dotnetcloud-sync-tray.exe")))
+    {
+        Log($"Refusing target that is not a DotNetCloud install: {fullTarget}");
+        return 3;
+    }
+
+    var fullExe = Path.GetFullPath(exe!);
+    if (!IsWithin(fullTarget, fullExe))
+    {
+        Log($"Refusing to launch an executable outside the install directory: {fullExe}");
+        return 3;
+    }
+
+    var fullSource = Path.GetFullPath(source!);
+    if (!Directory.Exists(fullSource))
+    {
+        Log($"Update source directory not found: {fullSource}");
+        return 4;
+    }
+
+    if (IsWithin(fullTarget, fullSource) || IsWithin(fullSource, fullTarget))
+    {
+        Log("Update source and target must be separate directories.");
+        return 3;
+    }
     if (!string.IsNullOrWhiteSpace(pid) && int.TryParse(pid, out var processId))
     {
         Log($"Waiting for process {processId} to exit…");
@@ -64,12 +99,12 @@ try
         }
     }
 
-    Log($"Copying files from {source} to {target}…");
-    CopyDirectory(source, target);
+    Log($"Copying files from {fullSource} to {fullTarget}…");
+    CopyDirectory(fullSource, fullTarget);
     Log("Copy complete.");
 
-    Log($"Launching {exe}.");
-    Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+    Log($"Launching {fullExe}.");
+    Process.Start(new ProcessStartInfo(fullExe) { UseShellExecute = true });
     Log("Launch initiated.");
     return 0;
 }
@@ -107,17 +142,53 @@ static void CopyDirectory(string source, string target)
 
     foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
     {
+        // Never follow reparse points/symlinks out of the payload.
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            continue;
+
         var relative = Path.GetRelativePath(source, dir);
-        Directory.CreateDirectory(Path.Combine(target, relative));
+        var destination = Path.Combine(target, relative);
+        if (!IsWithin(target, Path.GetFullPath(destination)))
+            throw new InvalidOperationException($"Directory escapes the install root: {relative}");
+
+        Directory.CreateDirectory(destination);
     }
 
     foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
     {
+        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+            continue;
+
         var relative = Path.GetRelativePath(source, file);
         var destination = Path.Combine(target, relative);
+        if (!IsWithin(target, Path.GetFullPath(destination)))
+            throw new InvalidOperationException($"File escapes the install root: {relative}");
+
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         CopyFileWithRetry(file, destination);
     }
+}
+
+static bool IsMachineInstallLocation(string path) =>
+    new[]
+    {
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        Path.GetTempPath(),
+    }.All(root => string.IsNullOrEmpty(root) || !IsWithin(root, path));
+
+static bool IsWithin(string root, string candidate)
+{
+    var fullRoot = Path.GetFullPath(root);
+    var fullCandidate = Path.GetFullPath(candidate);
+    var prefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+        ? fullRoot
+        : fullRoot + Path.DirectorySeparatorChar;
+
+    return string.Equals(fullCandidate, fullRoot, StringComparison.OrdinalIgnoreCase)
+        || fullCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
 }
 
 static void CopyFileWithRetry(string sourceFile, string destinationFile)

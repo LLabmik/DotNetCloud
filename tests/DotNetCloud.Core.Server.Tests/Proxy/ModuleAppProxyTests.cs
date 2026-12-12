@@ -5,6 +5,7 @@ using DotNetCloud.Core.Server.Proxy;
 using DotNetCloud.Core.Server.Supervisor;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotNetCloud.Core.Server.Tests.Proxy;
 
@@ -467,29 +468,35 @@ public class ModuleAppProxyTests
         new(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), TimeProvider.System);
 
     [TestMethod]
-    public void TryAdoptFrameTicket_HeaderForThisModule_AdoptsTheUser()
+    public async Task TryAdoptFrameTicket_HeaderForThisModule_AdoptsTheUser()
     {
         var service = CreateTicketService();
         var userId = Guid.CreateVersion7();
-        var context = new DefaultHttpContext();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
         context.Request.Path = $"/apps/{ModuleId}/";
         context.Request.Headers[ModuleAppProxy.FrameTicketHeader] = service.Issue(userId, ModuleId);
 
-        Assert.IsTrue(ModuleAppProxy.TryAdoptFrameTicket(context, ModuleId, service));
+        Assert.IsTrue(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
         Assert.AreEqual(userId.ToString(), context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
         Assert.AreEqual(userId.ToString(), context.User.FindFirst("sub")?.Value);
     }
 
     [TestMethod]
-    public void TryAdoptFrameTicket_QueryForAnotherModule_IsRejected()
+    public async Task TryAdoptFrameTicket_QueryForAnotherModule_IsRejected()
     {
         var service = CreateTicketService();
-        var context = new DefaultHttpContext();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
         context.Request.Path = $"/apps/{ModuleId}/";
         context.Request.QueryString = new QueryString(
             $"?{ModuleAppProxy.FrameTicketQuery}={Uri.EscapeDataString(service.Issue(Guid.CreateVersion7(), "dotnetcloud.email"))}");
 
-        Assert.IsFalse(ModuleAppProxy.TryAdoptFrameTicket(context, ModuleId, service));
+        Assert.IsFalse(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
         Assert.IsFalse(context.User.Identity?.IsAuthenticated ?? false);
     }
 

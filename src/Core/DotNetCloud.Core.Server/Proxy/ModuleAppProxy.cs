@@ -8,7 +8,11 @@ using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Quotas;
 using DotNetCloud.Core.Server.Supervisor;
+using DotNetCloud.Core.Data.Entities.Identity;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -150,7 +154,7 @@ internal static class ModuleAppProxy
                 // An opaque-origin frame never sends the SameSite session cookie, so the frame
                 // carries its own short-lived ticket: on the entry document as a query parameter,
                 // and on its API calls as a header (the SDK bridge copies it from the URL).
-                if (TryAdoptFrameTicket(context, moduleId, frameTickets))
+                if (await TryAdoptFrameTicketAsync(context, moduleId, frameTickets))
                 {
                     // Adopted: the transformer mints the user assertion from this principal.
                 }
@@ -278,7 +282,7 @@ internal static class ModuleAppProxy
     /// <param name="moduleId">The module the request is routed to.</param>
     /// <param name="tickets">The ticket service.</param>
     /// <returns><see langword="true"/> when a valid ticket was adopted.</returns>
-    internal static bool TryAdoptFrameTicket(
+    internal static async Task<bool> TryAdoptFrameTicketAsync(
         HttpContext context, string moduleId, ModuleFrameTicketService tickets)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -296,6 +300,14 @@ internal static class ModuleAppProxy
             return false;
         }
 
+        // A ticket is a bearer credential in a URL. Validating its signature and expiry is not
+        // enough: an account disabled after the ticket was issued must not keep working for the
+        // rest of its lifetime. Active state is cached for one minute to avoid a DB hit per call.
+        if (!await IsFrameUserActiveAsync(context, userId))
+        {
+            return false;
+        }
+
         context.User = new ClaimsPrincipal(new ClaimsIdentity(
             [
                 new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
@@ -304,6 +316,29 @@ internal static class ModuleAppProxy
             authenticationType: "DncModuleFrameTicket"));
 
         return true;
+    }
+
+    private static async Task<bool> IsFrameUserActiveAsync(HttpContext context, Guid userId)
+    {
+        var cache = context.RequestServices.GetService<IMemoryCache>();
+        var cacheKey = $"module-frame-active:{userId:N}";
+        if (cache is not null && cache.TryGetValue(cacheKey, out bool cached))
+        {
+            return cached;
+        }
+
+        var userManager = context.RequestServices.GetService<UserManager<ApplicationUser>>();
+        if (userManager is null)
+        {
+            // Minimal host (tests, tooling): no identity store to consult, trust the signed ticket.
+            return true;
+        }
+
+        var user = await userManager.FindByIdAsync(userId.ToString());
+        var active = user is { IsActive: true };
+
+        cache?.Set(cacheKey, active, TimeSpan.FromMinutes(1));
+        return active;
     }
 
     /// <summary>

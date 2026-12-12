@@ -1,8 +1,10 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
 using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
 using AuditAction = DotNetCloud.Core.Capabilities.AuditAction;
 using DotNetCloud.Core.DTOs.Media;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Files.Data;
@@ -10,10 +12,12 @@ using DotNetCloud.Modules.Files.Data.Services;
 using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Host.Protos;
 using DotNetCloud.Modules.Files.Models;
+using DotNetCloud.Modules.Files.Options;
 using DotNetCloud.Modules.Files.Services;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Security.Claims;
 
 namespace DotNetCloud.Modules.Files.Host.Services;
@@ -25,6 +29,11 @@ namespace DotNetCloud.Modules.Files.Host.Services;
 /// </summary>
 public sealed class FilesGrpcService : FilesService.FilesServiceBase
 {
+    /// <summary>Deepest directory level a media scan will descend into.</summary>
+    private const int MaxMediaWalkDepth = 64;
+
+    /// <summary>Largest number of media candidates a single scan will collect.</summary>
+    private const int MaxMediaCandidates = 200_000;
     private readonly FilesDbContext _db;
     private readonly IEventBus _eventBus;
     private readonly IFileStorageEngine _storageEngine;
@@ -36,6 +45,11 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
     private readonly IFileService? _fileService;
+    private readonly ITrashService? _trashService;
+    private readonly IQuotaService? _quotaService;
+    private readonly long _maxFileSizeBytes;
+    private readonly int _maxChunkSizeBytes;
+    private readonly FileSystemOptions _fileSystemOptions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FilesGrpcService"/> class.
@@ -51,7 +65,11 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         DefaultUserContentProvisioner? defaultUserContentProvisioner = null,
         DefaultUserContentQueue? defaultUserContentQueue = null,
         IDownloadService? downloadService = null,
-        IFileService? fileService = null)
+        IFileService? fileService = null,
+        IQuotaService? quotaService = null,
+        ITrashService? trashService = null,
+        IOptions<FileUploadOptions>? uploadOptions = null,
+        IOptions<FileSystemOptions>? fileSystemOptions = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -64,6 +82,11 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
         _fileService = fileService;
+        _trashService = trashService;
+        _quotaService = quotaService;
+        _maxFileSizeBytes = uploadOptions?.Value.MaxFileSizeBytes ?? new FileUploadOptions().MaxFileSizeBytes;
+        _maxChunkSizeBytes = uploadOptions?.Value.MaxChunkSizeBytes ?? new FileUploadOptions().MaxChunkSizeBytes;
+        _fileSystemOptions = fileSystemOptions?.Value ?? new FileSystemOptions();
     }
 
     /// <inheritdoc />
@@ -448,50 +471,35 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new CopyNodeResponse { Success = false, ErrorMessage = callerError };
         }
 
-        var source = await _db.FileNodes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == nodeId && n.OwnerId == userId && !n.IsDeleted, context.CancellationToken);
-
-        if (source is null)
+        if (_fileService is null)
         {
-            return new CopyNodeResponse { Success = false, ErrorMessage = "Source node not found." };
+            return new CopyNodeResponse { Success = false, ErrorMessage = "Copy is unavailable." };
         }
 
-        var targetParent = await _db.FileNodes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == targetParentId
-                                      && n.NodeType == FileNodeType.Folder
-                                      && n.OwnerId == userId
-                                      && !n.IsDeleted,
-                context.CancellationToken);
-
-        if (targetParent is null)
+        try
         {
-            return new CopyNodeResponse { Success = false, ErrorMessage = "Target folder not found." };
+            // Delegate to the real service so permission, quota, version and chunk-reference
+            // bookkeeping match the UI copy path instead of being re-implemented here.
+            var caller = new CallerContext(userId, [], CallerType.User);
+            var copied = await _fileService.CopyAsync(nodeId, targetParentId, caller, context.CancellationToken);
+
+            var copiedNode = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == copied.Id, context.CancellationToken);
+
+            _logger.LogInformation("Node {SourceId} copied to {CopyId} in parent {TargetParentId}",
+                nodeId, copied.Id, targetParentId);
+
+            return new CopyNodeResponse
+            {
+                Success = true,
+                CopiedNode = copiedNode is null ? null : ToMessage(copiedNode)
+            };
         }
-
-        var copy = new FileNode
+        catch (DotNetCloudException ex)
         {
-            Name = source.Name,
-            NodeType = source.NodeType,
-            MimeType = source.MimeType,
-            Size = source.Size,
-            ParentId = targetParentId,
-            OwnerId = userId,
-            ContentHash = source.ContentHash,
-            StoragePath = source.StoragePath,
-            CurrentVersion = 1,
-            Depth = targetParent.Depth + 1
-        };
-        copy.MaterializedPath = $"{targetParent.MaterializedPath}/{copy.Id}";
-
-        _db.FileNodes.Add(copy);
-        await _db.SaveChangesAsync(context.CancellationToken);
-
-        _logger.LogInformation("Node {SourceId} copied to {CopyId} in parent {TargetParentId}",
-            nodeId, copy.Id, targetParentId);
-
-        return new CopyNodeResponse { Success = true, CopiedNode = ToMessage(copy) };
+            return new CopyNodeResponse { Success = false, ErrorMessage = ex.Message };
+        }
     }
 
     /// <inheritdoc />
@@ -509,11 +517,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new DeleteNodeResponse { Success = false, ErrorMessage = callerError };
         }
 
-        var node = await _db.FileNodes
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(n => n.Id == nodeId && n.OwnerId == userId && !n.IsDeleted, context.CancellationToken);
+        if (_fileService is null)
+        {
+            return new DeleteNodeResponse { Success = false, ErrorMessage = "Delete is unavailable." };
+        }
 
-        if (node is null)
+        try
+        {
+            // Delegate to the real service: it clears the parent, cascades to a folder's
+            // descendants, removes shares, stamps the sync sequence and updates default-content
+            // tracking. The old inline soft-delete skipped all of that.
+            var caller = new CallerContext(userId, [], CallerType.User);
+            await _fileService.DeleteAsync(nodeId, caller, context.CancellationToken);
+        }
+        catch (NotFoundException)
         {
             return new DeleteNodeResponse
             {
@@ -522,22 +539,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                 ErrorMessage = "Node not found.",
             };
         }
-
-        node.IsDeleted = true;
-        node.DeletedAt = DateTime.UtcNow;
-        node.DeletedByUserId = userId;
-        node.OriginalParentId = node.ParentId;
-
-        await _db.SaveChangesAsync(context.CancellationToken);
+        catch (DotNetCloudException ex)
+        {
+            return new DeleteNodeResponse { Success = false, ErrorMessage = ex.Message };
+        }
 
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User),
             ModuleId = "dotnetcloud.files",
             Action = AuditAction.Delete,
-            EntityType = node.NodeType.ToString(),
-            EntityId = node.Id,
-            Description = $"delete-node:{node.Name}",
+            EntityType = "FileNode",
+            EntityId = nodeId,
+            Description = $"delete-node:{nodeId}",
         }, context.CancellationToken);
 
         _logger.LogInformation("Node {NodeId} moved to trash by user {UserId}", nodeId, userId);
@@ -634,8 +648,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new PurgeNodeResponse { Success = false, ErrorMessage = "Trashed node not found." };
         }
 
-        _db.FileNodes.Remove(node);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        // Delegating to TrashService is what releases the chunk reference counts, the reserved quota
+        // and whole-file blobs. Removing the row directly left ReferenceCount above zero, so the
+        // bytes could never be collected.
+        if (_trashService is not null)
+        {
+            await _trashService.PermanentDeleteAsync(
+                nodeId, new CallerContext(userId, [], CallerType.User), context.CancellationToken);
+        }
+        else
+        {
+            _db.FileNodes.Remove(node);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
 
         _logger.LogInformation("Node {NodeId} permanently deleted", nodeId);
 
@@ -661,10 +686,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             .Where(n => n.OwnerId == userId && n.IsDeleted)
             .ToListAsync(context.CancellationToken);
 
-        _db.FileNodes.RemoveRange(trashedNodes);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        if (_trashService is not null)
+        {
+            // Same reason as PurgeNode: the service releases chunk refcounts, quota and blobs.
+            await _trashService.EmptyTrashAsync(
+                new CallerContext(userId, [], CallerType.User), context.CancellationToken);
+        }
+        else
+        {
+            _db.FileNodes.RemoveRange(trashedNodes);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
 
-        _logger.LogInformation("Trash emptied for user {UserId}: {Count} items purged", userId, trashedNodes.Count);
+        _logger.LogInformation("Trash emptied for user: {Count} items purged", trashedNodes.Count);
 
         return new EmptyTrashResponse { Success = true, PurgedCount = trashedNodes.Count };
     }
@@ -686,6 +720,72 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
         {
             return new InitiateUploadResponse { Success = false, ErrorMessage = callerError };
+        }
+
+        // The gRPC path is used by Email attachments, media import and third-party modules, so it
+        // must apply the same gates as the REST upload: no separators in the name, a real size
+        // ceiling, a consistent manifest, and reserved quota.
+        var fileNameError = ValidateUploadFileName(request.FileName);
+        if (fileNameError is not null)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = fileNameError };
+        }
+
+        try
+        {
+            FileService.ValidateFilenameCompatibility(request.FileName, _fileSystemOptions);
+        }
+        catch (DotNetCloudException ex)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = ex.Message };
+        }
+
+        if (request.TotalSize > _maxFileSizeBytes)
+        {
+            return new InitiateUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"File size {request.TotalSize:N0} bytes exceeds the maximum allowed size of {_maxFileSizeBytes:N0} bytes."
+            };
+        }
+
+        if (request.ChunkHashes.Count == 0 && request.TotalSize > 0)
+        {
+            return new InitiateUploadResponse { Success = false, ErrorMessage = "At least one chunk hash is required." };
+        }
+
+        if (request.ChunkSizes.Count > 0)
+        {
+            if (request.ChunkSizes.Count != request.ChunkHashes.Count)
+            {
+                return new InitiateUploadResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"ChunkSizes ({request.ChunkSizes.Count}) must match ChunkHashes ({request.ChunkHashes.Count})."
+                };
+            }
+
+            var declaredTotal = request.ChunkSizes.Sum(size => (long)size);
+            if (declaredTotal != request.TotalSize)
+            {
+                return new InitiateUploadResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"Declared chunk sizes sum to {declaredTotal:N0} bytes but TotalSize is {request.TotalSize:N0} bytes."
+                };
+            }
+        }
+
+        var reservedQuota = false;
+        if (_quotaService is not null && request.TotalSize > 0)
+        {
+            // The REST path creates the quota row first; a module user may never have had one.
+            await _quotaService.GetOrCreateQuotaAsync(userId, UserCaller(userId), context.CancellationToken);
+            reservedQuota = await _quotaService.TryReserveQuotaAsync(userId, request.TotalSize, context.CancellationToken);
+            if (!reservedQuota)
+            {
+                return new InitiateUploadResponse { Success = false, ErrorMessage = "Insufficient storage quota for this upload." };
+            }
         }
 
         // Check which chunks already exist (deduplication)
@@ -736,8 +836,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             UserId = userId
         };
 
-        _db.UploadSessions.Add(session);
-        await _db.SaveChangesAsync(context.CancellationToken);
+        try
+        {
+            _db.UploadSessions.Add(session);
+            await _db.SaveChangesAsync(context.CancellationToken);
+        }
+        catch
+        {
+            if (reservedQuota && _quotaService is not null)
+            {
+                await _quotaService.AdjustUsedBytesAsync(userId, -request.TotalSize, context.CancellationToken);
+            }
+
+            throw;
+        }
 
         _logger.LogInformation(
             "Upload session {SessionId} initiated for '{FileName}' ({TotalChunks} chunks, {Existing} existing)",
@@ -786,6 +898,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new UploadChunkResponse { Success = false, ErrorMessage = "Upload session is not active." };
         }
 
+        if (request.ChunkData.Length > _maxChunkSizeBytes)
+        {
+            return new UploadChunkResponse
+            {
+                Success = false,
+                ErrorMessage = $"Chunk of {request.ChunkData.Length:N0} bytes exceeds the maximum chunk size of {_maxChunkSizeBytes:N0} bytes."
+            };
+        }
+
+        if (request.ChunkData.Length > session.TotalSize)
+        {
+            return new UploadChunkResponse { Success = false, ErrorMessage = "Chunk is larger than the declared file size for this session." };
+        }
+
         var manifest = System.Text.Json.JsonSerializer.Deserialize<List<string>>(session.ChunkManifest) ?? [];
         if (!manifest.Contains(request.ChunkHash, StringComparer.OrdinalIgnoreCase))
         {
@@ -813,9 +939,9 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                 await _storageEngine.WriteChunkAsync(existingChunk.StoragePath, request.ChunkData.ToByteArray(), context.CancellationToken);
             }
 
-            await ChunkReferenceHelper.IncrementAsync(_db, existingChunk.Id, context.CancellationToken);
-            if (!ChunkReferenceHelper.IsInMemoryProvider(_db))
-                _db.Entry(existingChunk).State = EntityState.Detached;
+            // Reference counts are raised once, at completion (same as the REST path). Counting
+            // here leaked a reference for every abandoned session, which the orphan GC
+            // (ReferenceCount <= 0) could then never reclaim.
         }
         else
         {
@@ -986,42 +1112,66 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         };
         _db.FileVersions.Add(version);
 
-        // Link chunks to the version
+        // Every chunk named by the manifest must be present. Silently skipping a missing one wrote a
+        // version whose recorded size and hash did not match its bytes, and the truncated file
+        // downloaded with HTTP 200.
+        var manifestChunks = await _db.FileChunks
+            .Where(c => chunkHashes.Contains(c.ChunkHash))
+            .ToDictionaryAsync(c => c.ChunkHash, context.CancellationToken);
+
+        var missingChunks = chunkHashes.Where(h => !manifestChunks.ContainsKey(h)).ToList();
+        if (missingChunks.Count > 0)
+        {
+            return new CompleteUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"Missing {missingChunks.Count} chunk(s). Upload them before completing."
+            };
+        }
+
+        var actualSize = chunkHashes.Sum(h => manifestChunks[h].Size);
+        if (actualSize != session.TotalSize)
+        {
+            return new CompleteUploadResponse
+            {
+                Success = false,
+                ErrorMessage = $"The uploaded chunks total {actualSize:N0} bytes but the session declared {session.TotalSize:N0} bytes."
+            };
+        }
+
         for (var i = 0; i < chunkHashes.Count; i++)
         {
-            var chunk = await _db.FileChunks
-                .FirstOrDefaultAsync(c => c.ChunkHash == chunkHashes[i], context.CancellationToken);
-
-            if (chunk is not null)
+            _db.FileVersionChunks.Add(new FileVersionChunk
             {
-                _db.FileVersionChunks.Add(new FileVersionChunk
-                {
-                    FileVersionId = version.Id,
-                    FileChunkId = chunk.Id,
-                    SequenceIndex = i
-                });
-            }
+                FileVersionId = version.Id,
+                FileChunkId = manifestChunks[chunkHashes[i]].Id,
+                SequenceIndex = i
+            });
         }
 
         // Mark session complete
         session.Status = UploadSessionStatus.Completed;
         session.UpdatedAt = DateTime.UtcNow;
 
-        // Update user quota (use delta for update case, full size for new file)
-        if (quotaDelta != 0)
-        {
-            var quota = await _db.FileQuotas
-                .FirstOrDefaultAsync(q => q.UserId == userId, context.CancellationToken);
-
-            if (quota is not null)
-            {
-                quota.UsedBytes += quotaDelta;
-                quota.LastCalculatedAt = DateTime.UtcNow;
-                quota.UpdatedAt = DateTime.UtcNow;
-            }
-        }
+        // Sync clients read only rows with a SyncSequence. Without this, files created through
+        // Email, media import or a module upload were invisible to desktop and Android sync.
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, fileNode, userId, null, context.CancellationToken);
 
         await _db.SaveChangesAsync(context.CancellationToken);
+
+        // Quota was reserved at initiate time; release the difference. For a new file the delta is
+        // zero; for a version update it releases the old size. A manual UsedBytes += lost updates
+        // under concurrent uploads and never reserved anything.
+        var finalQuotaAdjustment = quotaDelta - session.TotalSize;
+        if (_quotaService is not null && finalQuotaAdjustment != 0)
+        {
+            await _quotaService.AdjustUsedBytesAsync(userId, finalQuotaAdjustment, context.CancellationToken);
+        }
+
+        await ChunkReferenceHelper.IncrementBatchAsync(
+            _db,
+            chunkHashes.Select(h => manifestChunks[h].Id).ToList(),
+            context.CancellationToken);
 
         // Apply the version retention policy right after the new version is written.
         var retentionOptions = await _versioningSettings.GetAsync(context.CancellationToken);
@@ -1542,6 +1692,24 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         return true;
     }
 
+    private static CallerContext UserCaller(Guid userId) =>
+        new(userId, [], CallerType.User);
+
+    private static string? ValidateUploadFileName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..")
+        {
+            return "File name is required.";
+        }
+
+        if (name.IndexOfAny(['/', '\\', '\0']) >= 0)
+        {
+            return "File name must not contain path separators.";
+        }
+
+        return null;
+    }
+
     private static FileNodeMessage ToMessage(FileNode node)
     {
         var message = new FileNodeMessage
@@ -1812,17 +1980,30 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return;
         }
 
-        var basePath = folder.SourcePath;
+        var sharedFolderRoot = Path.GetFullPath(folder.SourcePath);
+        var basePath = sharedFolderRoot;
         if (!string.IsNullOrEmpty(source.RelativePath))
         {
-            basePath = Path.Combine(basePath, VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath));
+            basePath = Path.GetFullPath(Path.Combine(
+                sharedFolderRoot,
+                VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath)));
+        }
+
+        // RelativePath is a per-user setting and NormalizeRelativePath only trims slashes, so
+        // "../.." used to walk outside the admin shared folder and list any readable directory.
+        if (!IsPathWithinDirectory(sharedFolderRoot, basePath))
+        {
+            _logger.LogWarning(
+                "Shared mount source path escapes shared folder {SharedFolderId}; ignoring it.",
+                source.SharedFolderId);
+            return;
         }
 
         if (!Directory.Exists(basePath))
         {
             _logger.LogWarning(
                 "Shared mount source path does not exist: {SourcePath} (from shared folder {SharedFolderId})",
-                basePath, source.SharedFolderId);
+                LogSanitizer.Sanitize(basePath), source.SharedFolderId);
             return;
         }
 
@@ -1830,11 +2011,46 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Scanning filesystem for shared mount: {SourcePath} (sharedFolderId={SharedFolderId}, extensions={Extensions})",
-            basePath, source.SharedFolderId, string.Join(",", extensions));
+            LogSanitizer.Sanitize(basePath), source.SharedFolderId, string.Join(",", extensions));
 
         await WalkFilesystemForMediaAsync(
             basePath, source.SharedFolderId.Value, string.Empty,
-            extensions, candidates, sourceName, cancellationToken);
+            extensions, candidates, sourceName, cancellationToken, depth: 0);
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="candidatePath"/> is the root or lies beneath it.
+    /// </summary>
+    private static bool IsPathWithinDirectory(string rootPath, string candidatePath)
+    {
+        var root = Path.GetFullPath(rootPath);
+        var candidate = Path.GetFullPath(candidatePath);
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var rootWithSeparator = root.EndsWith(Path.DirectorySeparatorChar)
+            ? root
+            : root + Path.DirectorySeparatorChar;
+
+        return string.Equals(candidate, root, comparison)
+            || candidate.IndexOf(rootWithSeparator, comparison) == 0;
+    }
+
+    /// <summary>
+    /// Returns true for a symlink or other reparse point, or when the attributes cannot be read.
+    /// </summary>
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private async Task WalkFilesystemForMediaAsync(
@@ -1844,9 +2060,15 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         HashSet<string> extensions,
         List<MediaFileCandidateMessage> candidates,
         string? sourceName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int depth)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (depth > MaxMediaWalkDepth || candidates.Count >= MaxMediaCandidates)
+        {
+            return;
+        }
 
         try
         {
@@ -1854,6 +2076,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             foreach (var filePath in Directory.EnumerateFiles(currentPath))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // A symlinked file is not content the shared folder owns.
+                if (IsReparsePoint(filePath))
+                {
+                    continue;
+                }
 
                 var fileName = Path.GetFileName(filePath);
                 var extension = Path.GetExtension(fileName).ToLowerInvariant();
@@ -1885,6 +2113,13 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                // Directory symlinks are followed by EnumerateDirectories; a loop recursed until the
+                // module process died. Skip reparse points and stop at the depth cap.
+                if (IsReparsePoint(dirPath))
+                {
+                    continue;
+                }
+
                 var dirName = Path.GetFileName(dirPath);
                 var dirRelativePath = string.IsNullOrEmpty(relativePath)
                     ? dirName
@@ -1892,7 +2127,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
                 await WalkFilesystemForMediaAsync(
                     dirPath, sharedFolderId, dirRelativePath,
-                    extensions, candidates, sourceName, cancellationToken);
+                    extensions, candidates, sourceName, cancellationToken, depth + 1);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

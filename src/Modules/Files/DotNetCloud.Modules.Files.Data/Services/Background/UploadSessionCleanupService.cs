@@ -109,37 +109,53 @@ internal sealed class UploadSessionCleanupService : BackgroundService
         // GC orphaned chunks: chunks with no file version references (ReferenceCount = 0)
         // These arise from sessions that were cancelled, expired, or had network failures
         // Also verify no actual FK references exist (guards against stale ReferenceCount)
-        var orphanChunks = await db.FileChunks
-            .Where(c => c.ReferenceCount <= 0)
-            .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
-            .ToListAsync(cancellationToken);
+        // A chunk is written with ReferenceCount = 0 and only counted when the upload completes.
+        // Without this exclusion the hourly cycle deleted the chunks of any upload that ran longer
+        // than the interval, and CompleteUpload then failed with "Missing N chunk(s)".
+        var activeChunkHashes = await ActiveUploadChunks.LoadAsync(db, DateTime.UtcNow, cancellationToken);
 
-        foreach (var chunk in orphanChunks)
-        {
-            try
-            {
-                await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
-            }
-
-            db.FileChunks.Remove(chunk);
-        }
+        var orphanChunks = (await db.FileChunks
+                .Where(c => c.ReferenceCount <= 0)
+                .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
+                .ToListAsync(cancellationToken))
+            .Where(c => !activeChunkHashes.Contains(c.ChunkHash))
+            .ToList();
 
         if (orphanChunks.Count > 0)
         {
+            // Row first, bytes second — see TrashCleanupService for why the old order could delete
+            // a blob that an upload had just started referencing.
+            db.FileChunks.RemoveRange(orphanChunks);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Garbage-collected {Count} orphaned chunks from failed upload sessions", orphanChunks.Count);
             }
             catch (DbUpdateConcurrencyException)
             {
-                // Another service (e.g. TrashCleanup) already deleted some of these chunks
                 _logger.LogDebug("Chunk GC had concurrency conflict (another service already cleaned some chunks)");
+                return;
             }
+
+            foreach (var chunk in orphanChunks)
+            {
+                // A concurrent upload of the same content can re-create the row and blob at the same
+                // content-addressed path between the save above and this unlink. Re-check first.
+                if (await db.FileChunks.AnyAsync(c => c.ChunkHash == chunk.ChunkHash, cancellationToken))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
+                }
+            }
+
+            _logger.LogInformation("Garbage-collected {Count} orphaned chunks from failed upload sessions", orphanChunks.Count);
         }
 
         // Purge finished session rows. Without this the table grows forever: every completed

@@ -10,7 +10,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/auth/devices")]
 [Authorize]
-public class DeviceController : ControllerBase
+public class DeviceController : ApiControllerBase
 {
     private readonly IDeviceService _deviceService;
     private readonly ILogger<DeviceController> _logger;
@@ -64,10 +64,4 @@ public class DeviceController : ControllerBase
         return Ok(new { success = true, message = "Device removed successfully." });
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 }

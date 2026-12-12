@@ -71,6 +71,28 @@ public class ChunkedUploadServiceTests
     }
 
     [TestMethod]
+    public async Task InitiateUploadAsync_ManifestExceedsMaximumChunks_Throws()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var service = CreateService(db);
+
+        var uploadOptions = new FileUploadOptions();
+        var maxChunks = (int)(uploadOptions.MaxFileSizeBytes / uploadOptions.MaxChunkSizeBytes) + 1;
+        var hashes = Enumerable.Range(0, maxChunks + 1).Select(i => $"hash-{i}").ToList();
+
+        var dto = new InitiateUploadDto
+        {
+            FileName = "oversized-manifest.bin",
+            TotalSize = 1,
+            ChunkHashes = hashes
+        };
+
+        await Assert.ThrowsExactlyAsync<ValidationException>(
+            () => service.InitiateUploadAsync(dto, UserCaller(userId)));
+    }
+
+    [TestMethod]
     public async Task InitiateUploadAsync_WithDedup_IdentifiesExistingChunks()
     {
         using var db = CreateContext();
@@ -415,6 +437,45 @@ public class ChunkedUploadServiceTests
         // Verify chunk refcount incremented
         var chunk = await db.FileChunks.FirstAsync(c => c.ChunkHash == chunkHash);
         Assert.AreEqual(2, chunk.ReferenceCount); // Was 1, now incremented
+    }
+
+    [TestMethod]
+    public async Task CompleteUploadAsync_RepeatedChunkHash_CompletesAndCountsEachReference()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        const string chunkHash = "repeatedchunk";
+
+        var parent = new FileNode { Name = "Root", NodeType = FileNodeType.Folder, OwnerId = userId, Depth = 0 };
+        parent.MaterializedPath = $"/{parent.Id}";
+        db.FileNodes.Add(parent);
+        db.FileChunks.Add(new FileChunk { ChunkHash = chunkHash, StoragePath = "chunks/re/pe/repeatedchunk", Size = 100 });
+
+        var session = new ChunkedUploadSession
+        {
+            FileName = "repeated.bin",
+            TotalSize = 200,
+            MimeType = "application/octet-stream",
+            TotalChunks = 2,
+            ReceivedChunks = 1,
+            ChunkManifest = JsonSerializer.Serialize(new[] { chunkHash, chunkHash }),
+            UserId = userId,
+            TargetParentId = parent.Id,
+            Status = UploadSessionStatus.InProgress
+        };
+        db.UploadSessions.Add(session);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var result = await service.CompleteUploadAsync(session.Id, UserCaller(userId));
+
+        Assert.AreEqual(200, result.Size);
+        var version = await db.FileVersions.FirstAsync(v => v.FileNodeId == result.Id);
+        Assert.AreEqual(2, await db.FileVersionChunks.CountAsync(vc => vc.FileVersionId == version.Id),
+            "One version-chunk row per manifest position.");
+
+        var chunk = await db.FileChunks.FirstAsync(c => c.ChunkHash == chunkHash);
+        Assert.AreEqual(3, chunk.ReferenceCount, "Two positions reference the chunk; each must be counted.");
     }
 
     [TestMethod]

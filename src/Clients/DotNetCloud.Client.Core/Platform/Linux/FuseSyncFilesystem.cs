@@ -524,12 +524,32 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
     }
 
-    private static void BuildPlaceholderList(
+    private void BuildPlaceholderList(
         SyncTreeNodeResponse node,
         string parentLocalPath,
         List<(string LocalPath, Guid NodeId, bool IsDirectory)> result)
     {
-        var localPath = Path.Combine(parentLocalPath, node.Name);
+        // A server-supplied name is a single path segment. Reject anything that could escape the
+        // mount point (rooted paths, separators, "..").
+        if (string.IsNullOrWhiteSpace(node.Name)
+            || node.Name is "." or ".."
+            || Path.IsPathRooted(node.Name)
+            || node.Name.IndexOf(Path.DirectorySeparatorChar) >= 0
+            || node.Name.IndexOf(Path.AltDirectorySeparatorChar) >= 0)
+        {
+            _logger.LogWarning("Skipping server node with unsafe name: {Name}", node.Name);
+            return;
+        }
+
+        var localPath = Path.GetFullPath(Path.Combine(parentLocalPath, node.Name));
+        var root = Path.GetFullPath(_syncRootPath ?? parentLocalPath);
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        if (!string.Equals(localPath, root, StringComparison.Ordinal)
+            && !localPath.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            _logger.LogWarning("Skipping server node outside the sync root: {Path}", localPath);
+            return;
+        }
 
         if (node.NodeType == "Folder" || node.Children?.Count > 0)
         {

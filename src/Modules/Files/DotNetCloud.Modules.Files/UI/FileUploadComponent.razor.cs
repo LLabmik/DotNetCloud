@@ -399,16 +399,7 @@ public partial class FileUploadComponent : ComponentBase, IDisposable
     }
 
     /// <summary>Formats a byte count as a human-readable size string.</summary>
-    protected static string FormatSize(long bytes)
-    {
-        if (bytes < 1024)
-            return $"{bytes} B";
-        if (bytes < 1024 * 1024)
-            return $"{bytes / 1024.0:F1} KB";
-        if (bytes < 1024L * 1024 * 1024)
-            return $"{bytes / (1024.0 * 1024.0):F1} MB";
-        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
-    }
+    protected static string FormatSize(long bytes) => FileSizeFormatter.Format(bytes);
 
     /// <summary>Truncates a filename to keep the UI compact.</summary>
     protected static string TruncateName(string name, int maxLength = 32)

@@ -8127,3 +8127,106 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - Module SDK re-packed as `0.7.6` and `DotNetCloudSdkVersion` bumped; the Email host builds against it.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
+
+## Repository Audit Fixes (2026-12-11)
+
+**Status:** completed ✅
+**Source:** `docs/audits/2026-12-11-ponytail-audit.md` (ten findings)
+**Branch:** `chore/ponytail-audit`
+
+### Deliverables
+
+- ✓ **Public-link download counter** — counts one transfer per download: ranged continuations
+  (`Range: bytes=N-`) are not counted, a `bytes=0-` start is, and the limit check plus increment run
+  behind one gate (`ShareService.TryIncrementDownloadCountAsync`).
+- ✓ **Settings cache** — new `AdminSettingsCache<T>` shared by the Collabora, versioning and
+  default-content providers; a failed or cancelled read is no longer cached over the administrator's values.
+- ✓ **Admin restart** — the delayed shutdown waits on `IHostApplicationLifetime.ApplicationStopping`,
+  not on the HTTP request token, so closing the tab no longer cancels the restart.
+- ✓ **Tracks velocity** — one sprint query, one sprint-item query, one work-item query and one
+  swimlane query instead of three round trips per sprint (31 → 4).
+- ✓ **Video temp cleanup** — `ScheduleTempCleanup` runs at most one sweep at a time.
+- ✓ **Gmail token refresh** — one shared `HttpClient` (15 s timeout) and the caller's cancellation token.
+- ✓ **`TracksGrpcApiClient` split** — nine partial-class files by job: Products, WorkItems,
+  Collaboration, Sprints, Analytics, Teams, PokerReviews, Automation and the main file (core helpers).
+- ✓ **Dead file removed** — `tests/SignalRPayloadValidator.cs` was in no project.
+- ✓ **Tests** — `PublicShareControllerTests` (4) and `PublicShareDownloadCountTests` (4).
+
+### Verification
+
+- `dotnet test tests/DotNetCloud.Core.Server.Tests` — 1879/1882 (3 pre-existing skips).
+- `dotnet test tests/DotNetCloud.Modules.Files.Tests` — 1024/1024.
+- `dotnet test tests/DotNetCloud.Modules.Tracks.Tests` — 303/303.
+- `dotnet test tests/DotNetCloud.Modules.Video.Tests` — 227/227.
+- `dotnet test tests/DotNetCloud.Modules.Email.Tests` — 109/109.
+- Affected projects build with 0 errors.
+
+### Notes
+
+Not committed yet — awaiting approval. Live verification is not applicable beyond the unit suites:
+no deployment was attempted. The remaining audit observations (Blazor UI, client apps, migrations,
+Email IMAP internals) were not in scope.
+
+## Repository Audit Fixes — second pass (2026-12-11)
+
+**Status:** completed ✅
+**Source:** `docs/audits/2026-12-11-ponytail-audit-2.md` (twenty findings)
+**Branch:** `chore/ponytail-audit`
+
+### Deliverables
+
+**Must fix**
+
+- ✓ **Chat read authorisation** — `MessageService.GetMessagesAsync` / `SearchMessagesAsync` /
+  `GetMessageAsync` require channel membership for non-public channels (`ForbiddenException`);
+  `ChatGrpcService.GetMessages` fails closed without a user id and checks membership.
+- ✓ **Sync mass-delete guard** — a sync root that is empty (or >50 % of tracked files missing) no longer
+  propagates deletions when 20+ files are tracked; logged at Error and skipped.
+- ✓ **Atomic downloads** — pending and conflict downloads write `<path>.dnctmp` and rename on success;
+  a cancelled download leaves the old file intact.
+- ✓ **Copy integrity** — `FileService.CopyAsync` / `CopyChildrenAsync` create the copied file's version,
+  copy version-chunk rows and raise each chunk's reference count; gRPC `CopyNode` delegates to the service.
+- ✓ **MFA secret exposure** — `MfaService.GetTotpSetupAsync` throws while 2FA is enabled; the controller
+  returns `MFA_ALREADY_ENABLED` for both setup branches.
+- ✓ **MFA policy scope** — `MfaSetupRequiredMiddleware` no longer allows `/api/` or `/connect/`; those
+  return `403 MFA_SETUP_REQUIRED`, and `AdminMfaRequired` is evaluated for administrators.
+- ✓ **TOTP brute force** — a wrong TOTP code calls `AccessFailedAsync`; the counter is only reset after
+  every credential step succeeds.
+
+**Should fix**
+
+- ✓ Chunk upload rejects an over-sized `Content-Length` with `413` before allocating and caps the read.
+- ✓ Repeated chunk hashes: completion compares distinct hashes; reference counts rise per position.
+- ✓ Form password change calls `IAccountCredentialInvalidator` and refreshes the sign-in.
+- ✓ Email rule actions carry `MailboxProviderId`; IMAP actions open that folder once per action.
+- ✓ Trash retention purge adjusts quota, recomputes exemption, marks starter tombstones and publishes
+  `FileDeletedEvent`.
+- ✓ Folder listings compute all subtree sizes in one query (`GetSubtreeSizesAsync`).
+- ✓ gRPC `DeleteNode` delegates to `FileService.DeleteAsync` (parent cleared, descendants, shares, sync
+  sequence, default content).
+- ✓ Per-change path failures in `ApplyRemoteChangesAsync` are logged and skipped, so the cursor advances.
+- ✓ FUSE `Write` / `Create` / `Truncate` persist to disk (temp + rename); `Rename` uses
+  `UpdateFileRecordPathAsync`.
+- ✓ Chat images reject `image/svg+xml` and the fetch endpoint requires authentication.
+
+**Nice to have / lean**
+
+- ✓ `ApiControllerBase.TryGetUserId` replaces ten private copies.
+- ✓ Removed `scripts/fix_poker_calls.py`, `fix_sprint_api.py`, `fix_sprint_api_v2.py`, `fix_test_names.py`.
+- ✓ New tests: chat read authorisation (3), chat SVG rejection, MFA secret guard, MFA API policy
+  integration, copy version/chunk reference, repeated-chunk upload, folder recursive size, trash purge
+  quota/event, email rule folder, sync mass-delete guard.
+
+### Verification
+
+- `dotnet build DotNetCloud.CI.slnf` — 0 errors.
+- `dotnet build DotNetCloud.Client.SyncTray` — 0 errors.
+- Core.Server 1879/1882 (3 pre-existing skips), Core.Auth 199/199, Chat 1506/1506, Files 1028/1028,
+  Email 110/110, Client.Core 313/313, SyncTray 149/149, MFA integration 8/8.
+
+### Notes
+
+Not committed yet — awaiting approval. Live verification was not attempted; no deployment was made.
+The six smaller observations at the end of the audit report (rename-detection re-hashing, conflict
+resolver memory, chat display-name lookups, email temp-cleanup queries, unusable recovery codes,
+email addresses in logs) were not changed.

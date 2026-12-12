@@ -305,6 +305,30 @@ public class PermissionServiceTests
     }
 
     [TestMethod]
+    public async Task GetEffectivePermissionAsync_CallerOwnsParent_ChildOwnedBySharee_ReturnsFull()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+
+        var parent = CreateNode(ownerId, FileNodeType.Folder);
+        parent.MaterializedPath = $"/{parent.Id}";
+        db.FileNodes.Add(parent);
+
+        // The sharee created the child inside the owner's folder: the row carries the sharee's
+        // OwnerId, and there is no share row for the owner.
+        var child = CreateNode(shareeId, FileNodeType.File, parentId: parent.Id,
+            materializedPath: $"{parent.MaterializedPath}/{Guid.CreateVersion7()}");
+        db.FileNodes.Add(child);
+        await db.SaveChangesAsync();
+
+        var result = await CreateService(db)
+            .GetEffectivePermissionAsync(child.Id, UserCaller(ownerId));
+
+        Assert.AreEqual(SharePermission.Full, result);
+    }
+
+    [TestMethod]
     public async Task GetEffectivePermissionAsync_GrandparentShared_DeepChildInherits()
     {
         using var db = CreateContext();

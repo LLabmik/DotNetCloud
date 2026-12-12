@@ -24,8 +24,9 @@ public static class VideoServiceRegistration
     /// </summary>
     public static IServiceCollection AddVideoServices(this IServiceCollection services, IConfiguration configuration)
     {
-        // Register Files data services (provides IDownloadService needed by VideoThumbnailService)
-        services.AddFilesServices(configuration);
+        // Register Files data services (provides IDownloadService needed by VideoThumbnailService).
+        // Background workers stay with the Files host.
+        services.AddFilesServices(configuration, includeBackgroundServices: false);
 
         // Business services (forward-registered for concrete + interface injection)
         services.AddScoped<VideoService>();

@@ -33,6 +33,23 @@ public sealed class TotpVerifyRequest
 }
 
 /// <summary>
+/// Request to disable two-factor authentication. One proof of identity is required so a stolen
+/// session cannot switch the second factor off on its own.
+/// </summary>
+public sealed class DisableMfaRequest
+{
+    /// <summary>
+    /// Gets or sets the current authenticator code or a recovery code.
+    /// </summary>
+    public string? Code { get; set; }
+
+    /// <summary>
+    /// Gets or sets the account password, accepted when no authenticator is at hand.
+    /// </summary>
+    public string? Password { get; set; }
+}
+
+/// <summary>
 /// Current multi-factor authentication state for a user, used by the profile page to offer
 /// self-service enrollment without exposing settings the user cannot read.
 /// </summary>

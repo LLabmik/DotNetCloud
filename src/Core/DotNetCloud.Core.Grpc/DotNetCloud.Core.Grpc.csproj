@@ -34,6 +34,7 @@
     <Protobuf Include="Protos\module_capabilities.proto" GrpcServices="Both" />
     <Protobuf Include="Protos\module_api.proto" GrpcServices="Both" />
     <Protobuf Include="Protos\token_introspection.proto" GrpcServices="Both" />
+    <Protobuf Include="Protos\subsonic_auth.proto" GrpcServices="Both" />
   </ItemGroup>
 
   <ItemGroup>

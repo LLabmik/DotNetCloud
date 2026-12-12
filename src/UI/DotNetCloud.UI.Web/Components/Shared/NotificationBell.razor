@@ -44,7 +44,7 @@
                             {
                                 <div class="notification-message">@notification.Message</div>
                             }
-                            <div class="notification-time">@TimeProvider.FormatDateTime(notification.CreatedAtUtc.ToLocalTime())</div>
+                            <div class="notification-time">@TimeProvider.FormatDateTimeUtc(notification.CreatedAtUtc)</div>
                         </li>
                     }
                 </ul>

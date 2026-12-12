@@ -87,7 +87,7 @@ public class EncryptedFileTokenStoreTests
 
         // Make the existing token file read-only so the overwrite is denied. This mirrors the
         // real-world case where a token file is owned by another user / created elevated.
-        var tokFile = Directory.EnumerateFiles(_tempDir).Single();
+        var tokFile = Directory.EnumerateFiles(_tempDir).Single(f => f.EndsWith(".tok", StringComparison.Ordinal));
         File.SetAttributes(tokFile, FileAttributes.ReadOnly);
         try
         {

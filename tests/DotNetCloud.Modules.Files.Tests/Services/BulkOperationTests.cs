@@ -211,7 +211,7 @@ public class BulkOperationTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(true);
         quotaMock.Setup(q => q.AdjustUsedBytesAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .Returns(Task.CompletedTask);
@@ -250,7 +250,7 @@ public class BulkOperationTests
 
         var callCount = 0;
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(() =>
                  {
                      callCount++;
@@ -287,7 +287,7 @@ public class BulkOperationTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(true);
         quotaMock.Setup(q => q.AdjustUsedBytesAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .Returns(Task.CompletedTask);

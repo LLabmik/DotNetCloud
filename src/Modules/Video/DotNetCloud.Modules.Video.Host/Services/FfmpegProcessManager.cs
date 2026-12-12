@@ -233,10 +233,7 @@ public sealed class FfmpegProcessManager : IDisposable
 
     private static string SanitizeForLog(string value)
     {
-        return value
-            .Replace("\r", string.Empty, StringComparison.Ordinal)
-            .Replace("\n", string.Empty, StringComparison.Ordinal)
-            .Replace("\0", string.Empty, StringComparison.Ordinal);
+        return DotNetCloud.Core.LogSanitizer.Sanitize(value);
     }
 
     /// <summary>

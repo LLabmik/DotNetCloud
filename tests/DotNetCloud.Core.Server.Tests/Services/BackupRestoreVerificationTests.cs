@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
@@ -95,6 +96,44 @@ public sealed class BackupRestoreVerificationTests
         Assert.AreEqual(ModuleSandboxStatus.Error, row.SandboxStatus);
     }
 
+    [TestMethod]
+    public async Task RestoreBackupAsync_ChecksumMismatch_RefusesToRestore()
+    {
+        var dataDirectory = Path.Combine(_root, "live-data");
+        var backup = CreateBackup(dataDirectory);
+
+        // A truncated or tampered archive must never be extracted over the live tree.
+        await File.WriteAllTextAsync(
+            backup + ".sha256",
+            $"{new string('b', 64)}  {Path.GetFileName(backup)}{Environment.NewLine}");
+
+        var provider = CreateProvider(dataDirectory, trusted: true);
+
+        var result = await CreateBackupService(provider, dataDirectory).RestoreBackupAsync(
+            backup,
+            new RestoreOptions { DataDirectory = dataDirectory, RestoreDatabase = true });
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.ErrorMessage ?? string.Empty, "checksum");
+    }
+
+    [TestMethod]
+    public async Task RestoreBackupAsync_MissingChecksumSidecar_RefusesToRestore()
+    {
+        var dataDirectory = Path.Combine(_root, "live-data");
+        var backup = CreateBackup(dataDirectory);
+        File.Delete(backup + ".sha256");
+
+        var provider = CreateProvider(dataDirectory, trusted: true);
+
+        var result = await CreateBackupService(provider, dataDirectory).RestoreBackupAsync(
+            backup,
+            new RestoreOptions { DataDirectory = dataDirectory, RestoreDatabase = true });
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.ErrorMessage ?? string.Empty, "checksum");
+    }
+
     private BackupService CreateBackupService(ServiceProvider provider, string dataDirectory)
     {
         var tool = new Mock<IDatabaseBackupTool>();
@@ -183,6 +222,13 @@ public sealed class BackupRestoreVerificationTests
 
         var archive = Path.Combine(_root, "backup-" + Guid.CreateVersion7().ToString("N") + ".zip");
         ZipFile.CreateFromDirectory(staging, archive);
+
+        // Production archives always carry a .sha256 sidecar; restore now refuses an archive
+        // without one, so the fixture must look like a real backup.
+        var checksum = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archive)));
+        File.WriteAllText(
+            archive + ".sha256",
+            $"{checksum}  {Path.GetFileName(archive)}{Environment.NewLine}");
 
         return archive;
     }

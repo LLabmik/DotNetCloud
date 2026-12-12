@@ -58,7 +58,7 @@ public class MfaServiceTests
 
         // Assert
         Assert.AreEqual(10, response.Codes.Count);
-        Assert.IsTrue(response.Codes.All(c => c.Length == 8));
+        Assert.IsTrue(response.Codes.All(c => c.Length == 10));
     }
 
     [TestMethod]
@@ -240,7 +240,6 @@ public class MfaServiceTests
     {
         var dbName = $"MfaBackupPersistenceTests_{Guid.NewGuid():N}";
         Guid userId;
-        string codeHash;
 
         using (var seed = CreateNoTrackingContext(dbName))
         {
@@ -251,15 +250,16 @@ public class MfaServiceTests
             userId = Guid.CreateVersion7();
             var response = await service.GenerateBackupCodesAsync(userId);
             var validCode = response.Codes[0];
-            codeHash = ComputeHash(validCode);
 
             var result = await service.UseBackupCodeAsync(userId, validCode);
             Assert.IsTrue(result);
         }
 
         using var verify = CreateNoTrackingContext(dbName);
+        // Salting makes the stored hash different from a recomputed one; the used row is found
+        // by owner and state instead.
         var used = await verify.UserBackupCodes.AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CodeHash == codeHash);
+            .FirstOrDefaultAsync(c => c.UserId == userId && c.IsUsed);
         Assert.IsNotNull(used);
         Assert.IsTrue(used!.IsUsed);
         Assert.IsNotNull(used.UsedAt);
@@ -354,6 +354,20 @@ public class MfaServiceTests
     }
 
     [TestMethod]
+    public async Task GetTotpSetup_WhileEnabled_Throws()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "enrolled", DisplayName = "Enrolled" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetTwoFactorEnabledAsync(user)).ReturnsAsync(true);
+
+        // Act + Assert: a stolen session must not be able to read the live authenticator key.
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => _service.GetTotpSetupAsync(userId));
+    }
+
+    [TestMethod]
     public async Task RegenerateTotpSetup_WhileDisabled_ReplacesKeyAndClearsBackupCodes()
     {
         // Arrange
@@ -399,6 +413,47 @@ public class MfaServiceTests
             "An active authenticator must never be invalidated by a regeneration request.");
     }
 
+    [TestMethod]
+    public async Task VerifyReauthentication_PasswordMatches_ReturnsTrue()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "pw", DisplayName = "Pw" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, "correct horse")).ReturnsAsync(true);
+
+        // Act
+        var verified = await _service.VerifyReauthenticationAsync(userId, "correct horse", null);
+
+        // Assert
+        Assert.IsTrue(verified);
+    }
+
+    [TestMethod]
+    public async Task VerifyReauthentication_PasswordWrong_ReturnsFalse()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = userId, UserName = "pw", DisplayName = "Pw" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(user, "wrong")).ReturnsAsync(false);
+
+        // Act
+        var verified = await _service.VerifyReauthenticationAsync(userId, "wrong", null);
+
+        // Assert
+        Assert.IsFalse(verified);
+    }
+
+    [TestMethod]
+    public async Task VerifyReauthentication_NoFactorSupplied_ReturnsFalse()
+    {
+        // A stolen session that sends neither a code nor a password must never be enough.
+        var verified = await _service.VerifyReauthenticationAsync(Guid.CreateVersion7(), null, " ");
+
+        Assert.IsFalse(verified);
+    }
+
     private static CoreDbContext CreateNoTrackingContext(string databaseName) =>
         new(
             new DbContextOptionsBuilder<CoreDbContext>()
@@ -406,10 +461,4 @@ public class MfaServiceTests
                 .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
                 .Options,
             new PostgreSqlNamingStrategy());
-
-    private static string ComputeHash(string code)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(code.ToUpperInvariant()));
-        return Convert.ToHexString(bytes);
-    }
 }

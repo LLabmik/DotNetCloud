@@ -85,6 +85,14 @@ public sealed class UpdateDownloadBackgroundService : IDisposable
                 progress: null,
                 _cts.Token);
 
+            // Never offer an update that was not verified; DownloadUpdateAsync fails closed, and
+            // this is the second gate in case a future implementation stops doing that.
+            if (!result.Sha256Verified)
+            {
+                _logger.LogWarning("Downloaded update failed checksum verification; discarding it.");
+                return;
+            }
+
             _trayVm.SetDownloadedUpdate(version, result.FilePath);
             _trayVm.NotifyUpdateDownloaded(version);
 

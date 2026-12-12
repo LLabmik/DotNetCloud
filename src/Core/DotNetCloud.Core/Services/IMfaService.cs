@@ -79,4 +79,14 @@ public interface IMfaService
     /// configuration that is being switched off.
     /// </remarks>
     Task DisableMfaAsync(Guid userId);
+
+    /// <summary>
+    /// Confirms a sensitive change with a second proof of identity: a TOTP code, a recovery code,
+    /// or the account password. A live session alone is not proof that the account owner is present.
+    /// </summary>
+    /// <param name="userId">The ID of the user.</param>
+    /// <param name="password">The account password, when supplied.</param>
+    /// <param name="code">A TOTP or recovery code, when supplied.</param>
+    /// <returns><see langword="true"/> when one of the supplied values is valid.</returns>
+    Task<bool> VerifyReauthenticationAsync(Guid userId, string? password, string? code);
 }

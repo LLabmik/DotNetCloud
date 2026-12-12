@@ -13,6 +13,13 @@ namespace DotNetCloud.Modules.Files.Services;
 /// </summary>
 public sealed class ThumbnailService : IThumbnailService
 {
+    /// <summary>
+    /// Largest image, in decoded pixels, that thumbnail generation will decode. A small file can
+    /// declare enormous dimensions; decoding it without a bound allocated gigabytes and killed the
+    /// module process.
+    /// </summary>
+    private const long MaxDecodedPixels = 100_000_000;
+
     private static readonly HashSet<string> _supportedImageMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "image/jpeg",
@@ -51,7 +58,9 @@ public sealed class ThumbnailService : IThumbnailService
         _videoFrameExtractor = videoFrameExtractor;
         _pdfPageRenderer = pdfPageRenderer;
         _logger = logger;
-        var storageRoot = configuration["Files:Storage:RootPath"] ?? Path.GetTempPath();
+        var storageRoot = configuration["Files:StoragePath"]
+            ?? configuration["Files:Storage:RootPath"]
+            ?? Path.GetTempPath();
         _cacheRoot = Path.Combine(storageRoot, ".thumbnails");
         Directory.CreateDirectory(_cacheRoot);
     }
@@ -146,6 +155,14 @@ public sealed class ThumbnailService : IThumbnailService
 
         try
         {
+            if (!await FitsPixelBudgetAsync(contentStream, cancellationToken))
+            {
+                _logger.LogWarning(
+                    "Refusing to decode a thumbnail stream for file {FileId}: the image exceeds the pixel budget.",
+                    fileNodeId);
+                return null;
+            }
+
             using var image = await Image.LoadAsync(contentStream, cancellationToken);
             return await GenerateResizedThumbnailsAsync(fileNodeId, image, cancellationToken);
         }
@@ -160,6 +177,14 @@ public sealed class ThumbnailService : IThumbnailService
     {
         try
         {
+            if (!await FitsPixelBudgetAsync(storagePath, cancellationToken))
+            {
+                _logger.LogWarning(
+                    "Refusing to decode {Path} for a thumbnail: the image exceeds the pixel budget.",
+                    storagePath);
+                return null;
+            }
+
             using var image = await Image.LoadAsync(storagePath, cancellationToken);
             return await GenerateResizedThumbnailsAsync(fileNodeId, image, cancellationToken);
         }
@@ -168,6 +193,31 @@ public sealed class ThumbnailService : IThumbnailService
             _logger.LogError(ex, "Failed to generate thumbnail for file {FileId}", fileNodeId);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads only the image header and rejects anything above <see cref="MaxDecodedPixels"/>.
+    /// </summary>
+    private static async Task<bool> FitsPixelBudgetAsync(string path, CancellationToken cancellationToken)
+    {
+        var info = await Image.IdentifyAsync(path, cancellationToken);
+        return (long)info.Width * info.Height <= MaxDecodedPixels;
+    }
+
+    /// <summary>
+    /// Reads only the image header and rejects anything above <see cref="MaxDecodedPixels"/>.
+    /// A non-seekable stream cannot be rewound for the real decode, so it is left to the caller.
+    /// </summary>
+    private static async Task<bool> FitsPixelBudgetAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        if (!stream.CanSeek)
+        {
+            return true;
+        }
+
+        var info = await Image.IdentifyAsync(stream, cancellationToken);
+        stream.Position = 0;
+        return (long)info.Width * info.Height <= MaxDecodedPixels;
     }
 
     private async Task GenerateFromVideoAsync(Guid fileNodeId, string storagePath, CancellationToken cancellationToken)

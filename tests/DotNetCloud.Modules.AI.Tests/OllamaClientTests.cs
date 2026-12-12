@@ -144,14 +144,17 @@ public class OllamaClientTests
     [TestMethod]
     public async Task ChatAsync_WithSystemPrompt_IncludesInRequest()
     {
-        HttpRequestMessage? capturedRequest = null;
+        string? capturedBody = null;
 
         _handlerMock.Protected()
             .Setup<Task<HttpResponseMessage>>(
                 "SendAsync",
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>())
-            .Callback<HttpRequestMessage, CancellationToken>((req, _) => capturedRequest = req)
+            // Read the body inside the callback: the client disposes the request (and its
+            // content) as soon as SendAsync returns.
+            .Callback<HttpRequestMessage, CancellationToken>((req, _) =>
+                capturedBody = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult())
             .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
@@ -173,9 +176,8 @@ public class OllamaClientTests
 
         await _client.ChatAsync(request);
 
-        Assert.IsNotNull(capturedRequest);
-        var body = await capturedRequest.Content!.ReadAsStringAsync();
-        Assert.IsTrue(body.Contains("coding assistant"));
+        Assert.IsNotNull(capturedBody);
+        Assert.IsTrue(capturedBody.Contains("coding assistant"));
     }
 
     private void SetupResponse(HttpStatusCode statusCode, string content, string expectedPath)

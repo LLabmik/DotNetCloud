@@ -99,6 +99,38 @@ public class OccurrenceExpansionServiceTests
     }
 
     [TestMethod]
+    public async Task ListExpanded_RecurringWeeklyAcrossDst_KeepsLocalWallClockTime()
+    {
+        // Europe/Berlin springs forward on 2026-03-29. A 09:00 local weekly meeting is
+        // 08:00 UTC before the change and 07:00 UTC after it.
+        _calendar.Timezone = "Europe/Berlin";
+        await _db.SaveChangesAsync();
+
+        var first = new DateTime(2026, 3, 23, 8, 0, 0, DateTimeKind.Utc);
+        _db.CalendarEvents.Add(new CalendarEvent
+        {
+            CalendarId = _calendar.Id,
+            CreatedByUserId = _userId,
+            Title = "Weekly Sync",
+            StartUtc = first,
+            EndUtc = first.AddMinutes(30),
+            RecurrenceRule = "FREQ=WEEKLY;COUNT=4"
+        });
+        await _db.SaveChangesAsync();
+
+        var from = new DateTime(2026, 3, 20, 0, 0, 0, DateTimeKind.Utc);
+        var to = new DateTime(2026, 4, 20, 0, 0, 0, DateTimeKind.Utc);
+
+        var result = await _service.ListExpandedEventsAsync(_calendar.Id, _caller, from, to);
+
+        Assert.AreEqual(4, result.Count);
+        Assert.AreEqual(new DateTime(2026, 3, 23, 8, 0, 0, DateTimeKind.Utc), result[0].StartUtc);
+        Assert.AreEqual(new DateTime(2026, 3, 30, 7, 0, 0, DateTimeKind.Utc), result[1].StartUtc);
+        Assert.AreEqual(new DateTime(2026, 4, 6, 7, 0, 0, DateTimeKind.Utc), result[2].StartUtc);
+        Assert.AreEqual(new DateTime(2026, 4, 13, 7, 0, 0, DateTimeKind.Utc), result[3].StartUtc);
+    }
+
+    [TestMethod]
     public async Task ListExpanded_RecurringWithException_SkipsOverriddenOccurrence()
     {
         var startDate = new DateTime(2025, 6, 1, 9, 0, 0, DateTimeKind.Utc);

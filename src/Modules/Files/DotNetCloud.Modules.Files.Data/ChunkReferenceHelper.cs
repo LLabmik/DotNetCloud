@@ -47,12 +47,16 @@ internal static class ChunkReferenceHelper
         if (chunkIds.Count == 0)
             return;
 
+        // A manifest may name the same chunk more than once (a file with a repeated block).
+        // One FileVersionChunk row is written per manifest position, so the reference count must
+        // rise by the number of positions, not by the number of distinct chunks.
         if (IsInMemoryProvider(db))
         {
-            var chunks = await db.FileChunks.Where(c => chunkIds.Contains(c.Id)).ToListAsync(cancellationToken);
+            var counts = chunkIds.GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+            var chunks = await db.FileChunks.Where(c => counts.Keys.Contains(c.Id)).ToListAsync(cancellationToken);
             foreach (var chunk in chunks)
             {
-                chunk.ReferenceCount++;
+                chunk.ReferenceCount += counts[chunk.Id];
                 chunk.LastReferencedAt = DateTime.UtcNow;
             }
             return;
@@ -65,6 +69,19 @@ internal static class ChunkReferenceHelper
                     .SetProperty(c => c.ReferenceCount, c => c.ReferenceCount + 1)
                     .SetProperty(c => c.LastReferencedAt, _ => DateTime.UtcNow),
                 cancellationToken);
+
+        // Apply the extra references for chunks that appear more than once. The number of such
+        // chunks is normally zero or tiny, so a few statements is cheaper than a CASE expression.
+        foreach (var group in chunkIds.GroupBy(id => id).Where(g => g.Count() > 1))
+        {
+            var extra = group.Count() - 1;
+            var chunkId = group.Key;
+            await db.FileChunks
+                .Where(c => c.Id == chunkId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(c => c.ReferenceCount, c => c.ReferenceCount + extra),
+                    cancellationToken);
+        }
     }
 
     /// <summary>

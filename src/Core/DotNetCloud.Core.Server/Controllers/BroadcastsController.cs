@@ -11,7 +11,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/broadcasts")]
 [Authorize(Policy = AuthorizationPolicies.RequireAuthenticated)]
-public sealed class BroadcastsController : ControllerBase
+public sealed class BroadcastsController : ApiControllerBase
 {
     private readonly IAdminBroadcastService _broadcastService;
 
@@ -62,10 +62,4 @@ public sealed class BroadcastsController : ControllerBase
         return NoContent();
     }
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 }

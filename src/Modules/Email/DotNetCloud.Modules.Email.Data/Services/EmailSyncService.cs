@@ -197,7 +197,9 @@ public sealed class EmailSyncService : IEmailSyncService
             _logger.LogError(ex, "Email account sync failed");
             status.CompletedAt = DateTime.UtcNow;
             status.Status = "Failed";
-            status.ErrorMessage = ex.Message;
+            // Never echo the provider exception to the caller: a failed connection to an internal
+            // host would otherwise be usable as a port scanner.
+            status.ErrorMessage = "Mailbox sync failed. Check the server logs for details.";
         }
 
         lock (_statuses)

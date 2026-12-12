@@ -431,27 +431,75 @@ internal sealed class DownloadService : IDownloadService
 
         try
         {
+            // Load the requested nodes in one query instead of one per id.
+            var requestedIds = nodeIds.Distinct().ToList();
+            var requestedNodes = await _db.FileNodes
+                .AsNoTracking()
+                .Where(n => requestedIds.Contains(n.Id))
+                .ToListAsync(cancellationToken);
+            var nodeById = requestedNodes.ToDictionary(n => n.Id);
+
+            // Permission is evaluated once per requested node, exactly as before.
+            var readableNodes = new List<FileNode>(requestedIds.Count);
+            foreach (var nodeId in requestedIds)
+            {
+                if (!nodeById.TryGetValue(nodeId, out var node))
+                {
+                    continue;
+                }
+
+                await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.Read, cancellationToken);
+                readableNodes.Add(node);
+            }
+
+            // Load every folder subtree in one query per top-level folder, then walk it in memory.
+            var childrenByParent = new Dictionary<Guid, List<FileNode>>();
+            var allFiles = readableNodes.Where(n => n.NodeType == FileNodeType.File).ToList();
+            foreach (var folder in readableNodes.Where(n => n.NodeType == FileNodeType.Folder))
+            {
+                var descendants = await _db.FileNodes
+                    .AsNoTracking()
+                    .Where(n => n.MaterializedPath.StartsWith(folder.MaterializedPath + "/"))
+                    .ToListAsync(cancellationToken);
+
+                foreach (var descendant in descendants)
+                {
+                    if (descendant.ParentId is not { } parentId)
+                    {
+                        continue;
+                    }
+
+                    if (!childrenByParent.TryGetValue(parentId, out var children))
+                    {
+                        children = [];
+                        childrenByParent[parentId] = children;
+                    }
+
+                    children.Add(descendant);
+
+                    if (descendant.NodeType == FileNodeType.File)
+                    {
+                        allFiles.Add(descendant);
+                    }
+                }
+            }
+
+            // Latest version per file and its chunk list, in two queries instead of two per file.
+            var latestVersions = await LoadLatestVersionsAsync(allFiles, cancellationToken);
+            var chunksByVersion = await LoadChunksAsync(latestVersions.Values, cancellationToken);
+
             await using (var zipStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, System.IO.FileShare.None, 81920, FileOptions.Asynchronous))
             using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: false))
             {
-                foreach (var nodeId in nodeIds.Distinct())
+                foreach (var node in readableNodes)
                 {
-                    var node = await _db.FileNodes
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(n => n.Id == nodeId, cancellationToken);
-
-                    if (node is null)
-                        continue;
-
-                    await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.Read, cancellationToken);
-
                     if (node.NodeType == FileNodeType.Folder)
                     {
-                        await AddFolderToZipAsync(archive, node, node.Name, caller, zipStream, cancellationToken);
+                        await AddFolderToZipAsync(archive, node, node.Name, childrenByParent, latestVersions, chunksByVersion, zipStream, cancellationToken);
                     }
                     else
                     {
-                        await AddFileToZipAsync(archive, node, node.Name, zipStream, cancellationToken);
+                        await AddFileToZipAsync(archive, node, node.Name, latestVersions, chunksByVersion, zipStream, cancellationToken);
                     }
 
                     if (zipStream.Length > _maxZipSizeBytes)
@@ -482,29 +530,32 @@ internal sealed class DownloadService : IDownloadService
         ZipArchive archive,
         FileNode folder,
         string pathPrefix,
-        CallerContext caller,
+        IReadOnlyDictionary<Guid, List<FileNode>> childrenByParent,
+        IReadOnlyDictionary<Guid, FileVersion> latestVersions,
+        IReadOnlyDictionary<Guid, List<FileVersionChunk>> chunksByVersion,
         Stream zipStream,
         CancellationToken cancellationToken)
     {
         // Add an empty directory entry
         archive.CreateEntry(pathPrefix + "/");
 
-        var children = await _db.FileNodes
-            .AsNoTracking()
-            .Where(n => n.ParentId == folder.Id && !n.IsDeleted)
-            .ToListAsync(cancellationToken);
+        if (!childrenByParent.TryGetValue(folder.Id, out var children))
+        {
+            return;
+        }
 
         foreach (var child in children)
         {
-            var childPath = $"{pathPrefix}/{child.Name}";
+            cancellationToken.ThrowIfCancellationRequested();
+            var childPath = $"{pathPrefix}/{SanitizeArchiveEntryName(child.Name)}";
 
             if (child.NodeType == FileNodeType.Folder)
             {
-                await AddFolderToZipAsync(archive, child, childPath, caller, zipStream, cancellationToken);
+                await AddFolderToZipAsync(archive, child, childPath, childrenByParent, latestVersions, chunksByVersion, zipStream, cancellationToken);
             }
             else
             {
-                await AddFileToZipAsync(archive, child, childPath, zipStream, cancellationToken);
+                await AddFileToZipAsync(archive, child, childPath, latestVersions, chunksByVersion, zipStream, cancellationToken);
             }
 
             if (zipStream.Length > _maxZipSizeBytes)
@@ -512,22 +563,35 @@ internal sealed class DownloadService : IDownloadService
         }
     }
 
+    /// <summary>
+    /// Makes one file name safe to use as a ZIP entry. A name such as <c>../../x</c> would write an
+    /// entry that escapes the extraction directory on the client, so separators and dot-segments
+    /// are removed here even if a bad row got past the upload gates.
+    /// </summary>
+    private static string SanitizeArchiveEntryName(string name)
+    {
+        var parts = name.Replace('\\', '/')
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => !string.Equals(part, ".", StringComparison.Ordinal)
+                        && !string.Equals(part, "..", StringComparison.Ordinal))
+            .ToArray();
+
+        var safe = string.Join('/', parts);
+        return string.IsNullOrEmpty(safe) ? "_" : safe;
+    }
+
     private async Task AddFileToZipAsync(
         ZipArchive archive,
         FileNode fileNode,
         string entryPath,
+        IReadOnlyDictionary<Guid, FileVersion> latestVersions,
+        IReadOnlyDictionary<Guid, List<FileVersionChunk>> chunksByVersion,
         Stream zipStream,
         CancellationToken cancellationToken)
     {
-        var latestVersion = await _db.FileVersions
-            .AsNoTracking()
-            .Where(v => v.FileNodeId == fileNode.Id)
-            .OrderByDescending(v => v.VersionNumber)
-            .FirstOrDefaultAsync(cancellationToken);
-
         var entry = archive.CreateEntry(entryPath, CompressionLevel.Fastest);
 
-        if (latestVersion is null)
+        if (!latestVersions.TryGetValue(fileNode.Id, out var latestVersion))
             return;
 
         // Whole-file media: copy the blob straight into the zip entry (no chunk reassembly).
@@ -556,12 +620,10 @@ internal sealed class DownloadService : IDownloadService
 
         await using (var entryStream = entry.Open())
         {
-            var versionChunks = await _db.FileVersionChunks
-                .AsNoTracking()
-                .Include(vc => vc.FileChunk)
-                .Where(vc => vc.FileVersionId == latestVersion.Id)
-                .OrderBy(vc => vc.SequenceIndex)
-                .ToListAsync(cancellationToken);
+            if (!chunksByVersion.TryGetValue(latestVersion.Id, out var versionChunks))
+            {
+                return;
+            }
 
             foreach (var vc in versionChunks)
             {
@@ -586,6 +648,56 @@ internal sealed class DownloadService : IDownloadService
 
         if (zipStream.Length > _maxZipSizeBytes)
             throw new ZipSizeLimitExceededException(_maxZipSizeBytes);
+    }
+
+    /// <summary>
+    /// Loads the newest version of every file in the archive in one query.
+    /// </summary>
+    private async Task<Dictionary<Guid, FileVersion>> LoadLatestVersionsAsync(
+        IReadOnlyCollection<FileNode> files,
+        CancellationToken cancellationToken)
+    {
+        if (files.Count == 0)
+        {
+            return [];
+        }
+
+        var fileIds = files.Select(f => f.Id).Distinct().ToList();
+        var versions = await _db.FileVersions
+            .AsNoTracking()
+            .Where(v => fileIds.Contains(v.FileNodeId))
+            .OrderByDescending(v => v.VersionNumber)
+            .ToListAsync(cancellationToken);
+
+        return versions
+            .GroupBy(v => v.FileNodeId)
+            .ToDictionary(group => group.Key, group => group.First());
+    }
+
+    /// <summary>
+    /// Loads the ordered chunk lists for every chunked version in one query.
+    /// </summary>
+    private async Task<Dictionary<Guid, List<FileVersionChunk>>> LoadChunksAsync(
+        IEnumerable<FileVersion> versions,
+        CancellationToken cancellationToken)
+    {
+        var versionIds = versions.Where(v => v.IsChunked).Select(v => v.Id).ToList();
+        if (versionIds.Count == 0)
+        {
+            return [];
+        }
+
+        var chunks = await _db.FileVersionChunks
+            .AsNoTracking()
+            .Include(vc => vc.FileChunk)
+            .Where(vc => versionIds.Contains(vc.FileVersionId))
+            .ToListAsync(cancellationToken);
+
+        return chunks
+            .GroupBy(vc => vc.FileVersionId)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderBy(vc => vc.SequenceIndex).ToList());
     }
 
     /// <summary>
@@ -615,7 +727,27 @@ internal sealed class DownloadService : IDownloadService
                 IsChunked = false
             };
             _db.FileVersions.Add(wholeFileVersion);
-            await _db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (DbExceptionClassifier.IsUniqueConstraintViolation(ex))
+            {
+                // A concurrent GET repaired this node first; return the row it created.
+                _db.ChangeTracker.Clear();
+                var repaired = await _db.FileVersions
+                    .AsNoTracking()
+                    .Where(v => v.FileNodeId == node.Id)
+                    .OrderByDescending(v => v.VersionNumber)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (repaired is not null)
+                {
+                    return repaired;
+                }
+
+                throw;
+            }
 
             _logger.LogInformation(
                 "Auto-repaired whole-file media FileNode {NodeId} '{Name}': created FileVersion {VersionId} backed by blob {StoragePath}.",
@@ -628,8 +760,12 @@ internal sealed class DownloadService : IDownloadService
             return null;
 
         // For single-chunk files, find a chunk whose manifest hash matches the node's ContentHash.
+        // Bounded and restricted to live chunks: this runs from a GET, so an unbounded scan of every
+        // same-size chunk in the instance made one old file slow down every download of it.
         var candidateChunks = await _db.FileChunks
-            .Where(c => c.Size == node.Size)
+            .AsNoTracking()
+            .Where(c => c.Size == node.Size && c.ReferenceCount > 0)
+            .Take(200)
             .ToListAsync(cancellationToken);
 
         FileChunk? matchedChunk = null;
@@ -673,7 +809,28 @@ internal sealed class DownloadService : IDownloadService
             ChunkSize = (int)matchedChunk.Size
         });
 
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbExceptionClassifier.IsUniqueConstraintViolation(ex))
+        {
+            // Two concurrent GETs both saw no version and both inserted VersionNumber = CurrentVersion.
+            // The unique index rejects the loser; return the winner's row instead of a 500.
+            _db.ChangeTracker.Clear();
+            var repaired = await _db.FileVersions
+                .AsNoTracking()
+                .Where(v => v.FileNodeId == node.Id)
+                .OrderByDescending(v => v.VersionNumber)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (repaired is not null)
+            {
+                return repaired;
+            }
+
+            throw;
+        }
 
         _logger.LogInformation("Auto-repaired FileNode {NodeId} '{Name}': created FileVersion {VersionId} linked to chunk {ChunkHash}.",
             node.Id, node.Name, version.Id, matchedChunk.ChunkHash[..12]);
@@ -750,67 +907,249 @@ internal sealed class DownloadService : IDownloadService
         if (versionChunks.All(vc => vc.FileChunk!.Size == 0))
             return Stream.Null;
 
-        var tempPath = Path.Combine(_tmpPath, $"dotnetcloud-download-{versionId:N}-{Guid.CreateVersion7():N}.bin");
+        var parts = versionChunks
+            .Where(vc => vc.FileChunk!.Size > 0)
+            .Select(vc => new ChunkSequenceStream.Part(vc.FileChunk!.StoragePath, vc.FileChunk.Size))
+            .ToList();
 
-        try
+        // Open the first blob now so a lost first chunk still produces a clean 404 before the
+        // response starts. Later chunks are opened as the stream reaches them.
+        var firstStream = await _storageEngine.OpenReadStreamAsync(parts[0].StoragePath, cancellationToken);
+        if (firstStream is null)
         {
-            await using (var tempWrite = new FileStream(
-                tempPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                System.IO.FileShare.None,
-                bufferSize: 81920,
-                options: FileOptions.Asynchronous | FileOptions.SequentialScan))
+            _logger.LogWarning(
+                "Chunk blob missing from storage for version {VersionId} at {StoragePath}.",
+                versionId, parts[0].StoragePath);
+            throw new NotFoundException("File content is unavailable: a chunk blob is missing from storage.");
+        }
+
+        _logger.LogDebug(
+            "Streaming {ChunkCount} chunks for version {VersionId} directly from storage.",
+            parts.Count, versionId);
+
+        return new ChunkSequenceStream(_storageEngine, parts, _logger, firstStream);
+    }
+}
+
+/// <summary>
+/// A seekable read-only stream over an ordered list of stored chunks. It opens one chunk at a
+/// time, so a 20 GiB download neither copies the file to temp storage nor opens thousands of file
+/// handles at once.
+/// </summary>
+internal sealed class ChunkSequenceStream : Stream
+{
+    internal readonly record struct Part(string StoragePath, long Length);
+
+    private readonly IFileStorageEngine _storage;
+    private readonly IReadOnlyList<Part> _parts;
+    private readonly ILogger _logger;
+    private readonly long[] _starts;
+    private long _position;
+    private int _currentIndex = -1;
+    private Stream? _current;
+
+    internal ChunkSequenceStream(
+        IFileStorageEngine storage,
+        IReadOnlyList<Part> parts,
+        ILogger logger,
+        Stream? firstStream = null)
+    {
+        _storage = storage;
+        _parts = parts;
+        _logger = logger;
+        _starts = new long[parts.Count + 1];
+        for (var i = 0; i < parts.Count; i++)
+        {
+            _starts[i + 1] = _starts[i] + parts[i].Length;
+        }
+
+        if (firstStream is not null)
+        {
+            _current = firstStream;
+            _currentIndex = 0;
+        }
+    }
+
+    /// <inheritdoc />
+    public override bool CanRead => true;
+
+    /// <inheritdoc />
+    public override bool CanSeek => true;
+
+    /// <inheritdoc />
+    public override bool CanWrite => false;
+
+    /// <inheritdoc />
+    public override long Length => _starts[^1];
+
+    /// <inheritdoc />
+    public override long Position
+    {
+        get => _position;
+        set => Seek(value, SeekOrigin.Begin);
+    }
+
+    /// <inheritdoc />
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _position + offset,
+            SeekOrigin.End => Length + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin))
+        };
+
+        if (target < 0)
+            throw new IOException("Cannot seek before the beginning of the stream.");
+
+        _position = Math.Min(target, Length);
+        return _position;
+    }
+
+    /// <inheritdoc />
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var totalRead = 0;
+
+        while (totalRead < buffer.Length && _position < Length)
+        {
+            var index = FindPart(_position);
+            if (index < 0)
+                break;
+
+            if (_current is null || _currentIndex != index)
             {
-                foreach (var vc in versionChunks)
+                await OpenPartAsync(index, cancellationToken);
+            }
+            else
+            {
+                // A Seek may have moved the logical position inside the current chunk.
+                var within = _position - _starts[index];
+                if (within > 0 && (!_current.CanSeek || _current.Position != within))
                 {
-                    // Zero-byte chunk contributes nothing to the output; skip storage I/O.
-                    if (vc.FileChunk!.Size == 0)
-                        continue;
+                    if (!_current.CanSeek)
+                        throw new NotSupportedException("The storage provider returned a non-seekable chunk stream.");
 
-                    var chunkStream = await _storageEngine.OpenReadStreamAsync(vc.FileChunk.StoragePath, cancellationToken);
-                    if (chunkStream is null)
-                    {
-                        _logger.LogWarning("Chunk blob missing from storage for hash '{ChunkHash}' in version {VersionId}.",
-                            vc.FileChunk.ChunkHash, versionId);
-                        throw new NotFoundException(
-                            $"File content is unavailable: chunk '{vc.FileChunk.ChunkHash[..8]}…' blob is missing from storage.");
-                    }
-
-                    await using (chunkStream)
-                    {
-                        await chunkStream.CopyToAsync(tempWrite, cancellationToken);
-                    }
+                    _current.Seek(within, SeekOrigin.Begin);
                 }
             }
 
-            _logger.LogDebug("Reconstructed file from {ChunkCount} chunks for version {VersionId} into temp file.",
-                versionChunks.Count, versionId);
+            var read = await _current!.ReadAsync(buffer[totalRead..], cancellationToken);
+            if (read == 0)
+            {
+                // End of this chunk: move to the next one instead of reporting end-of-stream.
+                await ReleaseCurrentAsync();
+                _position = _starts[index + 1];
+                continue;
+            }
 
-            return new FileStream(
-                tempPath,
-                FileMode.Open,
-                FileAccess.Read,
-                System.IO.FileShare.Read,
-                bufferSize: 81920,
-                options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            _position += read;
+            totalRead += read;
         }
-        catch
+
+        return totalRead;
+    }
+
+    /// <inheritdoc />
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    /// <inheritdoc />
+    public override int Read(byte[] buffer, int offset, int count) =>
+        ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public override void Flush() { }
+
+    /// <inheritdoc />
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    private int FindPart(long position)
+    {
+        // Binary search for the part whose [start, start + length) contains the position.
+        var low = 0;
+        var high = _parts.Count - 1;
+        while (low <= high)
         {
-            try
+            var mid = (low + high) / 2;
+            if (position < _starts[mid])
             {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
+                high = mid - 1;
             }
-            catch
+            else if (position >= _starts[mid + 1])
             {
-                // Best-effort cleanup only.
+                low = mid + 1;
+            }
+            else
+            {
+                return mid;
+            }
+        }
+
+        return -1;
+    }
+
+    private async Task OpenPartAsync(int index, CancellationToken cancellationToken)
+    {
+        await ReleaseCurrentAsync();
+
+        var part = _parts[index];
+        var stream = await _storage.OpenReadStreamAsync(part.StoragePath, cancellationToken);
+        if (stream is null)
+        {
+            _logger.LogWarning("Chunk blob missing from storage at {StoragePath}.", part.StoragePath);
+            throw new NotFoundException(
+                "File content is unavailable: a chunk blob is missing from storage.");
+        }
+
+        _current = stream;
+        _currentIndex = index;
+
+        var within = _position - _starts[index];
+        if (within > 0)
+        {
+            if (!stream.CanSeek)
+            {
+                await ReleaseCurrentAsync();
+                throw new NotSupportedException("The storage provider returned a non-seekable chunk stream.");
             }
 
-            throw;
+            stream.Seek(within, SeekOrigin.Begin);
         }
+    }
+
+    private async Task ReleaseCurrentAsync()
+    {
+        if (_current is not null)
+        {
+            await _current.DisposeAsync();
+            _current = null;
+        }
+
+        _currentIndex = -1;
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _current?.Dispose();
+            _current = null;
+        }
+
+        base.Dispose(disposing);
+    }
+
+    /// <inheritdoc />
+    public override async ValueTask DisposeAsync()
+    {
+        await ReleaseCurrentAsync();
+        GC.SuppressFinalize(this);
     }
 }
 

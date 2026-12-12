@@ -112,6 +112,41 @@ public class FileServiceTests
     }
 
     [TestMethod]
+    public async Task CreateFolderAsync_InSharedFolder_OwnerIsFolderOwner()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+
+        var parent = new FileNode
+        {
+            Name = "Shared",
+            NodeType = FileNodeType.Folder,
+            OwnerId = ownerId,
+            Depth = 0
+        };
+        parent.MaterializedPath = $"/{parent.Id}";
+        db.FileNodes.Add(parent);
+        db.FileShares.Add(new FilesFileShare
+        {
+            FileNodeId = parent.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.ReadWrite,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = shareeId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var result = await service.CreateFolderAsync(
+            new CreateFolderDto { Name = "FromSharee", ParentId = parent.Id },
+            UserCaller(shareeId));
+
+        Assert.AreEqual(ownerId, result.OwnerId,
+            "a folder created in someone else's shared folder belongs to that folder's owner");
+    }
+
+    [TestMethod]
     public async Task ResolveMountedNodeAsync_ReconstructsMountedFileAfterRegistryColdStart()
     {
         using var db = CreateContext();
@@ -647,7 +682,7 @@ public class FileServiceTests
     }
 
     [TestMethod]
-    public async Task DeleteAsync_RemovesSharesWhenTrashing()
+    public async Task DeleteAsync_KeepsSharesWhenTrashing()
     {
         using var db = CreateContext();
         var userId = Guid.CreateVersion7();
@@ -669,12 +704,13 @@ public class FileServiceTests
         var service = CreateService(db);
         await service.DeleteAsync(node.Id, UserCaller(userId));
 
-        // Share should be removed
-        Assert.AreEqual(0, await db.FileShares.CountAsync());
+        // The node is hidden by the soft-delete filter, but the share is kept so restoring the
+        // item brings its collaborators back. Permanent delete removes the share rows.
+        Assert.AreEqual(1, await db.FileShares.CountAsync());
     }
 
     [TestMethod]
-    public async Task DeleteAsync_FolderWithSharedDescendants_RemovesAllShares()
+    public async Task DeleteAsync_FolderWithSharedDescendants_KeepsAllShares()
     {
         using var db = CreateContext();
         var userId = Guid.CreateVersion7();
@@ -708,8 +744,8 @@ public class FileServiceTests
         var service = CreateService(db);
         await service.DeleteAsync(folder.Id, UserCaller(userId));
 
-        // Both shares should be removed
-        Assert.AreEqual(0, await db.FileShares.CountAsync());
+        // Both shares are kept for a restore; permanent delete removes them.
+        Assert.AreEqual(2, await db.FileShares.CountAsync());
     }
 
     [TestMethod]
@@ -768,7 +804,7 @@ public class FileServiceTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(true);
 
         var service = CreateService(db, quotaMock.Object);
@@ -778,6 +814,95 @@ public class FileServiceTests
         Assert.AreEqual("file.txt", result.Name);
         Assert.AreEqual(target.Id, result.ParentId);
         Assert.AreEqual(100, result.Size);
+    }
+
+    [TestMethod]
+    public async Task CopyAsync_ChunkedFile_CreatesVersionAndRaisesChunkReferenceCount()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var chunk = new FileChunk { ChunkHash = "chunkhash", StoragePath = "chunks/ch/un/chunkhash", Size = 100 };
+        db.FileChunks.Add(chunk);
+
+        var source = new FileNode
+        {
+            Name = "big.bin",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            Size = 100,
+            MimeType = "application/octet-stream",
+            ContentHash = "manifesthash"
+        };
+        source.MaterializedPath = $"/{source.Id}";
+        var target = new FileNode { Name = "Target", NodeType = FileNodeType.Folder, OwnerId = userId, Depth = 0 };
+        target.MaterializedPath = $"/{target.Id}";
+        db.FileNodes.AddRange(source, target);
+
+        var sourceVersion = new FileVersion
+        {
+            FileNodeId = source.Id,
+            VersionNumber = 1,
+            Size = 100,
+            ContentHash = "manifesthash",
+            StoragePath = "chunks/man/if/manifesthash",
+            IsChunked = true
+        };
+        db.FileVersions.Add(sourceVersion);
+        db.FileVersionChunks.Add(new FileVersionChunk
+        {
+            FileVersionId = sourceVersion.Id,
+            FileChunkId = chunk.Id,
+            SequenceIndex = 0,
+            ChunkSize = 100
+        });
+        await db.SaveChangesAsync();
+        var referenceCountBefore = await db.FileChunks.Where(c => c.Id == chunk.Id).Select(c => c.ReferenceCount).FirstAsync();
+
+        var quotaMock = new Mock<IQuotaService>();
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+                 .ReturnsAsync(true);
+
+        var service = CreateService(db, quotaMock.Object);
+        var result = await service.CopyAsync(source.Id, target.Id, UserCaller(userId));
+
+        var copiedVersion = await db.FileVersions.FirstOrDefaultAsync(v => v.FileNodeId == result.Id);
+        Assert.IsNotNull(copiedVersion, "A copy must have its own version row, or it cannot be downloaded.");
+        Assert.IsTrue(copiedVersion.IsChunked);
+        Assert.AreEqual(1, await db.FileVersionChunks.CountAsync(vc => vc.FileVersionId == copiedVersion.Id));
+
+        var referenceCountAfter = await db.FileChunks.Where(c => c.Id == chunk.Id).Select(c => c.ReferenceCount).FirstAsync();
+        Assert.AreEqual(referenceCountBefore + 1, referenceCountAfter,
+            "The copy must hold a reference so the chunk is not garbage-collected with the source.");
+    }
+
+    [TestMethod]
+    public async Task ListChildrenAsync_ReturnsRecursiveFolderSizes()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+
+        var root = new FileNode { Name = "Root", NodeType = FileNodeType.Folder, OwnerId = userId, Depth = 0 };
+        root.MaterializedPath = $"/{root.Id}";
+        var folderA = new FileNode { Name = "A", NodeType = FileNodeType.Folder, OwnerId = userId, ParentId = root.Id, Depth = 1 };
+        folderA.MaterializedPath = $"{root.MaterializedPath}/{folderA.Id}";
+        var folderB = new FileNode { Name = "B", NodeType = FileNodeType.Folder, OwnerId = userId, ParentId = folderA.Id, Depth = 2 };
+        folderB.MaterializedPath = $"{folderA.MaterializedPath}/{folderB.Id}";
+
+        var rootFile = new FileNode { Name = "root.txt", NodeType = FileNodeType.File, OwnerId = userId, ParentId = root.Id, Size = 7 };
+        rootFile.MaterializedPath = $"{root.MaterializedPath}/{rootFile.Id}";
+        var fileInA = new FileNode { Name = "a1.bin", NodeType = FileNodeType.File, OwnerId = userId, ParentId = folderA.Id, Size = 50 };
+        fileInA.MaterializedPath = $"{folderA.MaterializedPath}/{fileInA.Id}";
+        var fileInB = new FileNode { Name = "b1.bin", NodeType = FileNodeType.File, OwnerId = userId, ParentId = folderB.Id, Size = 70 };
+        fileInB.MaterializedPath = $"{folderB.MaterializedPath}/{fileInB.Id}";
+
+        db.FileNodes.AddRange(root, folderA, folderB, rootFile, fileInA, fileInB);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var children = await service.ListChildrenAsync(root.Id, UserCaller(userId));
+
+        Assert.AreEqual(120, children.Single(c => c.Id == folderA.Id).TotalSize,
+            "Folder A contains its own file plus the file inside its subfolder.");
     }
 
     [TestMethod]
@@ -793,7 +918,7 @@ public class FileServiceTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(false);
 
         var service = CreateService(db, quotaMock.Object);

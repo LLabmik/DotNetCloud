@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Identity;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Events;
@@ -18,20 +19,23 @@ public sealed class UserManagementService : IUserManagementService
     private readonly IEventBus _eventBus;
     private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<UserManagementService> _logger;
+    private readonly CoreDbContext? _dbContext;
 
     /// <summary>
-    /// Initializes a new instance of <see cref="UserManagementService"/>.
+    /// Initializes a new instance of the <see cref="UserManagementService"/>.
     /// </summary>
     public UserManagementService(
         UserManager<ApplicationUser> userManager,
         IEventBus eventBus,
         IAccountCredentialInvalidator credentialInvalidator,
-        ILogger<UserManagementService> logger)
+        ILogger<UserManagementService> logger,
+        CoreDbContext? dbContext = null)
     {
         _userManager = userManager;
         _eventBus = eventBus;
         _credentialInvalidator = credentialInvalidator;
         _logger = logger;
+        _dbContext = dbContext;
     }
 
     /// <inheritdoc/>
@@ -84,10 +88,38 @@ public sealed class UserManagementService : IUserManagementService
             .Take(pageSize)
             .ToListAsync();
 
+        // One query for the whole page instead of one Identity role query per user. The admin list
+        // can hold 100 users, which used to mean 100 extra round trips on every page open.
+        Dictionary<Guid, IList<string>>? rolesByUser = null;
+        if (_dbContext is not null && users.Count > 0)
+        {
+            var userIds = users.Select(u => u.Id).ToList();
+            var roleRows = await _dbContext.UserRoles
+                .AsNoTracking()
+                .Where(ur => userIds.Contains(ur.UserId))
+                .Join(
+                    _dbContext.Roles.AsNoTracking(),
+                    ur => ur.RoleId,
+                    role => role.Id,
+                    (ur, role) => new { ur.UserId, role.Name })
+                .ToListAsync();
+
+            rolesByUser = roleRows
+                .GroupBy(row => row.UserId)
+                .ToDictionary(
+                    group => group.Key,
+                    group => (IList<string>)group
+                        .Where(row => !string.IsNullOrEmpty(row.Name))
+                        .Select(row => row.Name!)
+                        .ToList());
+        }
+
         var items = new List<UserDto>(users.Count);
         foreach (var user in users)
         {
-            var roles = await _userManager.GetRolesAsync(user);
+            var roles = rolesByUser is not null && rolesByUser.TryGetValue(user.Id, out var loaded)
+                ? loaded
+                : await _userManager.GetRolesAsync(user);
             items.Add(MapToDto(user, roles));
         }
 

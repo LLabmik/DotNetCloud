@@ -20,7 +20,21 @@ namespace DotNetCloud.Core.Auth.Security;
 /// </remarks>
 public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
 {
+    /// <summary>
+    /// Claim emitted while <see cref="ApplicationUser.PasswordChangeRequired"/> is set. The
+    /// password-change middleware reads this instead of querying the database on every request.
+    /// </summary>
+    public const string PasswordChangeRequiredClaim = "dnc:pwd_change";
+
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Gets the memory-cache key holding the additional claims for a user. Role and password changes
+    /// must remove this key, otherwise the old roles survive until the cache expires.
+    /// </summary>
+    /// <param name="userId">The user identifier.</param>
+    /// <returns>The cache key.</returns>
+    public static string GetCacheKey(string userId) => $"claims:{userId}";
 
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly IMemoryCache _cache;
@@ -50,7 +64,7 @@ public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
             return principal;
         }
 
-        var cacheKey = $"claims:{userId}";
+        var cacheKey = GetCacheKey(userId);
         if (!_cache.TryGetValue(cacheKey, out IReadOnlyList<Claim>? additionalClaims))
         {
             additionalClaims = await BuildAdditionalClaimsAsync(userId);
@@ -101,6 +115,11 @@ public sealed class DotNetCloudClaimsTransformation : IClaimsTransformation
         // Add DotNetCloud-specific claims
         claims.Add(new Claim("dnc:locale", user.Locale));
         claims.Add(new Claim("dnc:tz", user.Timezone));
+
+        if (user.PasswordChangeRequired)
+        {
+            claims.Add(new Claim(PasswordChangeRequiredClaim, "1"));
+        }
 
         return claims.AsReadOnly();
     }

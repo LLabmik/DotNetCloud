@@ -44,7 +44,9 @@ public partial class Profile : ComponentBase
     private MfaStatusResponse? _mfaStatus;
     private bool _mfaBusy;
     private bool _showMfaChoice;
-    private ConfirmDialog _confirmDialog = default!;
+    private bool _showMfaDisable;
+    private string _mfaDisableCode = string.Empty;
+    private string? _mfaDisableError;
 
     /// <summary>
     /// Gets a value indicating whether TOTP is currently enabled. The MFA status endpoint is
@@ -142,26 +144,49 @@ public partial class Profile : ComponentBase
 
     private void CancelMfaChoice() => _showMfaChoice = false;
 
-    private async Task DisableMfaAsync()
+    private void StartDisableMfa()
     {
-        var confirmed = await _confirmDialog.ShowAsync(
-            "Disable two-factor authentication? Your account will be protected by your password only. " +
-            "Your authenticator entry is kept so you can turn it back on later.",
-            "Disable Two-Factor Authentication");
-        if (!confirmed)
+        _mfaDisableCode = string.Empty;
+        _mfaDisableError = null;
+        _showMfaDisable = true;
+    }
+
+    private void CancelDisableMfa()
+    {
+        // The overlay and the close button stay clickable while the request runs; ignore them
+        // until it finishes so the dialog cannot disappear mid-flight.
+        if (_mfaBusy)
         {
             return;
         }
 
+        _showMfaDisable = false;
+        _mfaDisableCode = string.Empty;
+        _mfaDisableError = null;
+    }
+
+    private async Task ConfirmDisableMfaAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_mfaDisableCode))
+        {
+            _mfaDisableError = "Enter your authenticator code or a recovery code.";
+            return;
+        }
+
         _mfaBusy = true;
+        _mfaDisableError = null;
         try
         {
-            var (success, errorCode, _) = await Api.DisableMfaAsync();
+            var (success, errorCode, errorMessage) = await Api.DisableMfaAsync(_mfaDisableCode.Trim());
             if (success)
             {
-                Toast.ShowSuccess("Two-factor authentication disabled.");
-                _mfaStatus = await Api.GetMfaStatusAsync() ?? _mfaStatus;
-                _profile = await Api.GetCurrentUserProfileAsync() ?? _profile;
+                _showMfaDisable = false;
+                _mfaDisableCode = string.Empty;
+
+                // Disabling MFA revokes every session for the account, including this one, so send
+                // the user straight to sign-in instead of refreshing a page whose token is gone.
+                Toast.ShowSuccess("Two-factor authentication disabled. Please sign in again.");
+                Navigation.NavigateTo("/auth/login", forceLoad: true);
             }
             else if (errorCode == "MFA_REQUIRED")
             {
@@ -169,12 +194,12 @@ public partial class Profile : ComponentBase
             }
             else
             {
-                Toast.ShowError("Failed to disable two-factor authentication.");
+                _mfaDisableError = errorMessage ?? "Failed to disable two-factor authentication.";
             }
         }
         catch
         {
-            Toast.ShowError("Failed to disable two-factor authentication.");
+            _mfaDisableError = "Failed to disable two-factor authentication.";
         }
         finally
         {

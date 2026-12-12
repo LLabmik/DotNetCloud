@@ -252,13 +252,25 @@ public sealed class LocalFileStorageEngine : IFileStorageEngine
 
     private string GetFullPath(string storagePath)
     {
-        // Prevent directory traversal attacks
+        // Normalise separators, then reject rooted paths outright: Path.Combine discards the
+        // base directory when the second argument is rooted (e.g. "/etc/passwd" or "C:/Windows").
         var normalized = storagePath.Replace('\\', '/');
-        if (normalized.Contains(".."))
+        if (string.IsNullOrEmpty(normalized) || Path.IsPathRooted(normalized))
         {
-            throw new ArgumentException("Storage path must not contain directory traversal sequences.", nameof(storagePath));
+            throw new ArgumentException("Storage path must be relative.", nameof(storagePath));
         }
 
-        return Path.Combine(_basePath, normalized);
+        var root = Path.GetFullPath(_basePath);
+        var full = Path.GetFullPath(Path.Combine(root, normalized));
+
+        // Non-weak containment guard: the resolved path must be the root itself or sit under it.
+        // StartsWith/EndsWith are deliberately not used (they are not traversal guards).
+        if (!string.Equals(full, root, StringComparison.Ordinal)
+            && full.IndexOf(root + Path.DirectorySeparatorChar, StringComparison.Ordinal) != 0)
+        {
+            throw new ArgumentException("Storage path escapes the storage root.", nameof(storagePath));
+        }
+
+        return full;
     }
 }

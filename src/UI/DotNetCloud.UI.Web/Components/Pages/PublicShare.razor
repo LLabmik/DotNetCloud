@@ -61,11 +61,17 @@
                     <span class="meta-item">@_node.MimeType</span>
                 }
             </div>
-            <a href="/api/v1/files/public/shares/@Token/download@(_resolvedWithPassword ? $"?password={Uri.EscapeDataString(_password)}" : "")"
-               class="btn btn-primary public-share-download"
-               download="@_node.Name">
-                Download
-            </a>
+            @* The password travels in the form body, never in the URL, so it cannot leak through
+               access logs, browser history or the Referer header. *@
+            <form method="post" action="/api/v1/files/public/shares/@Token/download">
+                @if (_resolvedWithPassword)
+                {
+                    <input type="hidden" name="password" value="@_password" />
+                }
+                <button type="submit" class="btn btn-primary public-share-download">
+                    Download
+                </button>
+            </form>
             @if (_share.ExpiresAt.HasValue)
             {
                 <p class="public-share-expiry text-muted">

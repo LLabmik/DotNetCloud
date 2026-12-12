@@ -173,6 +173,43 @@ internal sealed class ModuleProcessHandle : IDisposable
         }
     }
 
+    /// <summary>
+    /// Records a restart attempt using the count held outside the handle, so the value survives
+    /// the handle being replaced on the next start.
+    /// </summary>
+    /// <param name="consecutiveRestarts">The persistent consecutive-attempt count.</param>
+    public void RecordRestartAttempt(int consecutiveRestarts)
+    {
+        lock (_lock)
+        {
+            ConsecutiveRestarts = consecutiveRestarts;
+            TotalRestarts++;
+        }
+    }
+
+    /// <summary>
+    /// Seeds the diagnostic counters from the persistent attempt count of a previous handle.
+    /// </summary>
+    /// <param name="consecutiveRestarts">The persistent consecutive-attempt count.</param>
+    public void SeedRestartCount(int consecutiveRestarts)
+    {
+        lock (_lock)
+        {
+            ConsecutiveRestarts = consecutiveRestarts;
+        }
+    }
+
+    /// <summary>
+    /// Clears the consecutive failed health probes without changing the process status.
+    /// </summary>
+    public void ResetHealthFailures()
+    {
+        lock (_lock)
+        {
+            ConsecutiveHealthFailures = 0;
+        }
+    }
+
     public void ResetRestartCount()
     {
         lock (_lock)

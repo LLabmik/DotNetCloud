@@ -291,50 +291,48 @@ internal sealed class ChannelMemberService : IChannelMemberService
         var memberships = await _db.ChannelMembers
             .AsNoTracking()
             .Where(m => m.UserId == caller.UserId)
+            .Select(m => new { m.ChannelId, m.IsMuted, m.IsPinned, m.LastReadAt })
             .ToListAsync(cancellationToken);
 
-        var result = new List<UnreadCountDto>(memberships.Count);
-
-        foreach (var membership in memberships)
+        if (memberships.Count == 0)
         {
-            var unreadQuery = _db.Messages
-                .AsNoTracking()
-                .Where(m => m.ChannelId == membership.ChannelId);
-
-            if (membership.LastReadAt.HasValue)
-            {
-                unreadQuery = unreadQuery.Where(m => m.SentAt > membership.LastReadAt.Value);
-            }
-
-            var unreadCount = await unreadQuery.CountAsync(cancellationToken);
-
-            var mentionCount = 0;
-            var mentionQuery = _db.MessageMentions
-                .AsNoTracking()
-                .Join(_db.Messages, mm => mm.MessageId, m => m.Id, (mm, m) => new { mm, m })
-                .Where(x => x.m.ChannelId == membership.ChannelId
-                         && (x.mm.MentionedUserId == caller.UserId
-                             || x.mm.Type == MentionType.All
-                             || x.mm.Type == MentionType.Channel));
-
-            if (membership.LastReadAt.HasValue)
-            {
-                mentionQuery = mentionQuery.Where(x => x.m.SentAt > membership.LastReadAt.Value);
-            }
-
-            mentionCount = await mentionQuery.CountAsync(cancellationToken);
-
-            result.Add(new UnreadCountDto
-            {
-                ChannelId = membership.ChannelId,
-                UnreadCount = unreadCount,
-                MentionCount = mentionCount,
-                IsMuted = membership.IsMuted,
-                IsPinned = membership.IsPinned
-            });
+            return [];
         }
 
-        return result;
+        // One grouped query for unread and one for mentions. The previous loop ran two COUNT
+        // queries per channel, so a user in 200 channels issued 400 round trips per badge load.
+        var unreadCounts = await (
+            from membership in _db.ChannelMembers.AsNoTracking()
+            where membership.UserId == caller.UserId
+            join message in _db.Messages.AsNoTracking() on membership.ChannelId equals message.ChannelId
+            where membership.LastReadAt == null || message.SentAt > membership.LastReadAt
+            group message.Id by message.ChannelId into grouped
+            select new { ChannelId = grouped.Key, Count = grouped.Count() })
+            .ToDictionaryAsync(x => x.ChannelId, x => x.Count, cancellationToken);
+
+        var mentionCounts = await (
+            from membership in _db.ChannelMembers.AsNoTracking()
+            where membership.UserId == caller.UserId
+            join message in _db.Messages.AsNoTracking() on membership.ChannelId equals message.ChannelId
+            join mention in _db.MessageMentions.AsNoTracking() on message.Id equals mention.MessageId
+            where mention.MentionedUserId == caller.UserId
+                || mention.Type == MentionType.All
+                || mention.Type == MentionType.Channel
+            where membership.LastReadAt == null || message.SentAt > membership.LastReadAt
+            group message.Id by message.ChannelId into grouped
+            select new { ChannelId = grouped.Key, Count = grouped.Count() })
+            .ToDictionaryAsync(x => x.ChannelId, x => x.Count, cancellationToken);
+
+        return memberships
+            .Select(membership => new UnreadCountDto
+            {
+                ChannelId = membership.ChannelId,
+                UnreadCount = unreadCounts.GetValueOrDefault(membership.ChannelId),
+                MentionCount = mentionCounts.GetValueOrDefault(membership.ChannelId),
+                IsMuted = membership.IsMuted,
+                IsPinned = membership.IsPinned,
+            })
+            .ToList();
     }
 
     /// <inheritdoc />

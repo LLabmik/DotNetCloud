@@ -227,7 +227,14 @@ public static class ContentHasher
         return $"files/{manifestHash[..2]}/{manifestHash[2..4]}/{manifestHash}";
     }
 
-    private static async Task<int> ReadFullChunkAsync(
+    /// <summary>
+    /// Reads until <paramref name="buffer"/> is full or the stream ends.
+    /// </summary>
+    /// <param name="stream">Source stream.</param>
+    /// <param name="buffer">Destination buffer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of bytes read; zero at end of stream.</returns>
+    public static async Task<int> ReadFullChunkAsync(
         Stream stream, byte[] buffer, CancellationToken cancellationToken)
     {
         var totalRead = 0;

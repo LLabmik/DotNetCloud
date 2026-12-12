@@ -27,7 +27,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 [ApiController]
 [Route("api/v1/core/admin")]
 [Authorize(Policy = AuthorizationPolicies.RequireAdmin)]
-public class AdminController : ControllerBase
+public class AdminController : ApiControllerBase
 {
     private readonly IAdminSettingsService _settingsService;
     private readonly IAdminModuleService _moduleService;
@@ -1137,8 +1137,24 @@ public class AdminController : ControllerBase
         // Never trust the client's file name: the extension is fixed and the name is generated.
         var path = Path.Combine(directory, Guid.CreateVersion7().ToString("N") + ModulePackageFormat.Extension);
 
-        await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        await file.CopyToAsync(stream, cancellationToken);
+        await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await file.CopyToAsync(stream, cancellationToken);
+        }
+
+        // Verification requires the conventional <id>-<version>.dncpkg name. Rename the temporary
+        // GUID file to that name after reading its manifest; otherwise every upload from this page
+        // was rejected with PACKAGE_FILENAME_INVALID and the only install path left was
+        // --allow-unverified.
+        var manifest = await ModulePackageManifest.TryReadAsync(path, cancellationToken);
+        if (manifest is not null)
+        {
+            var canonicalPath = Path.Combine(
+                directory,
+                ModulePackageFormat.BuildFileName(manifest.Id, manifest.Version));
+            System.IO.File.Move(path, canonicalPath, overwrite: true);
+            return canonicalPath;
+        }
 
         return path;
     }
@@ -1373,11 +1389,14 @@ public class AdminController : ControllerBase
         }, cancellationToken);
 
         // Fire-and-forget delayed graceful shutdown so the 202 response is flushed first.
+        // The request token must not control a process-level action: it is bound to
+        // HttpContext.RequestAborted, so closing the tab during the delay would silently cancel
+        // the restart after the UI already reported success.
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                await Task.Delay(TimeSpan.FromSeconds(3), _hostLifetime.ApplicationStopping);
             }
             catch (OperationCanceledException)
             {
@@ -1386,7 +1405,7 @@ public class AdminController : ControllerBase
 
             _logger.LogWarning("Restarting DotNetCloud per admin request.");
             _hostLifetime.StopApplication();
-        }, cancellationToken);
+        }, CancellationToken.None);
 
         return Accepted(new { success = true, message = "Restart requested. The server will restart in a few seconds." });
     }
@@ -1746,12 +1765,6 @@ public class AdminController : ControllerBase
     // Helpers
     // ---------------------------------------------------------------------------
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private static IReadOnlyDictionary<string, object?>? ConvertHealthData(IReadOnlyDictionary<string, object> data)
     {

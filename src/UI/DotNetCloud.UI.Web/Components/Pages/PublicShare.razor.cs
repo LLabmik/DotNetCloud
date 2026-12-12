@@ -134,11 +134,7 @@ public partial class PublicShare : ComponentBase
         }
     }
 
-    private static string FormatSize(long bytes)
-    {
-        if (bytes < 1024) return $"{bytes} B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
-        if (bytes < 1024 * 1024 * 1024) return $"{bytes / (1024.0 * 1024):F1} MB";
-        return $"{bytes / (1024.0 * 1024 * 1024):F1} GB";
-    }
+    // One formatter for every Files surface, so the public-share page shows the same precision
+    // as the file browser and version history.
+    private static string FormatSize(long bytes) => DotNetCloud.Modules.Files.FileSizeFormatter.Format(bytes);
 }

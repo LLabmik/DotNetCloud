@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
@@ -651,16 +652,28 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
             if (isUpgrade && previousState is not null)
             {
-                // The previous binaries are back; restore their identity in the record and leave the
-                // module stopped so an operator can look at it instead of watching the supervisor
-                // restart-loop a broken build.
-                row.Version = previousState.Version;
-                row.TrustTier = previousState.TrustTier;
-                row.PublisherId = previousState.PublisherId;
-                row.SignedByKeyId = previousState.SignedByKeyId;
-                row.DataStoreMode = previousState.DataStoreMode;
-                row.SandboxStatus = ModuleSandboxStatus.Error;
-                row.Status = ModuleInstallStatus.Disabled;
+                if (rollback)
+                {
+                    // The previous binaries are back; restore their identity in the record and leave
+                    // the module stopped so an operator can look at it instead of watching the
+                    // supervisor restart-loop a broken build.
+                    row.Version = previousState.Version;
+                    row.TrustTier = previousState.TrustTier;
+                    row.PublisherId = previousState.PublisherId;
+                    row.SignedByKeyId = previousState.SignedByKeyId;
+                    row.DataStoreMode = previousState.DataStoreMode;
+                    row.SandboxStatus = ModuleSandboxStatus.Error;
+                    row.Status = ModuleInstallStatus.Disabled;
+                }
+                else
+                {
+                    // The restore of the previous build failed, so the new binaries are still on
+                    // disk. Keep the version that actually runs and mark it failed; writing the old
+                    // version here made every later check believe the old build was installed.
+                    row.Version = version;
+                    row.Status = ModuleInstallStatus.Failed;
+                    row.SandboxStatus = ModuleSandboxStatus.Error;
+                }
             }
             else if (!rollback)
             {
@@ -855,7 +868,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             {
                 return new ModuleInstallResultDto
                 {
-                    Success = true,
+                    // The rollback did not produce a running module: tell the operator (and any
+                    // automation) that it failed instead of printing a green success line.
+                    Success = false,
                     ModuleId = moduleId,
                     Version = retained.Value.Version,
                     PreviousVersion = currentVersion,
@@ -1030,6 +1045,17 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
                 [new PackageIssue(PackageIssueCodes.ManifestMismatch, "Staged manifest identity mismatch.")]);
         }
 
+        // Fingerprint the binary that will actually be launched. The signature check protects the
+        // package at install time; this is what lets the supervisor notice that the installed
+        // file changed afterwards.
+        string? entryPointSha256 = null;
+        var entryPointPath = Path.Combine(installRoot, $"{moduleId}.dll");
+        if (File.Exists(entryPointPath))
+        {
+            await using var entryPointStream = File.OpenRead(entryPointPath);
+            entryPointSha256 = Convert.ToHexString(await SHA256.HashDataAsync(entryPointStream, cancellationToken));
+        }
+
         var receipt = new InstallReceipt
         {
             ModuleId = moduleId,
@@ -1041,6 +1067,7 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             TrustTier = trustTier.ToWireValue(),
             PublisherId = review.PublisherId,
             EntryPoint = $"{moduleId}.dll",
+            EntryPointSha256 = entryPointSha256,
             InstalledAtUtc = DateTime.UtcNow,
         };
 
@@ -1475,6 +1502,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         public string? PublisherId { get; init; }
 
         public required string EntryPoint { get; init; }
+
+        /// <summary>SHA-256 of the installed entry-point assembly, re-checked before every launch.</summary>
+        public string? EntryPointSha256 { get; init; }
 
         public required DateTime InstalledAtUtc { get; init; }
     }

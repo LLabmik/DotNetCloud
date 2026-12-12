@@ -134,6 +134,9 @@ public interface ILocalStateDb
     /// </summary>
     Task MoveToFailedAsync(string dbPath, PendingOperationRecord operation, string lastError, CancellationToken cancellationToken = default);
 
+    /// <summary>Returns the number of operations that exhausted their retries.</summary>
+    Task<int> GetFailedOperationCountAsync(string dbPath, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Returns true when a download operation for the same node/path recently failed with
     /// a terminal 404/not-found style error and should not be re-queued immediately.

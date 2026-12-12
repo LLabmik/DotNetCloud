@@ -13,6 +13,18 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The supervisor delivers the per-module credential on stdin. This host builds against the
+// published SDK, so read it here; the value is set in-process and never appears in the initial
+// process environment.
+if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN"))
+    && Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN_STDIN") == "1"
+    && Console.IsInputRedirected)
+{
+    var moduleToken = Console.In.ReadLine();
+    if (!string.IsNullOrWhiteSpace(moduleToken))
+        Environment.SetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN", moduleToken.Trim());
+}
+
 // Bind the endpoint the supervisor assigned: a Unix socket, a named pipe or loopback TCP.
 // Without this the host is not addressable by ProcessSupervisor at all.
 DotNetCloud.Core.Grpc.ModuleGrpcEndpointBinding.ConfigureModuleGrpcEndpoint(builder);

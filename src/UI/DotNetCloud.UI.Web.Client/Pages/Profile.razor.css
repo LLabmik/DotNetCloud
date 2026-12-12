@@ -13,3 +13,10 @@
 .mfa-choice-actions {
     flex-wrap: wrap;
 }
+
+.profile-field-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+}

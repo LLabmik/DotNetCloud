@@ -2,6 +2,7 @@ using DotNetCloud.Modules.Bookmarks.Data.Services;
 using DotNetCloud.Modules.Bookmarks.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Modules.Bookmarks.Data;
 
@@ -19,7 +20,9 @@ public static class BookmarksServiceRegistration
         services.AddScoped<IBookmarkFolderService, BookmarkFolderService>();
         services.AddScoped<IBookmarkImportExportService, BookmarkImportExportService>();
         services.AddScoped<IBookmarkPreviewService, BookmarkPreviewFetchService>();
-        services.AddSingleton<SafeUrlFetcher>();
+        services.AddSingleton(sp => new SafeUrlFetcher(
+            sp.GetRequiredService<ILogger<SafeUrlFetcher>>(),
+            userAgent: "DotNetCloud-BookmarkPreview/1.0"));
         return services;
     }
 }

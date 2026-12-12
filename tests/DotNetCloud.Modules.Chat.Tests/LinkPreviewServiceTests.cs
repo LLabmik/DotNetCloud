@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Security;
 using DotNetCloud.Modules.Chat.Data.Services;
 using DotNetCloud.Modules.Chat.Services;
 using Microsoft.Extensions.Logging.Abstractions;

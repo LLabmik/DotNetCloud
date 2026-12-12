@@ -13,7 +13,7 @@ namespace DotNetCloud.Core.Server.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/v1/core/auth")]
-public class AuthController : ControllerBase
+public class AuthController : ApiControllerBase
 {
     private readonly IAuthService _authService;
     private readonly IAuditLogger _auditLogger;
@@ -175,27 +175,6 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Refresh an access token using a refresh token.
-    /// </summary>
-    /// <param name="request">Refresh token request.</param>
-    /// <returns>New token pair.</returns>
-    [HttpPost("refresh")]
-    [AllowAnonymous]
-    public async Task<IActionResult> RefreshTokenAsync([FromBody] RefreshTokenRequest request)
-    {
-        try
-        {
-            var caller = BuildCallerContext();
-            var response = await _authService.RefreshTokenAsync(request, caller);
-            return Ok(new { success = true, data = response });
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Unauthorized(new { success = false, error = new { code = "INVALID_REFRESH_TOKEN", message = "Invalid or expired refresh token" } });
-        }
-    }
-
-    /// <summary>
     /// Get the current authenticated user's profile information.
     /// </summary>
     /// <returns>User profile information.</returns>
@@ -300,11 +279,11 @@ public class AuthController : ControllerBase
         try
         {
             await _authService.InitiatePasswordResetAsync(request.Identifier);
-            _logger.LogInformation("Password reset requested for {Identifier}", LogSanitizer.Sanitize(request.Identifier));
+            _logger.LogInformation("Password reset requested.");
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Password reset initiation error for {Identifier} (suppressed)", LogSanitizer.Sanitize(request.Identifier));
+            _logger.LogWarning(ex, "Password reset initiation failed (suppressed).");
         }
 
         return Ok(new { success = true, message = "If the account exists, a password reset email has been sent." });
@@ -326,7 +305,7 @@ public class AuthController : ControllerBase
             return BadRequest(new { success = false, error = new { code = "RESET_FAILED", message = "Invalid or expired reset token." } });
         }
 
-        _logger.LogInformation("Password reset for {Username}", LogSanitizer.Sanitize(request.Username));
+        _logger.LogInformation("Password was reset.");
         return Ok(new { success = true, message = "Password has been reset successfully." });
     }
 
@@ -334,12 +313,6 @@ public class AuthController : ControllerBase
     // Helpers
     // ---------------------------------------------------------------------------
 
-    private bool TryGetUserId(out Guid userId)
-    {
-        var claim = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return Guid.TryParse(claim, out userId);
-    }
 
     private CallerContext BuildCallerContext()
     {

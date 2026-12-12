@@ -209,7 +209,10 @@ public sealed class ConflictResolver : IConflictResolver
         ConflictInfo conflict, CancellationToken cancellationToken)
     {
         var conflictCopyPath = BuildConflictCopyPath(conflict.LocalPath);
-        File.Move(conflict.LocalPath, conflictCopyPath, overwrite: false);
+        // Copy, do not move: the server version is downloaded back over LocalPath. If that
+        // download fails, a moved file leaves LocalPath empty, and the next scan reads that as a
+        // local deletion and deletes the server's copy.
+        File.Copy(conflict.LocalPath, conflictCopyPath, overwrite: false);
 
         _logger.LogWarning(
             "Conflict detected for {Path}. No auto-resolution strategy applied. " +

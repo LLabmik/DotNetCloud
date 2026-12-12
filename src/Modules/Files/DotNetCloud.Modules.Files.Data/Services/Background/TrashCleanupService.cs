@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
+using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Models;
 using DotNetCloud.Modules.Files.Options;
 using DotNetCloud.Modules.Files.Services;
@@ -69,12 +72,14 @@ internal sealed class TrashCleanupService : BackgroundService
         }
     }
 
-    private async Task CleanupAsync(CancellationToken cancellationToken)
+    internal async Task CleanupAsync(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
         var storageEngine = scope.ServiceProvider.GetRequiredService<IFileStorageEngine>();
         var orgResolver = scope.ServiceProvider.GetService<IUserOrganizationResolver>();
+        var quotaService = scope.ServiceProvider.GetService<IQuotaService>();
+        var eventBus = scope.ServiceProvider.GetService<IEventBus>();
 
         // Skip if retention is disabled
         if (_options.RetentionDays > 0 || _options.OrganizationOverrides.Count > 0)
@@ -83,10 +88,14 @@ internal sealed class TrashCleanupService : BackgroundService
                 ? DateTime.UtcNow - TimeSpan.FromDays(_options.RetentionDays)
                 : (DateTime?)null;
 
-            // Get all deleted items (we'll filter per-org retention in memory)
+            // Oldest first, in bounded batches. Loading every deleted row in the system made this
+            // job's memory grow with the whole instance; expired rows are deleted as we go, so the
+            // next cycle sees the next batch.
             var allTrash = await db.FileNodes
                 .IgnoreQueryFilters()
                 .Where(n => n.IsDeleted && n.DeletedAt.HasValue)
+                .OrderBy(n => n.DeletedAt)
+                .Take(2000)
                 .ToListAsync(cancellationToken);
 
             if (allTrash.Count == 0)
@@ -140,7 +149,44 @@ internal sealed class TrashCleanupService : BackgroundService
                     candidateBlobPaths.AddRange(await PermanentDeleteNodeAsync(db, node, cancellationToken));
                 }
 
+                // The interactive delete path clears starter-content tombstones and releases
+                // quota; retention must do the same or a user stays "full" after their trash
+                // was emptied for them.
+                await DefaultContentTracking.MarkPurgedAsync(
+                    db, expiredTrash.Select(n => n.Id).ToList(), cancellationToken);
+
                 await db.SaveChangesAsync(cancellationToken);
+
+                var purgedBytesByOwner = expiredTrash
+                    .Where(n => n.NodeType == FileNodeType.File)
+                    .GroupBy(n => n.OwnerId)
+                    .ToDictionary(g => g.Key, g => g.Sum(n => n.Size));
+
+                if (quotaService is not null)
+                {
+                    foreach (var (ownerId, purgedBytes) in purgedBytesByOwner)
+                    {
+                        await quotaService.AdjustUsedBytesAsync(ownerId, -purgedBytes, cancellationToken);
+                        await quotaService.RecomputeExemptionAsync(ownerId, cancellationToken);
+                    }
+                }
+
+                if (eventBus is not null)
+                {
+                    foreach (var node in expiredTrash)
+                    {
+                        await eventBus.PublishAsync(new FileDeletedEvent
+                        {
+                            EventId = Guid.CreateVersion7(),
+                            CreatedAt = DateTime.UtcNow,
+                            FileNodeId = node.Id,
+                            FileName = node.Name,
+                            DeletedByUserId = node.DeletedByUserId ?? node.OwnerId,
+                            IsPermanent = true
+                        }, new CallerContext(node.OwnerId, [], CallerType.System), cancellationToken);
+                    }
+                }
+
                 _logger.LogInformation("Auto-purged {Count} trash items (global retention: {Days} days, {OrgOverrides} org overrides)",
                     expiredTrash.Count, _options.RetentionDays, _options.OrganizationOverrides.Count);
 
@@ -153,37 +199,56 @@ internal sealed class TrashCleanupService : BackgroundService
     ChunkGC:
 
         // GC unreferenced chunks (check both ReferenceCount AND actual FK references)
-        var orphanChunks = await db.FileChunks
-            .Where(c => c.ReferenceCount <= 0)
-            .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
-            .ToListAsync(cancellationToken);
+        // A chunk is written with ReferenceCount = 0 and only counted when the upload completes.
+        // Excluding chunks named by an active session keeps this cycle from deleting the chunks of
+        // an upload that is still running.
+        var activeChunkHashes = await ActiveUploadChunks.LoadAsync(db, DateTime.UtcNow, cancellationToken);
 
-        foreach (var chunk in orphanChunks)
-        {
-            try
-            {
-                await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
-            }
-
-            db.FileChunks.Remove(chunk);
-        }
+        var orphanChunks = (await db.FileChunks
+                .Where(c => c.ReferenceCount <= 0)
+                .Where(c => !db.FileVersionChunks.Any(vc => vc.FileChunkId == c.Id))
+                .ToListAsync(cancellationToken))
+            .Where(c => !activeChunkHashes.Contains(c.ChunkHash))
+            .ToList();
 
         if (orphanChunks.Count > 0)
         {
+            // Row first, bytes second. The old order unlinked a blob and committed the row delete
+            // afterwards; an upload that referenced the chunk in that window lost its payload with
+            // no error. If the commit loses a race, the blob is simply reclaimed next cycle.
+            db.FileChunks.RemoveRange(orphanChunks);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Garbage-collected {Count} unreferenced chunks", orphanChunks.Count);
             }
             catch (DbUpdateConcurrencyException)
             {
-                // Another service (e.g. UploadSessionCleanup) already deleted some of these chunks
+                // Another service already deleted some of these chunks. The remaining rows stay
+                // and their blobs are retried on the next pass.
                 _logger.LogDebug("Chunk GC had concurrency conflict (another service already cleaned some chunks)");
+                return;
             }
+
+            foreach (var chunk in orphanChunks)
+            {
+                // A concurrent upload of the same content can re-create the row and blob at the same
+                // content-addressed path between the save above and this unlink. Re-check first.
+                if (await db.FileChunks.AnyAsync(c => c.ChunkHash == chunk.ChunkHash, cancellationToken))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete orphan chunk storage at {Path}", chunk.StoragePath);
+                }
+            }
+
+            _logger.LogInformation("Garbage-collected {Count} unreferenced chunks", orphanChunks.Count);
         }
     }
 

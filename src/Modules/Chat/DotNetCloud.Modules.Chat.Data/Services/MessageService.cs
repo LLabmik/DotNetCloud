@@ -1,5 +1,7 @@
 using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
+using ForbiddenException = DotNetCloud.Core.Errors.ForbiddenException;
+using NotFoundException = DotNetCloud.Core.Errors.NotFoundException;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Events.Search;
 using DotNetCloud.Modules.Chat.DTOs;
@@ -63,6 +65,15 @@ internal sealed class MessageService : IMessageService
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        // Authorisation comes first. Retention below deletes messages, so a caller who is not a
+        // member must be refused before any of that runs (it used to run before the check and a
+        // non-member could purge a channel's history with one rejected request).
+        var isMember = await _db.ChannelMembers
+            .AnyAsync(m => m.ChannelId == channelId && m.UserId == caller.UserId, cancellationToken);
+
+        if (!isMember)
+            throw new UnauthorizedAccessException($"User {caller.UserId} is not a member of channel {channelId}.");
+
         var hasAttachments = dto.Attachments is { Count: > 0 };
         if (string.IsNullOrWhiteSpace(dto.Content) && !hasAttachments)
             throw new ArgumentException("Message content or at least one attachment is required.", nameof(dto));
@@ -88,12 +99,6 @@ internal sealed class MessageService : IMessageService
             await MakeRoomForAttachmentsAsync(
                 channelId, attachments.Count, pendingBytes, settings, cancellationToken);
         }
-
-        var isMember = await _db.ChannelMembers
-            .AnyAsync(m => m.ChannelId == channelId && m.UserId == caller.UserId, cancellationToken);
-
-        if (!isMember)
-            throw new UnauthorizedAccessException($"User {caller.UserId} is not a member of channel {channelId}.");
 
         // For DM channels, check if the other user has blocked the sender
         if (_userBlockService is not null)
@@ -321,6 +326,8 @@ internal sealed class MessageService : IMessageService
     /// <inheritdoc />
     public async Task<PagedMessageResult> GetMessagesAsync(Guid channelId, int page, int pageSize, CallerContext caller, CancellationToken cancellationToken = default)
     {
+        await EnsureCallerCanReadChannelAsync(channelId, caller, cancellationToken);
+
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
@@ -338,11 +345,16 @@ internal sealed class MessageService : IMessageService
             .Include(m => m.Reactions)
             .Include(m => m.Mentions)
             .Include(m => m.LinkPreview)
+            // Three collection includes in one query multiply rows (attachments x reactions x
+            // mentions). Split them into separate queries.
+            .AsSplitQuery()
             .ToListAsync(cancellationToken);
+
+        var displayNames = await GetSenderDisplayNamesAsync(messages, cancellationToken);
 
         var dtos = new List<MessageDto>(messages.Count);
         foreach (var msg in messages)
-            dtos.Add(await ToMessageDtoAsync(msg, cancellationToken));
+            dtos.Add(ToMessageDto(msg, displayNames));
 
         return new PagedMessageResult
         {
@@ -356,6 +368,8 @@ internal sealed class MessageService : IMessageService
     /// <inheritdoc />
     public async Task<PagedMessageResult> SearchMessagesAsync(Guid channelId, string query, int page, int pageSize, CallerContext caller, CancellationToken cancellationToken = default)
     {
+        await EnsureCallerCanReadChannelAsync(channelId, caller, cancellationToken);
+
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
@@ -373,11 +387,14 @@ internal sealed class MessageService : IMessageService
             .Include(m => m.Reactions)
             .Include(m => m.Mentions)
             .Include(m => m.LinkPreview)
+            .AsSplitQuery()
             .ToListAsync(cancellationToken);
+
+        var displayNames = await GetSenderDisplayNamesAsync(messages, cancellationToken);
 
         var dtos = new List<MessageDto>(messages.Count);
         foreach (var msg in messages)
-            dtos.Add(await ToMessageDtoAsync(msg, cancellationToken));
+            dtos.Add(ToMessageDto(msg, displayNames));
 
         return new PagedMessageResult
         {
@@ -399,7 +416,46 @@ internal sealed class MessageService : IMessageService
             .Include(m => m.LinkPreview)
             .FirstOrDefaultAsync(m => m.Id == messageId, cancellationToken);
 
-        return message is null ? null : await ToMessageDtoAsync(message, cancellationToken);
+        if (message is null)
+            return null;
+
+        await EnsureCallerCanReadChannelAsync(message.ChannelId, caller, cancellationToken);
+
+        return await ToMessageDtoAsync(message, cancellationToken);
+    }
+
+    /// <summary>
+    /// Ensures the caller may read messages in the channel. Public channels are readable by any
+    /// authenticated caller; every other channel type requires membership. System callers bypass
+    /// the check, matching the visibility rule used by <c>ChannelService.GetChannelAsync</c>.
+    /// </summary>
+    private async Task EnsureCallerCanReadChannelAsync(Guid channelId, CallerContext caller, CancellationToken cancellationToken)
+    {
+        if (caller.Type == CallerType.System)
+            return;
+
+        var channelType = await _db.Channels
+            .AsNoTracking()
+            .Where(c => c.Id == channelId)
+            .Select(c => (ChannelType?)c.Type)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException("Channel", channelId);
+
+        if (channelType == ChannelType.Public)
+            return;
+
+        var isMember = await _db.ChannelMembers
+            .AsNoTracking()
+            .AnyAsync(m => m.ChannelId == channelId && m.UserId == caller.UserId, cancellationToken);
+
+        if (!isMember)
+        {
+            _logger.LogWarning(
+                "Denied message read. ChannelId={ChannelId} CallerUserId={CallerUserId}",
+                channelId,
+                caller.UserId);
+            throw new ForbiddenException($"User {caller.UserId} is not a member of channel {channelId}.");
+        }
     }
 
     /// <inheritdoc />
@@ -664,12 +720,32 @@ internal sealed class MessageService : IMessageService
 
     private async Task<MessageDto> ToMessageDtoAsync(Message message, CancellationToken cancellationToken = default)
     {
-        var senderName = string.Empty;
+        IReadOnlyDictionary<Guid, string>? displayNames = null;
         if (_userDirectory is not null)
         {
-            var names = await _userDirectory.GetDisplayNamesAsync(new[] { message.SenderUserId }, cancellationToken);
-            senderName = names?.GetValueOrDefault(message.SenderUserId, string.Empty) ?? string.Empty;
+            displayNames = await _userDirectory.GetDisplayNamesAsync(new[] { message.SenderUserId }, cancellationToken);
         }
+
+        return ToMessageDto(message, displayNames);
+    }
+
+    private async Task<IReadOnlyDictionary<Guid, string>?> GetSenderDisplayNamesAsync(
+        IReadOnlyCollection<Message> messages,
+        CancellationToken cancellationToken)
+    {
+        if (_userDirectory is null || messages.Count == 0)
+        {
+            return null;
+        }
+
+        // One directory call per page instead of one per message (each call is a gRPC round-trip).
+        var senderIds = messages.Select(m => m.SenderUserId).Distinct().ToArray();
+        return await _userDirectory.GetDisplayNamesAsync(senderIds, cancellationToken);
+    }
+
+    private MessageDto ToMessageDto(Message message, IReadOnlyDictionary<Guid, string>? displayNames)
+    {
+        var senderName = displayNames?.GetValueOrDefault(message.SenderUserId, string.Empty) ?? string.Empty;
 
         return new MessageDto
         {

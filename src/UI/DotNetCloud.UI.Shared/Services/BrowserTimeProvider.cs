@@ -107,6 +107,16 @@ public sealed class BrowserTimeProvider
         => FormatDateTime(ToLocal(dateTime.UtcDateTime), dateFormat);
 
     /// <summary>
+    /// Formats a UTC <see cref="DateTime"/> in the browser's timezone. The <see cref="DateTime"/>
+    /// overload does no conversion, so callers that passed <c>ToLocalTime()</c> were showing the
+    /// server's timezone instead of the user's.
+    /// </summary>
+    public string FormatDateTimeUtc(DateTime utcDateTime, string dateFormat = "MMM d, yyyy")
+        => FormatDateTime(
+            new DateTimeOffset(DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc)),
+            dateFormat);
+
+    /// <summary>
     /// Formats a <see cref="DateTimeOffset"/> including seconds in the browser's local
     /// timezone using the user's clock preference.
     /// </summary>

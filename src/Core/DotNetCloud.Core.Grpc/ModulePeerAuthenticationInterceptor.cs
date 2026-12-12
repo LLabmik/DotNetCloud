@@ -38,8 +38,7 @@ public sealed class ModulePeerAuthenticationInterceptor : Interceptor
     {
         _logger = logger;
 
-        var token = Environment.GetEnvironmentVariable(
-            ModuleIdentityMetadata.ModuleTokenEnvironmentVariable);
+        var token = ModuleIdentityMetadata.GetModuleToken();
 
         _expectedToken = string.IsNullOrEmpty(token)
             ? null

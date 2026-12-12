@@ -79,6 +79,16 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         // caller could name any folder or file node and write into another user's tree.
         await EnsureWriteAccessAsync(dto.TargetFileNodeId, dto.ParentId, caller, cancellationToken);
 
+        // A name is a single path segment. ValidateFilenameCompatibility only covers Windows
+        // illegal characters, so separators and dot-segments must be rejected explicitly — they
+        // would otherwise reach archive entries and client extractors.
+        if (string.IsNullOrWhiteSpace(dto.FileName)
+            || dto.FileName is "." or ".."
+            || dto.FileName.IndexOfAny(['/', '\\', '\0']) >= 0)
+        {
+            throw new Core.Errors.ValidationException("Name", "The file name is not valid.");
+        }
+
         FileService.ValidateFilenameCompatibility(dto.FileName, _fileSystemOptions);
 
         if (dto.TotalSize > _maxFileSizeBytes)
@@ -92,6 +102,21 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         // and no chunk hashes, then complete immediately to create the empty node.
         if (dto.ChunkHashes.Count == 0 && dto.TotalSize > 0)
             throw new Core.Errors.ValidationException("ChunkHashes", "At least one chunk hash is required.");
+
+        // The manifest is serialised into a text column and re-parsed on every chunk PUT. Bound it to
+        // what the maximum file size can actually contain, and reject a zero-byte upload that claims
+        // several chunks (the only legitimate zero-size manifest is empty).
+        var maxManifestChunks = _maxChunkSizeBytes > 0
+            ? (_maxFileSizeBytes / _maxChunkSizeBytes) + 1
+            : _maxFileSizeBytes;
+
+        if (dto.ChunkHashes.Count > maxManifestChunks)
+            throw new Core.Errors.ValidationException("ChunkHashes",
+                $"The chunk manifest declares {dto.ChunkHashes.Count:N0} chunks, more than the maximum file size allows.");
+
+        if (dto.TotalSize == 0 && dto.ChunkHashes.Count > 1)
+            throw new Core.Errors.ValidationException("ChunkHashes",
+                "A zero-byte upload cannot declare more than one chunk.");
 
         if (dto.ChunkSizes is { Count: > 0 })
         {
@@ -304,19 +329,23 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
 
         var manifest = JsonSerializer.Deserialize<List<string>>(session.ChunkManifest)!;
 
-        // Verify all chunks are available
-        var availableHashes = await _db.FileChunks
-            .AsNoTracking()
+        // Load every chunk the manifest needs once, keyed by hash. The previous code ran a
+        // FirstOrDefaultAsync per manifest entry inside the completion transaction — thousands of
+        // round trips for a large file, all while the transaction and connection stayed open.
+        var chunksByHash = await _db.FileChunks
             .Where(c => manifest.Contains(c.ChunkHash))
-            .Select(c => c.ChunkHash)
-            .ToListAsync(cancellationToken);
+            .ToDictionaryAsync(c => c.ChunkHash, c => c, cancellationToken);
 
-        if (availableHashes.Count != manifest.Count)
+        var missing = manifest
+            .Distinct(StringComparer.Ordinal)
+            .Where(hash => !chunksByHash.ContainsKey(hash))
+            .ToList();
+
+        if (missing.Count > 0)
         {
-            var missing = manifest.Except(availableHashes).ToList();
             // Update session to reflect reality — prevents stale ReceivedChunks from
             // misleading clients after orphaned chunks are garbage-collected.
-            session.ReceivedChunks = availableHashes.Count;
+            session.ReceivedChunks = chunksByHash.Count;
             session.UpdatedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
             throw new Core.Errors.ValidationException("Chunks", $"Missing {missing.Count} chunk(s). Upload them before completing.");
@@ -325,18 +354,10 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         // Stored bytes are the single source of truth. The client-declared TotalSize only reserved
         // quota; the real size is what is actually on disk, so a session that declared 1 byte but
         // stored 64 MiB must not be recorded as a 1-byte file.
-        var storedChunkSizes = await _db.FileChunks
-            .AsNoTracking()
-            .Where(c => manifest.Contains(c.ChunkHash))
-            .ToDictionaryAsync(c => c.ChunkHash, c => c.Size, cancellationToken);
-
         long actualTotalSize = 0;
         foreach (var hash in manifest)
         {
-            if (storedChunkSizes.TryGetValue(hash, out var storedSize))
-            {
-                actualTotalSize += storedSize;
-            }
+            actualTotalSize += chunksByHash[hash].Size;
         }
 
         if (actualTotalSize != session.TotalSize)
@@ -386,6 +407,7 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                     // Compute parent path for new file
                     string parentPath = "";
                     int parentDepth = -1;
+                    var ownerId = caller.UserId;
 
                     if (session.TargetParentId.HasValue)
                     {
@@ -394,6 +416,9 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                         {
                             parentPath = parent.MaterializedPath;
                             parentDepth = parent.Depth;
+                            // A file uploaded into someone else's shared folder belongs to the folder
+                            // owner: it survives the uploader's erasure and is charged to the owner's quota.
+                            ownerId = parent.OwnerId;
                         }
                     }
 
@@ -446,7 +471,7 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                             MimeType = session.MimeType,
                             Size = actualTotalSize,
                             ParentId = session.TargetParentId,
-                            OwnerId = caller.UserId,
+                            OwnerId = ownerId,
                             ContentHash = contentHash,
                             StoragePath = storagePath,
                             Depth = parentDepth + 1,
@@ -494,10 +519,11 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                 var chunkEntities = new List<FileChunk>(manifest.Count);
                 for (var i = 0; i < manifest.Count; i++)
                 {
-                    var chunk = await _db.FileChunks
-                        .FirstOrDefaultAsync(c => c.ChunkHash == manifest[i], cancellationToken)
-                        ?? throw new Core.Errors.ValidationException("Chunks",
+                    if (!chunksByHash.TryGetValue(manifest[i], out var chunk))
+                    {
+                        throw new Core.Errors.ValidationException("Chunks",
                             $"Chunk '{manifest[i][..12]}…' was removed during completion. Retry the upload.");
+                    }
 
                     var chunkSize = chunkSizes?[i] ?? chunk.Size;
 
@@ -530,7 +556,7 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                 session.TargetFileNodeId = fileNode.Id;
                 session.UpdatedAt = DateTime.UtcNow;
 
-                await SyncCursorHelper.AssignNextSequenceAsync(_db, fileNode, caller.UserId, _syncNotifier, cancellationToken);
+                await SyncCursorHelper.AssignNextSequenceAsync(_db, fileNode, fileNode.OwnerId, _syncNotifier, cancellationToken);
 
                 try
                 {
@@ -573,9 +599,22 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
         // For version updates (re-upload): quotaDelta = newSize - oldSize, so
         // we need to release the old file size that is no longer counted.
         var reservedQuota = session.TotalSize;
-        var finalQuotaAdjustment = quotaDelta - reservedQuota;
-        if (finalQuotaAdjustment != 0)
-            await _quotaService.AdjustUsedBytesAsync(caller.UserId, finalQuotaAdjustment, cancellationToken);
+        if (fileNode.OwnerId == caller.UserId)
+        {
+            var finalQuotaAdjustment = quotaDelta - reservedQuota;
+            if (finalQuotaAdjustment != 0)
+                await _quotaService.AdjustUsedBytesAsync(caller.UserId, finalQuotaAdjustment, cancellationToken);
+        }
+        else
+        {
+            // The caller reserved the space at initiate time, but the node belongs to the folder
+            // owner. Release the caller's reservation and charge the owner only the size change.
+            if (reservedQuota != 0)
+                await _quotaService.AdjustUsedBytesAsync(caller.UserId, -reservedQuota, cancellationToken);
+
+            if (quotaDelta != 0)
+                await _quotaService.AdjustUsedBytesAsync(fileNode.OwnerId, quotaDelta, cancellationToken);
+        }
 
         // Enforce the version retention policy as the file changes. The version row for the new
         // content is always written (the chunk mappings hang off it), so "versioning disabled" and a

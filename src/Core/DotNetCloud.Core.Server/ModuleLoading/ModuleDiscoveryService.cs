@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Supervisor;
 using Microsoft.Extensions.Logging;
@@ -195,6 +197,56 @@ internal sealed class ModuleDiscoveryService
         }
     }
 
+    /// <summary>
+    /// Re-checks an installed package against the hash recorded at install time.
+    /// </summary>
+    /// <remarks>
+    /// The install-time signature check only proves what was installed. Modules run as the same OS
+    /// user as the core, so one module could rewrite another's assembly and wait for a restart.
+    /// A module without a receipt (a bundled or development module) is trusted as before.
+    /// </remarks>
+    private bool VerifyInstalledBinary(string moduleDir, string executablePath, string moduleId)
+    {
+        var receiptPath = Path.Combine(moduleDir, "install-receipt.json");
+        if (!File.Exists(receiptPath))
+        {
+            return true;
+        }
+
+        try
+        {
+            using var receipt = JsonDocument.Parse(File.ReadAllText(receiptPath));
+            var expected = receipt.RootElement.TryGetProperty("entryPointSha256", out var lower)
+                ? lower.GetString()
+                : receipt.RootElement.TryGetProperty("EntryPointSha256", out var upper) ? upper.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(expected))
+            {
+                return true;
+            }
+
+            using var stream = File.OpenRead(executablePath);
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            _logger.LogError(
+                "Refusing to launch module {ModuleId}: {Path} does not match the install receipt. Reinstall the module from a verified package.",
+                LogSanitizer.Sanitize(moduleId),
+                LogSanitizer.Sanitize(executablePath));
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogError(ex,
+                "Refusing to launch module {ModuleId}: its install receipt could not be verified.",
+                LogSanitizer.Sanitize(moduleId));
+            return false;
+        }
+    }
+
     private DiscoveredModule? TryDiscoverModule(string moduleDir)
     {
         var dirName = Path.GetFileName(moduleDir);
@@ -222,6 +274,11 @@ internal sealed class ModuleDiscoveryService
                 LogSanitizer.Sanitize(moduleDir),
                 LogSanitizer.Sanitize($"{dirName}.dll"),
                 LogSanitizer.Sanitize($"{dirName}.exe"));
+            return null;
+        }
+
+        if (!VerifyInstalledBinary(moduleDir, executablePath, moduleId))
+        {
             return null;
         }
 

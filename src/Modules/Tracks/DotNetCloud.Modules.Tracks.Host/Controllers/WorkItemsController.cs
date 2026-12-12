@@ -916,11 +916,23 @@ public class WorkItemsController : TracksControllerBase
     }
 
     /// <summary>Removes characters that are invalid in file names.</summary>
+    // The host consumes the published module SDK, not the Core project, so it cannot see
+    // DotNetCloud.Core.Security.FileNameSanitizer until the SDK is republished. Keep the logic
+    // identical to that helper.
     private static string SanitizeFileName(string name)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sanitized = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
-        return string.IsNullOrWhiteSpace(sanitized) ? "export" : sanitized.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "export";
+        }
+
+        var fileName = Path.GetFileName(name.Trim());
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+        {
+            fileName = fileName.Replace(invalid, '_');
+        }
+
+        return string.IsNullOrWhiteSpace(fileName) ? "export" : fileName;
     }
 
     /// <summary>

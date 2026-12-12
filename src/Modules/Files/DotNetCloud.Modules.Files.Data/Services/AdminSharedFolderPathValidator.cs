@@ -123,7 +123,7 @@ internal sealed class AdminSharedFolderPathValidator : IAdminSharedFolderPathVal
         return Path.TrimEndingDirectorySeparator(filesystemRootPath);
     }
 
-    private static string GetNormalizedRelativePath(string rootPath, string candidatePath)
+    internal static string GetNormalizedRelativePath(string rootPath, string candidatePath)
     {
         var relativePath = Path.GetRelativePath(rootPath, candidatePath)
             .Replace('\\', '/');

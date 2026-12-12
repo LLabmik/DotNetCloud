@@ -69,6 +69,18 @@ public sealed class UserDeletedEventSubscriber : IEventHandler<UserDeletedEvent>
                     storagePaths.Add(path);
             }
 
+            // Chunked files are the default for non-media content. Their bytes are referenced
+            // through FileVersionChunks, not through the paths collected above, so they must be
+            // gathered here — after the nodes are gone there is no way to find them again.
+            var userChunkIds = await (
+                from vc in db.FileVersionChunks
+                join v in db.FileVersions on vc.FileVersionId equals v.Id
+                join n in db.FileNodes on v.FileNodeId equals n.Id
+                where n.OwnerId == userId
+                select vc.FileChunkId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
             _logger.LogDebug(
                 "Found {Count} distinct storage paths for user {UserId}",
                 storagePaths.Count,
@@ -126,32 +138,11 @@ public sealed class UserDeletedEventSubscriber : IEventHandler<UserDeletedEvent>
                 userId);
 
             // ── Step 6: Delete ChunkedUploadSession records owned by this user ──
-            // Upload sessions are per-user; delete any where the userId matches
-            // (sessions don't have an explicit OwnerId, so we clean up by matching
-            // on the deleted user's FileNodes that were upload targets)
-            // Since we already deleted FileNodes, clean up any orphan upload sessions.
-            // For a thorough cleanup, delete sessions that reference now-deleted file nodes.
-            var orphanSessions = await db.UploadSessions
-                .Where(s => s.TargetFileNodeId.HasValue)
-                .ToListAsync(cancellationToken);
-
-            var deletedSessionCount = 0;
-            foreach (var session in orphanSessions)
-            {
-                // Check if the target file node still exists
-                var targetExists = await db.FileNodes
-                    .AnyAsync(f => f.Id == session.TargetFileNodeId, cancellationToken);
-                if (!targetExists)
-                {
-                    db.UploadSessions.Remove(session);
-                    deletedSessionCount++;
-                }
-            }
-
-            if (deletedSessionCount > 0)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-            }
+            // Sessions carry the user id, so this is one statement instead of loading every
+            // session in the system and querying once per row.
+            var deletedSessionCount = await db.UploadSessions
+                .Where(s => s.UserId == userId)
+                .ExecuteDeleteAsync(cancellationToken);
 
             _logger.LogDebug(
                 "Deleted {Count} orphaned ChunkedUploadSession records for user {UserId}",
@@ -190,6 +181,43 @@ public sealed class UserDeletedEventSubscriber : IEventHandler<UserDeletedEvent>
                         "Chunk {StoragePath} is still referenced by other files; preserving",
                         storagePath);
                 }
+            }
+
+            // ── Step 8: Reclaim chunked content ──
+            // Chunks are content-addressed and may still be referenced by other users' files, so
+            // each one is checked before deletion; otherwise the byte count is corrected.
+            if (userChunkIds.Count > 0)
+            {
+                var userChunks = await db.FileChunks
+                    .Where(c => userChunkIds.Contains(c.Id))
+                    .ToListAsync(cancellationToken);
+
+                foreach (var chunk in userChunks)
+                {
+                    var remainingRefs = await db.FileVersionChunks
+                        .CountAsync(vc => vc.FileChunkId == chunk.Id, cancellationToken);
+
+                    if (remainingRefs > 0)
+                    {
+                        chunk.ReferenceCount = remainingRefs;
+                        continue;
+                    }
+
+                    try
+                    {
+                        await storageEngine.DeleteAsync(chunk.StoragePath, cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to delete chunk {StoragePath} for user {UserId}",
+                            chunk.StoragePath, userId);
+                        continue;
+                    }
+
+                    db.FileChunks.Remove(chunk);
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
             }
 
             _logger.LogInformation(
