@@ -95,15 +95,23 @@ public partial class AboutPage : ComponentBase
         catch { }
     }
 
-    private void ToggleSidebar()
+    private async Task ToggleSidebar()
     {
         _sidebarCollapsed = !_sidebarCollapsed;
         try
         {
-            _ = JSRuntime.InvokeVoidAsync("localStorage.setItem",
+            await JSRuntime.InvokeVoidAsync("localStorage.setItem",
                 new object?[] { "dotnetcloud.sidebar:about", _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
-        catch { }
+        catch (JSException)
+        {
+            // localStorage is unavailable (private mode / a host without JS); the toggle still
+            // works for this render. Awaiting the call is what lets this catch see the failure.
+        }
+        catch (InvalidOperationException)
+        {
+            // Prerendering has no JS runtime yet.
+        }
     }
 
     private void SetSection(string section)

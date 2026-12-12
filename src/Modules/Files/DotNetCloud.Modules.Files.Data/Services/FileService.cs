@@ -535,9 +535,12 @@ internal sealed class FileService : IFileService
             await _permissions.RequirePermissionAsync(targetParentId.Value, caller, SharePermission.ReadWrite, cancellationToken);
         }
 
-        // Check quota before copying
+        // Reserve quota atomically before writing. A read-only check let two concurrent copies
+        // both see free space and both add to UsedBytes afterwards, exceeding the quota.
         var copySize = await CalculateSubtreeSizeAsync(nodeId, source, cancellationToken);
-        if (!await _quotaService.HasSufficientQuotaAsync(caller.UserId, copySize, cancellationToken))
+        var quotaReserved = copySize > 0
+            && await _quotaService.TryReserveQuotaAsync(caller.UserId, copySize, cancellationToken);
+        if (copySize > 0 && !quotaReserved)
             throw new Core.Errors.ValidationException("Quota", "Insufficient storage quota to copy this item.");
 
         var copyName = await GetCopyNameAsync(targetParentId, source.Name, cancellationToken);
@@ -559,25 +562,35 @@ internal sealed class FileService : IFileService
             ? $"{targetParent.MaterializedPath}/{copy.Id}"
             : $"/{copy.Id}";
 
-        await SyncCursorHelper.AssignNextSequenceAsync(_db, copy, caller.UserId, _syncNotifier, cancellationToken);
-        _db.FileNodes.Add(copy);
-
-        // A copy needs its own version row (and, for chunked content, its own chunk mappings with
-        // raised reference counts). Without it the copy has nothing to download and its blobs can
-        // be garbage-collected together with the source.
-        await CreateVersionForCopyAsync(source, copy, caller.UserId, cancellationToken);
-
-        // Deep copy children for folders
-        if (source.NodeType == FileNodeType.Folder)
+        try
         {
-            await CopyChildrenAsync(nodeId, copy, caller, cancellationToken);
+            await SyncCursorHelper.AssignNextSequenceAsync(_db, copy, caller.UserId, _syncNotifier, cancellationToken);
+            _db.FileNodes.Add(copy);
+
+            // A copy needs its own version row (and, for chunked content, its own chunk mappings with
+            // raised reference counts). Without it the copy has nothing to download and its blobs can
+            // be garbage-collected together with the source.
+            await CreateVersionForCopyAsync(source, copy, caller.UserId, cancellationToken);
+
+            // Deep copy children for folders
+            if (source.NodeType == FileNodeType.Folder)
+            {
+                await CopyChildrenAsync(nodeId, copy, caller, cancellationToken);
+            }
+
+            await _db.SaveChangesAsync(cancellationToken);
         }
+        catch
+        {
+            // The copy failed: release the reservation so the user is not charged for bytes
+            // that were never written.
+            if (quotaReserved)
+            {
+                await _quotaService.AdjustUsedBytesAsync(caller.UserId, -copySize, cancellationToken);
+            }
 
-        await _db.SaveChangesAsync(cancellationToken);
-
-        // Update quota for the copied content
-        if (copySize > 0)
-            await _quotaService.AdjustUsedBytesAsync(caller.UserId, copySize, cancellationToken);
+            throw;
+        }
 
         _logger.LogInformation("Node {SourceId} copied to {TargetParentId} as {CopyId} by {UserId}",
             nodeId, targetParentId, copy.Id, caller.UserId);

@@ -13,6 +13,11 @@ namespace DotNetCloud.Modules.Music.Host.Controllers;
 /// Implements Subsonic REST API v1.16 compatible endpoints.
 /// Supports both XML and JSON response formats via the 'f' parameter.
 /// </summary>
+/// <remarks>
+/// Authentication is handled by <c>SubsonicAuthenticationMiddleware</c>, which verifies the
+/// client's app password (u= plus p= or t=/s=) with the core and populates the user principal.
+/// The public handshake endpoints (ping/getLicense/getOpenSubsonicExtensions) work anonymously.
+/// </remarks>
 [Route("rest")]
 [ApiController]
 public class SubsonicController : ControllerBase
@@ -551,13 +556,17 @@ public class SubsonicController : ControllerBase
 
     private CallerContext GetCaller()
     {
-        // In standalone mode, extract from query params (u=username)
-        // In production, extract from the auth middleware
-        var userId = User?.Identity?.IsAuthenticated == true
-            ? Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                       ?? User.FindFirst("sub")?.Value
-                       ?? Guid.Empty.ToString())
-            : Guid.Empty;
+        // SubsonicAuthenticationMiddleware has already verified the credential for every
+        // non-public path; fail closed rather than acting as Guid.Empty if that ever changes.
+        var claim = User?.Identity?.IsAuthenticated == true
+            ? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+              ?? User.FindFirst("sub")?.Value
+            : null;
+
+        if (!Guid.TryParse(claim, out var userId) || userId == Guid.Empty)
+        {
+            throw new UnauthorizedAccessException("A Subsonic or DotNetCloud credential is required.");
+        }
 
         return new CallerContext(userId, [], CallerType.User);
     }

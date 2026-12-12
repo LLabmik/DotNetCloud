@@ -887,6 +887,10 @@ public class Program
         // Register backup services
         builder.Services.AddDotNetCloudBackupServices();
 
+        // Per-user Subsonic app password (encrypted at rest). The Music module verifies
+        // credentials through the SubsonicAuth gRPC service rather than the core identity store.
+        builder.Services.AddScoped<ISubsonicCredentialService, SubsonicCredentialService>();
+
         // Register demo account cleanup service
         builder.Services.AddHostedService<DemoAccountCleanupService>();
 
@@ -1042,6 +1046,7 @@ public class Program
                     endpoints.MapGrpcService<CoreCapabilitiesServiceImpl>();
                     endpoints.MapGrpcService<ModuleApiV1Service>();
                     endpoints.MapGrpcService<TokenIntrospectionServiceImpl>();
+                    endpoints.MapGrpcService<SubsonicAuthServiceImpl>();
                     endpoints.MapGrpcService<FilesUploadStreamService>();
                 });
             });
@@ -1108,6 +1113,10 @@ public class Program
         // be framed by ModuleAppHost. Registered before MapRazorComponents so the shell's catch-all
         // route does not swallow it.
         Proxy.ModuleAppProxy.MapModuleAppProxies(app);
+
+        // Subsonic clients talk to the Music module at /rest/** with their own app-password
+        // credential. The proxy is anonymous; the controller verifies every request.
+        Proxy.SubsonicProxy.MapSubsonicProxy(app);
 
         // Internal JSON facade for module backends without a gRPC client. Same credential, caller
         // assertion, rate limits and capability evaluation as the gRPC listener.

@@ -1738,7 +1738,21 @@ public sealed class SyncEngine : ISyncEngine
             else
             {
                 // No conflict — delete local file and clean up record.
-                File.Delete(record.LocalPath);
+                try
+                {
+                    File.Delete(record.LocalPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // A file held open by another program must not abort the whole reconciliation.
+                    // Keep the record so the next pass retries the delete.
+                    _logger.LogWarning(
+                        ex,
+                        "Could not delete locally-deleted file {Path}; will retry on the next pass.",
+                        record.LocalPath);
+                    continue;
+                }
+
                 await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, record.LocalPath, cancellationToken);
                 _logger.LogDebug(
                     "Deleted local file {Path} (remote deletion detected via tree reconciliation).", record.LocalPath);

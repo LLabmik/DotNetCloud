@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+option csharp_namespace = "DotNetCloud.Core.Grpc.SubsonicAuth";
+
+package dotnetcloud.subsonic_auth;
+
+// SubsonicAuth service: hosted by the core server.
+//
+// Music module hosts call this to authenticate a Subsonic client. The client never presents a
+// DotNetCloud password: it presents a per-user Subsonic app password that the user generated from
+// their account. The core stores that secret encrypted and never returns it after creation.
+service SubsonicAuth {
+  // Verifies a Subsonic username plus either the plaintext app password (Subsonic p=) or the
+  // MD5(app password + salt) token (Subsonic t=/s=). Returns the user id on success.
+  rpc Verify (VerifySubsonicCredentialRequest) returns (VerifySubsonicCredentialResponse);
+}
+
+message VerifySubsonicCredentialRequest {
+  // The DotNetCloud username sent as Subsonic's u= parameter.
+  string username = 1;
+
+  // Plaintext app password (Subsonic p=), already decoded from enc: hex by the caller.
+  string password = 2;
+
+  // Subsonic t=: lowercase hex MD5(app password + salt).
+  string token = 3;
+
+  // Subsonic s=: the salt used to build the token.
+  string salt = 4;
+
+  // The module making the verification request.
+  string caller_module_id = 5;
+}
+
+message VerifySubsonicCredentialResponse {
+  // Whether the credential is valid.
+  bool success = 1;
+
+  // The authenticated user id, when success is true.
+  string user_id = 2;
+
+  // The username that was verified.
+  string username = 3;
+
+  // Human-readable failure reason. Never reveals whether the username exists.
+  string error_description = 4;
+}

@@ -1,10 +1,10 @@
 using System.Net;
-using DotNetCloud.Modules.Chat.Data.Services;
+using DotNetCloud.Core.Security;
 
 namespace DotNetCloud.Modules.Chat.Tests;
 
 /// <summary>
-/// Tests for the SSRF guard used by chat link previews.
+/// Tests for the shared SSRF guard used by chat link previews and bookmark previews.
 /// </summary>
 [TestClass]
 public class SafeUrlFetcherTests
@@ -22,6 +22,7 @@ public class SafeUrlFetcherTests
     [DataRow("100.64.0.1")]      // CGNAT
     [DataRow("100.127.255.254")] // CGNAT
     [DataRow("0.0.0.0")]
+    [DataRow("0.1.2.3")]         // 0.0.0.0/8
     public void IsPrivateOrSpecialIp_PrivateAndSpecial_ReturnsTrue(string address)
     {
         Assert.IsTrue(SafeUrlFetcher.IsPrivateOrSpecialIp(IPAddress.Parse(address)), $"{address} should be blocked");
@@ -42,6 +43,8 @@ public class SafeUrlFetcherTests
     [DataRow("fe80::1")]           // IPv6 link-local
     [DataRow("fec0::1")]           // IPv6 site-local
     [DataRow("::ffff:192.168.1.5")] // IPv4-mapped private
+    [DataRow("::ffff:127.0.0.1")]  // IPv4-mapped loopback
+    [DataRow("::")]                // IPv6 unspecified
     public void IsPrivateOrSpecialIp_IPv6Private_ReturnsTrue(string address)
     {
         Assert.IsTrue(SafeUrlFetcher.IsPrivateOrSpecialIp(IPAddress.Parse(address)), $"{address} should be blocked");

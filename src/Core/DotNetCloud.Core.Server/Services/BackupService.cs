@@ -98,8 +98,19 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
 
         // Every archive this project writes has a .sha256 sidecar. Refuse to overwrite live config
         // and data from an archive that does not match it (truncated copy, bit rot, tampering).
+        // A missing sidecar is not "verified": old or hand-copied archives must be restored with
+        // the CLI, which explains how to supply the expected hash.
         var checksumSidecar = filePath + ".sha256";
-        if (File.Exists(checksumSidecar))
+        if (!File.Exists(checksumSidecar))
+        {
+            return new BackupResult
+            {
+                Success = false,
+                ErrorMessage = "Backup archive has no .sha256 checksum file; restore aborted. "
+                    + "Restore only an archive whose checksum sidecar is present.",
+            };
+        }
+
         {
             var expected = (await File.ReadAllTextAsync(checksumSidecar, cancellationToken))
                 .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)

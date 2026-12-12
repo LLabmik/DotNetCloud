@@ -768,7 +768,7 @@ public class FileServiceTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(true);
 
         var service = CreateService(db, quotaMock.Object);
@@ -823,7 +823,7 @@ public class FileServiceTests
         var referenceCountBefore = await db.FileChunks.Where(c => c.Id == chunk.Id).Select(c => c.ReferenceCount).FirstAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(true);
 
         var service = CreateService(db, quotaMock.Object);
@@ -882,7 +882,7 @@ public class FileServiceTests
         await db.SaveChangesAsync();
 
         var quotaMock = new Mock<IQuotaService>();
-        quotaMock.Setup(q => q.HasSufficientQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        quotaMock.Setup(q => q.TryReserveQuotaAsync(userId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(false);
 
         var service = CreateService(db, quotaMock.Object);

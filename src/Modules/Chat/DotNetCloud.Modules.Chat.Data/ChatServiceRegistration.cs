@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Security;
 using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Chat.Data.Services;
 using DotNetCloud.Modules.Chat.Services;
@@ -43,7 +44,13 @@ public static class ChatServiceRegistration
 
         // SSRF-safe link previews for chat messages (registered alongside MessageService so both
         // the in-process web host and the process-isolated module host unfurl consistently).
-        services.AddSingleton<SafeUrlFetcher>();
+        // Unfurling runs inline while sending, so keep the connect and overall timeouts tight.
+        services.AddSingleton(sp => new SafeUrlFetcher(
+            sp.GetRequiredService<ILogger<SafeUrlFetcher>>(),
+            connectTimeout: TimeSpan.FromSeconds(3),
+            overallTimeout: TimeSpan.FromSeconds(6),
+            maxResponseSizeBytes: 768 * 1024,
+            userAgent: "DotNetCloud-ChatLinkPreview/1.0"));
         services.AddSingleton<ILinkPreviewService, LinkPreviewService>();
         services.AddSingleton<IChatRealtimeService, ChatRealtimeService>();
         services.AddSingleton<IChatMessageNotifier, InProcessChatMessageNotifier>();

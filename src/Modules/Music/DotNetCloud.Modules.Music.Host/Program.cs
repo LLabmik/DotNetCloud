@@ -2,6 +2,7 @@ using DotNetCloud.Core.Auth.Authorization;
 using DotNetCloud.Core.Auth.Introspection;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Grpc;
+using DotNetCloud.Core.Grpc.Subsonic;
 using DotNetCloud.Core.Data.Extensions;
 using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Modules.Files.Data;
@@ -49,6 +50,10 @@ builder.Services.AddDataProtection()
 // Register token introspection client (replaces local JWT key validation).
 // Bearer tokens are validated by calling Core.Server's TokenIntrospection gRPC service.
 builder.Services.AddTokenIntrospection();
+
+// Subsonic clients authenticate with a per-user app password, which this host cannot verify
+// itself (it has no core identity store). Ask the core over the internal gRPC channel.
+builder.Services.AddSubsonicAuthClient("dotnetcloud.music");
 
 // Register the gRPC-backed audit logger (SOC 2 CC4) — routes to Core.Server.
 builder.Services.AddAuditLogger();
@@ -218,6 +223,7 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
     KnownProxies = { System.Net.IPAddress.Loopback, System.Net.IPAddress.IPv6Loopback },
 });
 app.UseAuthentication();
+app.UseSubsonicAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 

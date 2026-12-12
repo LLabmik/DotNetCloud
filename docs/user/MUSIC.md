@@ -82,6 +82,22 @@ Open **Library Settings** to manage your music:
 - **Favorites** are a quick way to access your most-played tracks.
 - Search across your entire library to find songs instantly.
 
+## Subsonic clients
+
+Subsonic-compatible apps (DSub, Symfonium, play:Sub, …) can stream your library from
+`https://<your-server>/rest`. DotNetCloud does not accept your account password there.
+Create a separate app password instead:
+
+1. While signed in, call `POST /api/v1/core/music/subsonic-credential` once. The response
+   contains `data.secret`; it is shown only once.
+2. In the Subsonic client set **Server** to `https://<your-server>`, **Username** to your
+   DotNetCloud username, and **Password** to that secret.
+3. To rotate it, call `POST` again — the previous secret stops working immediately. To switch
+   Subsonic off, call `DELETE`.
+
+The secret is stored encrypted and is never returned again. Subsonic's MD5 token mode
+(`t=`/`s=`) works with the same secret.
+
 ---
 
 ## Troubleshooting

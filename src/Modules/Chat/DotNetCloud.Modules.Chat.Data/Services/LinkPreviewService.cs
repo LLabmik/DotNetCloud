@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using DotNetCloud.Core;
+using DotNetCloud.Core.Security;
 using DotNetCloud.Modules.Chat.Services;
 using Microsoft.Extensions.Logging;
 

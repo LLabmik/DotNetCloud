@@ -57,6 +57,22 @@ public sealed class UserSettingsController : ApiControllerBase
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
+        // The Subsonic app password is encrypted by the core and returned only once. Writing it
+        // through the generic settings API would store plaintext and silently break the client.
+        if (string.Equals(module, Services.SubsonicCredentialService.ModuleName, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(key, Services.SubsonicCredentialService.SettingKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MANAGED_SETTING",
+                    message = "Use the Subsonic credential endpoint to create or rotate this value.",
+                },
+            });
+        }
+
         var setting = await _userSettingsService.UpsertSettingAsync(userId, module, key, dto);
 
         _logger.LogInformation("User setting {Module}:{Key} updated for user {UserId}", SanitizeForLog(module), SanitizeForLog(key), userId);

@@ -437,27 +437,75 @@ internal sealed class DownloadService : IDownloadService
 
         try
         {
+            // Load the requested nodes in one query instead of one per id.
+            var requestedIds = nodeIds.Distinct().ToList();
+            var requestedNodes = await _db.FileNodes
+                .AsNoTracking()
+                .Where(n => requestedIds.Contains(n.Id))
+                .ToListAsync(cancellationToken);
+            var nodeById = requestedNodes.ToDictionary(n => n.Id);
+
+            // Permission is evaluated once per requested node, exactly as before.
+            var readableNodes = new List<FileNode>(requestedIds.Count);
+            foreach (var nodeId in requestedIds)
+            {
+                if (!nodeById.TryGetValue(nodeId, out var node))
+                {
+                    continue;
+                }
+
+                await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.Read, cancellationToken);
+                readableNodes.Add(node);
+            }
+
+            // Load every folder subtree in one query per top-level folder, then walk it in memory.
+            var childrenByParent = new Dictionary<Guid, List<FileNode>>();
+            var allFiles = readableNodes.Where(n => n.NodeType == FileNodeType.File).ToList();
+            foreach (var folder in readableNodes.Where(n => n.NodeType == FileNodeType.Folder))
+            {
+                var descendants = await _db.FileNodes
+                    .AsNoTracking()
+                    .Where(n => n.MaterializedPath.StartsWith(folder.MaterializedPath + "/"))
+                    .ToListAsync(cancellationToken);
+
+                foreach (var descendant in descendants)
+                {
+                    if (descendant.ParentId is not { } parentId)
+                    {
+                        continue;
+                    }
+
+                    if (!childrenByParent.TryGetValue(parentId, out var children))
+                    {
+                        children = [];
+                        childrenByParent[parentId] = children;
+                    }
+
+                    children.Add(descendant);
+
+                    if (descendant.NodeType == FileNodeType.File)
+                    {
+                        allFiles.Add(descendant);
+                    }
+                }
+            }
+
+            // Latest version per file and its chunk list, in two queries instead of two per file.
+            var latestVersions = await LoadLatestVersionsAsync(allFiles, cancellationToken);
+            var chunksByVersion = await LoadChunksAsync(latestVersions.Values, cancellationToken);
+
             await using (var zipStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, System.IO.FileShare.None, 81920, FileOptions.Asynchronous))
             using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: false))
             {
-                foreach (var nodeId in nodeIds.Distinct())
+                foreach (var node in readableNodes)
                 {
-                    var node = await _db.FileNodes
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(n => n.Id == nodeId, cancellationToken);
-
-                    if (node is null)
-                        continue;
-
-                    await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.Read, cancellationToken);
-
                     if (node.NodeType == FileNodeType.Folder)
                     {
-                        await AddFolderToZipAsync(archive, node, node.Name, caller, zipStream, cancellationToken);
+                        await AddFolderToZipAsync(archive, node, node.Name, childrenByParent, latestVersions, chunksByVersion, zipStream, cancellationToken);
                     }
                     else
                     {
-                        await AddFileToZipAsync(archive, node, node.Name, zipStream, cancellationToken);
+                        await AddFileToZipAsync(archive, node, node.Name, latestVersions, chunksByVersion, zipStream, cancellationToken);
                     }
 
                     if (zipStream.Length > _maxZipSizeBytes)
@@ -488,29 +536,32 @@ internal sealed class DownloadService : IDownloadService
         ZipArchive archive,
         FileNode folder,
         string pathPrefix,
-        CallerContext caller,
+        IReadOnlyDictionary<Guid, List<FileNode>> childrenByParent,
+        IReadOnlyDictionary<Guid, FileVersion> latestVersions,
+        IReadOnlyDictionary<Guid, List<FileVersionChunk>> chunksByVersion,
         Stream zipStream,
         CancellationToken cancellationToken)
     {
         // Add an empty directory entry
         archive.CreateEntry(pathPrefix + "/");
 
-        var children = await _db.FileNodes
-            .AsNoTracking()
-            .Where(n => n.ParentId == folder.Id && !n.IsDeleted)
-            .ToListAsync(cancellationToken);
+        if (!childrenByParent.TryGetValue(folder.Id, out var children))
+        {
+            return;
+        }
 
         foreach (var child in children)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var childPath = $"{pathPrefix}/{SanitizeArchiveEntryName(child.Name)}";
 
             if (child.NodeType == FileNodeType.Folder)
             {
-                await AddFolderToZipAsync(archive, child, childPath, caller, zipStream, cancellationToken);
+                await AddFolderToZipAsync(archive, child, childPath, childrenByParent, latestVersions, chunksByVersion, zipStream, cancellationToken);
             }
             else
             {
-                await AddFileToZipAsync(archive, child, childPath, zipStream, cancellationToken);
+                await AddFileToZipAsync(archive, child, childPath, latestVersions, chunksByVersion, zipStream, cancellationToken);
             }
 
             if (zipStream.Length > _maxZipSizeBytes)
@@ -539,18 +590,14 @@ internal sealed class DownloadService : IDownloadService
         ZipArchive archive,
         FileNode fileNode,
         string entryPath,
+        IReadOnlyDictionary<Guid, FileVersion> latestVersions,
+        IReadOnlyDictionary<Guid, List<FileVersionChunk>> chunksByVersion,
         Stream zipStream,
         CancellationToken cancellationToken)
     {
-        var latestVersion = await _db.FileVersions
-            .AsNoTracking()
-            .Where(v => v.FileNodeId == fileNode.Id)
-            .OrderByDescending(v => v.VersionNumber)
-            .FirstOrDefaultAsync(cancellationToken);
-
         var entry = archive.CreateEntry(entryPath, CompressionLevel.Fastest);
 
-        if (latestVersion is null)
+        if (!latestVersions.TryGetValue(fileNode.Id, out var latestVersion))
             return;
 
         // Whole-file media: copy the blob straight into the zip entry (no chunk reassembly).
@@ -579,12 +626,10 @@ internal sealed class DownloadService : IDownloadService
 
         await using (var entryStream = entry.Open())
         {
-            var versionChunks = await _db.FileVersionChunks
-                .AsNoTracking()
-                .Include(vc => vc.FileChunk)
-                .Where(vc => vc.FileVersionId == latestVersion.Id)
-                .OrderBy(vc => vc.SequenceIndex)
-                .ToListAsync(cancellationToken);
+            if (!chunksByVersion.TryGetValue(latestVersion.Id, out var versionChunks))
+            {
+                return;
+            }
 
             foreach (var vc in versionChunks)
             {
@@ -609,6 +654,56 @@ internal sealed class DownloadService : IDownloadService
 
         if (zipStream.Length > _maxZipSizeBytes)
             throw new ZipSizeLimitExceededException(_maxZipSizeBytes);
+    }
+
+    /// <summary>
+    /// Loads the newest version of every file in the archive in one query.
+    /// </summary>
+    private async Task<Dictionary<Guid, FileVersion>> LoadLatestVersionsAsync(
+        IReadOnlyCollection<FileNode> files,
+        CancellationToken cancellationToken)
+    {
+        if (files.Count == 0)
+        {
+            return [];
+        }
+
+        var fileIds = files.Select(f => f.Id).Distinct().ToList();
+        var versions = await _db.FileVersions
+            .AsNoTracking()
+            .Where(v => fileIds.Contains(v.FileNodeId))
+            .OrderByDescending(v => v.VersionNumber)
+            .ToListAsync(cancellationToken);
+
+        return versions
+            .GroupBy(v => v.FileNodeId)
+            .ToDictionary(group => group.Key, group => group.First());
+    }
+
+    /// <summary>
+    /// Loads the ordered chunk lists for every chunked version in one query.
+    /// </summary>
+    private async Task<Dictionary<Guid, List<FileVersionChunk>>> LoadChunksAsync(
+        IEnumerable<FileVersion> versions,
+        CancellationToken cancellationToken)
+    {
+        var versionIds = versions.Where(v => v.IsChunked).Select(v => v.Id).ToList();
+        if (versionIds.Count == 0)
+        {
+            return [];
+        }
+
+        var chunks = await _db.FileVersionChunks
+            .AsNoTracking()
+            .Include(vc => vc.FileChunk)
+            .Where(vc => versionIds.Contains(vc.FileVersionId))
+            .ToListAsync(cancellationToken);
+
+        return chunks
+            .GroupBy(vc => vc.FileVersionId)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderBy(vc => vc.SequenceIndex).ToList());
     }
 
     /// <summary>
