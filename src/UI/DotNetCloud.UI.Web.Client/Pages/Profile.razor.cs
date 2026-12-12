@@ -47,7 +47,6 @@ public partial class Profile : ComponentBase
     private bool _showMfaDisable;
     private string _mfaDisableCode = string.Empty;
     private string? _mfaDisableError;
-    private ConfirmDialog _confirmDialog = default!;
 
     /// <summary>
     /// Gets a value indicating whether TOTP is currently enabled. The MFA status endpoint is
@@ -154,6 +153,13 @@ public partial class Profile : ComponentBase
 
     private void CancelDisableMfa()
     {
+        // The overlay and the close button stay clickable while the request runs; ignore them
+        // until it finishes so the dialog cannot disappear mid-flight.
+        if (_mfaBusy)
+        {
+            return;
+        }
+
         _showMfaDisable = false;
         _mfaDisableCode = string.Empty;
         _mfaDisableError = null;

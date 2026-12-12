@@ -32,7 +32,7 @@ using static Microsoft.AspNetCore.Components.Web.RenderMode;
 namespace DotNetCloud.UI.Web.Components.Pages;
 
 /// <summary>Code-behind for the <see cref="SearchResults"/> component.</summary>
-public partial class SearchResults : ComponentBase
+public partial class SearchResults : ComponentBase, IDisposable
 {
     [SupplyParameterFromQuery(Name = "q")]
     public string? QueryParam { get; set; }
@@ -45,6 +45,7 @@ public partial class SearchResults : ComponentBase
 
     private string _query = string.Empty;
     private string _lastQuery = string.Empty;
+    private string? _lastRequestKey;
     private string? _moduleFilter;
     private string _sortOrder = "relevance";
     private int _page = 1;
@@ -68,12 +69,15 @@ public partial class SearchResults : ComponentBase
             _result = null;
             _hasSearched = false;
             _lastQuery = string.Empty;
+            _lastRequestKey = null;
             return;
         }
 
-        // The route is the same when only ?q= changes, so Blazor reuses this component. Without
-        // this comparison the address bar updates but the previous results stay on screen.
-        if (string.Equals(_query, _lastQuery, StringComparison.Ordinal) && _hasSearched)
+        // The route is the same when only one query parameter changes, so Blazor reuses this
+        // component. Compare the whole request (text, module and page), not just the text: a back
+        // or forward navigation that changes only ?page= or ?module= must reload the results too.
+        var requestKey = BuildRequestKey();
+        if (string.Equals(requestKey, _lastRequestKey, StringComparison.Ordinal) && _hasSearched)
             return;
 
         await ExecuteSearch();
@@ -121,6 +125,7 @@ public partial class SearchResults : ComponentBase
 
         _isLoading = true;
         _lastQuery = _query;
+        _lastRequestKey = BuildRequestKey();
         StateHasChanged();
 
         try
@@ -144,6 +149,8 @@ public partial class SearchResults : ComponentBase
             _isLoading = false;
         }
     }
+
+    private string BuildRequestKey() => $"{_query}\u001f{_moduleFilter}\u001f{_page}";
 
     private void ClearQuery()
     {
@@ -228,5 +235,13 @@ public partial class SearchResults : ComponentBase
         }
 
         return _isMusicModuleInstalled.Value;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _debounceCts?.Cancel();
+        _debounceCts?.Dispose();
+        _debounceCts = null;
     }
 }

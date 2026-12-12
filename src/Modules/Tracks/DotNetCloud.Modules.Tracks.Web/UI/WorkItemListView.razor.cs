@@ -411,6 +411,9 @@ public partial class WorkItemListView : ComponentBase, IDisposable
             fileName = fileName.Replace(invalid, '_');
         }
 
+        // A leading dot-segment survives GetFileName when the input was exactly "..".
+        fileName = fileName.Replace("..", "_", StringComparison.Ordinal).Trim();
+
         return string.IsNullOrWhiteSpace(fileName) ? "export" : fileName;
     }
 

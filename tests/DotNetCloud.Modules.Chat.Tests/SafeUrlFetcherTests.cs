@@ -42,6 +42,9 @@ public class SafeUrlFetcherTests
     [DataRow("::1")]
     [DataRow("fe80::1")]           // IPv6 link-local
     [DataRow("fec0::1")]           // IPv6 site-local
+    [DataRow("fc00::1")]           // IPv6 unique-local (fc00::/7)
+    [DataRow("fd00::1")]           // IPv6 unique-local (fc00::/7)
+    [DataRow("ff02::1")]           // IPv6 multicast
     [DataRow("::ffff:192.168.1.5")] // IPv4-mapped private
     [DataRow("::ffff:127.0.0.1")]  // IPv4-mapped loopback
     [DataRow("::")]                // IPv6 unspecified

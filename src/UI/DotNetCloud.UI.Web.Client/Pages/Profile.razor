@@ -247,7 +247,9 @@ else
             <div class="dialog" @onclick:stopPropagation="true">
                 <div class="dialog-header">
                     <h3>Authenticator Already Configured</h3>
-                    <button class="btn-icon" @onclick="CancelMfaChoice" aria-label="Close" title="Close">X</button>
+                    <button class="btn-icon" @onclick="CancelMfaChoice" aria-label="Close" title="Close">
+                        <MaterialIcon Icon="close" />
+                    </button>
                 </div>
                 <div class="dialog-body">
                     <p>
@@ -271,7 +273,9 @@ else
             <div class="dialog" @onclick:stopPropagation="true">
                 <div class="dialog-header">
                     <h3>Disable Two-Factor Authentication</h3>
-                    <button class="btn-icon" @onclick="CancelDisableMfa" aria-label="Close" title="Close">X</button>
+                    <button class="btn-icon" @onclick="CancelDisableMfa" aria-label="Close" title="Close">
+                        <MaterialIcon Icon="close" />
+                    </button>
                 </div>
                 <div class="dialog-body">
                     <p>
@@ -294,6 +298,4 @@ else
             </div>
         </div>
     }
-
-    <ConfirmDialog @ref="_confirmDialog" />
 }

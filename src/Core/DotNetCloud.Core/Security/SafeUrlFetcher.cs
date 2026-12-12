@@ -311,7 +311,13 @@ public sealed class SafeUrlFetcher
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || ip.IsIPv6Teredo)
+            {
+                return true;
+            }
+
+            // fc00::/7 — IPv6 unique-local addresses, the equivalent of 10/8 and 192.168/16.
+            if ((bytes[0] & 0xFE) == 0xFC)
             {
                 return true;
             }
@@ -330,7 +336,10 @@ public sealed class SafeUrlFetcher
     {
         var host = context.InitialRequestMessage?.RequestUri?.Host ?? context.DnsEndPoint.Host;
 
-        // Re-validate DNS resolution at connect time (mitigates DNS rebinding).
+        // Re-validate DNS at connect time (mitigates DNS rebinding) and then connect to one of the
+        // validated addresses. Passing the host to ConnectAsync would resolve the name a second
+        // time, so attacker-controlled DNS could answer the validation query publicly and the
+        // connection query with an internal address.
         var addresses = await Dns.GetHostAddressesAsync(host, ct);
         if (addresses.Length == 0)
         {
@@ -345,23 +354,30 @@ public sealed class SafeUrlFetcher
             }
         }
 
-        var addressFamily = context.DnsEndPoint.AddressFamily;
-        if (addressFamily == AddressFamily.Unspecified)
+        var port = context.DnsEndPoint.Port;
+        Exception? lastError = null;
+
+        foreach (var address in addresses)
         {
-            addressFamily = addresses[0].AddressFamily;
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, port), ct);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            {
+                socket.Dispose();
+                lastError = ex;
+
+                if (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
         }
 
-        var socket = new Socket(addressFamily, SocketType.Stream, ProtocolType.Tcp);
-        try
-        {
-            await socket.ConnectAsync(context.DnsEndPoint, ct);
-            return new NetworkStream(socket, ownsSocket: true);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
+        throw new HttpRequestException($"Could not connect to '{host}'.", lastError);
     }
 }
 

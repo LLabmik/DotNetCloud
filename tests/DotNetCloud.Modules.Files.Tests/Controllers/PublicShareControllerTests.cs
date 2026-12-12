@@ -136,4 +136,33 @@ public class PublicShareControllerTests
 
         Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
     }
+
+    [TestMethod]
+    public async Task DownloadWithPasswordAsync_WithPassword_PassesPasswordToResolveAndStreamsFile()
+    {
+        // The public-share page posts the password in the form body; the endpoint must accept it
+        // and hand it to the share service (a silent binding break would 404 every protected link).
+        var (controller, shares) = CreateController();
+        shares.Setup(s => s.TryIncrementDownloadCountAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var result = await controller.DownloadWithPasswordAsync(Token, password: "secret");
+
+        Assert.IsInstanceOfType(result, typeof(FileStreamResult));
+        shares.Verify(
+            s => s.ResolvePublicLinkAsync(Token, "secret", It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task DownloadWithPasswordAsync_WhenShareCannotBeResolved_ReturnsNotFound()
+    {
+        var (controller, shares) = CreateController();
+        shares.Setup(s => s.ResolvePublicLinkAsync(Token, "wrong", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((FileShareDto?)null);
+
+        var result = await controller.DownloadWithPasswordAsync(Token, password: "wrong");
+
+        Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
+    }
 }

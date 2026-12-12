@@ -191,13 +191,26 @@ public class SearchResultNavigationHelperTests
     }
 
     [TestMethod]
-    public void GetResultUrl_WhenBookmarksResult_OpensTheFramedModuleApp()
+    public void GetResultUrl_WhenBookmarksResultWithoutConsumedParameter_FallsBackToTitleSearch()
     {
-        var item = CreateItem(moduleId: "bookmarks", entityId: "bookmark-7");
+        // The Bookmarks page does not read ?bookmarkId=, so linking to it opened the module home
+        // and looked broken. The fallback must be a title search instead.
+        var item = CreateItem(moduleId: "bookmarks", entityId: "bookmark-7", title: "Docs & Notes");
 
         var url = SearchResultNavigationHelper.GetResultUrl(item, navToken: 1);
 
-        Assert.AreEqual("/modules/dotnetcloud.bookmarks?bookmarkId=bookmark-7", url);
+        Assert.AreEqual("/search?q=Docs%20%26%20Notes", url);
+    }
+
+    [TestMethod]
+    public void GetResultUrl_WhenEmailResultWithoutConsumedParameter_FallsBackToTitleSearch()
+    {
+        // The Email page reads ?threadId=, not ?messageId=.
+        var item = CreateItem(moduleId: "email", entityId: "message-4", title: "Invoice #12");
+
+        var url = SearchResultNavigationHelper.GetResultUrl(item, navToken: 1);
+
+        Assert.AreEqual("/search?q=Invoice%20%2312", url);
     }
 
     private static SearchResultItem CreateItem(
