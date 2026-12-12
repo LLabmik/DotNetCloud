@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
@@ -42,13 +44,73 @@ internal static class ModuleLaunchEnvironment
 
     /// <summary>
     /// Determines whether a module runs in the sandboxed layout. Every module that is not
-    /// architecturally required is sandboxed, regardless of manifest version — a v1 manifest used
-    /// to opt a package out of the sandbox and hand it the core config and data directories.
+    /// architecturally required is sandboxed — a v1 manifest must not be able to opt a package out
+    /// of the sandbox — with one exception: a <b>product-shipped</b> v1 module still reads the
+    /// core connection string and its section settings from the shared configuration, and is
+    /// migrated to the sandbox one module at a time. Third-party v1 packages never get that
+    /// access, and v2 manifests are authoritative.
     /// </summary>
     /// <param name="manifest">The module manifest.</param>
     /// <returns><see langword="true"/> when the module is sandboxed.</returns>
     internal static bool IsSandboxed(ModuleManifestData manifest) =>
-        !RequiredModules.IsRequired(manifest.Id);
+        !RequiredModules.IsRequired(manifest.Id)
+        && (manifest.ManifestVersion >= 2 || !BundledModules.IsBundled(manifest.Id));
+
+    /// <summary>
+    /// True when the module's own copy of <c>DotNetCloud.Core.Grpc.dll</c> can read the token from
+    /// standard input.
+    /// </summary>
+    /// <remarks>
+    /// Modules are shipped with their dependencies, so the assembly next to the host is the exact
+    /// SDK the host runs. Packages built before the stdin transport (store catalogue 0.7.6 and
+    /// earlier, plus sideloaded third-party hosts) only read <c>DOTNETCLOUD_MODULE_TOKEN</c> from
+    /// the environment, so the supervisor must keep supplying it for them. Remove this probe once
+    /// every packaged module is rebuilt against the new SDK.
+    /// </remarks>
+    /// <param name="moduleDirectory">The discovered module directory.</param>
+    /// <returns><see langword="true"/> when the stdin transport is supported.</returns>
+    internal static bool SupportsStdinTokenTransport(string moduleDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
+
+        var assemblyPath = Path.Combine(moduleDirectory, "DotNetCloud.Core.Grpc.dll");
+        if (!File.Exists(assemblyPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var stream = File.OpenRead(assemblyPath);
+            using var reader = new PEReader(stream);
+            if (!reader.HasMetadata)
+            {
+                return false;
+            }
+
+            var metadata = reader.GetMetadataReader();
+            foreach (var handle in metadata.MethodDefinitions)
+            {
+                var method = metadata.GetMethodDefinition(handle);
+                if (!metadata.StringComparer.Equals(method.Name, "ReadTokenFromStandardInputIfNeeded"))
+                {
+                    continue;
+                }
+
+                var declaringType = metadata.GetTypeDefinition(method.GetDeclaringType());
+                if (metadata.StringComparer.Equals(declaringType.Name, "ModuleIdentityMetadata"))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+        {
+            // Unreadable or not a managed assembly: assume the legacy transport.
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Resolves the directory environment for a module launch.
@@ -98,8 +160,10 @@ internal static class ModuleLaunchEnvironment
         }
 
         // Defence in depth: even with the transitional override, only an architecturally required
-        // (core-bundled) module may receive the process's config/data directories.
-        if (options.AllowLegacyAccess && RequiredModules.IsRequired(moduleId))
+        // module (or a product-shipped module that is still v1) may receive the process's
+        // config/data directories. Third-party packages never do.
+        if (options.AllowLegacyAccess
+            && (RequiredModules.IsRequired(moduleId) || BundledModules.IsBundled(moduleId)))
         {
             var legacyVariables = new Dictionary<string, string>(StringComparer.Ordinal);
 

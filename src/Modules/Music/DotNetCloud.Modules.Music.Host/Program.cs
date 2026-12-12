@@ -37,8 +37,16 @@ if (!string.IsNullOrEmpty(configDir))
 // Bind the endpoint the supervisor assigned: a Unix socket, a named pipe or loopback TCP.
 DotNetCloud.Core.Grpc.ModuleGrpcEndpointBinding.ConfigureModuleGrpcEndpoint(builder);
 
-// Share DataProtection keys with Core.Server so auth cookies from the proxy are valid.
-var dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
+// Persist DataProtection keys in a writable directory. A sandboxed module gets its own data
+// directory (DOTNETCLOUD_MODULE_DATA_DIR); required modules may still receive the legacy shared
+// data directory. The install directory is read-only under the service sandbox, so it is only a
+// fallback for a developer run.
+var dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DATA_DIR");
+if (string.IsNullOrWhiteSpace(dataProtectionDir))
+{
+    dataProtectionDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
+}
+
 var dpKeysPath = !string.IsNullOrWhiteSpace(dataProtectionDir)
     ? Path.Combine(dataProtectionDir, "data-protection-keys")
     : Path.Combine(builder.Environment.ContentRootPath, "data-protection-keys");

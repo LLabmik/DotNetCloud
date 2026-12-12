@@ -78,4 +78,41 @@ public class ModuleChildEnvironmentTests
 
         Assert.AreEqual("explicit", startInfo.Environment["DOTNETCLOUD_MODULE_ID"]);
     }
+
+    [TestMethod]
+    public void Apply_ModuleSectionVariables_AreForwardedOnlyToThatModule()
+    {
+        // The Files host needs Files__Collabora__* (it only exists in /etc/dotnetcloud/env);
+        // no other module may see it.
+        const string name = "Files__Collabora__ServerUrl";
+        var previous = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            Environment.SetEnvironmentVariable(name, "https://collabora.example");
+
+            var files = new ProcessStartInfo();
+            ModuleChildEnvironment.Apply(
+                files, new Dictionary<string, string>(), "dotnetcloud.files");
+            Assert.AreEqual("https://collabora.example", files.Environment[name]);
+
+            var chat = new ProcessStartInfo();
+            ModuleChildEnvironment.Apply(
+                chat, new Dictionary<string, string>(), "dotnetcloud.chat");
+            Assert.IsFalse(
+                chat.Environment.ContainsKey(name),
+                "Another module must not inherit the Files configuration section.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, previous);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("dotnetcloud.files", "Files__")]
+    [DataRow("net.llabmik.whiteboard", "Whiteboard__")]
+    public void GetModuleConfigPrefix_UsesTheLastIdSegment(string moduleId, string expected)
+    {
+        Assert.AreEqual(expected, ModuleChildEnvironment.GetModuleConfigPrefix(moduleId));
+    }
 }

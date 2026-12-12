@@ -776,7 +776,19 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             // ProcessStartInfo inherits the core process's environment. Replace it with an allow-list
             // so a module cannot read the core connection string or core config/data directories.
-            ModuleChildEnvironment.Apply(startInfo, moduleVariables);
+            // The module's own configuration section (Files__, Video__, …) is forwarded so settings
+            // that exist only in the core's env file still reach it.
+            ModuleChildEnvironment.Apply(startInfo, moduleVariables, discovered.ModuleId);
+
+            // Transitional compatibility: module packages built before the stdin token transport
+            // (store catalogue 0.7.6 and earlier, and sideloaded third-party hosts) read
+            // DOTNETCLOUD_MODULE_TOKEN from the environment. Supply it only when the module's own
+            // SDK cannot read stdin; fully rebuilt modules get the token on stdin alone.
+            // Remove once every packaged module ships the new SDK.
+            if (!ModuleLaunchEnvironment.SupportsStdinTokenTransport(discovered.ModuleDirectory))
+            {
+                startInfo.Environment[ModuleIdentityMetadata.ModuleTokenEnvironmentVariable] = moduleToken;
+            }
 
             if (launchEnvironment.Layout is { } layout)
             {

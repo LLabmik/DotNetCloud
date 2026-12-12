@@ -48,16 +48,41 @@ public class ModuleLaunchEnvironmentTests
         };
 
     [TestMethod]
+    public void SupportsStdinTokenTransport_WithBuiltSdkAssembly_ReturnsTrue()
+    {
+        // The test output carries the same Core.Grpc assembly the server ships.
+        Assert.IsTrue(ModuleLaunchEnvironment.SupportsStdinTokenTransport(AppContext.BaseDirectory));
+    }
+
+    [TestMethod]
+    public void SupportsStdinTokenTransport_WithoutSdkAssembly_ReturnsFalse()
+    {
+        var directory = Path.Combine(_dataRoot, "legacy-package");
+        Directory.CreateDirectory(directory);
+
+        Assert.IsFalse(ModuleLaunchEnvironment.SupportsStdinTokenTransport(directory));
+    }
+
+    [TestMethod]
     public void IsSandboxed_V2NonRequiredModule_ReturnsTrue()
     {
         Assert.IsTrue(ModuleLaunchEnvironment.IsSandboxed(Manifest(SandboxedModuleId, 2)));
     }
 
     [TestMethod]
-    public void IsSandboxed_V1NonRequiredModule_ReturnsTrue()
+    public void IsSandboxed_V1ThirdPartyModule_ReturnsTrue()
     {
-        // A v1 manifest must not opt a package out of the sandbox.
-        Assert.IsTrue(ModuleLaunchEnvironment.IsSandboxed(Manifest("dotnetcloud.bookmarks", 1)));
+        // A v1 manifest must not let a third-party package opt out of the sandbox.
+        Assert.IsTrue(ModuleLaunchEnvironment.IsSandboxed(Manifest("org.example.legacy", 1)));
+    }
+
+    [TestMethod]
+    public void IsSandboxed_V1BundledProductModule_ReturnsFalse()
+    {
+        // Video/Music are still v1 product modules: they read the core connection string and
+        // their config section, so they stay on the legacy layout until migrated.
+        Assert.IsFalse(ModuleLaunchEnvironment.IsSandboxed(Manifest("dotnetcloud.video", 1)));
+        Assert.IsFalse(ModuleLaunchEnvironment.IsSandboxed(Manifest("dotnetcloud.music", 1)));
     }
 
     [TestMethod]
@@ -177,12 +202,12 @@ public class ModuleLaunchEnvironmentTests
     }
 
     [TestMethod]
-    public void Resolve_V1NonRequiredModuleWithOverrideEnabled_RefusesLegacyDirectories()
+    public void Resolve_V1ThirdPartyModuleWithOverrideEnabled_RefusesLegacyDirectories()
     {
         var plan = ModuleLaunchEnvironment.Resolve(
-            Manifest("dotnetcloud.bookmarks", 1),
+            Manifest("org.example.legacy", 1),
             new ProcessSupervisorOptions { AllowLegacyAccess = true },
-            "dotnetcloud.bookmarks",
+            "org.example.legacy",
             _dataRoot,
             moduleConnectionString: null,
             useLegacyLayout: true,
@@ -193,6 +218,29 @@ public class ModuleLaunchEnvironmentTests
         Assert.IsTrue(plan.LegacyDirectoriesRefused);
         Assert.IsFalse(plan.Variables.ContainsKey(ModuleLaunchEnvironment.LegacyConfigDirectoryVariable));
         Assert.IsFalse(plan.Variables.ContainsKey(ModuleLaunchEnvironment.LegacyDataDirectoryVariable));
+    }
+
+    [TestMethod]
+    public void Resolve_V1BundledModuleWithOverrideEnabled_ForwardsLegacyDirectories()
+    {
+        // Video/Music still read the core connection string and config section; they keep the
+        // legacy directories until they are migrated to a v2 manifest.
+        var plan = ModuleLaunchEnvironment.Resolve(
+            Manifest("dotnetcloud.video", 1),
+            new ProcessSupervisorOptions { AllowLegacyAccess = true },
+            "dotnetcloud.video",
+            _dataRoot,
+            moduleConnectionString: null,
+            useLegacyLayout: true,
+            legacyConfigDirectory: "/etc/dotnetcloud",
+            legacyDataDirectory: "/var/lib/dotnetcloud");
+
+        Assert.IsNull(plan.Layout);
+        Assert.IsFalse(plan.LegacyDirectoriesRefused);
+        Assert.AreEqual("/etc/dotnetcloud",
+            plan.Variables[ModuleLaunchEnvironment.LegacyConfigDirectoryVariable]);
+        Assert.AreEqual("/var/lib/dotnetcloud",
+            plan.Variables[ModuleLaunchEnvironment.LegacyDataDirectoryVariable]);
     }
 
     [TestMethod]

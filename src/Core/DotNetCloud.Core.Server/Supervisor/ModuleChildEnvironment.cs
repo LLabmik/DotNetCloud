@@ -76,7 +76,16 @@ internal static class ModuleChildEnvironment
     /// </summary>
     /// <param name="startInfo">The process start information to normalise.</param>
     /// <param name="moduleVariables">The supervisor-decided module variables.</param>
-    internal static void Apply(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string> moduleVariables)
+    /// <param name="moduleId">
+    /// The module being launched. When supplied, configuration variables for that module's own
+    /// section (for example <c>Files__Collabora__ServerUrl</c> for <c>dotnetcloud.files</c>) are
+    /// forwarded. A host historically inherited these from the core process, which is how
+    /// settings that exist only in <c>/etc/dotnetcloud/env</c> reached the module.
+    /// </param>
+    internal static void Apply(
+        ProcessStartInfo startInfo,
+        IReadOnlyDictionary<string, string> moduleVariables,
+        string? moduleId = null)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(moduleVariables);
@@ -92,9 +101,44 @@ internal static class ModuleChildEnvironment
             }
         }
 
+        // Only the module's own configuration section, never the core's.
+        if (!string.IsNullOrWhiteSpace(moduleId))
+        {
+            var prefix = GetModuleConfigPrefix(moduleId);
+            foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+            {
+                if (entry.Key is string name &&
+                    entry.Value is string value &&
+                    name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    startInfo.Environment[name] = value;
+                }
+            }
+        }
+
         foreach (var (name, value) in moduleVariables)
         {
             startInfo.Environment[name] = value;
         }
+    }
+
+    /// <summary>
+    /// Returns the configuration prefix for a module id: <c>dotnetcloud.files</c> becomes
+    /// <c>Files__</c>, <c>net.vendor.whiteboard</c> becomes <c>Whiteboard__</c>.
+    /// </summary>
+    /// <param name="moduleId">The module id.</param>
+    /// <returns>The prefix used by environment-based configuration.</returns>
+    internal static string GetModuleConfigPrefix(string moduleId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+
+        var lastSegment = moduleId;
+        var lastDot = moduleId.LastIndexOf('.');
+        if (lastDot >= 0 && lastDot + 1 < moduleId.Length)
+        {
+            lastSegment = moduleId[(lastDot + 1)..];
+        }
+
+        return char.ToUpperInvariant(lastSegment[0]) + lastSegment[1..] + "__";
     }
 }
