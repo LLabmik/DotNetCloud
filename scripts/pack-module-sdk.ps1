@@ -30,10 +30,23 @@ Directory.Build.props) unless `-Version` overrides it. Consumers pin it with
 `DotNetCloudSdkVersion`, so bump that when this version changes. The release pipeline stamps the
 tag, so the SDK a user gets always matches the platform it shipped with.
 
-The packages are pushed by the `Publish Module SDK` workflow (tag `sdk-v*`).
+Distribution: GitHub Packages is the supported public feed (`DotNetCloud.Modules.Sdk` at
+https://nuget.pkg.github.com/LLabmik/index.json); every release also ships the same package in
+`<install>/sdk-feed/` for offline and version-locked builds. The `Release` workflow publishes from
+the platform `v*` tag with its own `GITHUB_TOKEN` (`packages: write`) and creates the matching
+`sdk-v*` tag, so the two cannot drift and no external NuGet key is needed.
+
+.AUDIT
+NuGet dependency auditing is **disabled only for the pack invocations in this script**
+(`-p:NuGetAudit=false`). A released tag must stay buildable after an advisory is published against
+one of its pinned dependencies: otherwise `TreatWarningsAsErrors` turns a post-release advisory into
+a hard pack failure for a version that is already shipped. Auditing stays enabled for every other
+build in the repository. Pass `-EnableNuGetAudit` to keep it on here too (useful when validating a
+new release before it is tagged).
 
 .PARAMETER Output
-Directory that receives the .nupkg files. Default: artifacts/module-sdk (gitignored).
+Directory that receives the .nupkg files. Default: `<repo>/.sdk-feed`, the folder this repository's
+NuGet.config already maps to `dotnetcloud-sdk`, so no `-Output` is needed for the local build.
 
 .PARAMETER Configuration
 Build configuration. Default: Release.
@@ -42,18 +55,39 @@ Build configuration. Default: Release.
 Version to stamp the packages with. Default: the repository version. The release pipeline passes
 the tag so the SDK and the platform carry the same number.
 
+.PARAMETER RepoRoot
+Checkout to pack. Default: the repository this script lives in. Use it to pack a released tag from
+the current script, including tags cut before the scoped audit suppression existed:
+
+    git worktree add C:\temp\v0.7.6 v0.7.6
+    ./scripts/pack-module-sdk.ps1 -RepoRoot C:\temp\v0.7.6 -Version 0.7.6 -Output .sdk-feed
+
 .PARAMETER NoBuild
 Pack without rebuilding (the projects must already be built).
 
+.PARAMETER EnableNuGetAudit
+Keep NuGet dependency auditing enabled for the pack. By default it is scoped off here so a released
+tag does not fail on advisories published after it was cut.
+
+.EXAMPLE
+./scripts/pack-module-sdk.ps1
+
+Writes DotNetCloud.Modules.Sdk.<repo-version>.nupkg into <repo>/.sdk-feed.
+
 .EXAMPLE
 ./scripts/pack-module-sdk.ps1 -Output ../DotNetCloud-ModuleStore/.sdk-feed
+
+.EXAMPLE
+./scripts/pack-module-sdk.ps1 -RepoRoot C:\temp\v0.7.6 -Version 0.7.6 -Output C:\temp\sdk-feed
 #>
 [CmdletBinding()]
 param(
-    [string]$Output = (Join-Path $PSScriptRoot '..\artifacts\module-sdk'),
+    [string]$Output,
     [string]$Configuration = 'Release',
     [string]$Version,
-    [switch]$NoBuild
+    [string]$RepoRoot,
+    [switch]$NoBuild,
+    [switch]$EnableNuGetAudit
 )
 
 Set-StrictMode -Version Latest
@@ -69,7 +103,24 @@ $contractProjects = @(
     'src/UI/DotNetCloud.UI.Shared/DotNetCloud.UI.Shared.csproj'
 )
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+    (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+}
+else {
+    (Resolve-Path -LiteralPath $RepoRoot).Path
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'Directory.Build.props'))) {
+    throw "'$repoRoot' is not a DotNetCloud checkout: Directory.Build.props is missing."
+}
+
+foreach ($project in $contractProjects) {
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $project))) {
+        throw "'$repoRoot' does not contain the contract project '$project'. Check -RepoRoot."
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($Output)) { $Output = '.sdk-feed' }
 $outputPath = if ([System.IO.Path]::IsPathRooted($Output)) { $Output } else { Join-Path $repoRoot $Output }
 
 New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
@@ -128,12 +179,17 @@ try {
         # Directory.Build.props sets DocumentationFile from $(AssemblyName), which is empty while the
         # pack target evaluates it, so packing otherwise fails with NU5119 (a file named ".xml" cannot be
         # added). The XML doc is a build artifact, not a package asset, so it is cleared for pack only.
+        #
+        # NuGet auditing is scoped off for pack only: a released tag must still pack after an advisory
+        # is published against a dependency it pinned at the time. Repository-wide auditing is
+        # unaffected (Directory.Build.props keeps TreatWarningsAsErrors and auditing on).
         $arguments = @(
             'pack', $projectPath,
             '--configuration', $Configuration,
             '--output', $stagingPath,
             '-p:DocumentationFile='
         )
+        if (-not $EnableNuGetAudit) { $arguments += '-p:NuGetAudit=false' }
         if (-not [string]::IsNullOrWhiteSpace($Version)) { $arguments += "-p:Version=$Version" }
         if ($NoBuild) { $arguments += '--no-build' }
 

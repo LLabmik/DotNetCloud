@@ -7,14 +7,15 @@
     <RootNamespace>DotNetCloud.Modules.Sdk</RootNamespace>
     <AssemblyName>DotNetCloud.Modules.Sdk</AssemblyName>
 
-    <!-- Published to GitHub Packages (see .github/workflows/publish-module-sdk.yml). -->
+    <!-- Published to GitHub Packages by the release workflow (see .github/workflows/release.yml and
+         publish-module-sdk.yml for the backfill path). -->
     <IsPackable>true</IsPackable>
     <PackageId>DotNetCloud.Modules.Sdk</PackageId>
     <Title>DotNetCloud Module SDK</Title>
     <Description>The whole DotNetCloud module contract in one package: manifest v2 model and loader, capability tiers, credential-authenticated core API clients (gRPC and REST), module host lifecycle base, EF Core base context, .dncpkg packaging, the browser-side SDK and the shared Blazor components.</Description>
     <PackageTags>dotnetcloud;module;plugin;sdk;grpc;blazor</PackageTags>
-    <!-- GitHub Packages and nuget.org show this readme on the package page; without it they fall
-         back to the repository README, which is written for platform users, not module authors. -->
+    <!-- GitHub Packages shows this readme on the package page; without it it falls back to the
+         repository README, which is written for platform users, not module authors. -->
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

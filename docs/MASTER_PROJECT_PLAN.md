@@ -8128,6 +8128,86 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
+## Module SDK Distribution & Dependency Security (2026-12-12)
+
+**Status:** completed ✅
+**Branch:** `fix/module-sdk-distribution`
+
+### Problem
+
+An out-of-tree module repository on a clean machine could not obtain `DotNetCloud.Modules.Sdk`: the
+GitHub Packages feed required a token that was not documented (anonymous restore returns 401), the
+release-adjacent `sdk-feed` only existed beside an installed platform, and packing a released tag
+from source failed on advisories published after the tag was cut (`NU1902`/`NU1903` under
+`TreatWarningsAsErrors`). Version `0.7.6` had no `sdk-v0.7.6` tag or published package.
+
+### Deliverables
+
+- ✓ **Single public channel: GitHub Packages.** `DotNetCloud.Modules.Sdk` is published from
+  `release.yml` after the platform and optional-module tests pass, with `--skip-duplicate`, using the
+  workflow's own `GITHUB_TOKEN` (`packages: write`). No NuGet.org API key is needed. Consumers restore
+  with a GitHub token that has `read:packages`; anonymous restores return `401`, which the SDK README
+  documents.
+- ✓ **No drift.** The same release job creates the matching `sdk-v<version>` tag from the same
+  commit. `publish-module-sdk.yml` is now the manual/backfill path (`workflow_dispatch` with
+  `version` and `ref`) and also creates the tag.
+- ✓ **Install-adjacent feed stays.** `<install>/sdk-feed/` remains the offline/version-locked path;
+  `scripts/sync-sdk-feed.ps1` resolves `-From`, `DOTNETCLOUD_SDK_FEED`, the installed platform, or
+  GitHub Packages (`GITHUB_TOKEN` with `read:packages`), and its failure message names the next
+  command.
+- ✓ **Pack from any checkout.** `scripts/pack-module-sdk.ps1` defaults to `<repo>/.sdk-feed`, accepts
+  `-RepoRoot` (use the current script to pack an older tag) and passes `-p:NuGetAudit=false` to the
+  pack invocations only. Repository-wide auditing stays on; `-EnableNuGetAudit` restores it for the
+  pack.
+- ✓ **Version guidance.** 0.7.6 is the minimum for `ITeamDirectory`,
+  `IDncModuleApi.DeleteFileAsync`/`CreateFolderAsync` and `IFileWriter.DeleteAsync`/
+  `CreateFolderAsync`; 0.7.5 and earlier lack them. 0.8.0+ is recommended for the 10.0.16 dependency
+  security fixes.
+- ✓ **Template.** Defaults to GitHub Packages with the credential block and the `read:packages`
+  instruction, keeps the offline source as a commented option, and reports NuGet advisories as
+  warnings (not errors) so a module pinned to an older platform still builds.
+- ✓ **Dependency security.** Removed the obsolete `NuGetAuditSuppress` entries for
+  GHSA-pgww-w46g-26qg (AngleSharp 1.8.5) and GHSA-23fw-v26w-5fgq (NPOI 2.8.1 no longer references
+  SourceLink 8.0.0).
+
+### Verification
+
+- ✓ `pwsh ./scripts/pack-module-sdk.ps1 -RepoRoot <v0.7.6 worktree> -Version 0.7.6` succeeds and
+  produces `DotNetCloud.Modules.Sdk.0.7.6.nupkg` (id/version verified; `lib/net10.0` + `sdk/host`
+  payloads present). The same restore with `-p:NuGetAudit=true` fails with `NU1902`/`NU1903`, proving
+  the scoped suppression is what makes the released tag packable.
+- ✓ `scripts/sync-sdk-feed.ps1` copies an existing package and is idempotent on a second run; the
+  download branch was verified against a local NuGet v3 index and writes the standard
+  `DotNetCloud.Modules.Sdk.<version>.nupkg` name. With the default GitHub Packages source and no
+  token it fails with the documented `401` remediation.
+- ✓ `https://nuget.pkg.github.com/LLabmik/index.json` returns `401` anonymously, and
+  `dotnet nuget add source ... -u <user> -p <token> --store-password-in-clear-text` stores the
+  credential as documented (verified against a temporary config file).
+- ✓ `dotnet add package DotNetCloud.Modules.Sdk --version 0.7.6` restores from a local feed; the
+  template's `Directory.Build.props` builds with the advisory as a warning.
+- ✓ `dotnet restore DotNetCloud.CI.slnf --force-evaluate` and
+  `dotnet restore DotNetCloud.Modules.slnf --force-evaluate` succeed with auditing on and no
+  suppressions. `dotnet list ... package --vulnerable --include-transitive` reports no vulnerable
+  packages for the CI, full and Modules solutions, the Android client, or the SDK.
+- ☐ Publish to GitHub Packages requires no secret: run the `Publish Module SDK` workflow for 0.8.0
+  (and 0.7.6 if the contract-only package is needed) from the default branch; `GITHUB_TOKEN` with
+  `packages: write` is provided by Actions.
+
+### Notes
+
+The supported feed is GitHub Packages. Publishing uses the workflow's `GITHUB_TOKEN`, so a release
+needs no external NuGet key; consumers need a GitHub token with `read:packages`, because GitHub
+Packages returns 401 for anonymous restores even on a public package. The publish step runs only
+after the tests pass, and `--skip-duplicate` makes a re-run idempotent.
+
+`0.8.0` is the current/recommended SDK: `sdk-v0.8.0` already points at `v0.8.0`, and 0.8.0 pins the
+patched 10.0.16 dependencies. `0.7.6` is the **minimum contract version** for the team-directory and
+file delete/create-folder members, and the historic tag that had no `sdk-v0.7.6` package — it is
+backfilled only for a module that must stay on a 0.7.6 platform, where the server carries the same
+pre-10.0.16 dependency graph.
+
+---
+
 ## Repository Audit Fixes (2026-12-11)
 
 **Status:** completed ✅

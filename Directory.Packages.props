@@ -199,10 +199,14 @@
     (src/Modules/{AI,Bookmarks,Email,Example,Photos,Tracks}) exactly the way a third-party module
     consumes them — no ProjectReference to core.
 
-    scripts/pack-module-sdk.ps1 packs them into .sdk-feed/, which NuGet.config maps to the
-    `dotnetcloud-sdk` source. The feed is gitignored and empty in a clean checkout; restore of the
-    module projects therefore needs the script to have run. DotNetCloudSdkVersion tracks the
-    platform version and must be bumped together with it.
+    The package is published to GitHub Packages (`https://nuget.pkg.github.com/LLabmik/index.json`);
+    this repository pins the contract built from its own commit by packing it into .sdk-feed/ first:
+
+        pwsh scripts/pack-module-sdk.ps1      (defaults to .sdk-feed)
+
+    DotNetCloudSdkVersion tracks the platform version and must be bumped together with it. The local
+    source is mapped to DotNetCloud.* only, so a same-version package on GitHub Packages or nuget.org
+    can never win the resolve and mask an in-tree contract change.
   -->
   <PropertyGroup>
     <DotNetCloudSdkVersion>0.8.0</DotNetCloudSdkVersion>

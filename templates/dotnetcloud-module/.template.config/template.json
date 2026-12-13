@@ -4,7 +4,7 @@
   "classifications": ["DotNetCloud", "Module"],
   "identity": "DotNetCloud.Module.Template",
   "name": "DotNetCloud module",
-  "description": "A minimal DotNetCloud module host: lifecycle service, health check, manifest and a NuGet.config that resolves the module contracts from the sdk-feed of the platform you installed.",
+  "description": "A minimal DotNetCloud module host: lifecycle service, health check, manifest and a NuGet.config that restores the module contract from GitHub Packages (or from an installed platform's sdk-feed for an offline build).",
   "shortName": "dotnetcloud-module",
   "tags": {
     "language": "C#",
@@ -32,7 +32,7 @@
       "datatype": "text",
       "defaultValue": "../sdk-feed",
       "replaces": "__SDK_FEED__",
-      "description": "Path to the sdk-feed folder of your DotNetCloud install."
+      "description": "Path to the sdk-feed folder of your DotNetCloud install, for an offline build. The default NuGet.config restores the contract from GitHub Packages; uncomment the local source to use this path."
     }
   }
 }

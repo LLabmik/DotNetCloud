@@ -19,9 +19,18 @@ an isolated data store, a framed UI and the account-erasure contract.
 dotnet build
 ```
 
-The module contract (one package, `DotNetCloud.Modules.Sdk`) comes from the `sdk-feed` folder of the
-DotNetCloud release you installed. `NuGet.config` already maps `DotNetCloud.*` to that folder; if
-you moved the feed, change the `dotnetcloud-sdk` source or regenerate with `--sdkFeed`.
+The module contract (one package, `DotNetCloud.Modules.Sdk`) is published to **GitHub Packages** at
+`https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
+`read:packages` even though the package is public; an anonymous restore returns `401`. Uncomment the
+`packageSourceCredentials` block in `NuGet.config` and fill in your GitHub user and a token with
+`read:packages` (do not commit it).
+
+To build offline against exactly the platform you installed, uncomment the `dotnetcloud-sdk` source
+in `NuGet.config`, point it at `<install>/sdk-feed`, and move the `DotNetCloud.*` mapping to that
+source.
+
+Pin the platform version with `DotNetCloudSdkVersion` in `Directory.Packages.props`. Use **0.7.6 or
+later** for `ITeamDirectory` and the module API file `DeleteFileAsync` / `CreateFolderAsync` calls.
 
 ## Run it
 

@@ -19,35 +19,130 @@ Reference one package — `DotNetCloud.Modules.Sdk` — and nothing else. It car
 
 ## Install
 
-The package is published to GitHub Packages, not nuget.org. Add the feed once:
+The package is published to **GitHub Packages**, not nuget.org:
+
+```
+https://nuget.pkg.github.com/LLabmik/index.json
+```
+
+GitHub Packages requires a GitHub token with `read:packages` even though the package is public. An
+anonymous restore returns `401 Unauthorized`. Add the source once and let NuGet store the credential:
+
+```bash
+dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json \
+  --name dotnetcloud-github \
+  --username <your-github-user> \
+  --password <token-with-read:packages> \
+  --store-password-in-clear-text
+```
+
+`--store-password-in-clear-text` is required on some Windows/.NET combinations; without it
+`dotnet nuget add source` can fail to persist the credential. The token can be a classic PAT with
+`read:packages` or a fine-grained token with **Packages: Read** for the `LLabmik` owner. A NuGet.org
+API key does not work here.
+
+That command writes to your user-level `NuGet.config`. If the module repository's own `NuGet.config`
+starts with `<clear />` (the template does), it hides the user-level source; in that case use the
+`packageSourceCredentials` block below instead.
+
+If you prefer to keep the credential in the repository's `NuGet.config` (do not commit it), use:
 
 ```xml
 <!-- NuGet.config -->
-<configuration>
-  <packageSources>
-    <add key="github" value="https://nuget.pkg.github.com/LLabmik/index.json" />
-  </packageSources>
-  <packageSourceCredentials>
-    <github>
-      <add key="Username" value="<your-github-user>" />
-      <add key="ClearTextPassword" value="<a-token-with-read:packages>" />
-    </github>
-  </packageSourceCredentials>
-</configuration>
+<packageSources>
+  <clear />
+  <add key="dotnetcloud-github" value="https://nuget.pkg.github.com/LLabmik/index.json" />
+  <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+</packageSources>
+
+<packageSourceMapping>
+  <packageSource key="dotnetcloud-github">
+    <package pattern="DotNetCloud.*" />
+  </packageSource>
+  <packageSource key="nuget.org">
+    <package pattern="*" />
+  </packageSource>
+</packageSourceMapping>
+
+<packageSourceCredentials>
+  <dotnetcloud-github>
+    <add key="Username" value="<your-github-user>" />
+    <add key="ClearTextPassword" value="<token-with-read:packages>" />
+  </dotnetcloud-github>
+</packageSourceCredentials>
 ```
+
+Then:
 
 ```bash
-dotnet add package DotNetCloud.Modules.Sdk --version 0.7.5
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
 ```
 
-Pin the version with a central property, and keep it equal to the platform version you are building
+Pin the version with a central property and keep it equal to the platform version you are building
 against — the core checks a module's `minCoreVersion` before it will load one:
 
 ```xml
 <PropertyGroup>
-  <DotNetCloudSdkVersion>0.7.5</DotNetCloudSdkVersion>
+  <DotNetCloudSdkVersion>0.8.0</DotNetCloudSdkVersion>
 </PropertyGroup>
+
+<ItemGroup>
+  <PackageVersion Include="DotNetCloud.Modules.Sdk" Version="$(DotNetCloudSdkVersion)" />
+</ItemGroup>
 ```
+
+### Version pinning
+
+`DotNetCloudSdkVersion` is the platform version, not an arbitrary SDK build:
+
+| Contract surface                                                                                          | Minimum version |
+| --------------------------------------------------------------------------------------------------------- | --------------- |
+| Module host, manifest v2, capability tiers, gRPC/REST clients, settings, `InMemoryDncModuleApi`            | 0.7.0           |
+| `ITeamDirectory` (`GetTeamAsync`/`GetTeamsForUserAsync`/`IsTeamMemberAsync`), `IDncModuleApi.DeleteFileAsync`, `IDncModuleApi.CreateFolderAsync`, `IFileWriter.DeleteAsync`, `IFileWriter.CreateFolderAsync` | **0.7.6**       |
+
+A module pinned below 0.7.6 will not compile against those members. Bump `DotNetCloudSdkVersion`
+when you upgrade the platform; do not mix an SDK from one release with a server from another.
+
+0.7.6 is the minimum for those contract members, but its dependency graph predates the 10.0.16
+security fixes (it restores `Microsoft.Extensions.Validation` 10.0.14, which reports NU1903).
+Prefer the latest platform patch (0.8.0 or later) when the server can be upgraded. A module pinned to
+0.7.6 still builds: the generated `Directory.Build.props` reports NuGet advisories as warnings, not
+errors, so a post-release advisory does not block a module that is pinned by design.
+
+### Offline and version-locked builds
+
+Every release also ships the same package in `<install>/sdk-feed/`. To build against exactly the
+platform you installed, without GitHub Packages, add that folder as a local source and map the
+contract ids to it:
+
+```xml
+<!-- NuGet.config -->
+<packageSources>
+  <clear />
+  <add key="dotnetcloud-sdk" value="/opt/dotnetcloud/sdk-feed" />
+  <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+</packageSources>
+
+<packageSourceMapping>
+  <packageSource key="dotnetcloud-sdk">
+    <package pattern="DotNetCloud.*" />
+  </packageSource>
+  <packageSource key="nuget.org">
+    <package pattern="*" />
+  </packageSource>
+</packageSourceMapping>
+```
+
+`scripts/sync-sdk-feed.ps1 -Version <version>` resolves the pinned package from `-From`,
+`DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub Packages (set
+`GITHUB_TOKEN` with `read:packages`), and writes it into a local folder. A `.nupkg` can carry MSBuild
+targets and analyzers that run inside your build, so treat the feed as build input: use GitHub
+Packages or your release's own `sdk-feed/`, and do not mirror or re-host it.
+
+If restore fails with `NU1301`, the configured local source path does not exist; remove that source
+or create it with `scripts/sync-sdk-feed.ps1`. If it fails with `NU1101`, the source exists but does
+not contain the pinned version. If it fails with `401`, the GitHub token is missing, expired or
+lacks `read:packages`: rerun the `dotnet nuget add source` command with a valid token.
 
 ## One package, two payloads
 

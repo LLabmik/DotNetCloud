@@ -377,31 +377,57 @@ The sync client keeps your files synchronized between your devices and your DotN
 
 DotNetCloud is designed for extensibility. Third-party developers can build modules that integrate deeply with the platform — adding database tables, API endpoints, Blazor UI pages, background jobs, and event handlers.
 
-A module builds against the SDK of the platform it runs on: every release carries the module contracts in `sdk-feed/` beside the server, so there is no feed to request access to.
+A module builds against the SDK of the platform it runs on. There are two supported ways to get it:
 
-```sh
-# Install the template that ships in your release, then scaffold a module
-dotnet new install <install>/templates/dotnetcloud-module
-dotnet new dotnetcloud-module -n MyCustomModule --sdkFeed <install>/sdk-feed
-```
+- **GitHub Packages (recommended for out-of-tree modules):** `DotNetCloud.Modules.Sdk` is published
+  to `https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
+  `read:packages` even though the package is public; an anonymous restore returns `401`. Add the
+  source once, then pin the platform version:
+
+  ```sh
+  dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json \
+    --name dotnetcloud-github \
+    --username <your-github-user> \
+    --password <token-with-read:packages> \
+    --store-password-in-clear-text
+  dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+  ```
+
+  Use a GitHub `read:packages` token, not a NuGet.org API key. The
+  [SDK README](src/SDK/DotNetCloud.Modules.Sdk/README.md) has the `NuGet.config` form and the
+  Windows credential note.
+
+- **Installed platform (offline, exact match):** every release also carries the same package in
+  `sdk-feed/` beside the server, so a module can be built against precisely the platform it runs on:
+
+  ```sh
+  dotnet new install <install>/templates/dotnetcloud-module
+  dotnet new dotnetcloud-module -n MyCustomModule --sdkFeed <install>/sdk-feed
+  ```
 
 See the [Module Development Guide](docs/guides/MODULE_DEVELOPMENT.md) for the full walkthrough, including the [Example Module](src/Modules/Example/) as a working reference.
 
 The contract is one package, `DotNetCloud.Modules.Sdk` — manifest model, capability tiers, gRPC/REST
 clients, host lifecycle, data base and the browser-side SDK together. Its
 [README](src/SDK/DotNetCloud.Modules.Sdk/README.md) covers the feed, version pinning and which half
-of the package a server or browser project gets; the same package is published to GitHub Packages
-for authors building outside this repository.
+of the package a server or browser project gets. `DotNetCloudSdkVersion` must match the platform
+version; **0.7.6 or later** is required for `ITeamDirectory` and the module API file
+`DeleteFileAsync`/`CreateFolderAsync` calls (0.7.5 and earlier do not have them). Prefer 0.8.0 or
+later when the server can be upgraded: 0.7.6 predates the 10.0.16 dependency security fixes.
 
 The optional modules in `src/Modules/{AI,Bookmarks,Email,Example,Photos,Tracks}` build against the
 platform's **contract packages**, exactly as a third-party module does — so they need the local SDK
 feed, and they live outside the ordinary `DotNetCloud.CI.slnf` build:
 
 ```sh
-./scripts/pack-module-sdk.ps1 -Output .sdk-feed   # once per contract change
+pwsh ./scripts/pack-module-sdk.ps1                # once per contract change; writes .sdk-feed/
 dotnet build DotNetCloud.Modules.slnf
 dotnet test DotNetCloud.Modules.slnf
 ```
+
+`scripts/sync-sdk-feed.ps1` is the bootstrap for a repository that only has the pinned version: it
+resolves it from `-From`, `DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub
+Packages (set `GITHUB_TOKEN` with `read:packages`), and writes it into the local feed.
 
 
 ---

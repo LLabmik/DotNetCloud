@@ -6,11 +6,12 @@
 #
 # What it does:
 #   1. Build + test the full solution
-#   2. Publish self-contained linux-x64 binaries (CLI, Core.Server, module hosts)
-#   3. Package into dotnetcloud-{VERSION}-linux-x64.tar.gz
-#   4. Build desktop client installer bundles (linux-x64 tar.gz, win-x64 zip)
-#   5. Generate SHA256 checksums for all release artifacts
-#   6. Create a GitHub Release with artifacts attached
+#   2. Publish the module contract to GitHub Packages and tag the same commit `sdk-v<version>`
+#   3. Publish self-contained linux-x64 binaries (CLI, Core.Server, module hosts)
+#   4. Package into dotnetcloud-{VERSION}-linux-x64.tar.gz
+#   5. Build desktop client installer bundles (linux-x64 tar.gz, win-x64 zip)
+#   6. Generate SHA256 checksums for all release artifacts
+#   7. Create a GitHub Release with artifacts attached
 #
 # The install script (tools/install.sh) downloads the tarball from the
 # GitHub Release created by this workflow.
@@ -25,6 +26,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -107,6 +109,41 @@ jobs:
 
       - name: Test optional modules
         run: dotnet test DotNetCloud.Modules.slnf --no-build --configuration Release --verbosity normal --settings .runsettings -p:DotNetCloudSdkVersion=${{ steps.version.outputs.version }}
+
+      # ------------------------------------------------------------------
+      # Publish the module contract. The pack step above staged it; publish only after the
+      # platform and optional-module tests pass, because a GitHub Packages version is immutable.
+      #
+      # GitHub Packages is the supported public channel. Publishing uses the workflow's own
+      # GITHUB_TOKEN (packages: write), so a release needs no external NuGet key. Consumers
+      # authenticate a restore with a GitHub token that has read:packages; the SDK README documents
+      # the exact command. The matching sdk-v<version> tag is created from the same commit, so the
+      # platform release and the contract cannot drift.
+      # ------------------------------------------------------------------
+      - name: Publish the module SDK to GitHub Packages
+        run: |
+          set -euo pipefail
+          for package in .sdk-feed/*.nupkg; do
+            dotnet nuget push "${package}" \
+              --source "https://nuget.pkg.github.com/LLabmik/index.json" \
+              --api-key "${{ secrets.GITHUB_TOKEN }}" \
+              --skip-duplicate
+          done
+
+      - name: Create the matching sdk-v tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="sdk-v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "${tag} already exists; leaving it in place."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${tag}" -m "Module SDK ${VERSION}" HEAD
+          git push origin "refs/tags/${tag}"
 
       # ------------------------------------------------------------------
       # Publish framework-dependent linux-x64 binaries

@@ -35,19 +35,29 @@ same surface:
 
 ```powershell
 # from a DotNetCloud checkout — writes the single contract package, DotNetCloud.Modules.Sdk, into
-# .sdk-feed/. It carries DotNetCloud.Core, .Core.Data, .Core.Grpc, .Core.Packaging, .Modules.Sdk,
-# .Modules.Sdk.Web and .UI.Shared as one package with two payloads: browser-safe assemblies under
-# lib/net10.0/ and server-only assemblies under sdk/host/, which the package's buildTransitive props
-# reference for every consumer that is not a browser build.
-./scripts/pack-module-sdk.ps1 -Output .sdk-feed
+# .sdk-feed/ (the default; -Output overrides it). It carries DotNetCloud.Core, .Core.Data,
+# .Core.Grpc, .Core.Packaging, .Modules.Sdk, .Modules.Sdk.Web and .UI.Shared as one package with
+# two payloads: browser-safe assemblies under lib/net10.0/ and server-only assemblies under
+# sdk/host/, which the package's buildTransitive props reference for every consumer that is not a
+# browser build.
+./scripts/pack-module-sdk.ps1
 ```
 
-The feed is gitignored and empty in a clean checkout, so `DotNetCloud.CI.slnf` (the ordinary build)
-never needs it, while `DotNetCloud.Modules.slnf` (the six optional modules and their tests) does. The
-version is this repository's version, pinned as `DotNetCloudSdkVersion` in
-`Directory.Packages.props`. The `Publish Module SDK` workflow pushes the same package on an `sdk-v*`
-tag, and `release.yml` puts it in `<tarball>/sdk-feed/` so an author builds against the platform
-they installed.
+The package is published to **GitHub Packages** (`https://nuget.pkg.github.com/LLabmik/index.json`)
+from `release.yml` after the platform and optional-module tests pass. Publishing uses the workflow's
+`GITHUB_TOKEN` (`packages: write`), so no external NuGet key is needed; a consumer restores with a
+GitHub token that has `read:packages`, because an anonymous restore returns `401`. The same workflow
+creates the matching `sdk-v<version>` tag from the same commit, so the contract cannot drift from the
+platform, and the release tarball also carries the package in `<tarball>/sdk-feed/` for offline and
+version-locked builds. `scripts/sync-sdk-feed.ps1 -Version <version>` copies the pinned package into
+a local folder from GitHub Packages (set `GITHUB_TOKEN`), an installed platform, or a local path.
+
+The local `.sdk-feed` is only for building this repository's optional modules against the in-tree
+contract; `DotNetCloud.CI.slnf` (the ordinary build) never needs it, while
+`DotNetCloud.Modules.slnf` (the optional modules and their tests) does. The version is this
+repository's version, pinned as `DotNetCloudSdkVersion` in `Directory.Packages.props`. Pin **0.7.6 or
+later** when a module uses `ITeamDirectory` or the file `DeleteFileAsync`/`CreateFolderAsync` calls;
+prefer 0.8.0+ for the 10.0.16 dependency security fixes.
 
 A module — server project or browser project — references `DotNetCloud.Modules.Sdk` and nothing
 else. A module's browser-side project must keep the server payload out; Blazor WebAssembly projects
