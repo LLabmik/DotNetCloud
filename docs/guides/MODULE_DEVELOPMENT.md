@@ -92,19 +92,49 @@ The UI and database rules are checked in review; packaging and install rules are
 
 ### The SDK is part of the platform
 
-There is no feed to request access to and no credential to hold. Every release carries the module
-contracts as a folder of `.nupkg` files beside the server:
+The contract is one package, `DotNetCloud.Modules.Sdk`, published to **GitHub Packages** at
+`https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
+`read:packages` even though the package is public: an anonymous restore returns `401`. Add the source
+once:
 
-| What            | Where                                   |
-| --------------- | --------------------------------------- |
-| Server and CLI  | `<install>/`                            |
-| Module contracts | `<install>/sdk-feed/`                  |
-| Module template | `<install>/templates/dotnetcloud-module/` |
+```bash
+dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json \
+  --name dotnetcloud-github \
+  --username <your-github-user> \
+  --password <token-with-read:packages> \
+  --store-password-in-clear-text
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+```
 
-Use the official release, and check it against the `.sha256` published next to the tarball. Treat the
-feed as **build input**, not as a package cache: a `.nupkg` can carry MSBuild targets and analyzers
-that run inside your build, so a mirrored or re-hosted feed is a different trust anchor from the
-release you installed. Point `NuGet.config` at the folder and leave it where the platform put it.
+Use a GitHub `read:packages` token, not a NuGet.org API key. `--store-password-in-clear-text` is
+required on some Windows/.NET combinations; the SDK README shows the equivalent `NuGet.config` block.
+
+Pin it with `DotNetCloudSdkVersion` in `Directory.Packages.props`, equal to the platform version you
+run. Use **0.7.6 or later** if the module needs `ITeamDirectory`, `IDncModuleApi.DeleteFileAsync` /
+`CreateFolderAsync` or `IFileWriter.DeleteAsync` / `CreateFolderAsync`; 0.7.5 and earlier do not have
+them. 0.7.6 predates the 10.0.16 dependency security fixes, so move to 0.8.0 or later when the
+platform can be upgraded; a module pinned to 0.7.6 reports NuGet advisories as warnings and still
+builds.
+
+Every release also carries the identical package in a folder beside the server, for offline and
+version-locked builds:
+
+| What             | Where                                     |
+| ---------------- | ----------------------------------------- |
+| Server and CLI   | `<install>/`                              |
+| Module contracts | `<install>/sdk-feed/`                     |
+| Module template  | `<install>/templates/dotnetcloud-module/` |
+
+Use GitHub Packages for normal development, and the install-adjacent feed when you must build
+against exactly the platform you installed. Check a release against the `.sha256` published next to
+the tarball. Treat a feed as **build input**, not as a package cache: a `.nupkg` can carry MSBuild
+targets and analyzers that run inside your build, so a mirrored or re-hosted feed is a different
+trust anchor from GitHub Packages or the release you installed.
+
+`scripts/sync-sdk-feed.ps1 -Version <version>` resolves the pinned package from `-From`,
+`DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub Packages (set `GITHUB_TOKEN`
+with `read:packages`), and writes it into the local folder. Its failure message names the exact
+command to run next.
 
 `DotNetCloudSdkVersion` is therefore not a shared constant: it is the version of the platform you
 are developing against, and it moves when you upgrade that platform.
@@ -113,17 +143,23 @@ are developing against, and it moves when you upgrade that platform.
 
 ```bash
 dotnet new install <install>/templates/dotnetcloud-module
-dotnet new dotnetcloud-module -n MyModule --sdkFeed <install>/sdk-feed
+dotnet new dotnetcloud-module -n MyModule
 ```
 
 `--moduleId` sets the identity (`org.example.mymodule` by default): it is the directory name the
 supervisor discovers, the host assembly name, and the `id` in `manifest.json`. Change all three
 together or none. `--sdkVersion` defaults to the platform version the template shipped with.
 
+Pass `--sdkFeed <install>/sdk-feed` only for an offline/version-locked build. The generated
+`NuGet.config` uses GitHub Packages by default; add the credential as described above (the template
+README shows the exact block).
+
 The template writes the safe configuration as the default one rather than as advice:
 
-- `NuGet.config` lists the SDK feed and nuget.org, and pins `DotNetCloud.*` to the SDK feed alone
-  with `packageSourceMapping`, so a same-name package on a public feed can never win the resolve.
+- `NuGet.config` lists `dotnetcloud-github` and nuget.org, maps `DotNetCloud.*` to the GitHub source,
+  and leaves the credential for you to add (never commit it). For an offline build, uncomment the
+  `dotnetcloud-sdk` source it emits and move the `DotNetCloud.*` mapping to that source, so the
+  install-adjacent package wins.
 - `Directory.Packages.props` sets `DotNetCloudSdkVersion` once and every contract package follows it.
 - `manifest.json` declares `dataStore: "none"`, so the skeleton needs no database, and a lifecycle
   service plus a health check answer the supervisor's calls.

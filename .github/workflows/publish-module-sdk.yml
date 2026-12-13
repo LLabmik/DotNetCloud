@@ -2,52 +2,108 @@ name: Publish Module SDK
 
 # Publishes DotNetCloud.Modules.Sdk to GitHub Packages (NuGet).
 #
-# The SDK is the supported way to build a process-isolated module, so it must be installable with a
-# single command by anyone outside this repository. GitHub Packages keeps the feed next to the code
-# and avoids a NuGet.org dependency while the platform is pre-1.0.
+# The platform release workflow (release.yml, on a `v*` tag) is the primary publisher: it packs the
+# SDK from the same commit, pushes it to GitHub Packages after the tests pass, and creates the
+# matching `sdk-v*` tag, so the platform and the contract cannot drift. Publishing uses the
+# workflow's own GITHUB_TOKEN, so no external NuGet key is needed.
 #
-# Trigger: a `sdk-v*` tag (for example `sdk-v0.7.0`) or a manual run.
+# This workflow is the supported backfill/manual path for a version that was released before the
+# package was published (for example v0.7.6, whose SDK lived only in the release tarball). Run it
+# from the default branch and give it the tag to pack. 0.7.6 is contract-compatible but predates the
+# 10.0.16 dependency security fixes; prefer 0.8.0 or later unless the consumer must stay on 0.7.6.
+#
+# Consumers restore with a GitHub token that has read:packages. GitHub Packages returns 401 for an
+# anonymous restore even when the package is public; the SDK README documents the exact command.
 
 on:
-  push:
-    tags:
-      - "sdk-v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Platform/SDK version to publish (without the leading v), for example 0.7.6"
+        required: true
+        type: string
+      ref:
+        description: "Git ref to pack. Defaults to v<version>."
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the workflow definition (default branch)
+        uses: actions/checkout@v4
+        with:
+          path: tools
+
+      - name: Checkout the source to pack
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || format('v{0}', inputs.version) }}
+          path: source
+          fetch-depth: 0
 
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
-      - name: Restore
-        run: dotnet restore src/SDK/DotNetCloud.Modules.Sdk/DotNetCloud.Modules.Sdk.csproj
-
-      - name: Build
-        run: dotnet build src/SDK/DotNetCloud.Modules.Sdk/DotNetCloud.Modules.Sdk.csproj -c Release --no-restore
-
-      - name: Test
-        run: dotnet test tests/DotNetCloud.Modules.Sdk.Tests/DotNetCloud.Modules.Sdk.Tests.csproj -c Release
-
-      - name: Pack contract package
+      - name: Pack the contract package
         shell: pwsh
-        # One package, DotNetCloud.Modules.Sdk: it carries the seven contract assemblies (browser-safe
-        # under lib/, server-only under sdk/host/) and declares no DotNetCloud dependencies. The script
-        # passes -p:DocumentationFile= so pack does not try to add the (empty-assembly-name) .xml file
-        # and fail with NU5119.
-        run: ./scripts/pack-module-sdk.ps1 -Output artifacts/sdk
+        # The script comes from the default branch, not the tag: older tags predate the scoped
+        # NuGet audit suppression that keeps a released tag packable after an advisory is published.
+        run: |
+          ./tools/scripts/pack-module-sdk.ps1 `
+            -RepoRoot ./source `
+            -Version "${{ inputs.version }}" `
+            -Output ../artifacts/sdk
+
+      - name: Verify the package
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem ./artifacts/sdk -Filter *.nupkg | Select-Object -First 1
+          if (-not $package) { throw "No package was produced." }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $nuspec = $archive.Entries | Where-Object { $_.FullName -like '*.nuspec' } | Select-Object -First 1
+            if (-not $nuspec) { throw "The package has no nuspec." }
+            $reader = New-Object System.IO.StreamReader($nuspec.Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            [xml]$document = $text
+            $id = $document.package.metadata.id
+            $version = $document.package.metadata.version
+            if ($id -ne 'DotNetCloud.Modules.Sdk') { throw "Unexpected package id '$id'." }
+            if ($version -ne "${{ inputs.version }}") { throw "Unexpected package version '$version'." }
+            Write-Host "Verified $id $version"
+          }
+          finally { $archive.Dispose() }
 
       - name: Publish to GitHub Packages
-        run: >
-          dotnet nuget push "artifacts/sdk/*.nupkg"
-          --source "https://nuget.pkg.github.com/LLabmik/index.json"
-          --api-key "${{ secrets.GITHUB_TOKEN }}"
-          --skip-duplicate
+        run: |
+          set -euo pipefail
+          for package in artifacts/sdk/*.nupkg; do
+            dotnet nuget push "${package}" \
+              --source "https://nuget.pkg.github.com/LLabmik/index.json" \
+              --api-key "${{ secrets.GITHUB_TOKEN }}" \
+              --skip-duplicate
+          done
+
+      - name: Create the matching sdk-v tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="sdk-v${VERSION}"
+          if git -C source rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "${tag} already exists; leaving it in place."
+            exit 0
+          fi
+          git -C source config user.name "github-actions[bot]"
+          git -C source config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C source tag -a "${tag}" -m "Module SDK ${VERSION}" "$(git -C source rev-parse HEAD)"
+          git -C source push origin "refs/tags/${tag}"

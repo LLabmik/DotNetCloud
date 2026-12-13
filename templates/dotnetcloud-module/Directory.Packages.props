@@ -1,8 +1,11 @@
 <Project>
 
-  <!-- A module builds against the SDK of the platform it runs on: the contract packages come from
-       <install>/sdk-feed, never from a public feed. DotNetCloudSdkVersion is the platform version;
-       it moves when you upgrade the platform and repack the feed (scripts/pack-module-sdk.ps1). -->
+  <!-- The contract package is published to GitHub Packages, so the default restore needs a GitHub
+       token with read:packages (anonymous restore returns 401); see NuGet.config. DotNetCloudSdkVersion
+       is the platform version you run against; it moves when you upgrade the platform. Pin 0.7.6 or
+       later for ITeamDirectory and the file DeleteFileAsync/CreateFolderAsync calls. For an offline
+       build against an installed platform, uncomment the local source in NuGet.config and use that
+       platform's sdk-feed version. -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
