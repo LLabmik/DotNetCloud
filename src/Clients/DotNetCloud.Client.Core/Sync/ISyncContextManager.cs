@@ -1,5 +1,6 @@
 using DotNetCloud.Client.Core.Api;
 using DotNetCloud.Client.Core.SelectiveSync;
+using DotNetCloud.Client.Core.Transfer;
 
 namespace DotNetCloud.Client.Core.Sync;
 
@@ -26,6 +27,21 @@ public interface ISyncContextManager
 
     /// <summary>Returns a snapshot of all registered contexts.</summary>
     Task<IReadOnlyList<SyncContextRegistration>> GetContextsAsync();
+
+    /// <summary>
+    /// Returns persisted context registrations without starting their engines. Used at startup
+    /// to clear stale state (e.g. a dead FUSE mount) before engines start.
+    /// </summary>
+    Task<IReadOnlyList<SyncContextRegistration>> GetPersistedContextsAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the authenticated transfer client for a running context (used by files-on-demand
+    /// hydration), or <see langword="null"/> when the context is not running.
+    /// </summary>
+    Task<IChunkedTransferClient?> GetTransferClientAsync(
+        Guid contextId,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Adds a new sync account, saves its tokens, starts its sync engine,

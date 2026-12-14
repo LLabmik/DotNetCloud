@@ -41,6 +41,27 @@ public class LocalStateDbTests
     // ── File Records ────────────────────────────────────────────────────────
 
     [TestMethod]
+    public async Task UpsertAndGetFileRecord_RoundTripsFileSizeAndHydrationState()
+    {
+        await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+        {
+            LocalPath = "/home/user/docs/on-demand.bin",
+            NodeId = Guid.CreateVersion7(),
+            ContentHash = "manifest-hash",
+            FileSize = 4_194_304,
+            HydrationState = HydrationState.CloudOnly,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+        });
+
+        var loaded = await _db.GetFileRecordAsync(_dbPath, "/home/user/docs/on-demand.bin");
+
+        Assert.IsNotNull(loaded);
+        Assert.AreEqual(4_194_304, loaded.FileSize);
+        Assert.AreEqual(HydrationState.CloudOnly, loaded.HydrationState);
+    }
+
+    [TestMethod]
     public async Task UpsertAndGetFileRecord_RoundTrips()
     {
         var nodeId = Guid.CreateVersion7();

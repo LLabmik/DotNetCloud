@@ -8,6 +8,66 @@
 
 ---
 
+## Recent Fix — Module-host flapping after supervisor thread retirement (2026-12-14, `fix/sync-client`)
+
+- ✓ Root cause: Linux `PR_SET_PDEATHSIG` is bound to the creating thread, not the parent process.
+  Module hosts spawned by retiring thread-pool threads received `SIGTERM` while the core was alive,
+  burning past `MaxRestartAttempts` into `Failed`.
+- ✓ `ModuleProcessSpawner` starts every module host from one dedicated, long-lived
+  `DotNetCloud.ModuleSpawner` thread. The core passes `DOTNETCLOUD_CORE_PROCESS_ID`; hosts arm
+  `prctl` first and verify `getppid()` against it to close the fork→prctl race.
+- ✓ Shutdown diagnostics (`ModuleShutdownDiagnostics` / `ModuleShutdownTraceHostedService`) are
+  retained to attribute any future unrequested graceful stop.
+- ✓ Tests: `ModuleProcessSpawnerTests` + `ModuleShutdownDiagnosticsTests` **4 pass / 0 fail**.
+- ✓ Deployed (`deploy.sh --force --verify`, 10/10 targets); all 16 modules `Active`;
+  `/health/ready` 200 `Healthy`; 15 module-host PIDs unchanged across 20 samples over 10 minutes;
+  no unexplained shutdown or failure logs in the window.
+
+---
+
+## Recent Fix — Files On-Demand: no 0-byte uploads, no hanging `ls` (2026-12-14, `fix/sync-client`)
+
+- ✓ FUSE callbacks no longer touch paths inside their own mount. `File.Exists`/`ReadAllBytes`/
+  `Move`/`WriteAllBytes` on the mount re-entered the kernel and blocked the single-threaded daemon
+  in `request_wait_answer` — every `ls`/`stat` hung. New `VfsContentStore`
+  (`Client.Core/Platform/Linux`) stores hydrated/edited content in
+  `<DataDirectory>/vfs-content` (node-id key or path hash) with a path-containment guard.
+- ✓ `GetAttr` reports the recorded `FileSize` and sync mtime (no more size 0 / mtime now); `Read`
+  hydrates when content is not cached, regardless of `HydrationState`.
+- ✓ Hydration uses the context's authenticated transfer client (`SyncContext.TransferClient`,
+  `ISyncContextManager.GetTransferClientAsync`) instead of the DI client with no base address.
+- ✓ `StaleMountCleanup.TryDetach` runs before engines start (and in the provider): a mount left by
+  a killed daemon is lazily unmounted and its FUSE connection aborted, so `CreateDirectory` no
+  longer fails with "already exists". Mount requests `auto_unmount`; unmount falls back to `-uz`.
+- ✓ Tests: Client.Core **339 pass / 0 fail** (new `VfsContentStoreTests` + FUSE regression tests).
+- ✓ Version 0.8.2; live-verified: `ls` returns, `cat README.md` = 794 bytes via hydration,
+  `Videos/` lists real sizes, sync pass `LocalQueued=0`, SIGKILL → restart self-heals the mount.
+
+---
+
+## Recent Fix — SyncTray Linux FUSE mount restored (2026-12-13, `fix/sync-client`)
+
+- ✓ `FuseNativeLibrary` (`Client.Core/Platform/Linux`) registers a `DllImportResolver` for the
+  FuseDotNet assembly, mapping `fuse3` / `libfuse3.so` to the installed `libfuse3.so.3` soname. Hosts
+  that carry only the `libfuse3-3` runtime package (no `libfuse3-dev` symlink) no longer fail the
+  mount with `DllNotFoundException: Unable to load shared library 'fuse3'`.
+- ✓ FUSE mount arguments follow the native command line again (program name first, mountpoint last);
+  the mountpoint-first list made libfuse treat the mountpoint as `argv[0]` and fail with ENOENT.
+  `allow_other` removed (it needs `user_allow_other` in `/etc/fuse.conf`; the mount is per-user).
+- ✓ `fsname` is sanitized (account display names can contain commas/control characters).
+- ✓ Startup log no longer claims "initialized successfully" after a failed mount.
+- ✓ Tests: `FuseNativeLibraryTests` (4: name matching, idempotent resolver, versioned-soname
+  resolution). Client.Core **325 pass / 0 fail**; SyncTray and Client.Core publish 0 warnings.
+- ✓ Installed 0.8.1 locally and live-verified: `fuse` mount live at `~/synctray`
+  (`dotnetcloud-Ben-Kimball---cloud.dotnetcloud.net`), protocol 7.39, directory listable.
+- ✓ Server side: supervisor health-loop fix implemented, tested, deployed and live-verified — both
+  loops catch per-iteration failures and are restarted if they end, so a database blip can no longer
+  leave the supervisor dead. `deploy.sh --force --verify` 10/10 targets; `/health/ready` 200 with
+  every module `Running`; `/api/v1/files/sync/tree` 401 (not 503). Record:
+  `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md` (completed handoff, 2026-12-13).
+
+---
+
 ## Recent Fix — Repository audit, second pass: twenty findings fixed (2026-12-11, `chore/ponytail-audit`)
 
 Report: `docs/audits/2026-12-11-ponytail-audit-2.md`.

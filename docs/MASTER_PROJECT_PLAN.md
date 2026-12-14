@@ -12,6 +12,50 @@
 
 ---
 
+> **Recent fix (2026-12-14, branch `fix/sync-client`):** **Module hosts no longer flap when a supervisor
+> thread-pool thread retires.** Linux `PR_SET_PDEATHSIG` is bound to the creating thread, so hosts
+> spawned by short-lived pool threads received `SIGTERM` while the core was alive and consumed
+> restart attempts into `Failed`. `ModuleProcessSpawner` now runs every `Process.Start` on one
+> dedicated long-lived `DotNetCloud.ModuleSpawner` thread; the core passes
+> `DOTNETCLOUD_CORE_PROCESS_ID`, and hosts arm `prctl` before checking `getppid()` against it.
+> Tests: `ModuleProcessSpawnerTests` + `ModuleShutdownDiagnosticsTests` **4 pass / 0 fail**.
+> Deployed (`deploy.sh --force --verify`, 10/10 targets); all 16 modules `Active`; `/health/ready`
+> 200 `Healthy`; 15 module-host PIDs stable over 20 samples in 10 minutes; no unexplained shutdown
+> logs in the window.
+
+> **Recent fix (2026-12-14, branch `fix/sync-client`):** **Linux Files-On-Demand is safe again — no more
+> 0-byte uploads and no more hanging `ls`.** The FUSE operations layer called `File.Exists`,
+> `File.ReadAllBytes`, `File.Move` and `File.WriteAllBytes` on paths inside its own mount; the kernel
+> queued those requests back to the single-threaded daemon, which then waited for itself
+> (`request_wait_answer`), so `ls`/`stat` never returned; the same empty reads had produced 0-byte
+> uploads over server files. Content now lives in `VfsContentStore`
+> (`<DataDirectory>/vfs-content`, node-id key or path hash, containment-guarded), `GetAttr` reports the
+> recorded size/mtime, and `Read` hydrates whenever content is not cached. Hydration now uses the
+> context's authenticated transfer client (`SyncContext.TransferClient`), fixing "An invalid request
+> URI…". A mount left by a killed daemon made engines fail to start, so `StaleMountCleanup.TryDetach`
+> runs before `LoadContextsAsync` (lazy unmount + FUSE connection abort), `auto_unmount` is requested
+> and unmount falls back to `-uz`. Version 0.8.2; Client.Core **339 pass / 0 fail**; live-verified
+> (`ls` returns, `cat README.md` = 794 bytes via hydration, sync `LocalQueued=0`, SIGKILL → restart
+> self-heals). Uncommitted, pending operator approval.
+
+> **Recent fix (2026-12-13, branch `fix/sync-client`):** **The Linux desktop client's FUSE mount works on
+> hosts that carry only the FUSE 3 runtime package.** The mount declared `DllImport("fuse3")`, which the
+> runtime probes as `libfuse3.so` — a name only `libfuse3-dev` provides; every mount since at least
+> 2026-11-25 failed with `DllNotFoundException… 'fuse3'` while `libfuse3.so.3` was installed. Fix:
+> `FuseNativeLibrary` installs a `DllImportResolver` on the FuseDotNet assembly that maps the declared
+> names to the versioned soname (falling back to well-known absolute paths), so no development package or
+> hand-made symlink is needed. The resolver also exposed a second, masked defect: the mount argument list
+> put the mountpoint first, so libfuse treated it as `argv[0]`, found no mountpoint and returned ENOENT;
+> the list now follows the native command line (`dotnetcloud-sync … <mountpoint>`), drops `allow_other`
+> (it requires `user_allow_other`; the mount is per-user) and sanitizes `fsname`. The startup log no
+> longer reports success after a failed mount. Version 0.8.1. Tests: `FuseNativeLibraryTests` (+4),
+> Client.Core **325 pass / 0 fail**; published and live-verified on Linux (`fuse` at `~/synctray`,
+> protocol 7.39, directory listable). ✓ Server: supervisor health-loop fix implemented, deployed and
+> live-verified (per-iteration exception handling in both supervisor loops, independent lifetimes with
+> automatic restart, regression test; `deploy.sh --force --verify` 10/10 targets; `/health/ready` 200
+> with every module `Running`; `/api/v1/files/sync/tree` 401 — see
+> `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md`, completed handoff 2026-12-13).
+
 > **Recent fix (2026-12-10, branch `fix/multiple-issues`):** **FLAC library imports get much faster** without
 > changing formats or storage. Profiling the import path showed the cost was per-track tag work: TagLib opened
 > every audio file **twice** (tags, then cover art), and each open reads and base64-decodes every FLAC `PICTURE`

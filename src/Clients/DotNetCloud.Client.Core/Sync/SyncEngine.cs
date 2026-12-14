@@ -102,6 +102,14 @@ public sealed class SyncEngine : ISyncEngine
     /// </summary>
     public bool InitialSyncOnStartup { get; set; }
 
+    /// <summary>
+    /// When <see langword="true"/> the sync folder is a virtual (files-on-demand) mount owned
+    /// by the platform provider: local change detection is skipped (the mount's write/create/
+    /// unlink handlers queue operations directly) and remote files become metadata-only
+    /// placeholders instead of being downloaded. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool VirtualFileMode { get; set; }
+
     /// <inheritdoc/>
     public event EventHandler<SyncStatusChangedEventArgs>? StatusChanged;
 
@@ -327,7 +335,20 @@ public sealed class SyncEngine : ISyncEngine
             else
                 ReportPhaseProgress(context, "Scanning local changes…", 0, 0);
 
-            var localFilesQueued = await ScanLocalDirectoryAsync(context, serverTree, cancellationToken);
+            var localFilesQueued = 0;
+            if (VirtualFileMode)
+            {
+                // The virtual filesystem's write/create/unlink handlers queue uploads and deletes
+                // directly. Scanning the mount would read placeholder metadata (size 0, synthetic
+                // mtime) and mistake every cloud-only file for an empty local edit.
+                _logger.LogDebug(
+                    "FilesOnDemand: skipping local change scan for context {ContextId}; changes arrive via the virtual filesystem.",
+                    context.Id);
+            }
+            else
+            {
+                localFilesQueued = await ScanLocalDirectoryAsync(context, serverTree, cancellationToken);
+            }
 
             var pendingCount = await _stateDb.GetPendingOperationCountAsync(context.StateDatabasePath, cancellationToken);
             var totalPending = pendingCount.Downloads + pendingCount.Uploads;
@@ -1552,6 +1573,9 @@ public sealed class SyncEngine : ISyncEngine
         var serverFiles = new Dictionary<string, SyncTreeNodeResponse>(StringComparer.OrdinalIgnoreCase);
         BuildServerFileMap(tree, "", serverFiles, isRoot: true);
 
+        if (VirtualFileMode)
+            await EnsureVirtualFolderRecordsAsync(context, tree, cancellationToken);
+
         // Build a set of all server node IDs (files + folders) for reverse-reconciliation.
         var serverNodeIds = new HashSet<Guid>();
         CollectAllServerNodeIds(tree, serverNodeIds);
@@ -1588,6 +1612,13 @@ public sealed class SyncEngine : ISyncEngine
 
             if (_syncIgnore.IsIgnored(relativePath))
                 continue;
+
+            if (VirtualFileMode)
+            {
+                if (await UpsertVirtualPlaceholderAsync(context, localPath, relativePath, serverNode, cancellationToken))
+                    reconciled++;
+                continue;
+            }
 
             // Skip if the file already exists locally.
             if (File.Exists(localPath))
@@ -1795,6 +1826,144 @@ public sealed class SyncEngine : ISyncEngine
         return reconciled;
     }
 
+    /// <summary>
+    /// Creates lightweight directory records so the virtual filesystem can resolve folders with
+    /// <c>stat</c> (file listing already works from the child paths).
+    /// </summary>
+    private async Task EnsureVirtualFolderRecordsAsync(
+        SyncContext context,
+        SyncTreeNodeResponse tree,
+        CancellationToken cancellationToken)
+    {
+        var allRecords = await _stateDb.GetAllFileRecordsAsync(context.StateDatabasePath, cancellationToken);
+        var knownNodeIds = allRecords.Select(r => r.NodeId).ToHashSet();
+
+        var folders = new List<(string RelativePath, SyncTreeNodeResponse Node)>();
+        CollectFolderNodes(tree, "", folders, isRoot: true);
+
+        foreach (var (relativePath, node) in folders)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (node.NodeId == Guid.Empty || knownNodeIds.Contains(node.NodeId))
+                continue;
+
+            if (!_selectiveSync.IsIncluded(context.Id, relativePath)
+                || IsUnderExcludedScopedFolder(relativePath)
+                || IsUnderSizeLimitExclusion(relativePath)
+                || _syncIgnore.IsIgnored(relativePath))
+            {
+                continue;
+            }
+
+            string localPath;
+            try
+            {
+                localPath = ValidatePathWithinSyncRoot(
+                    context.LocalFolderPath, Path.Combine(context.LocalFolderPath, relativePath));
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning(ex,
+                    "Skipping virtual folder {NodeId} because its name resolves outside the sync root.",
+                    node.NodeId);
+                continue;
+            }
+
+            await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+            {
+                LocalPath = localPath,
+                NodeId = node.NodeId,
+                SyncStateTag = "Directory",
+                HydrationState = HydrationState.CloudOnly,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = DateTime.UtcNow,
+            }, cancellationToken);
+
+            knownNodeIds.Add(node.NodeId);
+        }
+    }
+
+    private static void CollectFolderNodes(
+        SyncTreeNodeResponse node,
+        string parentPath,
+        List<(string RelativePath, SyncTreeNodeResponse Node)> result,
+        bool isRoot)
+    {
+        var currentPath = isRoot
+            ? ""
+            : string.IsNullOrEmpty(parentPath)
+                ? node.Name
+                : Path.Combine(parentPath, node.Name).Replace('\\', '/');
+
+        if (!isRoot && node.NodeId != Guid.Empty && IsFolderNodeType(node.NodeType))
+            result.Add((currentPath, node));
+
+        foreach (var child in node.Children)
+            CollectFolderNodes(child, currentPath, result, isRoot: false);
+    }
+
+    /// <summary>
+    /// Creates or refreshes a files-on-demand placeholder for a server file. Hydrated content is
+    /// never discarded here — only metadata (size, hash, path) is refreshed.
+    /// </summary>
+    private async Task<bool> UpsertVirtualPlaceholderAsync(
+        SyncContext context,
+        string localPath,
+        string relativePath,
+        SyncTreeNodeResponse serverNode,
+        CancellationToken cancellationToken)
+    {
+        var existing = await _stateDb.GetFileRecordByNodeIdAsync(
+            context.StateDatabasePath, serverNode.NodeId, cancellationToken);
+
+        if (existing is not null)
+        {
+            var pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            var metadataChanged = !string.Equals(existing.LocalPath, localPath, pathComparison)
+                || existing.FileSize != serverNode.Size
+                || existing.HydrationState == HydrationState.CloudOnly
+                    && !string.Equals(existing.ContentHash, serverNode.ContentHash, StringComparison.OrdinalIgnoreCase);
+
+            if (!metadataChanged)
+                return false;
+
+            existing.LocalPath = localPath;
+            existing.FileSize = serverNode.Size;
+            if (existing.HydrationState == HydrationState.CloudOnly)
+                existing.ContentHash = serverNode.ContentHash;
+
+            await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, existing, cancellationToken);
+            return false;
+        }
+
+        // Real content behind the mount (e.g. a hydrated copy) — leave it alone.
+        if (File.Exists(localPath))
+            return false;
+
+        await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+        {
+            LocalPath = localPath,
+            NodeId = serverNode.NodeId,
+            ContentHash = serverNode.ContentHash,
+            FileSize = serverNode.Size,
+            SyncStateTag = "Synced",
+            HydrationState = HydrationState.CloudOnly,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+            PosixMode = serverNode.PosixMode,
+            LinkTarget = serverNode.LinkTarget,
+        }, cancellationToken);
+
+        _logger.LogDebug(
+            "FilesOnDemand: created placeholder for {RelPath} (NodeId={NodeId}, {Size} bytes).",
+            relativePath, serverNode.NodeId, serverNode.Size);
+        return true;
+    }
+
     private async Task HandleRemoteDeletionAsync(SyncContext context, string localPath, Guid nodeId, CancellationToken cancellationToken)
     {
         if (File.Exists(localPath))
@@ -1903,6 +2072,20 @@ public sealed class SyncEngine : ISyncEngine
                 {
                     _logger.LogWarning(ex, "Could not delete local directory {Path} during remote deletion handling.", localPath);
                 }
+            }
+        }
+        else
+        {
+            // Nothing on disk — a cloud-only placeholder (or a record whose content was never
+            // materialised). Drop the tracking record so the node disappears from the virtual view.
+            var orphaned = await _stateDb.GetFileRecordByNodeIdAsync(
+                context.StateDatabasePath, nodeId, cancellationToken);
+            if (orphaned is not null)
+            {
+                await _stateDb.RemoveFileRecordAsync(
+                    context.StateDatabasePath, orphaned.LocalPath, cancellationToken);
+                _logger.LogDebug(
+                    "Removed record for remotely deleted file {Path} (no local content).", orphaned.LocalPath);
             }
         }
     }
@@ -2019,8 +2202,79 @@ public sealed class SyncEngine : ISyncEngine
         return true;
     }
 
+    /// <summary>
+    /// Applies a remote file update in files-on-demand mode without downloading content: the
+    /// record is refreshed to the new size/hash and left as a cloud-only placeholder (content is
+    /// fetched on first read). A self-originated upload keeps its hydrated content.
+    /// </summary>
+    private async Task ApplyVirtualRemoteUpdateAsync(
+        SyncContext context,
+        string localPath,
+        Api.SyncChangeResponse change,
+        CancellationToken cancellationToken)
+    {
+        var existing = await _stateDb.GetFileRecordByNodeIdAsync(
+                           context.StateDatabasePath, change.NodeId, cancellationToken)
+                       ?? await _stateDb.GetFileRecordAsync(
+                           context.StateDatabasePath, localPath, cancellationToken);
+
+        var isSelfOriginated = DeviceId.HasValue
+            && change.OriginatingDeviceId == DeviceId.Value;
+
+        if (existing is null)
+        {
+            if (File.Exists(localPath))
+                return; // Untracked real content behind the mount — leave it for the user
+
+            await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+            {
+                LocalPath = localPath,
+                NodeId = change.NodeId,
+                ContentHash = change.ContentHash,
+                FileSize = change.Size,
+                SyncStateTag = "Synced",
+                HydrationState = HydrationState.CloudOnly,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = DateTime.UtcNow,
+                PosixMode = change.PosixMode,
+                LinkTarget = change.LinkTarget,
+            }, cancellationToken);
+            return;
+        }
+
+        // Decide before overwriting the hash whether the hydrated copy is now stale.
+        var staleHydratedContent = existing.HydrationState == HydrationState.Hydrated
+            && !isSelfOriginated
+            && !string.Equals(existing.ContentHash, change.ContentHash, StringComparison.OrdinalIgnoreCase);
+
+        existing.LocalPath = localPath;
+        existing.FileSize = change.Size;
+        existing.ContentHash = change.ContentHash;
+        existing.SyncStateTag = "Synced";
+        existing.LastSyncedAt = DateTime.UtcNow;
+
+        if (staleHydratedContent)
+        {
+            // Keep the bytes on disk as a cache but mark the record cloud-only so the next read
+            // fetches the current version instead of serving old content.
+            existing.HydrationState = HydrationState.CloudOnly;
+        }
+        else if (existing.HydrationState == HydrationState.CloudOnly && isSelfOriginated && File.Exists(localPath))
+        {
+            existing.HydrationState = HydrationState.Hydrated;
+        }
+
+        await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, existing, cancellationToken);
+    }
+
     private async Task HandleRemoteUpdateAsync(SyncContext context, string localPath, Api.SyncChangeResponse change, CancellationToken cancellationToken)
     {
+        if (VirtualFileMode)
+        {
+            await ApplyVirtualRemoteUpdateAsync(context, localPath, change, cancellationToken);
+            return;
+        }
+
         // Issue #51: case-conflict detection on case-insensitive filesystems.
         var resolvedPath = ResolveCaseConflict(localPath);
         if (!string.Equals(resolvedPath, localPath, StringComparison.Ordinal))
@@ -2377,6 +2631,27 @@ public sealed class SyncEngine : ISyncEngine
     {
         if (op is PendingUpload upload)
         {
+            // A directory created through the virtual filesystem is queued as an upload; create
+            // it on the server instead of trying to read it as a file.
+            if (Directory.Exists(upload.LocalPath))
+            {
+                var folderName = Path.GetFileName(upload.LocalPath);
+                var parentId = await EnsureParentFolderAsync(context, upload.LocalPath, folderPathMap, cancellationToken);
+                var created = await _api.CreateFolderAsync(folderName, parentId, cancellationToken);
+                await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+                {
+                    LocalPath = upload.LocalPath,
+                    NodeId = created.Id,
+                    SyncStateTag = "Directory",
+                    HydrationState = HydrationState.Hydrated,
+                    LastSyncedAt = DateTime.UtcNow,
+                    LocalModifiedAt = DateTime.UtcNow,
+                }, cancellationToken);
+                _logger.LogInformation(
+                    "Created remote folder for {Path} (NodeId={NodeId}).", upload.LocalPath, created.Id);
+                return;
+            }
+
             // Issue #43: detect local symlinks — upload as SymbolicLink metadata, no content transfer.
             var fileInfo = new FileInfo(upload.LocalPath);
             if (fileInfo.LinkTarget is not null || (OperatingSystem.IsWindows() && fileInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
@@ -2423,10 +2698,37 @@ public sealed class SyncEngine : ISyncEngine
                     _logger.LogDebug(ex, "Could not fetch node {NodeId} for idempotency check; proceeding with upload.", upload.NodeId.Value);
                 }
 
+                // Safety guard: a files-on-demand placeholder must never be uploaded as empty
+                // content over a non-empty server file. This is the failure mode that truncated
+                // `.syncignore` to 0 bytes and created a bogus empty video node.
+                if (VirtualFileMode && serverNode is { Size: > 0 })
+                {
+                    long localSize = -1;
+                    try
+                    {
+                        if (File.Exists(upload.LocalPath))
+                            localSize = new FileInfo(upload.LocalPath).Length;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _logger.LogDebug(ex, "Could not stat {Path} for the 0-byte upload guard.", upload.LocalPath);
+                    }
+
+                    if (localSize == 0)
+                    {
+                        _logger.LogError(
+                            "Blocked a 0-byte upload of {LocalPath}: the server copy is {ServerSize} bytes. " +
+                            "The local file is empty — check the virtual filesystem mount before retrying.",
+                            upload.LocalPath, serverNode.Size);
+                        await _stateDb.RemovePendingOperationByPathAsync(
+                            context.StateDatabasePath, upload.LocalPath, cancellationToken);
+                        return;
+                    }
+                }
+
                 if (serverNode?.ContentHash is not null)
                 {
-                    var localRecord = await _stateDb.GetFileRecordAsync(context.StateDatabasePath, upload.LocalPath, cancellationToken);
-                    // Use stored hash only if the file hasn't changed since it was recorded.
+                    var localRecord = await _stateDb.GetFileRecordAsync(context.StateDatabasePath, upload.LocalPath, cancellationToken);                    // Use stored hash only if the file hasn't changed since it was recorded.
                     if (localRecord?.ContentHash is not null
                         && fileInfo.Exists
                         && fileInfo.LastWriteTimeUtc == localRecord.LocalModifiedAt

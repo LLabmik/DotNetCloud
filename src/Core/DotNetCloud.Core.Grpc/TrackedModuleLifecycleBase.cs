@@ -95,6 +95,10 @@ public abstract class TrackedModuleLifecycleBase : ModuleLifecycle.ModuleLifecyc
     /// <returns>The stop response.</returns>
     public override async Task<StopResponse> Stop(StopRequest request, ServerCallContext context)
     {
+        // Marks the shutdown as requested, so the host's stopping diagnostics do not report the
+        // supervisor's own stop as an unexplained one.
+        ResolveServices(context)?.GetService<ModuleShutdownDiagnostics>()?.MarkStopRequestedBySupervisor();
+
         try
         {
             var module = Module;

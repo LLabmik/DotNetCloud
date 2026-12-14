@@ -1,3 +1,5 @@
+using DotNetCloud.Client.Core.Transfer;
+
 namespace DotNetCloud.Client.Core.Sync;
 
 /// <summary>
@@ -34,6 +36,12 @@ public sealed class SyncContext
 
     /// <summary>Account key used to load tokens from the token store.</summary>
     public required string AccountKey { get; init; }
+
+    /// <summary>
+    /// Authenticated transfer client bound to this context's server. Used by files-on-demand
+    /// hydration; <see langword="null"/> when the context is not running.
+    /// </summary>
+    public IChunkedTransferClient? TransferClient { get; init; }
 
     /// <summary>Interval for periodic full-scan fallback (default 5 minutes).</summary>
     public TimeSpan FullScanInterval { get; init; } = TimeSpan.FromMinutes(5);

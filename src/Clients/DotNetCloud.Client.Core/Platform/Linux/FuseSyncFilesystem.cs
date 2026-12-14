@@ -24,6 +24,7 @@ namespace DotNetCloud.Client.Core.Platform.Linux;
 public sealed class FuseSyncFilesystem : IVirtualFileProvider
 {
     private readonly IChunkedTransferClient _chunkedTransfer;
+    private IChunkedTransferClient _effectiveTransfer = default!;
     private readonly ILocalStateDb _localStateDb;
     private readonly VirtualFileSettings _settings;
     private readonly LruCacheManager _cache;
@@ -31,12 +32,14 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     private readonly ILogger<DotNetCloudFuseOperations> _operationsLogger;
 
     private DotNetCloudFuseOperations? _operations;
+    private VfsContentStore? _contentStore;
     private Thread? _mountThread;
     private CancellationTokenSource? _shutdownCts;
     private string? _syncRootPath;
     private string? _dbPath;
     private bool _initialized;
     private bool _disposed;
+    private volatile bool _mountFailed;
 
     /// <summary>
     /// Initializes a new instance of <see cref="FuseSyncFilesystem"/>.
@@ -69,18 +72,32 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             "Initializing FuseSyncFilesystem for {DisplayName} at {SyncRoot}",
             context.DisplayName, _syncRootPath);
 
+        // A daemon that was killed left the mount behind; every access to the folder would block
+        // until that connection is gone.
+        ClearStaleMount();
+
         // Verify FUSE is available
         CheckFuseAvailability();
 
         // Ensure the sync directory exists
         Directory.CreateDirectory(_syncRootPath);
 
+        // Content lives beside the state database, never inside the mount: a FUSE callback that
+        // opens its own mount deadlocks the whole filesystem.
+        var dataDirectory = Path.GetDirectoryName(_dbPath) ?? _syncRootPath;
+        _contentStore = new VfsContentStore(Path.Combine(dataDirectory, "vfs-content"));
+
+        // Hydration must use the context's authenticated client (the DI-registered one has no
+        // base address and cannot download).
+        _effectiveTransfer = context.TransferClient ?? _chunkedTransfer;
+
         // Create the operations handler
         _operations = new DotNetCloudFuseOperations(
             _localStateDb,
-            _chunkedTransfer,
+            _effectiveTransfer,
             _settings,
             _cache,
+            _contentStore,
             _operationsLogger);
 
         _operations.SetContextPaths(_syncRootPath, _dbPath);
@@ -98,9 +115,20 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         await Task.Delay(500, ct);
 
         _initialized = true;
-        _logger.LogInformation(
-            "FuseSyncFilesystem initialized successfully for {DisplayName}",
-            context.DisplayName);
+
+        if (_mountFailed)
+        {
+            _logger.LogWarning(
+                "FuseSyncFilesystem started for {DisplayName}, but the FUSE mount failed — see the error above. " +
+                "On-demand files will not appear until the mount succeeds.",
+                context.DisplayName);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "FuseSyncFilesystem initialized successfully for {DisplayName}",
+                context.DisplayName);
+        }
     }
 
     /// <inheritdoc/>
@@ -113,7 +141,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         try
         {
-            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory)>();
+            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)>();
             BuildPlaceholderList(tree, _syncRootPath!, placeholders);
 
             if (placeholders.Count == 0)
@@ -122,7 +150,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 return;
             }
 
-            foreach (var (localPath, nodeId, isDir) in placeholders)
+            foreach (var (localPath, nodeId, isDir, size, contentHash) in placeholders)
             {
                 ct.ThrowIfCancellationRequested();
 
@@ -132,6 +160,8 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                     NodeId = nodeId,
                     SyncStateTag = isDir ? "Directory" : "Synced",
                     HydrationState = HydrationState.CloudOnly,
+                    ContentHash = isDir ? null : contentHash,
+                    FileSize = isDir ? null : size,
                     LastSyncedAt = DateTime.UtcNow,
                     LocalModifiedAt = DateTime.UtcNow,
                 };
@@ -173,7 +203,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             }
 
             // Download content
-            using var contentStream = await _chunkedTransfer.DownloadAsync(
+            using var contentStream = await _effectiveTransfer.DownloadAsync(
                 nodeId,
                 cancellationToken: ct);
 
@@ -187,14 +217,17 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             await contentStream.CopyToAsync(ms, ct);
             var data = ms.ToArray();
 
-            // Store in cache
+            // Store in cache and in the backing store outside the mount so the content
+            // survives a restart.
             _cache[localPath] = data;
+            _contentStore!.Write(localPath, nodeId, data);
 
-            // Update hydration state
+            // Update hydration state and recorded size
             var record = await _localStateDb.GetFileRecordAsync(_dbPath!, localPath, ct);
             if (record != null)
             {
                 record.HydrationState = HydrationState.Hydrated;
+                record.FileSize = data.Length;
                 await _localStateDb.UpsertFileRecordAsync(_dbPath!, record, ct);
             }
 
@@ -441,17 +474,52 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
     }
 
+    /// <summary>
+    /// Makes a display name safe for the FUSE <c>fsname</c> mount option.
+    /// </summary>
+    /// <remarks>
+    /// <c>fsname</c> is one comma-separated option value on a native command line; an account
+    /// display name may contain commas or control characters, so only letters, digits and a few
+    /// separators are kept.
+    /// </remarks>
+    private static string SanitizeFsName(string value)
+    {
+        var sanitized = new char[value.Length];
+        for (var i = 0; i < value.Length; i++)
+        {
+            var character = value[i];
+            sanitized[i] = char.IsLetterOrDigit(character) || character is '-' or '_' or '.'
+                ? character
+                : '-';
+        }
+
+        return new string(sanitized);
+    }
+
     private void MountFuse(string displayName)
     {
         try
         {
+            // FuseDotNet imports "fuse3", which the runtime probes as "libfuse3.so" — a name only
+            // the libfuse3-dev package installs. Map it to the versioned runtime soname first.
+            FuseNativeLibrary.EnsureResolver();
+
             var mountArgs = new List<string>
             {
-                _syncRootPath!,
+                // Native FUSE command line: argv[0] is the program name and the mountpoint is the
+                // last argument. Passing the mountpoint first made libfuse treat it as argv[0],
+                // find no mountpoint and fail the mount with ENOENT.
+                "dotnetcloud-sync",
                 "-f", // Foreground mode (required for library-based mounting)
-                "-o", $"fsname=dotnetcloud-{displayName}",
+                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}",
                 "-o", "default_permissions",
-                "-o", "allow_other", // Allow all users to access
+                // auto_unmount makes fusermount3 drop the mount when this process dies (including
+                // SIGKILL). Without it the helper keeps the /dev/fuse fd open and a request that
+                // was in flight (e.g. `ls`) blocks forever in request_wait_answer.
+                "-o", "auto_unmount",
+                // allow_other is deliberately not requested: it requires user_allow_other in
+                // /etc/fuse.conf, and the mount is private to the account running the tray.
+                _syncRootPath!,
             };
 
             var fuseLogger = new FuseLoggerAdapter(
@@ -476,6 +544,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             }
             else
             {
+                _mountFailed = true;
                 _logger.LogError(ex,
                     "FUSE mount failed for {DisplayName} at {SyncRoot}",
                     displayName, _syncRootPath);
@@ -514,20 +583,68 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             {
                 var stderr = proc.StandardError.ReadToEnd();
                 _logger.LogWarning(
-                    "fusermount3 -u returned exit code {ExitCode}: {Stderr}",
+                    "fusermount3 -u returned exit code {ExitCode}: {Stderr}; retrying lazily",
                     proc.ExitCode, stderr);
+                UnmountLazily();
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to unmount FUSE at {SyncRoot}", _syncRootPath);
+            _logger.LogError(ex, "Failed to unmount FUSE at {SyncRoot}; retrying lazily", _syncRootPath);
+            UnmountLazily();
         }
     }
+
+    /// <summary>
+    /// Last-resort lazy unmount: detaches the mountpoint even when a request is still pending, so a
+    /// stuck helper can never leave the folder in a "Transport endpoint is not connected" state.
+    /// </summary>
+    private void UnmountLazily()
+    {
+        try
+        {
+            var fuseStartInfo = new ProcessStartInfo
+            {
+                FileName = "fusermount3",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            fuseStartInfo.ArgumentList.Add("-uz");
+            fuseStartInfo.ArgumentList.Add(_syncRootPath!);
+
+            using var proc = new Process { StartInfo = fuseStartInfo };
+            proc.Start();
+            proc.WaitForExit(10000);
+
+            if (proc.ExitCode == 0)
+                _logger.LogInformation("FUSE lazily unmounted from {SyncRoot}", _syncRootPath);
+            else
+                _logger.LogWarning(
+                    "fusermount3 -uz returned exit code {ExitCode}: {Stderr}",
+                    proc.ExitCode, proc.StandardError.ReadToEnd());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Lazy unmount failed for {SyncRoot}", _syncRootPath);
+        }
+    }
+
+    /// <summary>
+    /// Builds the placeholder metadata for every file/folder in the server tree.
+    /// </summary>
+    /// <summary>
+    /// Detaches a FUSE mount left behind by a crashed or killed daemon. Without this, the next
+    /// start fails to mount and every access to the folder blocks in <c>request_wait_answer</c>
+    /// until the stale connection is aborted.
+    /// </summary>
+    private void ClearStaleMount()
+        => StaleMountCleanup.TryDetach(_syncRootPath!, _logger);
 
     private void BuildPlaceholderList(
         SyncTreeNodeResponse node,
         string parentLocalPath,
-        List<(string LocalPath, Guid NodeId, bool IsDirectory)> result)
+        List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)> result)
     {
         // A server-supplied name is a single path segment. Reject anything that could escape the
         // mount point (rooted paths, separators, "..").
@@ -553,7 +670,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         if (node.NodeType == "Folder" || node.Children?.Count > 0)
         {
-            result.Add((localPath, node.NodeId, true));
+            result.Add((localPath, node.NodeId, true, 0, null));
 
             if (node.Children != null)
             {
@@ -565,7 +682,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
         else
         {
-            result.Add((localPath, node.NodeId, false));
+            result.Add((localPath, node.NodeId, false, node.Size, node.ContentHash));
         }
     }
 

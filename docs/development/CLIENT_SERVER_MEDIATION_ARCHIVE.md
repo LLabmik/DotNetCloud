@@ -1,3 +1,240 @@
+## Archived: Server agent — module-host flapping fixed (2026-12-14)
+
+**Status:** fixed, tested, deployed and live-verified ✅ · **Branch:** `fix/sync-client` · **Deploy:** `deploy.sh --force --verify` (10/10 targets, all assembly hashes verified)
+
+### Failure
+
+Module hosts were stopped gracefully (`Application is shutting down...`, exit 0) in bursts, burning
+restart attempts past `MaxRestartAttempts` into `Failed`. On Linux, `PR_SET_PDEATHSIG` is bound to
+the thread that created the child, not the parent process. `ProcessSupervisor` spawned module hosts
+from thread-pool threads; when one retired, the kernel delivered `SIGTERM` (`si_code=SI_USER`,
+`si_pid` = core tgid) to every child it had created even though the core remained alive. Production
+strace, a minimal C repro, and a core restart correlation confirmed it.
+
+### Fix (source)
+
+- `src/Core/DotNetCloud.Core.Grpc/ModuleHostEnvironment.cs` — `CoreProcessId` env variable name.
+- `src/Core/DotNetCloud.Core.Grpc/ModuleGrpcEndpointBinding.cs` — arm `prctl(PR_SET_PDEATHSIG)`
+  first, then compare `getppid()` against `DOTNETCLOUD_CORE_PROCESS_ID` (plus PID 1) to close the
+  fork→prctl race and subreaper reparenting.
+- `src/Core/DotNetCloud.Core.Server/Supervisor/ModuleProcessSpawner.cs` — dedicated long-lived
+  `DotNetCloud.ModuleSpawner` thread pumps all `Process.Start` calls.
+- `src/Core/DotNetCloud.Core.Server/Supervisor/ProcessSupervisor.cs` — pass the core PID and spawn
+  via `ModuleProcessSpawner.Start`.
+- Shutdown diagnostics instrumentation (`ModuleShutdownDiagnostics`,
+  `ModuleShutdownTraceHostedService`) retained.
+
+### Test
+
+`tests/DotNetCloud.Core.Server.Tests/Supervisor/ModuleProcessSpawnerTests.cs` +
+`ModuleShutdownDiagnosticsTests.cs`: **4 pass / 0 fail**.
+
+### Verification
+
+- `deploy.sh --force --verify`: 10/10 targets, all assembly hashes verified.
+- All 16 modules `● Enabled … Active`; `/health/ready` HTTP 200 `Healthy`.
+- 15 module-host child processes kept identical PIDs across 20 samples every 30 seconds
+  (`04:47:27`–`04:57:30` local); no unexplained shutdown or failure log entries.
+
+## Archived: Client agent (`mint-OptiPlex-7010`) — Files-On-Demand 0-byte placeholder upload incident + repair (2026-12-13)
+
+**Status:** repaired ✅ · **Branch:** `fix/sync-client` (docs only, uncommitted) · **Target:** local desktop client · **Server impact:** two client-caused side effects undone via the user's own API token
+
+### What happened
+
+After the one-time re-sign-in (`Re-authentication succeeded`, `23:36:34`) the Linux FUSE mount —
+working for the first time on this host — and the sync engine ran over the same path with
+`StorageMode=FilesOnDemand`. One sync pass queued three "local changes": `README.md`, `.syncignore`
+and `20231201_125549.mp4`, all read as **0 bytes**. `README.md` was rejected server-side
+(`FILE_READ_ONLY`), but `.syncignore` was truncated to 0 bytes and a bogus 0-byte root node was
+created for the mp4 (the real 53,758,935-byte file was already in `Videos/` and was not touched).
+The mass-deletion guard also refused 115 of 118 tracked deletions because the FUSE view hid most
+of the tree.
+
+### Repair
+
+- `DELETE /api/v1/files/01a2730d-b441-…` — bogus 0-byte root mp4 node (real node `01a0a47b-…` in
+  `Videos/`, 53,758,935 bytes, verified intact).
+- `PUT /api/v1/files/019ef60e-…/content` — `.syncignore` restored to its 23 bytes (`v10`).
+- Client state: local `20231201_125549.mp4` moved to `~/synctray/Videos/`, its `FileRecords` row
+  re-pointed to the new path; blocked `README.md` `PendingOperations` row deleted; three stale
+  upload sessions cleared by the engine on startup.
+- `StorageMode` set to **DownloadAll (0)** — the mount is disabled on Linux until the defects below
+  are fixed. Restarted: tree `200`, `ScanLocalDirectory … 0 queued`, `LocalQueued=0`, `RemoteChanges=1`
+  (the bogus delete) applied as a no-op, SSE reconnected.
+
+### Defects to fix before re-enabling FilesOnDemand on Linux
+
+1. `DotNetCloudFuseOperations.GetAttr` returns `st_size = 0` and `mtime = now` for every file —
+   `FileRecords` has no size column, so the mount cannot report real sizes and every scan sees a
+   modification.
+2. `Read` hydrates only when `HydrationState == CloudOnly`; records from DownloadAll stay
+   `Hydrated`, so an uncached read returns `EIO` and feeds a 0-byte upload.
+3. Mode switch does not convert existing records to `CloudOnly`, so `CreatePlaceholdersAsync`
+   never refreshes them.
+4. `SyncEngine` must not scan/upload the mount in FilesOnDemand mode (metadata-only sync).
+
+### Lesson
+
+Never flip `StorageMode` to FilesOnDemand on a context whose `FileRecords` were built by
+DownloadAll until (1)–(3) are fixed; the combination can enqueue 0-byte uploads over server
+files. The engine's "sync root looks empty" guard and the server's `FILE_READ_ONLY` protection are
+the only reasons this was not worse.
+
+### ✅ Update (2026-12-14) — fixed in 0.8.2 (uncommitted)
+
+- **`ls` hang:** `DotNetCloudFuseOperations` called `File.Exists`/`File.ReadAllBytes`/`File.Move`
+  on paths inside its own mount; the kernel queued the request back to the daemon, which blocked
+  in `request_wait_answer` forever. New `VfsContentStore` keeps hydrated/edited bytes in
+  `<DataDirectory>/vfs-content` (node-id key or path hash, containment-guarded); `GetAttr` uses
+  the recorded `FileSize`/mtime; `Read` hydrates when the content is not cached.
+- **Hydration:** used the DI `IChunkedTransferClient` (no `BaseAddress`) → `InvalidOperationException:
+  An invalid request URI…`. `SyncContext` now carries the context's authenticated transfer client
+  (`ISyncContextManager.GetTransferClientAsync`).
+- **Crash recovery:** a SIGKILLed daemon leaves the mount; engines then failed with
+  `IOException: The file '/home/benk/synctray' already exists`. `StaleMountCleanup.TryDetach` now
+  runs before `LoadContextsAsync` (lazy unmount, then abort the connection via
+  `/sys/fs/fuse/connections/<id>/abort`). `auto_unmount` was added and unmount falls back to `-uz`.
+- **Tests:** Client.Core **339 pass / 0 fail** (new `VfsContentStoreTests`, updated FUSE tests).
+- **Live:** `ls` returns; `cat README.md` = 794 bytes via hydration; `Videos/` lists real sizes;
+  sync pass `LocalQueued=0`; SIGKILL → restart logs `Detected a stale FUSE mount … detaching it`
+  and starts normally.
+
+---
+
+## Archived: Server agent (`cloud.kimball.home`) — supervisor health-loop fix deployed (2026-12-13)
+
+**Status:** fixed, tested, deployed and live-verified ✅ — **not committed**, awaiting operator approval · **Branch:** `fix/sync-client` · **Production host:** `cloud` (SQL Server) · **Deploy:** `deploy.sh --force --verify`, 10/10 targets, all assembly hashes verified, elapsed 322 s
+
+### Failure
+
+At `2026-12-13 01:42:56` the production supervisor lost both background loops. The SQL Server host
+became unreachable; a health probe of `dotnetcloud.tracks` took the crash path
+(`CheckModuleHealthAsync → HandleCrashedModuleAsync → StartModuleCoreAsync →
+ModuleDataStoreProvisioningService.GetStoreAsync`), which threw `SqlException`. The exception escaped
+`RunHealthMonitorLoopAsync`, and `Host` logged `BackgroundService failed`
+(`EventId 9 BackgroundServiceFaulted`). `ExecuteAsync` ran its loops through
+`Task.WhenAny` + `CancelAsync` + `Task.WhenAll`, so the faulted loop cancelled
+`RunStatusReconcileLoopAsync` (which logged `Status reconcile loop stopped`). The host kept running
+with `HostOptions.BackgroundServiceExceptionBehavior.Ignore`, so nothing ever probed the modules
+again: every module stayed frozen at its last status (`Degraded`, `tracks` `WaitingForRestart`) while
+its own gRPC health was green, the module proxy gate forwarded only `Running` modules, and every
+`/api/v1/<module>/…` path returned **503**. `/health/ready` was 503 as well.
+
+### Fix (source)
+
+`src/Core/DotNetCloud.Core.Server/Supervisor/ProcessSupervisor.cs`:
+
+1. **Health monitor:** each pass runs inside `try/catch (Exception)` — log `Health monitor pass
+   failed; retrying on the next interval` and continue. A failed pass no longer ends the loop.
+2. **Status reconcile:** each `ReconcileRequestedOperationsAsync` call runs inside `try/catch` —
+   log `Status reconcile pass failed; retrying on the next interval`; the requested operation stays
+   persisted, so the next tick retries it.
+3. **Independent lifetimes:** `ExecuteAsync` no longer cancels one loop when the other ends. Each is
+   run through `RunLoopWithRestartAsync(name, loop, stoppingToken)`, which logs
+   `Supervisor {LoopName} loop failed; restarting it` (or `ended unexpectedly`) and restarts that
+   loop after `LoopRestartDelay` (1 s). The wrapper is the last line of defence behind the
+   per-iteration catches.
+
+**Allowed DB behaviour is unchanged:** a database outage still marks modules `Degraded`
+(`Database unavailable`) instead of restarting the fleet — the health probe keeps running and
+promotes them back to `Running` via `RecordHealthCheck()` once the probe succeeds.
+
+### Test
+
+`tests/DotNetCloud.Core.Server.Tests/Supervisor/ProcessSupervisorLoopTests.cs` →
+`ALoopThatFaultsIsRestartedInsteadOfStayingDead`: invokes the wrapper with a loop that throws twice,
+then ends; asserts three attempts and two `loop failed; restarting it` log lines. Whole class:
+**5 pass / 0 fail**.
+
+### Verification
+
+- Immediate recovery: `sudo systemctl restart dotnetcloud` → `/health/ready` 200; 15/15 module
+  processes `Running`; `/api/v1/files/sync/tree` **401** (module reached, no credentials).
+- Deploy: `sudo ./scripts/deploy.sh --force --verify` → `✓ All 10 targets succeeded`,
+  `✓ All assemblies verified` (`DotNetCloud.Core.Server.dll` included); deployed DLL contains the new
+  log literals (`strings -e l`).
+- Post-deploy: `/health/ready` 200; every expected module `Running`; `/api/v1/files/sync/tree` 401;
+  the new process logs `Health monitor started` and `Status reconcile loop started`.
+
+### Deliberately not done
+
+- `/health/ready` `LastHealthCheckAt` / `LastError` per module (visibility-only).
+- Treating a `Degraded` module whose gRPC health is Healthy as proxy-serviceable (changes request
+  routing; the loops now self-heal, so the status cannot stay frozen).
+
+### Gotchas
+
+- The deploy build must not be interrupted. A follow-up command sent to the terminal that owns a
+  running `dotnet build` makes MSBuild print `Attempting to cancel the build...` and fail — run the
+  deploy with its output redirected to a file and wait for completion.
+- `dotnetcloud.ai` stays `Degraded` on production while its Ollama host is unreachable; that is
+  module health, not supervisor status, and it does not affect the other modules.
+
+## Archived: Client agent (`mint-OptiPlex-7010`) — SyncTray 0.8.1 Linux FUSE mount fix + production 503 diagnosis (2026-12-13)
+
+**Status:** client work complete ✅ (backup kept, live-verified), **not committed** — awaiting operator approval · **Branch:** `fix/sync-client` · **Target:** local desktop client (per-user install) · **Server impact:** none — the server half is a separate ACTIVE HANDOFF (see `CLIENT_SERVER_MEDIATION_HANDOFF.md`, 2026-12-13)
+
+### Why
+
+The desktop client had not mounted its FUSE folder for weeks. Logs from 2026-11-25 onward showed
+`DllNotFoundException: Unable to load shared library 'fuse3'`; the host carries only the FUSE 3
+**runtime** package (`libfuse3.so.3`), while FuseDotNet declares its import as `fuse3`, which .NET
+probes as `libfuse3.so` — a name that only the `libfuse3-dev` package provides. The mount never
+reached libfuse, which masked a second defect: the argument list put the mountpoint first, so libfuse
+treated it as `argv[0]`, found no mountpoint and returned ENOENT.
+
+While diagnosing the client logs, the same session found the production sync outage is **server-side**:
+`/health/ready` is 503, 12 modules report `processStatus: Degraded` and `tracks` `WaitingForRestart`
+while their own gRPC health is Healthy; the module API proxy refuses anything not `Running`, so every
+`/api/v1/<module>/…` path (including the desktop sync tree) returns 503. The supervisor's health and
+status-reconcile loops have stopped (`ExecuteAsync` couples them with `Task.WhenAny`/`Task.WhenAll`;
+the reconcile loop has no `catch`, and `BackgroundServiceExceptionBehavior.Ignore` keeps the host up).
+
+### What changed (client)
+
+1. **`FuseNativeLibrary`** (`src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseNativeLibrary.cs`)
+   installs a `DllImportResolver` on the FuseDotNet assembly, mapping `fuse3`, `fuse3.so`,
+   `libfuse3`, `libfuse3.so` and `libfuse3.so.3` to the installed versioned soname (ld cache first,
+   then well-known absolute paths). Non-FUSE names return `IntPtr.Zero` so default probing is
+   unchanged; if a host already installed a resolver it is left in place.
+2. **Mount arguments** (`FuseSyncFilesystem.MountFuse`): native command line order restored —
+   `dotnetcloud-sync` as `argv[0]`, mountpoint last; `allow_other` removed (requires
+   `user_allow_other` in `/etc/fuse.conf`; the mount is per-user); `fsname` sanitized because an
+   account display name can contain commas/control characters.
+3. **Honest startup log:** `InitializeAsync` no longer logs "initialized successfully" when the mount
+   failed; it warns and points at the mount error.
+4. **Tests:** `tests/DotNetCloud.Client.Core.Tests/VirtualFiles/FuseNativeLibraryTests.cs` (+4:
+   declared/versioned name matching, unrelated-name rejection, idempotent resolver, versioned-soname
+   resolution). `IsFuseLibraryName` made `internal` for the regression test.
+5. **Version bump to 0.8.1** (`Directory.Build.props`; Android `ApplicationDisplayVersion` 0.8.01 /
+   `ApplicationVersion` 28).
+
+### Verification
+
+- Client.Core **325 pass / 0 fail**; SyncTray **149 pass / 0 fail**; publish 0 warnings.
+- Installed per-user at `~/.local/share/dotnetcloud-desktop-client/SyncTray/`; the previous 0.8.0
+  bundle was backed up as `SyncTray.bak-0.8.0-20261213-224521`; installed tree matches the publish
+  stage (`diff -r`).
+- New session log: `Mounting FUSE filesystem at /home/benk/synctray` →
+  `FUSE filesystem initialized (protocol 7.39)` → `FuseSyncFilesystem initialized successfully`.
+- `findmnt`/`/proc/mounts`: `dotnetcloud-Ben-Kimball---cloud.dotnetcloud.net` mounted at
+  `/home/benk/synctray` (`fuse`, `rw`, `default_permissions`); the directory lists files.
+- The only remaining client error is the server's 503 on `GET api/v1/files/sync/tree` (server
+  handoff above).
+
+### Gotchas worth keeping
+
+- FuseDotNet's `Mount` takes the **native** command line: `argv[0]` first, mountpoint **last**;
+  a mountpoint-first list fails with ENOENT, not a parse error.
+- Distributions ship `libfuse3.so.3` in `libfuse3-3`; `libfuse3.so` exists only with `libfuse3-dev`.
+  A resolver mapping to the soname avoids requiring the development package.
+- The audit's `EncryptedFileTokenStore` uses a random per-install key (`.token-key`); a token written
+  by a pre-audit build (machine-derived key) cannot be decrypted and is discarded — the user signs in
+  once after upgrading (observed here as `AuthenticationTagMismatchException` + `No tokens found`).
+
+---
+
 ## Archived: Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)
 
 **Status:** installed ✅ · verified ✅ · packaging only (no core deploy, no source change) · docs updated, commit pending operator approval

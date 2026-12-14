@@ -1857,6 +1857,77 @@ public class SyncEngineTests
     }
 
     [TestMethod]
+    public async Task SyncAsync_VirtualFileMode_DoesNotQueueUploadsForUnscannedFolder()
+    {
+        // Arrange: a file exists on disk but the context is a files-on-demand mount —
+        // local change detection must be skipped (the mount queues operations itself).
+        var filePath = Path.Combine(_tempDir, "on-demand.txt");
+        File.WriteAllText(filePath, "hello");
+
+        _stateDbMock
+            .Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _stateDbMock
+            .Setup(db => db.GetPendingUploadPathsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<string>());
+        _stateDbMock
+            .Setup(db => db.QueueOperationsBatchAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<PendingOperationRecord>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _engine.VirtualFileMode = true;
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the scan never ran, so nothing was queued from the local folder.
+        _stateDbMock.Verify(db => db.QueueOperationsBatchAsync(
+            It.IsAny<string>(), It.IsAny<IReadOnlyList<PendingOperationRecord>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_VirtualFileMode_BlocksZeroByteUploadOverNonEmptyServerFile()
+    {
+        // Arrange: a 0-byte local file where the server copy has content. This is the
+        // failure mode that truncated `.syncignore` and created a bogus empty video node.
+        var localPath = Path.Combine(_tempDir, "empty.txt");
+        await File.WriteAllBytesAsync(localPath, []);
+        var nodeId = Guid.CreateVersion7();
+
+        _stateDbMock
+            .Setup(db => db.GetPendingOperationsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new PendingUpload { LocalPath = localPath, NodeId = nodeId }]);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordAsync(It.IsAny<string>(), localPath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.RemovePendingOperationByPathAsync(It.IsAny<string>(), localPath, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _apiMock
+            .Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResponse
+            {
+                Id = nodeId,
+                Name = "empty.txt",
+                NodeType = "File",
+                Size = 2048,
+                ContentHash = "manifest-hash",
+            });
+
+        _engine.VirtualFileMode = true;
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the upload was dropped instead of overwriting the server file with 0 bytes.
+        _stateDbMock.Verify(db => db.RemovePendingOperationByPathAsync(
+            _context.StateDatabasePath, localPath, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
     public async Task SyncAsync_ModifiedLocalFile_QueuesUpload()
     {
         // Arrange: file exists on disk and in state.db, but was modified after LastSyncedAt.
