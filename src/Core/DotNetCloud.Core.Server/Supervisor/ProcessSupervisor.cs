@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
@@ -869,13 +870,14 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             // output of the one it replaced.
             _outputTail.Clear(discovered.ModuleId);
 
-            var process = Process.Start(startInfo);
-            if (process is null)
-            {
-                _logger.LogError(
-                    "Process.Start returned null for module {ModuleId}", SanitizeForLog(discovered.ModuleId));
-                return null;
-            }
+            // Tells the host which core process owns it so it can detect reparenting after its
+            // real parent dies, not only the PID 1 case.
+            startInfo.Environment[ModuleHostEnvironment.CoreProcessId] =
+                Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+
+            // Spawn from the dedicated long-lived thread: on Linux PR_SET_PDEATHSIG follows the
+            // creating thread, so a retiring thread-pool thread would signal every module it launched.
+            var process = ModuleProcessSpawner.Start(startInfo);
 
             // Hand over the credential on the private pipe, then close it. The module reads the
             // first line during startup (ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded).

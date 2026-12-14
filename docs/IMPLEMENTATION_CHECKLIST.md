@@ -8,6 +8,23 @@
 
 ---
 
+## Recent Fix — Module-host flapping after supervisor thread retirement (2026-12-14, `fix/sync-client`)
+
+- ✓ Root cause: Linux `PR_SET_PDEATHSIG` is bound to the creating thread, not the parent process.
+  Module hosts spawned by retiring thread-pool threads received `SIGTERM` while the core was alive,
+  burning past `MaxRestartAttempts` into `Failed`.
+- ✓ `ModuleProcessSpawner` starts every module host from one dedicated, long-lived
+  `DotNetCloud.ModuleSpawner` thread. The core passes `DOTNETCLOUD_CORE_PROCESS_ID`; hosts arm
+  `prctl` first and verify `getppid()` against it to close the fork→prctl race.
+- ✓ Shutdown diagnostics (`ModuleShutdownDiagnostics` / `ModuleShutdownTraceHostedService`) are
+  retained to attribute any future unrequested graceful stop.
+- ✓ Tests: `ModuleProcessSpawnerTests` + `ModuleShutdownDiagnosticsTests` **4 pass / 0 fail**.
+- ✓ Deployed (`deploy.sh --force --verify`, 10/10 targets); all 16 modules `Active`;
+  `/health/ready` 200 `Healthy`; 15 module-host PIDs unchanged across 20 samples over 10 minutes;
+  no unexplained shutdown or failure logs in the window.
+
+---
+
 ## Recent Fix — Files On-Demand: no 0-byte uploads, no hanging `ls` (2026-12-14, `fix/sync-client`)
 
 - ✓ FUSE callbacks no longer touch paths inside their own mount. `File.Exists`/`ReadAllBytes`/

@@ -12,6 +12,17 @@
 
 ---
 
+> **Recent fix (2026-12-14, branch `fix/sync-client`):** **Module hosts no longer flap when a supervisor
+> thread-pool thread retires.** Linux `PR_SET_PDEATHSIG` is bound to the creating thread, so hosts
+> spawned by short-lived pool threads received `SIGTERM` while the core was alive and consumed
+> restart attempts into `Failed`. `ModuleProcessSpawner` now runs every `Process.Start` on one
+> dedicated long-lived `DotNetCloud.ModuleSpawner` thread; the core passes
+> `DOTNETCLOUD_CORE_PROCESS_ID`, and hosts arm `prctl` before checking `getppid()` against it.
+> Tests: `ModuleProcessSpawnerTests` + `ModuleShutdownDiagnosticsTests` **4 pass / 0 fail**.
+> Deployed (`deploy.sh --force --verify`, 10/10 targets); all 16 modules `Active`; `/health/ready`
+> 200 `Healthy`; 15 module-host PIDs stable over 20 samples in 10 minutes; no unexplained shutdown
+> logs in the window.
+
 > **Recent fix (2026-12-14, branch `fix/sync-client`):** **Linux Files-On-Demand is safe again — no more
 > 0-byte uploads and no more hanging `ls`.** The FUSE operations layer called `File.Exists`,
 > `File.ReadAllBytes`, `File.Move` and `File.WriteAllBytes` on paths inside its own mount; the kernel

@@ -1,7 +1,8 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-12-14 (**ACTIVE — server: `chat`, `about` and `ai` module processes report
-`processStatus: Failed`; see the Active Handoff at the top of this document.**) — earlier: 2026-12-13 (**✅ COMPLETE — production `cloud.kimball.home` recovered: the core was
+Last updated: 2026-12-14 (**✅ COMPLETE — server: module-host flapping fixed, all 16 modules
+`Active`, `/health/ready` 200 `Healthy`, 15 module-host PIDs stable over a 10-minute window; see
+the Completed Handoff at the top of this document.**) — earlier: 2026-12-13 (**✅ COMPLETE — production `cloud.kimball.home` recovered: the core was
 restarted (immediate recovery) and the durable supervisor fix is deployed from `fix/sync-client`
 (`deploy.sh --force --verify`, 10/10 targets, all assembly hashes verified). Both supervisor loops
 now catch per-iteration failures and are restarted if they ever end, so a transient database error
@@ -13,10 +14,28 @@ live-verified.**) — earlier: 2026-11-30 (**✅ COMPLETE — production `cloud.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
 
-## ACTIVE HANDOFF — Server agent (`cloud.kimball.home`, production): `chat`, `about` and `ai` module processes are `Failed` (2026-12-14)
+## ✅ COMPLETED HANDOFF — Server agent (`cloud.kimball.home`, production): `chat`, `about` and `ai` module processes are `Failed` (2026-12-14)
 
-**Status:** ⏳ open — read-only diagnosis first; restart the core only if the journal shows the
-modules are stuck (`processStatus: Failed` is terminal until the host restarts).
+**Status:** ✅ COMPLETE (2026-12-14, server agent — `cloud`). Root cause: module hosts were stopped by
+Linux `PR_SET_PDEATHSIG` when a supervisor thread-pool thread retired; the fleet burned restart
+attempts into `Failed`. Fixed and deployed on `fix/sync-client`.
+
+### ✅ Result — fixed + deployed + verified (2026-12-14, server agent — `cloud`)
+
+- Root cause: on Linux `PR_SET_PDEATHSIG` is bound to the thread that created the child, not the
+  parent process. `ProcessSupervisor` spawned module hosts from thread-pool threads; when one
+  retired, the kernel delivered `SIGTERM` (`si_code=SI_USER`, `si_pid` = core tgid) to every child
+  it had created, even though the core process remained alive.
+- Fix: `ModuleProcessSpawner` starts all module hosts from one dedicated, long-lived
+  `DotNetCloud.ModuleSpawner` thread; the core passes `DOTNETCLOUD_CORE_PROCESS_ID`
+  (`ModuleHostEnvironment.CoreProcessId`), and hosts arm `prctl` before verifying `getppid()`
+  against it to close the fork→prctl race and subreaper reparenting.
+- Tests: `ModuleProcessSpawnerTests` + `ModuleShutdownDiagnosticsTests` **4 pass / 0 fail**.
+- Deploy: `deploy.sh --force --verify` — **10/10 targets**, all assembly hashes verified.
+- Live verification: `/health/ready` HTTP 200 `Healthy`; `dotnetcloud module list` shows all 16
+  modules `● Enabled … Active`; 15 module-host child processes kept identical PIDs across 20
+  samples at 30-second intervals (`04:47:27`–`04:57:30` local); no `Application is shutting down`
+  or unrequested-stop log entries in the window.
 
 ### Symptom (observed by the client agent — `mint-OptiPlex-7010`)
 

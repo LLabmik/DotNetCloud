@@ -1,3 +1,41 @@
+## Archived: Server agent — module-host flapping fixed (2026-12-14)
+
+**Status:** fixed, tested, deployed and live-verified ✅ · **Branch:** `fix/sync-client` · **Deploy:** `deploy.sh --force --verify` (10/10 targets, all assembly hashes verified)
+
+### Failure
+
+Module hosts were stopped gracefully (`Application is shutting down...`, exit 0) in bursts, burning
+restart attempts past `MaxRestartAttempts` into `Failed`. On Linux, `PR_SET_PDEATHSIG` is bound to
+the thread that created the child, not the parent process. `ProcessSupervisor` spawned module hosts
+from thread-pool threads; when one retired, the kernel delivered `SIGTERM` (`si_code=SI_USER`,
+`si_pid` = core tgid) to every child it had created even though the core remained alive. Production
+strace, a minimal C repro, and a core restart correlation confirmed it.
+
+### Fix (source)
+
+- `src/Core/DotNetCloud.Core.Grpc/ModuleHostEnvironment.cs` — `CoreProcessId` env variable name.
+- `src/Core/DotNetCloud.Core.Grpc/ModuleGrpcEndpointBinding.cs` — arm `prctl(PR_SET_PDEATHSIG)`
+  first, then compare `getppid()` against `DOTNETCLOUD_CORE_PROCESS_ID` (plus PID 1) to close the
+  fork→prctl race and subreaper reparenting.
+- `src/Core/DotNetCloud.Core.Server/Supervisor/ModuleProcessSpawner.cs` — dedicated long-lived
+  `DotNetCloud.ModuleSpawner` thread pumps all `Process.Start` calls.
+- `src/Core/DotNetCloud.Core.Server/Supervisor/ProcessSupervisor.cs` — pass the core PID and spawn
+  via `ModuleProcessSpawner.Start`.
+- Shutdown diagnostics instrumentation (`ModuleShutdownDiagnostics`,
+  `ModuleShutdownTraceHostedService`) retained.
+
+### Test
+
+`tests/DotNetCloud.Core.Server.Tests/Supervisor/ModuleProcessSpawnerTests.cs` +
+`ModuleShutdownDiagnosticsTests.cs`: **4 pass / 0 fail**.
+
+### Verification
+
+- `deploy.sh --force --verify`: 10/10 targets, all assembly hashes verified.
+- All 16 modules `● Enabled … Active`; `/health/ready` HTTP 200 `Healthy`.
+- 15 module-host child processes kept identical PIDs across 20 samples every 30 seconds
+  (`04:47:27`–`04:57:30` local); no unexplained shutdown or failure log entries.
+
 ## Archived: Client agent (`mint-OptiPlex-7010`) — Files-On-Demand 0-byte placeholder upload incident + repair (2026-12-13)
 
 **Status:** repaired ✅ · **Branch:** `fix/sync-client` (docs only, uncommitted) · **Target:** local desktop client · **Server impact:** two client-caused side effects undone via the user's own API token

@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using DotNetCloud.Core.Modules.Supervisor;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotNetCloud.Core.Grpc;
 
@@ -42,6 +44,12 @@ public static class ModuleGrpcEndpointBinding
     public static ModuleEndpoint? ConfigureModuleGrpcEndpoint(this WebApplicationBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+
+        // A host that stops without a supervisor Stop request logs the same shutting-down banner as a
+        // requested restart and exits 0, which leaves the supervisor unable to say why it died. This
+        // records the initiator's stack whenever that happens; supervisor stops are marked first.
+        builder.Services.AddSingleton<ModuleShutdownDiagnostics>();
+        builder.Services.AddHostedService<ModuleShutdownTraceHostedService>();
 
         // On Linux a host has no parent-death watch by default. If the core is SIGKILLed or OOM-killed,
         // the module kept running, the next core unlinked its socket and spawned a second host for the
@@ -93,13 +101,26 @@ public static class ModuleGrpcEndpointBinding
 
             try
             {
-                // The parent died between fork and this call; there is nobody to serve.
-                if (getppid() == 1)
+                // Arm prctl first so a parent dying after this point still delivers the signal,
+                // then check whether the parent already exited before the call.
+                _ = prctl(PrSetPdeathsig, SigTerm, 0, 0, 0);
+
+                var parentProcessId = getppid();
+                var expectedParent = Environment.GetEnvironmentVariable(
+                    ModuleHostEnvironment.CoreProcessId);
+                var parentIsUnexpected = int.TryParse(
+                    expectedParent,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out var expectedParentId)
+                    && parentProcessId != expectedParentId;
+
+                // Reparenting to a subreaper does not always produce PID 1, so use the launching
+                // core's pid when it was supplied.
+                if (parentProcessId == 1 || parentIsUnexpected)
                 {
                     Environment.Exit(1);
                 }
-
-                _ = prctl(PrSetPdeathsig, SigTerm, 0, 0, 0);
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
