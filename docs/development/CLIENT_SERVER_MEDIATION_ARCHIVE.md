@@ -1,3 +1,72 @@
+## Archived: Server agent (`cloud.kimball.home`) — supervisor health-loop fix deployed (2026-12-13)
+
+**Status:** fixed, tested, deployed and live-verified ✅ — **not committed**, awaiting operator approval · **Branch:** `fix/sync-client` · **Production host:** `cloud` (SQL Server) · **Deploy:** `deploy.sh --force --verify`, 10/10 targets, all assembly hashes verified, elapsed 322 s
+
+### Failure
+
+At `2026-12-13 01:42:56` the production supervisor lost both background loops. The SQL Server host
+became unreachable; a health probe of `dotnetcloud.tracks` took the crash path
+(`CheckModuleHealthAsync → HandleCrashedModuleAsync → StartModuleCoreAsync →
+ModuleDataStoreProvisioningService.GetStoreAsync`), which threw `SqlException`. The exception escaped
+`RunHealthMonitorLoopAsync`, and `Host` logged `BackgroundService failed`
+(`EventId 9 BackgroundServiceFaulted`). `ExecuteAsync` ran its loops through
+`Task.WhenAny` + `CancelAsync` + `Task.WhenAll`, so the faulted loop cancelled
+`RunStatusReconcileLoopAsync` (which logged `Status reconcile loop stopped`). The host kept running
+with `HostOptions.BackgroundServiceExceptionBehavior.Ignore`, so nothing ever probed the modules
+again: every module stayed frozen at its last status (`Degraded`, `tracks` `WaitingForRestart`) while
+its own gRPC health was green, the module proxy gate forwarded only `Running` modules, and every
+`/api/v1/<module>/…` path returned **503**. `/health/ready` was 503 as well.
+
+### Fix (source)
+
+`src/Core/DotNetCloud.Core.Server/Supervisor/ProcessSupervisor.cs`:
+
+1. **Health monitor:** each pass runs inside `try/catch (Exception)` — log `Health monitor pass
+   failed; retrying on the next interval` and continue. A failed pass no longer ends the loop.
+2. **Status reconcile:** each `ReconcileRequestedOperationsAsync` call runs inside `try/catch` —
+   log `Status reconcile pass failed; retrying on the next interval`; the requested operation stays
+   persisted, so the next tick retries it.
+3. **Independent lifetimes:** `ExecuteAsync` no longer cancels one loop when the other ends. Each is
+   run through `RunLoopWithRestartAsync(name, loop, stoppingToken)`, which logs
+   `Supervisor {LoopName} loop failed; restarting it` (or `ended unexpectedly`) and restarts that
+   loop after `LoopRestartDelay` (1 s). The wrapper is the last line of defence behind the
+   per-iteration catches.
+
+**Allowed DB behaviour is unchanged:** a database outage still marks modules `Degraded`
+(`Database unavailable`) instead of restarting the fleet — the health probe keeps running and
+promotes them back to `Running` via `RecordHealthCheck()` once the probe succeeds.
+
+### Test
+
+`tests/DotNetCloud.Core.Server.Tests/Supervisor/ProcessSupervisorLoopTests.cs` →
+`ALoopThatFaultsIsRestartedInsteadOfStayingDead`: invokes the wrapper with a loop that throws twice,
+then ends; asserts three attempts and two `loop failed; restarting it` log lines. Whole class:
+**5 pass / 0 fail**.
+
+### Verification
+
+- Immediate recovery: `sudo systemctl restart dotnetcloud` → `/health/ready` 200; 15/15 module
+  processes `Running`; `/api/v1/files/sync/tree` **401** (module reached, no credentials).
+- Deploy: `sudo ./scripts/deploy.sh --force --verify` → `✓ All 10 targets succeeded`,
+  `✓ All assemblies verified` (`DotNetCloud.Core.Server.dll` included); deployed DLL contains the new
+  log literals (`strings -e l`).
+- Post-deploy: `/health/ready` 200; every expected module `Running`; `/api/v1/files/sync/tree` 401;
+  the new process logs `Health monitor started` and `Status reconcile loop started`.
+
+### Deliberately not done
+
+- `/health/ready` `LastHealthCheckAt` / `LastError` per module (visibility-only).
+- Treating a `Degraded` module whose gRPC health is Healthy as proxy-serviceable (changes request
+  routing; the loops now self-heal, so the status cannot stay frozen).
+
+### Gotchas
+
+- The deploy build must not be interrupted. A follow-up command sent to the terminal that owns a
+  running `dotnet build` makes MSBuild print `Attempting to cancel the build...` and fail — run the
+  deploy with its output redirected to a file and wait for completion.
+- `dotnetcloud.ai` stays `Degraded` on production while its Ollama host is unreachable; that is
+  module health, not supervisor status, and it does not affect the other modules.
+
 ## Archived: Client agent (`mint-OptiPlex-7010`) — SyncTray 0.8.1 Linux FUSE mount fix + production 503 diagnosis (2026-12-13)
 
 **Status:** client work complete ✅ (backup kept, live-verified), **not committed** — awaiting operator approval · **Branch:** `fix/sync-client` · **Target:** local desktop client (per-user install) · **Server impact:** none — the server half is a separate ACTIVE HANDOFF (see `CLIENT_SERVER_MEDIATION_HANDOFF.md`, 2026-12-13)

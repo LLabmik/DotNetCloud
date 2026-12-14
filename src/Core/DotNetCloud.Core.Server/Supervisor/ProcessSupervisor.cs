@@ -66,6 +66,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private int _statusReconcileRunning;
 
     /// <summary>
+    /// How long to wait before restarting a supervisor loop that ended unexpectedly. Kept short and
+    /// independent of <see cref="ProcessSupervisorOptions.HealthCheckInterval"/> so a faulted loop
+    /// resumes promptly instead of staying dead until the next (possibly 30-minute) probe tick.
+    /// </summary>
+    private static readonly TimeSpan LoopRestartDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Module ids already reported as Enabled with no binaries on this host, so the reconcile loop
     /// says it once per module rather than once per pass. An entry is dropped when the binaries show up.
     /// </summary>
@@ -302,24 +309,66 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         }
 
         // Two loops with unrelated cadences: probing every module and applying database-requested
-        // lifecycle changes. They share a linked token, and the first one to end cancels the other,
-        // so a faulted loop can never leave its sibling running after this method returns.
-        using var loopCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var loops = new[]
-        {
-            RunHealthMonitorLoopAsync(loopCancellation.Token),
-            RunStatusReconcileLoopAsync(loopCancellation.Token),
-        };
+        // lifecycle changes. Their lifetimes are deliberately independent: an earlier version let
+        // the first loop to end cancel its sibling, so one transient database error inside a health
+        // probe (for example the module-data-store lookup during a crash restart) stopped the health
+        // monitor for the life of the process and every module stayed frozen in Degraded. Each loop
+        // catches its own per-iteration failures, and the wrapper restarts a loop that still ends,
+        // so BackgroundServiceExceptionBehavior.Ignore can never leave one dead.
+        await Task.WhenAll(
+            RunLoopWithRestartAsync("health monitor", RunHealthMonitorLoopAsync, stoppingToken),
+            RunLoopWithRestartAsync("status reconcile", RunStatusReconcileLoopAsync, stoppingToken));
+    }
 
-        try
+    /// <summary>
+    /// Runs a supervisor loop and restarts it if it ends for any reason other than host shutdown.
+    /// </summary>
+    /// <remarks>
+    /// The loops already catch their own per-iteration failures. This wrapper is the last line of
+    /// defence: a loop that faults or returns without the stopping token being cancelled is logged
+    /// and restarted after <see cref="LoopRestartDelay"/>, so no single bad pass can silently
+    /// disable health probing or database-driven lifecycle changes.
+    /// </remarks>
+    /// <param name="loopName">Diagnostic name used in log messages.</param>
+    /// <param name="loop">The loop to run.</param>
+    /// <param name="stoppingToken">The host shutdown token.</param>
+    private async Task RunLoopWithRestartAsync(
+        string loopName,
+        Func<CancellationToken, Task> loop,
+        CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
         {
-            await Task.WhenAny(loops);
-            await loopCancellation.CancelAsync();
-            await Task.WhenAll(loops);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Host shutdown: both loops end through the token.
+            try
+            {
+                await loop(stoppingToken);
+
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _logger.LogWarning(
+                    "Supervisor {LoopName} loop ended unexpectedly; restarting it", loopName);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex, "Supervisor {LoopName} loop failed; restarting it", loopName);
+            }
+
+            try
+            {
+                await Task.Delay(LoopRestartDelay, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 
@@ -897,41 +946,50 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 break;
             }
 
-            foreach (var (moduleId, handle) in _modules)
+            try
             {
-                if (stoppingToken.IsCancellationRequested)
-                    break;
-
-                if (handle.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping)
-                    continue;
-
-                // Run the probe off the loop. CheckModuleHealthAsync can await a restart backoff of
-                // up to five minutes; awaiting it here stopped every other module from being probed.
-                if (!_healthChecksInFlight.TryAdd(moduleId, 0))
-                    continue;
-
-                _ = Task.Run(async () =>
+                foreach (var (moduleId, handle) in _modules)
                 {
-                    try
+                    if (stoppingToken.IsCancellationRequested)
+                        break;
+
+                    if (handle.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping)
+                        continue;
+
+                    // Run the probe off the loop. CheckModuleHealthAsync can await a restart backoff of
+                    // up to five minutes; awaiting it here stopped every other module from being probed.
+                    if (!_healthChecksInFlight.TryAdd(moduleId, 0))
+                        continue;
+
+                    _ = Task.Run(async () =>
                     {
-                        await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Shutdown.
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(
-                            ex,
-                            "Health check for module {ModuleId} failed",
-                            SanitizeForLog(moduleId));
-                    }
-                    finally
-                    {
-                        _healthChecksInFlight.TryRemove(moduleId, out _);
-                    }
-                }, CancellationToken.None);
+                        try
+                        {
+                            await CheckModuleHealthAsync(moduleId, handle, stoppingToken);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // Shutdown.
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(
+                                ex,
+                                "Health check for module {ModuleId} failed",
+                                SanitizeForLog(moduleId));
+                        }
+                        finally
+                        {
+                            _healthChecksInFlight.TryRemove(moduleId, out _);
+                        }
+                    }, CancellationToken.None);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A faulted pass must not end the loop: the next interval probes again, and a module
+                // that is actually down still gets restarted by the probe's own failure threshold.
+                _logger.LogError(ex, "Health monitor pass failed; retrying on the next interval");
             }
         }
 
@@ -955,7 +1013,21 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                await ReconcileRequestedOperationsAsync(stoppingToken);
+                try
+                {
+                    await ReconcileRequestedOperationsAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    // A transient database error inside one pass used to escape the loop and end the
+                    // supervisor's reconcile work for good. The next tick retries; nothing is lost,
+                    // because the requested operation is still persisted in the database.
+                    _logger.LogError(ex, "Status reconcile pass failed; retrying on the next interval");
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

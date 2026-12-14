@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Naming;
@@ -171,6 +172,55 @@ public class ProcessSupervisorLoopTests
             0,
             log.CountContaining("is enabled but is not installed on this host"),
             "an installed module must not be reported as never installed");
+    }
+
+    [TestMethod]
+    public async Task ALoopThatFaultsIsRestartedInsteadOfStayingDead()
+    {
+        // Production incident 2026-12-13: a transient SQL Server error escaped a health-probe pass,
+        // the sibling loop was cancelled, and nothing probed the modules again. The wrapper must
+        // restart a loop that ends or faults instead of letting the supervisor silently go dead.
+        var log = new SupervisorLogCapture();
+        var scopes = new CountingScopeFactory(CreateScopeFactory());
+        var supervisor = CreateSupervisor(log, scopes);
+
+        var wrapper = typeof(ProcessSupervisor).GetMethod(
+            "RunLoopWithRestartAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(wrapper, "RunLoopWithRestartAsync is the fault-tolerance wrapper under test.");
+
+        var attempts = 0;
+        using var stop = new CancellationTokenSource();
+
+        Task FaultingLoop(CancellationToken _)
+        {
+            if (Interlocked.Increment(ref attempts) >= 3)
+            {
+                // Third attempt: end the run the way a host shutdown would.
+                stop.Cancel();
+                return Task.CompletedTask;
+            }
+
+            throw new InvalidOperationException("simulated supervisor loop fault");
+        }
+
+        try
+        {
+            var run = (Task)wrapper.Invoke(
+                supervisor,
+                ["health monitor", (Func<CancellationToken, Task>)FaultingLoop, stop.Token])!;
+
+            await run.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            supervisor.Dispose();
+        }
+
+        Assert.AreEqual(3, Volatile.Read(ref attempts), "the wrapper must restart a faulted loop");
+        Assert.AreEqual(
+            2,
+            log.CountContaining("health monitor loop failed; restarting it"),
+            "each fault must be logged before the loop is restarted");
     }
 
     private static void SeedInstalledModule(

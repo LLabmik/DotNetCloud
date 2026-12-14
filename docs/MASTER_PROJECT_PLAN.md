@@ -24,8 +24,11 @@
 > (it requires `user_allow_other`; the mount is per-user) and sanitizes `fsname`. The startup log no
 > longer reports success after a failed mount. Version 0.8.1. Tests: `FuseNativeLibraryTests` (+4),
 > Client.Core **325 pass / 0 fail**; published and live-verified on Linux (`fuse` at `~/synctray`,
-> protocol 7.39, directory listable). ☐ Server: supervisor health-loop fix handed off
-> (`docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md`, Active Handoff 2026-12-13).
+> protocol 7.39, directory listable). ✓ Server: supervisor health-loop fix implemented, deployed and
+> live-verified (per-iteration exception handling in both supervisor loops, independent lifetimes with
+> automatic restart, regression test; `deploy.sh --force --verify` 10/10 targets; `/health/ready` 200
+> with every module `Running`; `/api/v1/files/sync/tree` 401 — see
+> `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md`, completed handoff 2026-12-13).
 
 > **Recent fix (2026-12-10, branch `fix/multiple-issues`):** **FLAC library imports get much faster** without
 > changing formats or storage. Profiling the import path showed the cost was per-track tag work: TagLib opened

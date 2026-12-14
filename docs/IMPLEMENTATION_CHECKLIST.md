@@ -23,8 +23,11 @@
   resolution). Client.Core **325 pass / 0 fail**; SyncTray and Client.Core publish 0 warnings.
 - ✓ Installed 0.8.1 locally and live-verified: `fuse` mount live at `~/synctray`
   (`dotnetcloud-Ben-Kimball---cloud.dotnetcloud.net`), protocol 7.39, directory listable.
-- ☐ Server side: suspend/restore supervisor health monitoring — handed off in
-  `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md` (Active Handoff, 2026-12-13).
+- ✓ Server side: supervisor health-loop fix implemented, tested, deployed and live-verified — both
+  loops catch per-iteration failures and are restarted if they end, so a database blip can no longer
+  leave the supervisor dead. `deploy.sh --force --verify` 10/10 targets; `/health/ready` 200 with
+  every module `Running`; `/api/v1/files/sync/tree` 401 (not 503). Record:
+  `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md` (completed handoff, 2026-12-13).
 
 ---
 
