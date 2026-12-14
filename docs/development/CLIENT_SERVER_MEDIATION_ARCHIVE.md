@@ -1,3 +1,69 @@
+## Archived: Client agent (`mint-OptiPlex-7010`) — Files-On-Demand 0-byte placeholder upload incident + repair (2026-12-13)
+
+**Status:** repaired ✅ · **Branch:** `fix/sync-client` (docs only, uncommitted) · **Target:** local desktop client · **Server impact:** two client-caused side effects undone via the user's own API token
+
+### What happened
+
+After the one-time re-sign-in (`Re-authentication succeeded`, `23:36:34`) the Linux FUSE mount —
+working for the first time on this host — and the sync engine ran over the same path with
+`StorageMode=FilesOnDemand`. One sync pass queued three "local changes": `README.md`, `.syncignore`
+and `20231201_125549.mp4`, all read as **0 bytes**. `README.md` was rejected server-side
+(`FILE_READ_ONLY`), but `.syncignore` was truncated to 0 bytes and a bogus 0-byte root node was
+created for the mp4 (the real 53,758,935-byte file was already in `Videos/` and was not touched).
+The mass-deletion guard also refused 115 of 118 tracked deletions because the FUSE view hid most
+of the tree.
+
+### Repair
+
+- `DELETE /api/v1/files/01a2730d-b441-…` — bogus 0-byte root mp4 node (real node `01a0a47b-…` in
+  `Videos/`, 53,758,935 bytes, verified intact).
+- `PUT /api/v1/files/019ef60e-…/content` — `.syncignore` restored to its 23 bytes (`v10`).
+- Client state: local `20231201_125549.mp4` moved to `~/synctray/Videos/`, its `FileRecords` row
+  re-pointed to the new path; blocked `README.md` `PendingOperations` row deleted; three stale
+  upload sessions cleared by the engine on startup.
+- `StorageMode` set to **DownloadAll (0)** — the mount is disabled on Linux until the defects below
+  are fixed. Restarted: tree `200`, `ScanLocalDirectory … 0 queued`, `LocalQueued=0`, `RemoteChanges=1`
+  (the bogus delete) applied as a no-op, SSE reconnected.
+
+### Defects to fix before re-enabling FilesOnDemand on Linux
+
+1. `DotNetCloudFuseOperations.GetAttr` returns `st_size = 0` and `mtime = now` for every file —
+   `FileRecords` has no size column, so the mount cannot report real sizes and every scan sees a
+   modification.
+2. `Read` hydrates only when `HydrationState == CloudOnly`; records from DownloadAll stay
+   `Hydrated`, so an uncached read returns `EIO` and feeds a 0-byte upload.
+3. Mode switch does not convert existing records to `CloudOnly`, so `CreatePlaceholdersAsync`
+   never refreshes them.
+4. `SyncEngine` must not scan/upload the mount in FilesOnDemand mode (metadata-only sync).
+
+### Lesson
+
+Never flip `StorageMode` to FilesOnDemand on a context whose `FileRecords` were built by
+DownloadAll until (1)–(3) are fixed; the combination can enqueue 0-byte uploads over server
+files. The engine's "sync root looks empty" guard and the server's `FILE_READ_ONLY` protection are
+the only reasons this was not worse.
+
+### ✅ Update (2026-12-14) — fixed in 0.8.2 (uncommitted)
+
+- **`ls` hang:** `DotNetCloudFuseOperations` called `File.Exists`/`File.ReadAllBytes`/`File.Move`
+  on paths inside its own mount; the kernel queued the request back to the daemon, which blocked
+  in `request_wait_answer` forever. New `VfsContentStore` keeps hydrated/edited bytes in
+  `<DataDirectory>/vfs-content` (node-id key or path hash, containment-guarded); `GetAttr` uses
+  the recorded `FileSize`/mtime; `Read` hydrates when the content is not cached.
+- **Hydration:** used the DI `IChunkedTransferClient` (no `BaseAddress`) → `InvalidOperationException:
+  An invalid request URI…`. `SyncContext` now carries the context's authenticated transfer client
+  (`ISyncContextManager.GetTransferClientAsync`).
+- **Crash recovery:** a SIGKILLed daemon leaves the mount; engines then failed with
+  `IOException: The file '/home/benk/synctray' already exists`. `StaleMountCleanup.TryDetach` now
+  runs before `LoadContextsAsync` (lazy unmount, then abort the connection via
+  `/sys/fs/fuse/connections/<id>/abort`). `auto_unmount` was added and unmount falls back to `-uz`.
+- **Tests:** Client.Core **339 pass / 0 fail** (new `VfsContentStoreTests`, updated FUSE tests).
+- **Live:** `ls` returns; `cat README.md` = 794 bytes via hydration; `Videos/` lists real sizes;
+  sync pass `LocalQueued=0`; SIGKILL → restart logs `Detected a stale FUSE mount … detaching it`
+  and starts normally.
+
+---
+
 ## Archived: Server agent (`cloud.kimball.home`) — supervisor health-loop fix deployed (2026-12-13)
 
 **Status:** fixed, tested, deployed and live-verified ✅ — **not committed**, awaiting operator approval · **Branch:** `fix/sync-client` · **Production host:** `cloud` (SQL Server) · **Deploy:** `deploy.sh --force --verify`, 10/10 targets, all assembly hashes verified, elapsed 322 s

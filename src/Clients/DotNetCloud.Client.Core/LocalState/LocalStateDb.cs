@@ -127,6 +127,8 @@ public sealed class LocalStateDb : ILocalStateDb
             existing.SyncStateTag = record.SyncStateTag;
             existing.PosixMode = record.PosixMode;
             existing.LinkTarget = record.LinkTarget;
+            existing.HydrationState = record.HydrationState;
+            existing.FileSize = record.FileSize;
         }
         await ctx.SaveChangesAsync(cancellationToken);
     }
@@ -210,6 +212,8 @@ public sealed class LocalStateDb : ILocalStateDb
                 existing.SyncStateTag = record.SyncStateTag;
                 existing.PosixMode = record.PosixMode;
                 existing.LinkTarget = record.LinkTarget;
+                existing.HydrationState = record.HydrationState;
+                existing.FileSize = record.FileSize;
             }
         }
         await ctx.SaveChangesAsync(cancellationToken);
@@ -859,6 +863,13 @@ public sealed class LocalStateDb : ILocalStateDb
         if (!fileRecordCols2.Contains("HydrationState"))
             await ExecuteNonQueryAsync(conn,
                 "ALTER TABLE FileRecords ADD COLUMN HydrationState INTEGER NOT NULL DEFAULT 0",
+                cancellationToken);
+
+        // Add FileSize column to FileRecords — the FUSE provider reports st_size from it for
+        // cloud-only placeholders (without it every placeholder looks like a 0-byte file).
+        if (!fileRecordCols2.Contains("FileSize"))
+            await ExecuteNonQueryAsync(conn,
+                "ALTER TABLE FileRecords ADD COLUMN FileSize INTEGER NULL",
                 cancellationToken);
     }
 

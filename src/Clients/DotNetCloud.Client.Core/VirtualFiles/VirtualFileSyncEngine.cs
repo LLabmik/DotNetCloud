@@ -88,19 +88,13 @@ public sealed class VirtualFileSyncEngine : IAsyncDisposable
     /// </summary>
     public async Task SyncAsync(SyncContext context, CancellationToken cancellationToken = default)
     {
-        if (_settings.StorageMode == VirtualFileStorageMode.FilesOnDemand)
-        {
-            _logger.LogDebug("Running metadata-only sync for {DisplayName}", context.DisplayName);
-            // In Phase 2, the metadata-only sync delegates placeholder creation to the VFS provider.
-            // The full content-download path is handled by the inner engine when appropriate.
-            // Placeholder creation will be fully integrated with the sync pipeline in Phase 3/4.
-            await _inner.SyncAsync(context, cancellationToken);
-        }
-        else
-        {
-            _logger.LogDebug("Running full-content sync for {DisplayName}", context.DisplayName);
-            await _inner.SyncAsync(context, cancellationToken);
-        }
+        // The inner engine implements the mode: in FilesOnDemand it skips the local scan,
+        // materialises remote files as placeholders and leaves hydration to the provider.
+        _logger.LogDebug(
+            "Running {Mode} sync for {DisplayName}",
+            _settings.StorageMode == VirtualFileStorageMode.FilesOnDemand ? "metadata-only" : "full-content",
+            context.DisplayName);
+        await _inner.SyncAsync(context, cancellationToken);
     }
 
     /// <summary>

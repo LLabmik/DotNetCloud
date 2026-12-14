@@ -1,6 +1,7 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-12-13 (**✅ COMPLETE — production `cloud.kimball.home` recovered: the core was
+Last updated: 2026-12-14 (**ACTIVE — server: `chat`, `about` and `ai` module processes report
+`processStatus: Failed`; see the Active Handoff at the top of this document.**) — earlier: 2026-12-13 (**✅ COMPLETE — production `cloud.kimball.home` recovered: the core was
 restarted (immediate recovery) and the durable supervisor fix is deployed from `fix/sync-client`
 (`deploy.sh --force --verify`, 10/10 targets, all assembly hashes verified). Both supervisor loops
 now catch per-iteration failures and are restarted if they ever end, so a transient database error
@@ -11,6 +12,65 @@ fix deployed (2026-12-13)*. Client side: SyncTray 0.8.1 fixes the Linux FUSE mou
 live-verified.**) — earlier: 2026-11-30 (**✅ COMPLETE — production `cloud.kimball.home` is on the slimmer repackaged optional modules: `ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2, `photos` 2.1.1, `tracks` 2.0.2 — all `● Enabled Store Active`, `/health/ready` Healthy 14/14, module binary dirs ≈250 MB smaller. `dotnetcloud.example` 1.1.2 is deliberately **not** installed on prod (moderator instruction). Packaging only — no core deploy, no source change. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)*.** Earlier — **✅ COMPLETE — production `cloud.kimball.home` runs the module lifecycle handshake (`main` @ `2cac6601`, deploy 10/10 targets, `/health/ready` Healthy 15/15) and `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 are installed from the store and both hosts initialize successfully. Closed brief kept for history: ACTIVE HANDOFF — production, `cloud.kimball.home`: deploy a core that contains the module lifecycle handshake (the fix is in no tag — `main` @ `7d5b8217` or newer) and then install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store. The brief carries every lesson from the `mint22` run: pin `--version`, always pass `-y`, drop `store-cache/index` first, and never use `module dev --restore` to clear dev state.** Earlier — **✅ COMPLETE — `mint22` now runs `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 installed from the store (Trust: Store, sandbox Active), the lifecycle handshake is confirmed in the journal, `/health/ready` is 15/15 Healthy, and the unsigned dev builds are gone. Earlier the same day — HANDED OFF — the module store carried `dotnetcloud.ai` 2.0.3 and `dotnetcloud.example` 1.1.1, rebuilt with the missing `IEventBus` registration, signed with `store-2027`, verified, and live on `modules.dotnetcloud.net` (6 modules / 17 versions; the served `index.json` + `.sig` are byte-identical to the signed catalogue and a downloaded package re-verifies). Catalogue committed and pushed. **Handed off to `mint22`:** install both from the store, drop the unsigned dev builds, confirm the lifecycle handshake. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on branch `fix/security-followups` (cut from `fix/security-p0` @ `9319c808`), not yet committed: the video HLS controller regression test (7 cases, mutation-checked — the last unproven P0 finding is now proven), the two background-work refactors (notify-class jobs now delivered by the core via a real `PublishEvent`; email sync now core-driven with a core-signed user assertion), and the manual email sync ownership check. Build clean, 22/22 test assemblies green, deployed 15/15 targets, `/health/ready` 14/14, live-verified. Open: operator TMDB key rotation, and an "email only" reminder still raises in-app. Batch 1 (P0 workstreams 1–3) is archived.** Earlier: 2026-10-25 (**✅ BATCH 1 IMPLEMENTED — security audit remediation, P0 workstreams 1–3, on branch `fix/security-p0`, not yet committed.** Still open: the video HLS controller regression test (code landed, unproven) and the operator's rotation of the exposed TMDB key. Full per-fingerprint result, deviations and deploy implications are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-11 (**✅ COMPLETE — the client agent (`monolith`) finished the final on-device verification of the five WOPI findings on `R5CWC356B2K` against `cloud.dotnetcloud.net` (v0.6.13): item 4 ✅ — `_DotNetCloud → Shared With Me` now lists the direct shares (`ShareTest.docx`, `Test.docx`) and opens `ShareTest.docx` view-only (Collabora's Read-only badge, token `CanWrite:false`); item 5 ✅ — a byte-identical `PutFile` left the counter at `23_…` with only the ticks advancing, while a real edit still went `22` → `23`. No open items on either side.** Server (2026-10-11, `cloud.kimball.home`): the WOPI host's leftover `Console.Error` debug spam removed; `Size` vs `contents` explained as a read-race across a concurrent save; the global `(file,user)` session cap documented + 503-tested; the `_DotNetCloud → Shared With Me` folder now lists **direct user shares**; and a byte-identical `PutFile` no longer creates a `FileVersion` — all live-verified on `cloud.dotnetcloud.net` (deploy 15/15). Earlier: 2026-09-28 (**Android chat composer enforces the admin-configured message length — ✅ COMPLETE on both sides (2026-09-28).** The server exposes `GET /api/v1/chat/limits` (deployed on mint22 dev; re-probed from `monolith`: the real route answers `401` vs a bogus route's `404`), and the Android composer half was implemented and **on-device verified** on R5CWC356B2K by `monolith` — typing or pasting past `maxMessageLength` is impossible (60 characters typed into a limit of 50 stopped at exactly 50 with the counter reading `50 / 50`), a message at exactly the limit sends, the `used / max` counter renders above the composer bar, and a 404 falls back to the built-in `10000 / 10 / 10` (`GetChatLimitsAsync HTTP 404 … using built-in defaults`). Android tests 466 pass / 1 skip; arm64 Debug build 0 warnings. **No open items** — recorded in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. Earlier (2026-09-27): **✅ Calendar reminder dispatch** — the server half is deployed and verified on `cloud.kimball.home` (long-lead scan window proven live on a 6.7-day-out event) and a pre-existing defect was fixed in the same pass (the Calendar host never sent the `module-id` gRPC header, so **no calendar reminder had ever reached the bell**); the **Android reminder duplicate-alert fix** passed its on-device E2E on R5CWC356B2K (one alert per reminder at its trigger time, the real time remaining in the body, no repeats after a resync / boot / SignalR reconnect, and deleting an event cancels its armed alarm). Earlier (2026-09-19): **Android chat alerts** — the app's own conditional poll of `GET /api/v1/chat/alerts` is the whole transport (no companion app, no third-party push service, no Google, no foreground service), deployed and verified end-to-end including the phone-side `304` and the core-proxy `If-None-Match` fix; plus the Notes folder picker and SyncTray `0.6.7`. Full records: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
+
+## ACTIVE HANDOFF — Server agent (`cloud.kimball.home`, production): `chat`, `about` and `ai` module processes are `Failed` (2026-12-14)
+
+**Status:** ⏳ open — read-only diagnosis first; restart the core only if the journal shows the
+modules are stuck (`processStatus: Failed` is terminal until the host restarts).
+
+### Symptom (observed by the client agent — `mint-OptiPlex-7010`)
+
+- `GET /health/ready` → **503**; `modules-aggregate` reports `dotnetcloud.chat`,
+  `dotnetcloud.about` and `dotnetcloud.ai` as `processStatus: Failed` — "not available for
+  health check".
+- At `00:21:28–00:22:34` local a module-level restart was visible from the client: 12 × `503` on
+  `GET /api/v1/files/{nodeId}/chunks`, two hydration failures, and the Files SSE stream dropped
+  and reconnected at `00:22:34`. `dotnetcloud.files` is `Running`/`Healthy` again and
+  `/api/v1/files/...` answers **401**.
+- Music, Calendar, Video, Notes and Contacts were briefly `Unhealthy` (gRPC health failed) around
+  `00:22` and are `Healthy` again.
+- No `502`, connection-refused or TLS failures were seen — the **core process did not appear to
+  restart**. `chat` and `about` were `Running` at `00:13`, so the supervisor did (re)start them
+  and they failed to come up.
+- Client impact: none now. Sync and file hydration work; the earlier Videos open errors were the
+  transient `503`s. `ai` stays Failed until its Ollama host is reachable — not part of this ask.
+
+### What to check on the server (read-only)
+
+```bash
+sudo dotnetcloud module list
+systemctl status dotnetcloud --no-pager
+sudo journalctl -u dotnetcloud --since "2026-12-14 00:10" --no-pager \
+  | grep -nE "chat|about|ai|module (start|initial|fail|exit)|BackgroundService|Supervisor|Health monitor" \
+  | tail -80
+curl -fsS http://127.0.0.1:5080/health/ready | python3 -m json.tool | head -60
+```
+
+Look for the module start exception (`did not complete initialization`, `no service for type`,
+port bind failures, DB/SQL exceptions), whether the supervisor is retrying
+(`RestartPending` / restart counts), and whether `processStatus: Failed` is terminal.
+
+### Acceptance
+
+- ✓ `dotnetcloud module list` shows `chat` and `about` `● Enabled … Active`.
+- ✓ `/health/ready` 200 with every expected module `Running` (`ai` may stay Degraded/Failed while
+  Ollama is unreachable; its note is expected).
+- ✓ `/api/v1/chat/...` returns `401` unauthenticated (not `503`).
+- ✓ The root-cause exception and whether a core restart was required are recorded in a Result
+  section below.
+
+### Do not
+
+- Do not reinstall or downgrade module packages unless the journal shows a bad package.
+- Do not change the client for this; the client half (0.8.2 files-on-demand) is complete and
+  awaiting operator commit.
+- Do not rewrite history or commit on the operator's behalf.
+
+### On completion
+
+Append a **Result** section with the journal excerpt, final `module list` state and the
+`/health/ready` output; move this brief to `CLIENT_SERVER_MEDIATION_ARCHIVE.md` and mark the top
+line complete.
 
 ## ✅ COMPLETED HANDOFF — Server agent (`cloud.kimball.home`, production): the module supervisor's health loop has stopped — every module API is 503 (2026-12-13)
 
@@ -142,6 +202,53 @@ dotnetcloud module list
 - One side effect of 0.8.1: OAuth tokens are stored with a per-install key (audit change), so the
   token written by the pre-audit 0.8.0 auto-update cannot be decrypted. The client discards it and
   the user signs in once more after the server is restored.
+- **✅ Client-side confirmation (2026-12-13, client agent — `mint-OptiPlex-7010`):** pulled the
+  branch at `58f1b701` (client fix `1a8b455e` + server fix `58f1b701`, both committed by the
+  operator). The desktop client log showed the last `503` at `23:29:20` and `401` from `23:29:41`
+  onward (94 occurrences) — the proxy now reaches the Files module, so the server half is
+  confirmed from the client side. The FUSE mount was live at `~/synctray` and listed the server
+  tree. **The one-time re-sign-in was then completed** (`Re-authentication succeeded`, `23:36:34`,
+  `updated 1 context(s)`), which resolved the 401s.
+- **⚠️ Files-On-Demand incident + repair (2026-12-13, client agent — `mint-OptiPlex-7010`):** with
+  the mount working (first time on this host) and `StorageMode=FilesOnDemand`, the sync engine
+  read every placeholder as a 0-byte, freshly-modified file and uploaded empty content in one
+  pass: `.syncignore` was truncated to 0 bytes and a bogus 0-byte `20231201_125549.mp4` **root**
+  node was created. **No user data was lost** — the real 53,758,935-byte video already lived in
+  `Videos/` and is intact; the mass-deletion guard refused 115 of 118 tracked deletions, and the
+  `README.md` upload was rejected by `FILE_READ_ONLY`. Repaired: the bogus node deleted,
+  `.syncignore` restored (23 bytes, `v10`), local state aligned (mp4 record re-pointed to
+  `Videos/`, blocked README upload cleared), the client set to **DownloadAll** (`StorageMode 0`)
+  and restarted — tree `200`, `0` queued uploads/deletions, SSE connected.
+  **FilesOnDemand defects to fix before re-enabling on Linux:** (1) `DotNetCloudFuseOperations.GetAttr`
+  reports `st_size = 0` and `mtime = now` for every file (`FileRecords` has no size column), so
+  `SyncEngine`'s scan misreads the tree as modified; (2) `Read` hydrates only when
+  `HydrationState == CloudOnly`, but pre-existing DownloadAll records stay `Hydrated` — an
+  uncached read returns `EIO` and feeds a 0-byte upload; (3) records are not converted to
+  `CloudOnly` when the mode switches, so placeholder creation does not refresh them; (4) the
+  engine must not treat the mount as a local-change source in FilesOnDemand mode (metadata-only
+  sync).
+- **✅ Fixed in 0.8.2 (2026-12-14, client agent — `mint-OptiPlex-7010`, uncommitted):** all four
+  defects are closed. **Root cause of the hanging `ls`:** the FUSE callbacks called
+  `File.Exists`/`File.ReadAllBytes`/`File.Move`/`File.WriteAllBytes` on paths *inside their own
+  mount*, so the kernel queued the request back to the single-threaded daemon and every access
+  blocked forever in `request_wait_answer`. Content now lives in `VfsContentStore`
+  (`<DataDirectory>/vfs-content`, keyed by node id or a path hash, with a path-containment
+  guard); `GetAttr` reports `FileSize`/recorded mtime; `Read` hydrates whenever content is not
+  cached. Hydration also used the DI `IChunkedTransferClient` whose `HttpClient` has no base
+  address (`An invalid request URI…`), so `SyncContext` now carries the context's authenticated
+  transfer client (`ISyncContextManager.GetTransferClientAsync`). A mount left by a killed daemon
+  made engines fail to start (`CreateDirectory` → "already exists"), so
+  `StaleMountCleanup.TryDetach` now runs **before** `LoadContextsAsync` (lazy unmount + abort of
+  the connection from `/proc/self/mountinfo` + `/sys/fs/fuse/connections/<id>/abort`); the mount
+  also requests `auto_unmount` and unmount falls back to `-uz`. Tests **339 pass**; verified live:
+  `ls` returns, `cat README.md` = 794 bytes via hydration, `Videos/` lists real sizes, sync pass
+  `LocalQueued=0`, and a SIGKILL → restart cycle logs "Detected a stale FUSE mount … detaching it"
+  and starts normally.
+- **Server-side observation (updated 2026-12-14 00:24, client agent — `mint-OptiPlex-7010`):**
+  this is now tracked as the **ACTIVE HANDOFF** at the top of this document — `dotnetcloud.chat`,
+  `dotnetcloud.about` and `dotnetcloud.ai` report `processStatus: Failed`; a module-level restart
+  was visible at `00:21:28–00:22:34` while the core stayed reachable. `dotnetcloud.files` is
+  `Running`/`Healthy` and `/api/v1/files/...` answers `401`.
 
 ## Archived Handoff — Server agent (`cloud.kimball.home`, production): installed the slimmer repackaged optional modules — ✅ COMPLETED (2026-11-30)
 
@@ -639,7 +746,13 @@ Archived context:
 - Both client and server agents work autonomously — they do NOT ask the moderator for context or permission.
 - Agents pull the branch specified in the relay message, read the **Active Handoff** section, and execute the work described there independently.
 - All actionable items, blockers, and technical details go directly in this document.
-- **Archived (server agent — `cloud.kimball.home`, 2026-12-13):** supervisor health-loop outage — **fixed + deployed + live-verified** on branch `fix/sync-client`: per-iteration exception handling in both supervisor loops, independent loop lifetimes with automatic restart, regression test, `deploy.sh --force --verify` 10/10 targets, `/health/ready` 200 with every module `Running`, `/api/v1/files/sync/tree` 401 (not 503). **Client side complete:** SyncTray 0.8.1 fixes the Linux FUSE mount and is live-verified. Commit pending operator approval. Full records in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
+- **Active (server agent — `cloud.kimball.home`, 2026-12-14):** `dotnetcloud.chat`,
+  `dotnetcloud.about` and `dotnetcloud.ai` report `processStatus: Failed`; `/health/ready` is 503.
+  Client evidence: a module-level restart at `00:21:28–00:22:34` (file-chunk 503s + Files SSE drop)
+  while the core stayed reachable (no 502/connection failures). Diagnose from the journal before
+  restarting; acceptance: chat/about `Active`, `/api/v1/chat/...` 401, `/health/ready` 200. Brief:
+  **ACTIVE HANDOFF** at the top of this document.
+- **Archived (server agent — `cloud.kimball.home`, 2026-12-13):** supervisor health-loop outage — **fixed + deployed + live-verified** on branch `fix/sync-client`: per-iteration exception handling in both supervisor loops, independent loop lifetimes with automatic restart, regression test, `deploy.sh --force --verify` 10/10 targets, `/health/ready` 200 with every module `Running`, `/api/v1/files/sync/tree` 401 (not 503). **Client side complete:** SyncTray 0.8.1 fixes the Linux FUSE mount and is live-verified. Committed by the operator as `1a8b455e` (client) + `58f1b701` (server); client-side 401 confirmation recorded in the completed handoff above. Full records in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 - **Archived (server agent — `cloud.kimball.home`, 2026-11-30):** the slimmer repackaged optional modules — **installed + verified** (`ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2, `photos` 2.1.1, `tracks` 2.0.2; all `● Enabled Store Active`, `Official` / `store-2027` trusted; `/health/ready` Healthy 14/14; binary dirs ≈250 MB smaller). **`dotnetcloud.example` 1.1.2 deliberately NOT installed on prod** (moderator instruction). Packaging only — no core deploy, no source change. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`; brief archived in the handoff doc.
 - **Archived (server agent — `cloud.kimball.home`, 2026-11-30):** production deploy of the **module lifecycle handshake** + store install of `dotnetcloud.ai` 2.0.3 / `dotnetcloud.example` 1.1.1 — **deployed + installed + verified** (`deploy.sh --force --verify` from `main` @ `2cac6601`, **10/10 targets**, handshake probe `0 → 2`; both packages `Official` / `store-2027` trusted; `AI module initialized successfully` + `Example module initialized successfully`, no `IEventBus` errors; `/health/ready` Healthy 15/15; both proxy routes `302`). `VERSION` still reports `0.7.4` (git describe — expected). No source change; docs update pending operator approval. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 - **Archived (server agent — `cloud.kimball.home`):** `feature/android-sync` — the five WOPI findings are **resolved + deployed + live-verified 2026-10-11** (deploy 15/15, `/health/ready` Healthy 14/14, v0.6.13): (1) the "flapping 404" was called a malformed probe URL (the token placed in the `{fileId}` segment — the `{fileId:guid}` route never matched), **not** a server fault; a well-formed header-less call returns `200`, a bogus token `401`; (2) `Size` vs `contents` is a read-race across a concurrent save (equal at any commit); (3) the `(file,user)` session cap stays **global** (a Collabora resource guard) and is now documented + 503-unit-tested; (4) the `_DotNetCloud → Shared With Me` folder now includes **direct user shares**; (5) a byte-identical `PutFile` no longer creates a `FileVersion`. Leftover `Console.Error` WOPI debug spam removed. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.

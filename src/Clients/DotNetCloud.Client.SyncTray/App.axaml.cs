@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using DotNetCloud.Client.Core;
 using DotNetCloud.Client.Core.Api;
 using DotNetCloud.Client.Core.Auth;
+using DotNetCloud.Client.Core.Platform.Linux;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Services;
 using DotNetCloud.Client.Core.Sync;
@@ -189,6 +190,14 @@ public partial class App : Application
 
         try
         {
+            // A killed run leaves a dead FUSE mount at the sync root, and the engine cannot
+            // start over it (CreateDirectory fails with "already exists"). Detach it first.
+            var persisted = await _syncManager.GetPersistedContextsAsync(cancellationToken);
+            foreach (var registration in persisted)
+            {
+                StaleMountCleanup.TryDetach(registration.LocalFolderPath, logger);
+            }
+
             await _syncManager.LoadContextsAsync(cancellationToken);
             logger.LogInformation("Sync context manager loaded.");
 
@@ -216,6 +225,7 @@ public partial class App : Application
                             FullScanInterval = reg.FullScanInterval,
                             UploadLimitKbps = reg.UploadLimitKbps,
                             DownloadLimitKbps = reg.DownloadLimitKbps,
+                            TransferClient = await _syncManager.GetTransferClientAsync(reg.Id, cancellationToken),
                         };
                         await _vfsEngine.VirtualFileProvider.InitializeAsync(syncContext, cancellationToken);
                     }

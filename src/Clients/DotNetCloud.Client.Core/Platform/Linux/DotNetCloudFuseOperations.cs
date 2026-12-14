@@ -28,6 +28,7 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
     private readonly IChunkedTransferClient _chunkedTransfer;
     private readonly VirtualFileSettings _settings;
     private readonly LruCacheManager _cache;
+    private readonly VfsContentStore _contentStore;
     private readonly ILogger<DotNetCloudFuseOperations> _logger;
 
     // Tracks files currently being hydrated to avoid duplicate downloads.
@@ -47,12 +48,14 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
         IChunkedTransferClient chunkedTransfer,
         VirtualFileSettings settings,
         LruCacheManager cache,
+        VfsContentStore contentStore,
         ILogger<DotNetCloudFuseOperations> logger)
     {
         _localStateDb = localStateDb ?? throw new ArgumentNullException(nameof(localStateDb));
         _chunkedTransfer = chunkedTransfer ?? throw new ArgumentNullException(nameof(chunkedTransfer));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
+        _contentStore = contentStore ?? throw new ArgumentNullException(nameof(contentStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -109,11 +112,7 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             }
             else
             {
-                var fileSize = record.ContentHash != null
-                    ? _cache.TryPeek(localPath, out var cached) && cached != null ? cached.Length : 0
-                    : 0;
-
-                stat = MakeFileStat(fileSize, tsNow);
+                stat = MakeFileStat(GetReportedSize(localPath, record), GetReportedModifiedTime(record, tsNow));
             }
 
             return PosixResult.Success;
@@ -124,6 +123,45 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             stat = default;
             return PosixResult.EIO;
         }
+    }
+
+    /// <summary>
+    /// Resolves the size reported to the kernel. Cached/hydrated content wins; otherwise the
+    /// size recorded at the last sync (server tree size) is used so placeholders do not look
+    /// like empty files.
+    /// </summary>
+    private long GetReportedSize(string localPath, LocalFileRecord record)
+    {
+        if (_cache.TryPeek(localPath, out var cached) && cached is not null)
+            return cached.Length;
+
+        // Never touch localPath here: it is inside this FUSE mount, and a callback that opens its
+        // own mount blocks forever waiting for a reply from itself.
+        try
+        {
+            if (_contentStore.TryGetLength(localPath, record.NodeId) is { } length)
+                return length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not stat backing content; using recorded size.");
+        }
+
+        return record.FileSize ?? 0;
+    }
+
+    /// <summary>
+    /// Resolves the modification time reported to the kernel. Using the recorded sync time
+    /// (instead of "now") keeps readers and the sync engine from treating every placeholder as
+    /// a freshly modified file.
+    /// </summary>
+    private static TimeSpec GetReportedModifiedTime(LocalFileRecord record, TimeSpec fallback)
+    {
+        if (record.LocalModifiedAt == default)
+            return fallback;
+
+        return new TimeSpec(new DateTimeOffset(
+            DateTime.SpecifyKind(record.LocalModifiedAt, DateTimeKind.Utc)));
     }
 
     private static FuseFileStat MakeDirectoryStat(TimeSpec ts)
@@ -201,7 +239,7 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 else
                 {
                     entryStat.st_mode = PosixFileMode.Regular | PosixFileMode.OwnerReadWrite | PosixFileMode.GroupRead | PosixFileMode.OthersRead;
-                    entryStat.st_size = 0; // Will be filled on getattr
+                    entryStat.st_size = record.FileSize ?? 0;
                 }
 
                 dirEntries.Add(new FuseDirEntry(
@@ -231,19 +269,15 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
 
         try
         {
-            // Trigger hydration if file is cloud-only and being opened for reading
             var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
             if (record == null)
                 return PosixResult.ENOENT;
 
-            if (record.HydrationState == HydrationState.CloudOnly ||
-                record.HydrationState == HydrationState.Downloading)
-            {
-                // Hydrate synchronously - this blocks the FUSE thread
-                var hydrationResult = HydrateFileSync(localPath, record.NodeId);
-                if (hydrationResult != PosixResult.Success)
-                    return hydrationResult;
-            }
+            // Load content up front (cache → backing file → server) so a read that follows
+            // an open never fails with EIO for a record that is marked Hydrated but whose
+            // content is not in the in-memory cache yet.
+            if (record.SyncStateTag != "Directory" && TryLoadContent(localPath, record) is null)
+                return PosixResult.EIO;
 
             fileInfo.Context = localPath;
             return PosixResult.Success;
@@ -269,27 +303,13 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
 
         try
         {
-            // Try to get from cache
-            var data = _cache[localPath];
+            var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
+            if (record == null)
+                return PosixResult.ENOENT;
+
+            var data = TryLoadContent(localPath, record);
             if (data == null)
-            {
-                // Not in cache - check if we need to hydrate
-                var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
-                if (record == null)
-                    return PosixResult.ENOENT;
-
-                if (record.HydrationState == HydrationState.CloudOnly)
-                {
-                    var hydrationResult = HydrateFileSync(localPath, record.NodeId);
-                    if (hydrationResult != PosixResult.Success)
-                        return hydrationResult;
-
-                    data = _cache[localPath];
-                }
-
-                if (data == null)
-                    return PosixResult.EIO;
-            }
+                return PosixResult.EIO;
 
             if (position >= data.Length)
             {
@@ -341,20 +361,26 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             _cache[localPath] = newData;
             writtenLength = buffer.Length;
 
-            // The cache is memory only. Without writing the bytes to the real path the queued
-            // upload (and the next process start) would read the previous content.
-            PersistToDisk(localPath, newData);
-
             // Mark file as modified — queue pending upload
             var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
+
+            // Persist outside the mount: writing localPath would re-enter this FUSE connection.
+            PersistToDisk(localPath, record?.NodeId ?? Guid.Empty, newData);
+
             if (record != null)
             {
                 record.HydrationState = HydrationState.Hydrated;
                 record.ContentHash = null; // Invalidate hash — needs re-upload
+                record.FileSize = newData.Length;
+                record.LocalModifiedAt = DateTime.UtcNow;
                 _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
 
                 _localStateDb.QueueOperationAsync(_dbPath,
-                    new PendingUpload { LocalPath = localPath, NodeId = record.NodeId }).GetAwaiter().GetResult();
+                    new PendingUpload
+                    {
+                        LocalPath = localPath,
+                        NodeId = record.NodeId == Guid.Empty ? null : record.NodeId,
+                    }).GetAwaiter().GetResult();
             }
 
             return PosixResult.Success;
@@ -382,22 +408,24 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             var record = new LocalFileRecord
             {
                 LocalPath = localPath,
-                NodeId = Guid.CreateVersion7(),
+                // No server node yet — the upload path creates one and stores its id on completion.
+                NodeId = Guid.Empty,
                 SyncStateTag = "Pending",
                 HydrationState = HydrationState.Hydrated,
                 LastSyncedAt = DateTime.UtcNow,
                 LocalModifiedAt = DateTime.UtcNow,
+                FileSize = 0,
             };
 
             _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
 
-            // Initialize empty content in cache and on disk so the upload reads real bytes.
+            // Initialize empty content in the backing store so the upload reads real bytes.
             _cache[localPath] = [];
-            PersistToDisk(localPath, []);
+            PersistToDisk(localPath, Guid.Empty, []);
 
             // Queue upload
             _localStateDb.QueueOperationAsync(_dbPath,
-                new PendingUpload { LocalPath = localPath, NodeId = record.NodeId }).GetAwaiter().GetResult();
+                new PendingUpload { LocalPath = localPath }).GetAwaiter().GetResult();
 
             fileInfo.Context = localPath;
             return PosixResult.Success;
@@ -423,8 +451,9 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             if (record == null)
                 return PosixResult.ENOENT;
 
-            // Remove from cache
+            // Remove from cache and backing store
             _cache.Remove(localPath);
+            _contentStore.Delete(localPath, record.NodeId);
 
             // Queue delete for server propagation
             _localStateDb.QueueOperationAsync(_dbPath,
@@ -466,12 +495,9 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 _cache.Remove(fromLocal);
             }
 
-            // Move the on-disk copy when it exists (the file may be hydration-on-demand only).
-            if (File.Exists(fromLocal))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(toLocal)!);
-                File.Move(fromLocal, toLocal, overwrite: true);
-            }
+            // Move the cached content when it exists; the mount itself is never touched from a
+            // FUSE callback (that would deadlock against this connection).
+            _contentStore.Move(fromLocal, toLocal, record.NodeId);
 
             // UpsertFileRecordAsync looks records up by path, so renaming must update by node id
             // (an upsert at the new path would insert a second row with the same primary key).
@@ -484,7 +510,11 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
 
             // Queue rename operation via delete + upload
             _localStateDb.QueueOperationAsync(_dbPath,
-                new PendingUpload { LocalPath = toLocal, NodeId = record.NodeId }).GetAwaiter().GetResult();
+                new PendingUpload
+                {
+                    LocalPath = toLocal,
+                    NodeId = record.NodeId == Guid.Empty ? null : record.NodeId,
+                }).GetAwaiter().GetResult();
 
             return PosixResult.Success;
         }
@@ -508,7 +538,8 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             var record = new LocalFileRecord
             {
                 LocalPath = localPath,
-                NodeId = Guid.CreateVersion7(),
+                // No server node yet — the sync engine creates the folder and stores its id.
+                NodeId = Guid.Empty,
                 SyncStateTag = "Directory",
                 HydrationState = HydrationState.Hydrated,
                 LastSyncedAt = DateTime.UtcNow,
@@ -517,9 +548,9 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
 
             _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
 
-            // Queue create for server
+            // Queue create for server (handled as a folder create by the sync engine)
             _localStateDb.QueueOperationAsync(_dbPath,
-                new PendingUpload { LocalPath = localPath, NodeId = record.NodeId }).GetAwaiter().GetResult();
+                new PendingUpload { LocalPath = localPath }).GetAwaiter().GetResult();
 
             return PosixResult.Success;
         }
@@ -588,8 +619,26 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 _cache[localPath] = extended;
             }
 
+            // A truncate is a content change (e.g. `> file` or O_TRUNC); without the local scan
+            // in FilesOnDemand mode nothing else would queue the upload.
+            var record = _localStateDb.GetFileRecordAsync(_dbPath, localPath).GetAwaiter().GetResult();
+
             if (_cache[localPath] is { } cachedData)
-                PersistToDisk(localPath, cachedData);
+                PersistToDisk(localPath, record?.NodeId ?? Guid.Empty, cachedData);
+            if (record != null && record.SyncStateTag != "Directory")
+            {
+                record.HydrationState = HydrationState.Hydrated;
+                record.ContentHash = null;
+                record.FileSize = _cache[localPath]?.Length ?? size;
+                record.LocalModifiedAt = DateTime.UtcNow;
+                _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
+                _localStateDb.QueueOperationAsync(_dbPath,
+                    new PendingUpload
+                    {
+                        LocalPath = localPath,
+                        NodeId = record.NodeId == Guid.Empty ? null : record.NodeId,
+                    }).GetAwaiter().GetResult();
+            }
 
             return PosixResult.Success;
         }
@@ -776,6 +825,34 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             : Path.Combine(_syncRootPath, normalized);
     }
 
+    /// <summary>
+    /// Loads a file's content, in order: in-memory cache → backing file on disk (hydrated content
+    /// lives behind the mount) → on-demand download. Returns <see langword="null"/> only when the
+    /// content cannot be obtained, so callers can surface EIO instead of silently reading zero bytes.
+    /// </summary>
+    private byte[]? TryLoadContent(string localPath, LocalFileRecord record)
+    {
+        var cached = _cache[localPath];
+        if (cached is not null)
+            return cached;
+
+        try
+        {
+            if (_contentStore.TryRead(localPath, record.NodeId) is { } bytes)
+            {
+                _cache[localPath] = bytes;
+                return bytes;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not read backing content; falling back to download.");
+        }
+
+        var result = HydrateFileSync(localPath, record.NodeId);
+        return result == PosixResult.Success ? _cache[localPath] : null;
+    }
+
     private PosixResult HydrateFileSync(string localPath, Guid nodeId)
     {
         // Use per-file semaphore to prevent duplicate downloads
@@ -825,13 +902,16 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             contentStream.CopyTo(ms);
             var data = ms.ToArray();
 
-            // Store in cache
+            // Store in cache and on the backing file so the content survives a restart and the
+            // upload path always reads real bytes.
             _cache[localPath] = data;
+            PersistToDisk(localPath, nodeId, data);
 
-            // Update hydration state
+            // Update hydration state and the recorded size (GetAttr reports it to the kernel).
             if (record != null)
             {
                 record.HydrationState = HydrationState.Hydrated;
+                record.FileSize = data.Length;
                 _localStateDb.UpsertFileRecordAsync(_dbPath, record).GetAwaiter().GetResult();
             }
 
@@ -850,32 +930,11 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
     }
 
     /// <summary>
-    /// Writes the current in-memory content to the backing file so the queued upload — and any
-    /// later process start — reads the bytes the user actually edited, rather than the previous
-    /// content.
+    /// Writes the current content into the backing store outside the mount so the queued upload —
+    /// and any later process start — reads the bytes the user actually edited.
     /// </summary>
-    private static void PersistToDisk(string localPath, byte[] data)
-    {
-        var directory = Path.GetDirectoryName(localPath);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var tempPath = localPath + ".dnctmp";
-        try
-        {
-            File.WriteAllBytes(tempPath, data);
-            File.Move(tempPath, localPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); }
-                catch (IOException) { /* best effort */ }
-                catch (UnauthorizedAccessException) { /* best effort */ }
-            }
-        }
-    }
+    private void PersistToDisk(string localPath, Guid nodeId, byte[] data)
+        => _contentStore.Write(localPath, nodeId, data);
 }
 
 #endif

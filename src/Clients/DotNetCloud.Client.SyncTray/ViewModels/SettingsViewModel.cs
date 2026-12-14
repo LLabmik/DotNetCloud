@@ -449,7 +449,8 @@ public sealed class SettingsViewModel : ViewModelBase
                 _ = ShowModeSwitchConfirmationAsync(
                     "Switch to Files On-Demand",
                     "Unpinned files will become online-only placeholders. " +
-                    "Local content will be freed as space is needed.",
+                    "Local content will be freed as space is needed. " +
+                    "Restart DotNetCloud Sync to apply the change.",
                     async () =>
                     {
                         _vfsSettings.StorageMode = value;

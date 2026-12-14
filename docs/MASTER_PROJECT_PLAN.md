@@ -12,6 +12,21 @@
 
 ---
 
+> **Recent fix (2026-12-14, branch `fix/sync-client`):** **Linux Files-On-Demand is safe again — no more
+> 0-byte uploads and no more hanging `ls`.** The FUSE operations layer called `File.Exists`,
+> `File.ReadAllBytes`, `File.Move` and `File.WriteAllBytes` on paths inside its own mount; the kernel
+> queued those requests back to the single-threaded daemon, which then waited for itself
+> (`request_wait_answer`), so `ls`/`stat` never returned; the same empty reads had produced 0-byte
+> uploads over server files. Content now lives in `VfsContentStore`
+> (`<DataDirectory>/vfs-content`, node-id key or path hash, containment-guarded), `GetAttr` reports the
+> recorded size/mtime, and `Read` hydrates whenever content is not cached. Hydration now uses the
+> context's authenticated transfer client (`SyncContext.TransferClient`), fixing "An invalid request
+> URI…". A mount left by a killed daemon made engines fail to start, so `StaleMountCleanup.TryDetach`
+> runs before `LoadContextsAsync` (lazy unmount + FUSE connection abort), `auto_unmount` is requested
+> and unmount falls back to `-uz`. Version 0.8.2; Client.Core **339 pass / 0 fail**; live-verified
+> (`ls` returns, `cat README.md` = 794 bytes via hydration, sync `LocalQueued=0`, SIGKILL → restart
+> self-heals). Uncommitted, pending operator approval.
+
 > **Recent fix (2026-12-13, branch `fix/sync-client`):** **The Linux desktop client's FUSE mount works on
 > hosts that carry only the FUSE 3 runtime package.** The mount declared `DllImport("fuse3")`, which the
 > runtime probes as `libfuse3.so` — a name only `libfuse3-dev` provides; every mount since at least

@@ -8,6 +8,7 @@ using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.SyncIgnore;
 using DotNetCloud.Client.Core.Transfer;
+using DotNetCloud.Client.Core.VirtualFiles;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Client.Core.Sync;
@@ -26,6 +27,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<SyncContextManager> _logger;
+    private readonly VirtualFileSettings? _virtualFileSettings;
 
     // Dictionary is protected by _lock after startup.
     // LoadContextsAsync is called once before IPC server starts (no lock needed there).
@@ -61,11 +63,13 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     public SyncContextManager(
         IHttpClientFactory httpClientFactory,
         ILoggerFactory loggerFactory,
-        ILogger<SyncContextManager> logger)
+        ILogger<SyncContextManager> logger,
+        VirtualFileSettings? virtualFileSettings = null)
     {
         _httpClientFactory = httpClientFactory;
         _loggerFactory = loggerFactory;
         _logger = logger;
+        _virtualFileSettings = virtualFileSettings;
 
         _dataRoot = GetSystemDataRoot();
         _registryPath = Path.Combine(_dataRoot, "contexts.json");
@@ -153,6 +157,27 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         try
         {
             return _contexts.Values.Select(c => c.Registration).ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<SyncContextRegistration>> GetPersistedContextsAsync(
+        CancellationToken cancellationToken = default)
+        => await LoadRegistrationsAsync(cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<IChunkedTransferClient?> GetTransferClientAsync(
+        Guid contextId,
+        CancellationToken cancellationToken = default)
+    {
+        await _lock.WaitAsync(cancellationToken);
+        try
+        {
+            return _contexts.TryGetValue(contextId, out var running) ? running.Transfer : null;
         }
         finally
         {
@@ -761,6 +786,10 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         SyncContextRegistration registration,
         CancellationToken cancellationToken)
     {
+        // Create the engine first so the context can carry its authenticated transfer client
+        // (files-on-demand hydration downloads through it).
+        var (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync) = CreateEngine(registration);
+
         var syncContext = new SyncContext
         {
             Id = registration.Id,
@@ -775,10 +804,10 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             DownloadLimitKbps = registration.DownloadLimitKbps,
             ServerFolderId = registration.ServerFolderId,
             ServerFolderDisplayPath = registration.ServerFolderDisplayPath,
+            TransferClient = transfer,
         };
 
         var stateDatabasePath = Path.Combine(registration.DataDirectory, "state.db");
-        var (engine, conflictResolver, stateDb, apiClient, selectiveSync) = CreateEngine(registration);
 
         // Keep this context from syncing remote subtrees owned by sibling scoped contexts.
         engine.ExcludedServerFolderIds = ComputeExcludedFolderIds(registration);
@@ -873,6 +902,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             Engine = engine,
             StateDb = stateDb,
             ApiClient = apiClient,
+            Transfer = transfer,
             SelectiveSync = selectiveSync,
         };
 
@@ -944,7 +974,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         }
     }
 
-    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, SelectiveSyncConfig selectiveSync) CreateEngine(
+    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, IChunkedTransferClient transfer, SelectiveSyncConfig selectiveSync) CreateEngine(
         SyncContextRegistration registration)
     {
         var tokenStore = CreateTokenStore(registration.DataDirectory);
@@ -1044,10 +1074,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             streamListener)
         {
             DeviceId = deviceId,
-            InitialSyncOnStartup = true
+            InitialSyncOnStartup = true,
+            VirtualFileMode = _virtualFileSettings?.StorageMode == VirtualFileStorageMode.FilesOnDemand,
         };
 
-        return (engine, conflictResolver, stateDb, apiClient, selectiveSync);
+        return (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync);
     }
 
     private async Task MigrateLegacySelectiveSyncAsync(
@@ -1559,6 +1590,9 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
 
         /// <summary>Null when the engine failed to start (context is offline).</summary>
         public IDotNetCloudApiClient? ApiClient { get; init; }
+
+        /// <summary>Per-context authenticated transfer client; null when offline.</summary>
+        public IChunkedTransferClient? Transfer { get; init; }
 
         /// <summary>Selective sync rules used by the running engine and persisted config file.</summary>
         public required ISelectiveSyncConfig SelectiveSync { get; init; }

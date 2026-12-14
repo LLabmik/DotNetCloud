@@ -53,4 +53,12 @@ public sealed class LocalFileRecord
 
     /// <summary>Virtual file hydration state. Defaults to Hydrated for backward compatibility.</summary>
     public HydrationState HydrationState { get; set; } = HydrationState.Hydrated;
+
+    /// <summary>
+    /// Size of the file in bytes at the last sync or hydration. Null when unknown
+    /// (records written before this column existed). The Linux FUSE provider needs it
+    /// to report a real <c>st_size</c> for cloud-only placeholders whose content is not
+    /// on disk; without it the sync engine misreads every placeholder as an empty file.
+    /// </summary>
+    public long? FileSize { get; set; }
 }

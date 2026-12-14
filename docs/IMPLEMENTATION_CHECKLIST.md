@@ -8,6 +8,26 @@
 
 ---
 
+## Recent Fix — Files On-Demand: no 0-byte uploads, no hanging `ls` (2026-12-14, `fix/sync-client`)
+
+- ✓ FUSE callbacks no longer touch paths inside their own mount. `File.Exists`/`ReadAllBytes`/
+  `Move`/`WriteAllBytes` on the mount re-entered the kernel and blocked the single-threaded daemon
+  in `request_wait_answer` — every `ls`/`stat` hung. New `VfsContentStore`
+  (`Client.Core/Platform/Linux`) stores hydrated/edited content in
+  `<DataDirectory>/vfs-content` (node-id key or path hash) with a path-containment guard.
+- ✓ `GetAttr` reports the recorded `FileSize` and sync mtime (no more size 0 / mtime now); `Read`
+  hydrates when content is not cached, regardless of `HydrationState`.
+- ✓ Hydration uses the context's authenticated transfer client (`SyncContext.TransferClient`,
+  `ISyncContextManager.GetTransferClientAsync`) instead of the DI client with no base address.
+- ✓ `StaleMountCleanup.TryDetach` runs before engines start (and in the provider): a mount left by
+  a killed daemon is lazily unmounted and its FUSE connection aborted, so `CreateDirectory` no
+  longer fails with "already exists". Mount requests `auto_unmount`; unmount falls back to `-uz`.
+- ✓ Tests: Client.Core **339 pass / 0 fail** (new `VfsContentStoreTests` + FUSE regression tests).
+- ✓ Version 0.8.2; live-verified: `ls` returns, `cat README.md` = 794 bytes via hydration,
+  `Videos/` lists real sizes, sync pass `LocalQueued=0`, SIGKILL → restart self-heals the mount.
+
+---
+
 ## Recent Fix — SyncTray Linux FUSE mount restored (2026-12-13, `fix/sync-client`)
 
 - ✓ `FuseNativeLibrary` (`Client.Core/Platform/Linux`) registers a `DllImportResolver` for the
