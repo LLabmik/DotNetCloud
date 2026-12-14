@@ -1,3 +1,67 @@
+## Archived: Client agent (`mint-OptiPlex-7010`) — SyncTray 0.8.1 Linux FUSE mount fix + production 503 diagnosis (2026-12-13)
+
+**Status:** client work complete ✅ (backup kept, live-verified), **not committed** — awaiting operator approval · **Branch:** `fix/sync-client` · **Target:** local desktop client (per-user install) · **Server impact:** none — the server half is a separate ACTIVE HANDOFF (see `CLIENT_SERVER_MEDIATION_HANDOFF.md`, 2026-12-13)
+
+### Why
+
+The desktop client had not mounted its FUSE folder for weeks. Logs from 2026-11-25 onward showed
+`DllNotFoundException: Unable to load shared library 'fuse3'`; the host carries only the FUSE 3
+**runtime** package (`libfuse3.so.3`), while FuseDotNet declares its import as `fuse3`, which .NET
+probes as `libfuse3.so` — a name that only the `libfuse3-dev` package provides. The mount never
+reached libfuse, which masked a second defect: the argument list put the mountpoint first, so libfuse
+treated it as `argv[0]`, found no mountpoint and returned ENOENT.
+
+While diagnosing the client logs, the same session found the production sync outage is **server-side**:
+`/health/ready` is 503, 12 modules report `processStatus: Degraded` and `tracks` `WaitingForRestart`
+while their own gRPC health is Healthy; the module API proxy refuses anything not `Running`, so every
+`/api/v1/<module>/…` path (including the desktop sync tree) returns 503. The supervisor's health and
+status-reconcile loops have stopped (`ExecuteAsync` couples them with `Task.WhenAny`/`Task.WhenAll`;
+the reconcile loop has no `catch`, and `BackgroundServiceExceptionBehavior.Ignore` keeps the host up).
+
+### What changed (client)
+
+1. **`FuseNativeLibrary`** (`src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseNativeLibrary.cs`)
+   installs a `DllImportResolver` on the FuseDotNet assembly, mapping `fuse3`, `fuse3.so`,
+   `libfuse3`, `libfuse3.so` and `libfuse3.so.3` to the installed versioned soname (ld cache first,
+   then well-known absolute paths). Non-FUSE names return `IntPtr.Zero` so default probing is
+   unchanged; if a host already installed a resolver it is left in place.
+2. **Mount arguments** (`FuseSyncFilesystem.MountFuse`): native command line order restored —
+   `dotnetcloud-sync` as `argv[0]`, mountpoint last; `allow_other` removed (requires
+   `user_allow_other` in `/etc/fuse.conf`; the mount is per-user); `fsname` sanitized because an
+   account display name can contain commas/control characters.
+3. **Honest startup log:** `InitializeAsync` no longer logs "initialized successfully" when the mount
+   failed; it warns and points at the mount error.
+4. **Tests:** `tests/DotNetCloud.Client.Core.Tests/VirtualFiles/FuseNativeLibraryTests.cs` (+4:
+   declared/versioned name matching, unrelated-name rejection, idempotent resolver, versioned-soname
+   resolution). `IsFuseLibraryName` made `internal` for the regression test.
+5. **Version bump to 0.8.1** (`Directory.Build.props`; Android `ApplicationDisplayVersion` 0.8.01 /
+   `ApplicationVersion` 28).
+
+### Verification
+
+- Client.Core **325 pass / 0 fail**; SyncTray **149 pass / 0 fail**; publish 0 warnings.
+- Installed per-user at `~/.local/share/dotnetcloud-desktop-client/SyncTray/`; the previous 0.8.0
+  bundle was backed up as `SyncTray.bak-0.8.0-20261213-224521`; installed tree matches the publish
+  stage (`diff -r`).
+- New session log: `Mounting FUSE filesystem at /home/benk/synctray` →
+  `FUSE filesystem initialized (protocol 7.39)` → `FuseSyncFilesystem initialized successfully`.
+- `findmnt`/`/proc/mounts`: `dotnetcloud-Ben-Kimball---cloud.dotnetcloud.net` mounted at
+  `/home/benk/synctray` (`fuse`, `rw`, `default_permissions`); the directory lists files.
+- The only remaining client error is the server's 503 on `GET api/v1/files/sync/tree` (server
+  handoff above).
+
+### Gotchas worth keeping
+
+- FuseDotNet's `Mount` takes the **native** command line: `argv[0]` first, mountpoint **last**;
+  a mountpoint-first list fails with ENOENT, not a parse error.
+- Distributions ship `libfuse3.so.3` in `libfuse3-3`; `libfuse3.so` exists only with `libfuse3-dev`.
+  A resolver mapping to the soname avoids requiring the development package.
+- The audit's `EncryptedFileTokenStore` uses a random per-install key (`.token-key`); a token written
+  by a pre-audit build (machine-derived key) cannot be decrypted and is discarded — the user signs in
+  once after upgrading (observed here as `AuthenticationTagMismatchException` + `No tokens found`).
+
+---
+
 ## Archived: Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)
 
 **Status:** installed ✅ · verified ✅ · packaging only (no core deploy, no source change) · docs updated, commit pending operator approval

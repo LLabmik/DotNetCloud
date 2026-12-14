@@ -8,6 +8,26 @@
 
 ---
 
+## Recent Fix — SyncTray Linux FUSE mount restored (2026-12-13, `fix/sync-client`)
+
+- ✓ `FuseNativeLibrary` (`Client.Core/Platform/Linux`) registers a `DllImportResolver` for the
+  FuseDotNet assembly, mapping `fuse3` / `libfuse3.so` to the installed `libfuse3.so.3` soname. Hosts
+  that carry only the `libfuse3-3` runtime package (no `libfuse3-dev` symlink) no longer fail the
+  mount with `DllNotFoundException: Unable to load shared library 'fuse3'`.
+- ✓ FUSE mount arguments follow the native command line again (program name first, mountpoint last);
+  the mountpoint-first list made libfuse treat the mountpoint as `argv[0]` and fail with ENOENT.
+  `allow_other` removed (it needs `user_allow_other` in `/etc/fuse.conf`; the mount is per-user).
+- ✓ `fsname` is sanitized (account display names can contain commas/control characters).
+- ✓ Startup log no longer claims "initialized successfully" after a failed mount.
+- ✓ Tests: `FuseNativeLibraryTests` (4: name matching, idempotent resolver, versioned-soname
+  resolution). Client.Core **325 pass / 0 fail**; SyncTray and Client.Core publish 0 warnings.
+- ✓ Installed 0.8.1 locally and live-verified: `fuse` mount live at `~/synctray`
+  (`dotnetcloud-Ben-Kimball---cloud.dotnetcloud.net`), protocol 7.39, directory listable.
+- ☐ Server side: suspend/restore supervisor health monitoring — handed off in
+  `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md` (Active Handoff, 2026-12-13).
+
+---
+
 ## Recent Fix — Repository audit, second pass: twenty findings fixed (2026-12-11, `chore/ponytail-audit`)
 
 Report: `docs/audits/2026-12-11-ponytail-audit-2.md`.

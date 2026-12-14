@@ -12,6 +12,21 @@
 
 ---
 
+> **Recent fix (2026-12-13, branch `fix/sync-client`):** **The Linux desktop client's FUSE mount works on
+> hosts that carry only the FUSE 3 runtime package.** The mount declared `DllImport("fuse3")`, which the
+> runtime probes as `libfuse3.so` — a name only `libfuse3-dev` provides; every mount since at least
+> 2026-11-25 failed with `DllNotFoundException… 'fuse3'` while `libfuse3.so.3` was installed. Fix:
+> `FuseNativeLibrary` installs a `DllImportResolver` on the FuseDotNet assembly that maps the declared
+> names to the versioned soname (falling back to well-known absolute paths), so no development package or
+> hand-made symlink is needed. The resolver also exposed a second, masked defect: the mount argument list
+> put the mountpoint first, so libfuse treated it as `argv[0]`, found no mountpoint and returned ENOENT;
+> the list now follows the native command line (`dotnetcloud-sync … <mountpoint>`), drops `allow_other`
+> (it requires `user_allow_other`; the mount is per-user) and sanitizes `fsname`. The startup log no
+> longer reports success after a failed mount. Version 0.8.1. Tests: `FuseNativeLibraryTests` (+4),
+> Client.Core **325 pass / 0 fail**; published and live-verified on Linux (`fuse` at `~/synctray`,
+> protocol 7.39, directory listable). ☐ Server: supervisor health-loop fix handed off
+> (`docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md`, Active Handoff 2026-12-13).
+
 > **Recent fix (2026-12-10, branch `fix/multiple-issues`):** **FLAC library imports get much faster** without
 > changing formats or storage. Profiling the import path showed the cost was per-track tag work: TagLib opened
 > every audio file **twice** (tags, then cover art), and each open reads and base64-decodes every FLAC `PICTURE`

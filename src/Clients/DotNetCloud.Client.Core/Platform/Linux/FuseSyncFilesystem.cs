@@ -37,6 +37,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     private string? _dbPath;
     private bool _initialized;
     private bool _disposed;
+    private volatile bool _mountFailed;
 
     /// <summary>
     /// Initializes a new instance of <see cref="FuseSyncFilesystem"/>.
@@ -98,9 +99,20 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         await Task.Delay(500, ct);
 
         _initialized = true;
-        _logger.LogInformation(
-            "FuseSyncFilesystem initialized successfully for {DisplayName}",
-            context.DisplayName);
+
+        if (_mountFailed)
+        {
+            _logger.LogWarning(
+                "FuseSyncFilesystem started for {DisplayName}, but the FUSE mount failed — see the error above. " +
+                "On-demand files will not appear until the mount succeeds.",
+                context.DisplayName);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "FuseSyncFilesystem initialized successfully for {DisplayName}",
+                context.DisplayName);
+        }
     }
 
     /// <inheritdoc/>
@@ -441,17 +453,48 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
     }
 
+    /// <summary>
+    /// Makes a display name safe for the FUSE <c>fsname</c> mount option.
+    /// </summary>
+    /// <remarks>
+    /// <c>fsname</c> is one comma-separated option value on a native command line; an account
+    /// display name may contain commas or control characters, so only letters, digits and a few
+    /// separators are kept.
+    /// </remarks>
+    private static string SanitizeFsName(string value)
+    {
+        var sanitized = new char[value.Length];
+        for (var i = 0; i < value.Length; i++)
+        {
+            var character = value[i];
+            sanitized[i] = char.IsLetterOrDigit(character) || character is '-' or '_' or '.'
+                ? character
+                : '-';
+        }
+
+        return new string(sanitized);
+    }
+
     private void MountFuse(string displayName)
     {
         try
         {
+            // FuseDotNet imports "fuse3", which the runtime probes as "libfuse3.so" — a name only
+            // the libfuse3-dev package installs. Map it to the versioned runtime soname first.
+            FuseNativeLibrary.EnsureResolver();
+
             var mountArgs = new List<string>
             {
-                _syncRootPath!,
+                // Native FUSE command line: argv[0] is the program name and the mountpoint is the
+                // last argument. Passing the mountpoint first made libfuse treat it as argv[0],
+                // find no mountpoint and fail the mount with ENOENT.
+                "dotnetcloud-sync",
                 "-f", // Foreground mode (required for library-based mounting)
-                "-o", $"fsname=dotnetcloud-{displayName}",
+                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}",
                 "-o", "default_permissions",
-                "-o", "allow_other", // Allow all users to access
+                // allow_other is deliberately not requested: it requires user_allow_other in
+                // /etc/fuse.conf, and the mount is private to the account running the tray.
+                _syncRootPath!,
             };
 
             var fuseLogger = new FuseLoggerAdapter(
@@ -476,6 +519,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
             }
             else
             {
+                _mountFailed = true;
                 _logger.LogError(ex,
                     "FUSE mount failed for {DisplayName} at {SyncRoot}",
                     displayName, _syncRootPath);
