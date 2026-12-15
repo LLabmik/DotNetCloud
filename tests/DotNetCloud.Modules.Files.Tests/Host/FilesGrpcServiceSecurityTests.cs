@@ -28,9 +28,51 @@ public class FilesGrpcServiceSecurityTests
     private static FilesGrpcService CreateService(
         FilesDbContext db,
         IDownloadService? downloadService = null,
-        ITrashService? trashService = null)
+        ITrashService? trashService = null,
+        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null)
     {
-        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), logger ?? NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_HostileName_LogIsSanitizedAndCarriesNoAccountId()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var logger = new CapturingLogger<FilesGrpcService>();
+        var service = CreateService(db, logger: logger);
+
+        var response = await service.CreateFolder(
+            new CreateFolderRequest
+            {
+                Name = "evil\r\nforged log line",
+                UserId = userId.ToString(),
+            },
+            CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        Assert.IsTrue(logger.Messages.Count > 0);
+        Assert.IsFalse(logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')));
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains(userId.ToString(), StringComparison.OrdinalIgnoreCase)),
+            "the account id must not be written to the log");
+    }
+
+    private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     [TestMethod]

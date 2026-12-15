@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using DotNetCloud.Core;
+using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.ShareLinks;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Quotas;
@@ -11,6 +13,7 @@ using DotNetCloud.Core.Server.Supervisor;
 using DotNetCloud.Core.Data.Entities.Identity;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -191,6 +194,15 @@ internal static class ModuleAppProxy
                 }
             }
 
+            // Read-only frames (read-scoped embed tickets and anonymous share viewers) may not
+            // write: the proxy refuses anything other than GET/HEAD so the guarantee does not
+            // depend on the module checking the assertion operation.
+            if (IsReadOnlyFramePrincipal(context.User) && !IsReadOnlyFrameMethod(context.Request.Method))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
             // Anonymous share viewers get their own tighter per-share bucket. They carry no user
             // identity, so the share id is the only stable partition key.
             if (string.Equals(context.User?.Identity?.AuthenticationType, ShareTicketAuthType, StringComparison.Ordinal))
@@ -350,6 +362,14 @@ internal static class ModuleAppProxy
 
         if (tickets.TryValidateShare(ticket, moduleId, out var shareTicket) && shareTicket is not null)
         {
+            // A signed, unexpired ticket is not enough: the link may have been revoked, rotated or
+            // expired since the viewer page loaded. Re-check the link row so revocation takes effect
+            // immediately instead of at the ticket's 15-minute expiry.
+            if (!await IsShareActiveAsync(context, shareTicket))
+            {
+                return false;
+            }
+
             // Anonymous share frame: no user identity, only a read-only viewer grant on one record.
             context.User = new ClaimsPrincipal(new ClaimsIdentity(
                 [
@@ -363,6 +383,68 @@ internal static class ModuleAppProxy
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Determines whether a read-only frame principal (read-scoped ticket or anonymous share)
+    /// may issue a request with the given HTTP method.
+    /// </summary>
+    /// <param name="method">The request method.</param>
+    /// <returns><see langword="true"/> for reads (GET/HEAD).</returns>
+    internal static bool IsReadOnlyFrameMethod(string method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+
+    /// <summary>
+    /// Determines whether the principal is a read-only frame (read-scoped embed or share viewer).
+    /// </summary>
+    /// <param name="user">The request principal.</param>
+    /// <returns><see langword="true"/> when write methods must be refused.</returns>
+    internal static bool IsReadOnlyFramePrincipal(ClaimsPrincipal? user)
+    {
+        if (user?.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
+        if (string.Equals(user.Identity.AuthenticationType, ShareTicketAuthType, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var scope = user.FindFirst(FrameTicketScopeClaim)?.Value;
+        return string.Equals(scope, ModuleFrameTicketService.ReadScope, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<bool> IsShareActiveAsync(HttpContext context, ModuleShareFrameTicket shareTicket)
+    {
+        var db = context.RequestServices.GetService<CoreDbContext>();
+        if (db is null)
+        {
+            // Minimal host (tests, tooling): no data store to consult, trust the signed ticket.
+            return true;
+        }
+
+        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System)
+            .GetUtcNow().UtcDateTime;
+        var row = await db.ModuleShareLinks
+            .AsNoTracking()
+            .Where(link => link.Id == shareTicket.ShareId)
+            .Select(link => new
+            {
+                link.ModuleId,
+                link.RevokedAtUtc,
+                link.ExpiresAtUtc,
+                link.Rotation,
+                link.Scope,
+            })
+            .FirstOrDefaultAsync(context.RequestAborted);
+
+        return row is not null
+            && string.Equals(row.ModuleId, shareTicket.ModuleId, StringComparison.OrdinalIgnoreCase)
+            && row.RevokedAtUtc is null
+            && (row.ExpiresAtUtc is null || row.ExpiresAtUtc > now)
+            && row.Rotation == shareTicket.Rotation
+            && string.Equals(row.Scope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<bool> IsFrameUserActiveAsync(HttpContext context, Guid userId)
@@ -545,6 +627,11 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
         ModuleIdentityMetadata.ModuleIdHeader,
         ModuleIdentityMetadata.ModuleTokenHeader,
         "X-Forwarded-User",
+        // Client-supplied forwarding headers are dropped before the core adds its own values,
+        // otherwise the module sees two values and could trust the wrong one.
+        "X-Forwarded-Proto",
+        "X-Forwarded-Host",
+        "X-Forwarded-For",
         // The frame ticket is a credential for the core proxy only; a module never sees it.
         ModuleAppProxy.FrameTicketHeader,
     ];
@@ -596,8 +683,9 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
 
             if (Guid.TryParse(shareId, out var parsedShareId)
                 && parsedShareId != Guid.Empty
-                && !string.IsNullOrWhiteSpace(resourceId)
-                && !string.IsNullOrWhiteSpace(shareScope))
+                && resourceId is { Length: > 0 }
+                && shareScope is { Length: > 0 }
+                && string.Equals(shareScope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase))
             {
                 var anonymousAssertion = _assertionKeyRing.MintAnonymousShare(
                     parsedShareId,
@@ -783,11 +871,16 @@ internal static class ModuleAppResponsePolicy
     /// Allows the sandboxed frame to read its own module's API responses.
     /// </summary>
     /// <remarks>
-    /// Credentials are allowed because the proxy is what authenticates the call — it reads the user's
-    /// session cookie and mints the module assertion — and the request is same-site, so that cookie
-    /// travels. Credentials cannot be combined with <c>*</c>, hence the explicit <c>null</c> origin.
-    /// A third-party page cannot exploit this: its requests to the core origin are cross-site, so the
-    /// SameSite cookie is not attached and the proxy answers 401.
+    /// <para>
+    /// The frame is authenticated by the <c>dnc-frame-ticket</c> header (or the share assertion),
+    /// never by a cookie, so credentialed CORS mode is neither needed nor advertised: combining
+    /// <c>Access-Control-Allow-Origin: null</c> with <c>Access-Control-Allow-Credentials: true</c> is
+    /// a documented CORS anti-pattern. Same-origin cookie requests are not CORS at all.
+    /// </para>
+    /// <para>
+    /// A third-party page cannot exploit the <c>null</c> origin: its requests to the core origin
+    /// are cross-site, carry no ticket or session cookie, and the proxy answers 401.
+    /// </para>
     /// </remarks>
     public static void ApplyCors(HttpResponseHeaders headers)
     {
@@ -797,7 +890,6 @@ internal static class ModuleAppResponsePolicy
         headers.Remove("Access-Control-Allow-Credentials");
         headers.Remove("Access-Control-Expose-Headers");
         headers.TryAddWithoutValidation("Access-Control-Allow-Origin", CrossOriginFrameOrigin);
-        headers.TryAddWithoutValidation("Access-Control-Allow-Credentials", "true");
         headers.TryAddWithoutValidation("Access-Control-Expose-Headers", ExposedResponseHeaders);
     }
 
@@ -825,7 +917,6 @@ internal static class ModuleAppResponsePolicy
         headers.Remove("Access-Control-Allow-Origin");
         headers.Remove("Access-Control-Allow-Credentials");
         headers["Access-Control-Allow-Origin"] = CrossOriginFrameOrigin;
-        headers["Access-Control-Allow-Credentials"] = "true";
         headers["Access-Control-Allow-Methods"] = PreflightAllowedMethods;
         headers["Access-Control-Allow-Headers"] = PreflightAllowedHeaders;
         headers["Access-Control-Max-Age"] = PreflightMaxAgeSeconds;

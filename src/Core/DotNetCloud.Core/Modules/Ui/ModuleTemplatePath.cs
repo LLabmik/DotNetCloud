@@ -142,6 +142,13 @@ public static class ModuleTemplatePath
             throw new ArgumentException("A resource id is required.", nameof(resourceId));
         }
 
+        // Uri.EscapeDataString leaves '.' unescaped, so a dot-only id would still form a traversal
+        // segment once the URL is normalized.
+        if (resourceId is "." or "..")
+        {
+            throw new ArgumentException("The resource id must not be a traversal segment.", nameof(resourceId));
+        }
+
         var escaped = Uri.EscapeDataString(resourceId);
         var path = template
             .Replace(ExternalIdToken, escaped, StringComparison.Ordinal)

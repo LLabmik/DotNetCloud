@@ -41,7 +41,7 @@
   }
 
   function load() {
-    fetch(STATS, { credentials: "include", headers: { Accept: "application/json" } })
+    fetch(STATS, { headers: { Accept: "application/json" } })
       .then(function (response) {
         if (!response.ok) {
           throw new Error("stats unavailable");

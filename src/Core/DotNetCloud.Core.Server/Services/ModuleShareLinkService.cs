@@ -11,6 +11,7 @@ using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Modules.Ui;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Proxy;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -32,6 +33,7 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
     private readonly ModuleShareLinkRateLimiter _rateLimiter;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ModuleShareLinkService> _logger;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleShareLinkService"/> class.</summary>
     public ModuleShareLinkService(
@@ -40,7 +42,8 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
         ModuleFrameTicketService frameTickets,
         ModuleShareLinkRateLimiter rateLimiter,
         TimeProvider timeProvider,
-        ILogger<ModuleShareLinkService> logger)
+        ILogger<ModuleShareLinkService> logger,
+        IHttpContextAccessor? httpContextAccessor = null)
     {
         _scopeFactory = scopeFactory;
         _manifests = manifests;
@@ -48,6 +51,7 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
         _rateLimiter = rateLimiter;
         _timeProvider = timeProvider;
         _logger = logger;
+        _httpContextAccessor = httpContextAccessor;
     }
 
     /// <inheritdoc />
@@ -170,6 +174,15 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
         string? rawToken,
         CancellationToken cancellationToken = default)
     {
+        var clientKey = ResolveClientKey();
+
+        // Pre-validation: cap token resolution attempts per client before any database lookup so
+        // anonymous traffic cannot drive unbounded ModuleShareLinks queries.
+        if (!_rateLimiter.TryAcquire($"share-resolve:{clientKey}"))
+        {
+            return null;
+        }
+
         var validation = await ValidateAsync(rawToken, cancellationToken);
         if (!validation.IsValid || validation.Claims is null)
         {
@@ -177,7 +190,14 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
         }
 
         var claims = validation.Claims;
-        if (!_rateLimiter.TryAcquire($"share:{claims.ShareId:N}"))
+        if (RequiredModules.IsRequired(claims.ModuleId))
+        {
+            return null;
+        }
+
+        // Viewer bucket is partitioned per client as well as per share so one flooding viewer
+        // cannot exhaust the share's allowance for everyone else.
+        if (!_rateLimiter.TryAcquire($"share:{claims.ShareId:N}:{clientKey}"))
         {
             _logger.LogWarning(
                 "Anonymous share link {ShareId} exceeded its public rate limit",
@@ -217,7 +237,8 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
             claims.Scope,
             claims.ExpiresAtUtc.HasValue
                 ? new DateTimeOffset(DateTime.SpecifyKind(claims.ExpiresAtUtc.Value, DateTimeKind.Utc))
-                : null);
+                : null,
+            claims.Rotation);
 
         var url = ModuleAppUrls.EntryUrl(claims.ModuleId, path);
         if (url.Length == 0)
@@ -463,6 +484,7 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
         ExpiresAtUtc = link.ExpiresAtUtc.HasValue
             ? DateTime.SpecifyKind(link.ExpiresAtUtc.Value, DateTimeKind.Utc)
             : null,
+        Rotation = link.Rotation,
     };
 
     private static ModuleShareLinkCreated ToCreated(ModuleShareLink link, string rawToken) => new()
@@ -478,6 +500,12 @@ internal sealed class ModuleShareLinkService : IModuleShareLinkService
             ? DateTime.SpecifyKind(link.ExpiresAtUtc.Value, DateTimeKind.Utc)
             : null,
     };
+
+    private string ResolveClientKey()
+    {
+        var address = _httpContextAccessor?.HttpContext?.Connection.RemoteIpAddress;
+        return address is null ? "unknown" : address.ToString();
+    }
 
     private static string? ResolveViewerPath(ModuleManifestData manifest, string resourceId)
     {

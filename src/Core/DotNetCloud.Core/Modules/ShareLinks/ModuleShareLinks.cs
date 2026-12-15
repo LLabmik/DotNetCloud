@@ -45,6 +45,9 @@ public sealed record ModuleShareLinkClaims
 
     /// <summary>Optional expiry (UTC).</summary>
     public DateTime? ExpiresAtUtc { get; init; }
+
+    /// <summary>The link's rotation counter at validation time.</summary>
+    public int Rotation { get; init; }
 }
 
 /// <summary>Result of validating an opaque token.</summary>

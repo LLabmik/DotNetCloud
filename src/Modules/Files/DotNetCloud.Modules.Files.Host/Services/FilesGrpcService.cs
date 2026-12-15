@@ -167,7 +167,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             Description = $"create-folder:{folder.Name}",
         }, context.CancellationToken);
 
-        _logger.LogInformation("Folder {FolderId} '{Name}' created by user {UserId}", folder.Id, folder.Name, userId);
+        _logger.LogInformation("Folder {FolderId} '{Name}' created", folder.Id, LogSanitizer.Sanitize(folder.Name));
 
         return new CreateFolderResponse { Success = true, Node = ToMessage(folder) };
     }

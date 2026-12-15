@@ -5,7 +5,8 @@ namespace DotNetCloud.Core.Events;
 /// </summary>
 /// <remarks>
 /// The owning module may mirror the display name back to its own record. The event carries the
-/// core node id and the module record id the node references — never file bytes or user names.
+/// core node id and the module record id the node references — never file bytes or account
+/// identifiers.
 /// </remarks>
 public sealed record ModuleFileRenamedEvent : IEvent
 {
@@ -26,9 +27,6 @@ public sealed record ModuleFileRenamedEvent : IEvent
 
     /// <summary>The new display name.</summary>
     public required string Name { get; init; }
-
-    /// <summary>The user who renamed the node in Files.</summary>
-    public required Guid RenamedByUserId { get; init; }
 }
 
 /// <summary>
@@ -50,7 +48,4 @@ public sealed record ModuleFileDeletedEvent : IEvent
 
     /// <summary>The module's stable identifier for the record.</summary>
     public required string ExternalId { get; init; }
-
-    /// <summary>The user who deleted the node in Files.</summary>
-    public required Guid DeletedByUserId { get; init; }
 }

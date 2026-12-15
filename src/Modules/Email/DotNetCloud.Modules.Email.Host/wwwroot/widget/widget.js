@@ -72,7 +72,6 @@
 
   async function getJson(path) {
     var response = await fetch(path, {
-      credentials: "include",
       headers: { Accept: "application/json" },
     });
 

@@ -1,3 +1,4 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.DTOs.Search;
 using DotNetCloud.Core.Errors;
@@ -268,8 +269,8 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation(
-            "Module file node {NodeId} created for module {ModuleId} by {UserId}",
-            node.Id, moduleId, caller.UserId);
+            "Module file node {NodeId} created for module {ModuleId}",
+            node.Id, LogSanitizer.Sanitize(moduleId));
 
         await _eventBus.PublishAsync(new SearchIndexRequestEvent
         {
@@ -610,7 +611,6 @@ internal sealed class FileService : IFileService
                 ModuleId = node.ModuleId!,
                 ExternalId = node.ExternalId!,
                 Name = node.Name,
-                RenamedByUserId = caller.UserId,
             }, caller, cancellationToken);
         }
 
@@ -900,7 +900,6 @@ internal sealed class FileService : IFileService
                 FileNodeId = node.Id,
                 ModuleId = node.ModuleId!,
                 ExternalId = node.ExternalId!,
-                DeletedByUserId = caller.UserId,
             }, caller, cancellationToken);
         }
 

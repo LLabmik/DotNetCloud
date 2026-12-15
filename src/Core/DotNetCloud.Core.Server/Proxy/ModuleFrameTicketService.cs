@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.ShareLinks;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 
@@ -14,7 +15,8 @@ internal sealed record ModuleShareFrameTicket(
     string ModuleId,
     string ResourceId,
     string Scope,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    int Rotation);
 
 /// <summary>
 /// Mints and verifies the ticket a sandboxed module UI uses to reach the core proxy
@@ -251,13 +253,15 @@ internal sealed class ModuleFrameTicketService : IModuleFrameTickets
     /// <param name="resourceId">The module resource id.</param>
     /// <param name="scope">Viewer scope.</param>
     /// <param name="shareExpiresAt">Optional share expiry, capped into the ticket lifetime.</param>
+    /// <param name="rotation">The link's rotation counter when the ticket was minted.</param>
     /// <returns>The opaque ticket value.</returns>
     internal string IssueShare(
         Guid shareId,
         string moduleId,
         string resourceId,
         string scope,
-        DateTimeOffset? shareExpiresAt = null)
+        DateTimeOffset? shareExpiresAt = null,
+        int rotation = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
@@ -281,6 +285,7 @@ internal sealed class ModuleFrameTicketService : IModuleFrameTickets
             rid = resourceId,
             scp = scope,
             exp = expiresAt.ToUnixTimeSeconds(),
+            rot = rotation,
         });
 
         return _shareProtector.Protect(payload);
@@ -327,8 +332,12 @@ internal sealed class ModuleFrameTicketService : IModuleFrameTickets
                 || ridElement.GetString() is not { Length: > 0 } resourceId
                 || !root.TryGetProperty("scp", out var scopeElement)
                 || scopeElement.GetString() is not { Length: > 0 } scope
+                || !string.Equals(scope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase)
                 || !root.TryGetProperty("exp", out var expElement)
-                || !expElement.TryGetInt64(out var expiresUnix))
+                || !expElement.TryGetInt64(out var expiresUnix)
+                || !root.TryGetProperty("rot", out var rotElement)
+                || !rotElement.TryGetInt32(out var rotation)
+                || rotation < 0)
             {
                 return false;
             }
@@ -339,7 +348,7 @@ internal sealed class ModuleFrameTicketService : IModuleFrameTickets
                 return false;
             }
 
-            shareTicket = new ModuleShareFrameTicket(shareId, moduleId, resourceId, scope, expiresAt);
+            shareTicket = new ModuleShareFrameTicket(shareId, moduleId, resourceId, scope, expiresAt, rotation);
             return true;
         }
         catch (JsonException)

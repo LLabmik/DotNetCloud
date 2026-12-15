@@ -1217,7 +1217,8 @@ core loader and the SDK reader.
   The core stores `{ moduleId, externalId, mimeType }`; **no file bytes are stored** for module-owned
   nodes. The node id is stable and idempotent by `(owner, moduleId, externalId)`.
 - Rename in Files publishes `ModuleFileRenamedEvent`; delete publishes `ModuleFileDeletedEvent`.
-  Moving the node between folders does not break the route. Copying a module-owned node is refused.
+  The events carry node/module/external ids and never an acting account id. Moving the node between
+  folders does not break the route. Copying a module-owned node is refused.
 
 **Availability and lifecycle:**
 
@@ -1255,8 +1256,11 @@ exported files are unaffected and remain downloadable/previewable as ordinary JS
 Core rich-content surfaces render the core-owned `ModuleEmbed` component with `ModuleId`/`EmbedId`
 or `Match` + `ResourceId`. It resolves an installed, enabled module (and running process), issues a
 **read-scoped** frame ticket (`ModuleFrameScopes.Read` → module assertion operation `ui-read`), and
-mounts the frame with `role: "embed"`, `data-theme`, `data-readonly` and resize messages. An embed
-must enforce read-only server-side as well as in its UI; edits are impossible from the embed.
+mounts the frame with `role: "embed"`, `data-theme`, `data-readonly` and resize messages. The
+proxy enforces the read-only scope as well as the module: a read-scoped ticket (and an anonymous
+share ticket) may only issue `GET` and `HEAD` requests, and any other method is refused with `403`.
+State-changing operations from a read-only embed are therefore impossible at the proxy boundary
+before the module sees them.
 
 ### Public share links
 
@@ -1269,7 +1273,14 @@ A module creates a revocable read-only link with the `IModuleShareLinks` capabil
   `RevokeAnonymousShareAsync(shareId)`, `RotateAnonymousShareAsync(shareId)`.
 - The core generates a 256-bit opaque token, returns it once, stores only its SHA-256 hash, bounds
   expiry to 365 days, audits creation/rotation/revocation, and revokes all links on user erasure,
-  module uninstall and (via the module) resource deletion.
+  module uninstall and (via the module) resource deletion. An omitted expiry (`expiresAt = null`)
+  creates a non-expiring link; pass an explicit bounded expiry when the resource is temporary.
+- **Trust boundary:** the core verifies the acting user, the authenticated module id and the
+  `IModuleShareLinks` grant, then trusts the module that the acting user may share `resourceId` (the
+  resource lives in the module's own database). The module **must** run its own authorization check
+  for `(actingUserId, resourceId)` before calling `CreateAnonymousShare`; the core cannot verify
+  that. Calling it for a resource the user does not own creates a public link attributed to that
+  user.
 - Public URL: `/s/{token}`. The core page validates the token, resolves the module's embed/open
   route, and frames a short-lived anonymous-share ticket. The module **never** sees the raw token.
 - The proxy sends the module a signed `X-Dnc-Anonymous-Share` assertion (no user id, no capability

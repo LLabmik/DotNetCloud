@@ -1,3 +1,5 @@
+using System.Net;
+using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Naming;
@@ -9,6 +11,7 @@ using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Proxy;
 using DotNetCloud.Core.Server.Services;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -36,6 +39,7 @@ public class ModuleShareLinkServiceTests
     private FixedClock _clock = null!;
     private ModuleManifestRegistry _manifests = null!;
     private ModuleShareLinkService _service = null!;
+    private CapturingAuditLogger _audit = null!;
 
     [TestInitialize]
     public void Setup()
@@ -45,12 +49,14 @@ public class ModuleShareLinkServiceTests
         _manifests = new ModuleManifestRegistry();
         _manifests.Record(ModuleId, CreateManifest());
 
+        _audit = new CapturingAuditLogger();
         var services = new ServiceCollection();
         services.AddScoped(_ => new CoreDbContext(
             new DbContextOptionsBuilder<CoreDbContext>()
                 .UseInMemoryDatabase(_dbName)
                 .Options,
             new PostgreSqlNamingStrategy()));
+        services.AddSingleton<IAuditLogger>(_audit);
         _provider = services.BuildServiceProvider();
 
         var frameTickets = new ModuleFrameTicketService(new EphemeralDataProtectionProvider(), _clock);
@@ -101,19 +107,35 @@ public class ModuleShareLinkServiceTests
         ],
     };
 
-    private void SeedModule(string status)
+    private void SeedModule(string status, string moduleId = ModuleId)
     {
         using var scope = _provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
         db.InstalledModules.Add(new InstalledModule
         {
-            ModuleId = ModuleId,
+            ModuleId = moduleId,
             Version = "0.4.0",
             Status = status,
             InstalledAt = _clock.GetUtcNow().UtcDateTime,
             UpdatedAt = _clock.GetUtcNow().UtcDateTime,
         });
         db.SaveChanges();
+    }
+
+    private ModuleShareLinkService CreateServiceWithLimit(int permitLimit, IHttpContextAccessor? accessor = null)
+    {
+        var frameTickets = new ModuleFrameTicketService(new EphemeralDataProtectionProvider(), _clock);
+        var rateLimiter = new ModuleShareLinkRateLimiter(
+            new RateLimitingOptions { PublicSharePermitLimit = permitLimit, PublicShareWindowSeconds = 60 },
+            _clock);
+        return new ModuleShareLinkService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            _manifests,
+            frameTickets,
+            rateLimiter,
+            _clock,
+            NullLogger<ModuleShareLinkService>.Instance,
+            accessor);
     }
 
     private CoreDbContext CreateContext() =>
@@ -261,5 +283,81 @@ public class ModuleShareLinkServiceTests
                 "board-1",
                 Guid.CreateVersion7(),
                 expiresAt: _clock.GetUtcNow().AddDays(400)));
+    }
+
+    [TestMethod]
+    public async Task CreateAsync_AuditRowIsWrittenForTheActingUser()
+    {
+        var userId = Guid.CreateVersion7();
+
+        var created = await _service.CreateAsync(ModuleId, "board-1", userId);
+
+        Assert.IsTrue(_audit.Entries.Any(entry =>
+            entry.Action == AuditAction.Share
+            && entry.EntityId == created.ShareId
+            && entry.Caller.UserId == userId));
+    }
+
+    [TestMethod]
+    public async Task CreateViewerSessionAsync_RequiredModule_ReturnsNull()
+    {
+        const string requiredModuleId = "dotnetcloud.files";
+        _manifests.Record(requiredModuleId, new ModuleManifestData
+        {
+            ManifestVersion = 2,
+            Id = requiredModuleId,
+            Name = "Files",
+            Version = "1.0.0",
+            Ui = new ManifestUi { Type = "iframe", EntryPath = "/" },
+        });
+        SeedModule("Enabled", requiredModuleId);
+        var created = await _service.CreateAsync(requiredModuleId, "file-1", Guid.CreateVersion7());
+
+        Assert.IsNull(await _service.CreateViewerSessionAsync(created.Token));
+    }
+
+    [TestMethod]
+    public async Task CreateViewerSessionAsync_FloodedTokenResolution_IsRateLimitedBeforeLookup()
+    {
+        SeedModule("Enabled");
+        var created = await _service.CreateAsync(ModuleId, "board-1", Guid.CreateVersion7());
+        var limited = CreateServiceWithLimit(permitLimit: 2);
+
+        Assert.IsNull(await limited.CreateViewerSessionAsync("not-a-valid-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        Assert.IsNull(await limited.CreateViewerSessionAsync("not-a-valid-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        Assert.IsNull(
+            await limited.CreateViewerSessionAsync(created.Token),
+            "the resolution bucket is exhausted, so even a valid token is answered with the generic unavailable state");
+    }
+
+    [TestMethod]
+    public async Task CreateViewerSessionAsync_OneClientFlooding_DoesNotStarveAnotherViewer()
+    {
+        SeedModule("Enabled");
+        var created = await _service.CreateAsync(ModuleId, "board-1", Guid.CreateVersion7());
+        var accessor = new HttpContextAccessor();
+        var limited = CreateServiceWithLimit(permitLimit: 1, accessor);
+
+        accessor.HttpContext = new DefaultHttpContext();
+        accessor.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.1");
+        Assert.IsNotNull(await limited.CreateViewerSessionAsync(created.Token));
+        Assert.IsNull(await limited.CreateViewerSessionAsync(created.Token));
+
+        accessor.HttpContext = new DefaultHttpContext();
+        accessor.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.2");
+        Assert.IsNotNull(
+            await limited.CreateViewerSessionAsync(created.Token),
+            "a flooding client must not exhaust the share's allowance for other viewers");
+    }
+
+    private sealed class CapturingAuditLogger : IAuditLogger
+    {
+        public List<AuditEntry> Entries { get; } = [];
+
+        public Task LogAsync(AuditEntry entry, CancellationToken cancellationToken = default)
+        {
+            Entries.Add(entry);
+            return Task.CompletedTask;
+        }
     }
 }

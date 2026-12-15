@@ -18,9 +18,10 @@
 //   * Modals ARE available: `allow-modals` lets you use `alert`/`confirm`/`prompt` and
 //     `<dialog>.showModal()`. Prefer a `<dialog>` — it does not freeze the rest of the page and
 //     cannot be suppressed by a browser setting the way `confirm()` can.
-//   * Your own API is reachable, but every call is cross-origin (the frame's origin is opaque), so
-//     use `credentials: 'include'`: the core proxy reads the session cookie, mints the module
-//     assertion and returns `Access-Control-Allow-Origin: null`.
+//   * Your own API is reachable, but every call is cross-origin (the frame's origin is opaque).
+//     The bridge attaches the short-lived frame ticket header; do not use `credentials: 'include'`,
+//     the proxy does not advertise `Access-Control-Allow-Credentials` and returns
+//     `Access-Control-Allow-Origin: null`.
 //
 // Protocol (mirrors DotNetCloud.Core.Modules.Ui.ModuleAppProtocol):
 //   host → frame : dnc:init, dnc:theme, dnc:consentResult

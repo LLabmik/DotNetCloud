@@ -7,10 +7,11 @@ namespace DotNetCloud.Core.Server.Services;
 /// Per-share fixed-window rate limiter for anonymous public share access.
 /// </summary>
 /// <remarks>
-/// Anonymous share requests carry no user identity, so the bucket is keyed by the share id (and a
-/// separate bucket is used for token resolution attempts). Limits reuse the
-/// <c>RateLimiting:PublicSharePermitLimit</c> / <c>PublicShareWindowSeconds</c> configuration so the
-/// existing public-share tuning applies to module share links too.
+/// Anonymous share requests carry no user identity, so buckets are keyed by share id and client,
+/// with a separate pre-validation bucket (<c>share-resolve:{client}</c>) for token resolution
+/// attempts. Limits reuse the <c>RateLimiting:PublicSharePermitLimit</c> /
+/// <c>PublicShareWindowSeconds</c> configuration so the existing public-share tuning applies to
+/// module share links too.
 /// </remarks>
 internal sealed class ModuleShareLinkRateLimiter
 {

@@ -92,6 +92,21 @@ public class ModuleRpcCapabilityMappingTests
             "The media library reads the user's file tree, so it must stay grant-gated.");
     }
 
+    [TestMethod]
+    [DataRow("CreateAnonymousShare")]
+    [DataRow("RevokeAnonymousShare")]
+    [DataRow("RotateAnonymousShare")]
+    public void ModuleApi_AnonymousShareRpc_MapsToRestrictedShareLinksCapability(string rpc)
+    {
+        var capability = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, rpc));
+
+        Assert.AreEqual(nameof(IModuleShareLinks), capability);
+        Assert.IsTrue(
+            CapabilityCatalog.RequiresGrant(nameof(IModuleShareLinks)),
+            "publishing a resource outside the authenticated UI requires an explicit grant.");
+    }
+
     private static void AssertEveryRpcIsKnown(ServiceDescriptor service)
     {
         foreach (var method in service.Methods)

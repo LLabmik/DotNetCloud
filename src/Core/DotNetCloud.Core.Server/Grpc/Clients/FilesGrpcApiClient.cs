@@ -120,7 +120,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to list files of {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to list files for a module caller");
             return new FileListResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -173,7 +173,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to create a module file node for {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to create a module file node for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
             return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -231,7 +231,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to update a module file node for {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to update a module file node for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
             return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -277,7 +277,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to list media folders of {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to list media folders for a module caller");
             return new MediaFolderListResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -323,7 +323,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to read media folder of {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to read a media folder for a module caller");
             return new MediaFolderResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -377,7 +377,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to read file {NodeId} of {UserId}", nodeId, ownerId);
+            _logger.LogError(ex, "Failed to read file {NodeId}", nodeId);
             return new FileReadResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
         finally
@@ -567,7 +567,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to store {FileName} in the files of {UserId}", fileName, ownerId);
+            _logger.LogError(ex, "Failed to store an uploaded file for a module caller");
             return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
         finally
@@ -625,7 +625,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to delete a node from the files of {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to delete a node from a module caller's files");
             return new FileDeleteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -675,7 +675,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to create a folder in the files of {UserId}", ownerId);
+            _logger.LogError(ex, "Failed to create a folder in a module caller's files");
             return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
@@ -857,8 +857,8 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
             if (!response.Success)
             {
                 _logger.LogWarning(
-                    "Default-content provisioning failed for {UserId}: {Status} {Error}",
-                    userId, response.Status, response.ErrorMessage);
+                    "Default-content provisioning failed: {Status} {Error}",
+                    response.Status, LogSanitizer.Sanitize(response.ErrorMessage));
             }
 
             return new ProvisionUserDefaultsResult(
@@ -871,13 +871,13 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unavailable)
         {
-            _logger.LogWarning("Files module is not available for default-content provisioning ({UserId}).", userId);
+            _logger.LogWarning("Files module is not available for default-content provisioning.");
             return new ProvisionUserDefaultsResult(
                 false, "Failed", 0, 0, 0, "Files module is not available.");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to provision default content for {UserId}.", userId);
+            _logger.LogError(ex, "Failed to provision default content.");
             return new ProvisionUserDefaultsResult(false, "Failed", 0, 0, 0, ex.Message);
         }
     }

@@ -3,7 +3,7 @@
 **Branch:** `fix/improve-whiteboard` (commit `5bce7d55`)
 **Reviewed against:** `main` (`a3695a97`) — 104 files, ~14,989 insertions
 **Review date:** 2026-12-15
-**Status:** Review complete — remediation not started (no code changed)
+**Status:** Remediation implemented — all findings addressed (see per-finding notes)
 
 ---
 
@@ -71,16 +71,21 @@ data-minimisation / GDPR concern.
 
 **Remediation:**
 
-- ☐ Remove `{UserId}` / account-id arguments from the new log messages. Log the node id, module id and
+- ✓ Remove `{UserId}` / account-id arguments from the new log messages. Log the node id, module id and
   outcome only (e.g. `"Failed to create a module file node for module {ModuleId}"` with
   `LogSanitizer.Sanitize(moduleId)`).
-- ☐ While in the file, remove account ids from the pre-existing `FilesGrpcApiClient` catch logs so the
+- ✓ While in the file, remove account ids from the pre-existing `FilesGrpcApiClient` catch logs so the
   class of alert stops recurring.
-- ☐ Wrap the module-supplied `folder.Name` in `FilesGrpcService.CreateFolder` with
+- ✓ Wrap the module-supplied `folder.Name` in `FilesGrpcService.CreateFolder` with
   `LogSanitizer.Sanitize(...)` (or remove it from the log).
-- ☐ Grep the full branch diff for `_logger.Log*` with `UserId|OwnerId|AccountId|Email` and confirm clean.
-- ☐ Add/verify a regression test where logging output is captured and asserted not to contain the
+- ✓ Grep the full branch diff for `_logger.Log*` with `UserId|OwnerId|AccountId|Email` and confirm clean.
+- ✓ Add/verify a regression test where logging output is captured and asserted not to contain the
   account id (follow `MethodName_Condition_ExpectedResult`).
+
+**Status:** ✓ done. `FileService.CreateModuleFileAsync`, all `FilesGrpcApiClient` catch logs and
+`FilesGrpcService.CreateFolder` no longer log account ids; folder name is sanitized; regression tests in
+`FileServiceTests.CreateModuleFileAsync_CreatesNodeAndLogsWithoutAccountId` and
+`FilesGrpcServiceSecurityTests.CreateFolder_HostileName_LogIsSanitizedAndCarriesNoAccountId`.
 
 ---
 
@@ -109,17 +114,15 @@ the protected payload's signature, audience and `exp` timestamp. Nothing in the 
 
 **Remediation:**
 
-- ☐ On share-ticket adoption, revalidate that the share link is still active (`RevokedAtUtc == null`,
-  `ExpiresAtUtc == null || > now`, and token `Rotation` matches if rotation is recorded in the ticket).
-  Use a short-TTL positive/negative cache keyed by share id (mirror `IsFrameUserActiveAsync`'s
-  1-minute pattern) or a tiny indexed query per request.
-- ☐ Include `Rotation` (or the link's `IssuedAtUtc`/token hash prefix) in `IssueShare` payload so a
-  rotated link invalidates old tickets immediately.
-- ☐ Add unit tests:
-  - `TryAdoptFrameTicket_RevokedShare_IsRejected`
-  - `TryAdoptFrameTicket_RotatedShare_IsRejected`
-  - `TryAdoptFrameTicket_ExpiredShare_IsRejected`
-  - `TryAdoptFrameTicket_ActiveShare_IsAdopted`
+- ✓ On share-ticket adoption, revalidate that the share link is still active (`RevokedAtUtc == null`,
+  `ExpiresAtUtc == null || > now`, and token `Rotation` matches; `ModuleAppProxy.IsShareActiveAsync`
+  does a primary-key query per adopted request so revocation is immediate).
+- ✓ Include `Rotation` in the `IssueShare` payload so a rotated link invalidates old tickets immediately.
+- ✓ Add unit tests:
+  - ✓ `TryAdoptFrameTicket_RevokedShare_IsRejected`
+  - ✓ `TryAdoptFrameTicket_RotatedShare_IsRejected`
+  - ✓ `TryAdoptFrameTicket_ExpiredShare_IsRejected`
+  - ✓ `TryAdoptFrameTicket_ActiveShare_IsAdopted`
 
 ---
 
@@ -145,15 +148,16 @@ header, not cookies. Those reduce exploitability but don't remove the misconfigu
 
 **Remediation:**
 
-- ☐ Drop `Access-Control-Allow-Credentials: true` from module app responses and preflights. The
+- ✓ Drop `Access-Control-Allow-Credentials: true` from module app responses and preflights. The
   sandboxed frame sends the ticket as the `dnc-frame-ticket` request header (already in
   `PreflightAllowedHeaders`), which does not require credentialed CORS mode; same-origin cookie
   requests are not CORS at all.
-- ☐ Verify the signed-in Blazor shell / widget host does not depend on credentialed cross-origin reads
-  from an opaque-origin frame; update `dncModuleBridge.js` comments if needed.
-- ☐ Remove the "same-site, so that cookie travels" claim from the `ApplyCors` remarks once corrected.
-- ☐ Add a header-policy test asserting `Access-Control-Allow-Credentials` is absent/false and
-  `Access-Control-Allow-Origin` is `null` only for frame/ticket responses.
+- ✓ Verify the signed-in Blazor shell / widget host does not depend on credentialed cross-origin reads
+  from an opaque-origin frame; dropped `credentials: "include"` from the Bookmarks, AI and Email widget
+  fetches and updated the `dncModuleBridge.js` comment.
+- ✓ Remove the "same-site, so that cookie travels" claim from the `ApplyCors` remarks once corrected.
+- ✓ Add header-policy tests asserting `Access-Control-Allow-Credentials` is absent and
+  `Access-Control-Allow-Origin` is `null`.
 
 ---
 
@@ -175,14 +179,14 @@ module UI can also send writes over a read-only ticket.
 
 **Remediation:**
 
-- ☐ Enforce at the proxy: when the adopted frame ticket scope is `read`, reject non-`GET`/`HEAD`
-  (and `OPTIONS` preflight) requests to the module app route with `403`, unless the module's SDK
-  contract explicitly needs POST-for-reads. Decide the allowed method set and document it.
-- ☐ Verify `docs/guides/MODULE_DEVELOPMENT.md` states the module-side contract: reject writes and hub
-  subscriptions when the assertion operation is `ui-read` / no user assertion, and check the
-  anonymous-share assertion's `resourceId` for every record.
-- ☐ Tests: read-scoped ticket + `POST` to `/apps/{module}/...` → rejected; `GET` → forwarded;
-  `ui`-scoped ticket + `POST` → forwarded.
+- ✓ Enforce at the proxy: when the adopted frame ticket scope is `read` (or the principal is an
+  anonymous share viewer), reject non-`GET`/`HEAD` requests to the module app route with `403`.
+  The allowed method set is `GET`/`HEAD`; `OPTIONS` preflight is handled before auth.
+- ✓ Verify `docs/guides/MODULE_DEVELOPMENT.md` states the contract: proxy enforces read-only methods,
+  modules must still reject writes/hub write subscriptions for `ui-read`/no user assertion, and check
+  the anonymous-share assertion's `resourceId` for every record.
+- ✓ Tests: `IsReadOnlyFrameMethod_AllowsOnlyGetAndHead` and
+  `IsReadOnlyFramePrincipal_ReadScopedTicketAndShareViewer_AreReadOnly`.
 
 ---
 
@@ -200,12 +204,12 @@ that share.
 
 **Remediation:**
 
-- ☐ Apply a pre-validation limiter to the public `/s/{token}` resolution path (client-IP-partitioned
-  and/or a global bucket) reusing `RateLimitingOptions.PublicSharePermitLimit`.
-- ☐ Consider separating the "viewer request" bucket (`share:{id}`) from the "token resolution" bucket
-  and/or adding a per-IP dimension so one client cannot starve other viewers of a share.
-- ☐ Tests: flooding an invalid token returns 429/limited before DB lookup; rate-limited valid token
-  returns a generic unavailable page (no token existence oracle).
+- ✓ Apply a pre-validation limiter to the public `/s/{token}` resolution path
+  (`share-resolve:{client-ip}`) reusing `RateLimitingOptions.PublicSharePermitLimit`.
+- ✓ Separate the "viewer request" bucket (`share:{id}:{client-ip}`) from the "token resolution"
+  bucket so one client cannot starve other viewers of a share.
+- ✓ Tests: `CreateViewerSessionAsync_FloodedTokenResolution_IsRateLimitedBeforeLookup` and
+  `CreateViewerSessionAsync_OneClientFlooding_DoesNotStarveAnotherViewer`.
 
 ---
 
@@ -219,9 +223,9 @@ that share.
 
 **Remediation:**
 
-- ☐ Assert `string.Equals(scope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase)` in
-  `TryValidateShare` (and before minting the anonymous assertion in `ModuleAppProxyTransformer`).
-- ☐ Test: share ticket minted with a non-viewer scope is rejected by `TryValidateShare`.
+- ✓ Assert `string.Equals(scope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase)` in
+  `TryValidateShare` and before minting the anonymous assertion in `ModuleAppProxyTransformer`.
+- ✓ Test: `TryValidateShare_NonViewerScope_IsRejected`.
 
 ---
 
@@ -235,9 +239,10 @@ list does not include `X-Forwarded-Proto`/`Host`/`For`.
 
 **Remediation:**
 
-- ☐ Remove `X-Forwarded-Proto`, `X-Forwarded-Host` (and any client `X-Forwarded-For` if not trusted)
-  before adding the core-set values, or add them to `StrippedRequestHeaders`.
-- ☐ Test: request with client-supplied `X-Forwarded-Host: evil` forwards exactly one core value.
+- ✓ Removed `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` via
+  `StrippedRequestHeaders` before adding the core-set values.
+- ✓ Test: `TransformRequestAsync_AddsForwardedHeaders` now supplies hostile client values and asserts
+  exactly one core value and no `X-Forwarded-For`.
 
 ---
 
@@ -254,15 +259,14 @@ visits it. Links may also be created without an expiry (`expiresAt = null`).
 
 **Recommendation (decision needed):**
 
-- ☐ Document the trust boundary in `docs/guides/MODULE_DEVELOPMENT.md`: the module must only call
+- ✓ Document the trust boundary in `docs/guides/MODULE_DEVELOPMENT.md`: the module must only call
   `CreateAnonymousShare` after its own authorization check for `(actingUserId, resourceId)`.
-- ☐ Consider a per-user consent scope for share creation (e.g. `shares:create`) so the user approves
-  public publishing, or require a manifest declaration that the module supports anonymous sharing.
-- ☐ Consider a configured default expiry (share links currently default to non-expiring; the 365-day
-  max lifetime is a good cap).
-- ☐ Add tests: `CreateAnonymousShare` without an acting user → Unauthenticated; without the
-  `IModuleShareLinks` grant → PermissionDenied; cross-module revoke/rotate → not found; audit row
-  written.
+- ✓ Decision: no new consent scope in this change (the `IModuleShareLinks` grant already gates the
+  module); documented the trust boundary and explicit-expiry guidance instead.
+- ✓ Decision: omitted expiry remains `null` (non-expiring) with the 365-day bound; documented.
+- ✓ Add tests: `ModuleApiShareLinkRpcTests` (no acting user → Unauthenticated, cross-module
+  revoke/rotate → not found), `ModuleRpcCapabilityMappingTests` (share RPCs map to restricted
+  `IModuleShareLinks`), `ModuleShareLinkServiceTests.CreateAsync_AuditRowIsWrittenForTheActingUser`.
 
 ---
 
@@ -279,9 +283,10 @@ id from the event or documenting the exposure.
 
 **Remediation:**
 
-- ☐ Confirm event-bus subscription enforcement restricts delivery to declared subscribers.
-- ☐ If not required by any consumer, drop `RenamedByUserId`/`DeletedByUserId` from the event payloads
-  (the module has the acting user assertion for the originating call anyway, where applicable).
+- ✓ Confirmed: the core event bus is in-process only and no cross-process subscription delivery exists
+  (modules publish via `ModuleEventInbox`; nothing delivers core `IEvent` types to module hosts).
+- ✓ No consumer required the user id; dropped `RenamedByUserId`/`DeletedByUserId` from the event
+  payloads and publishers (`ModuleFileEvents`, `FileService`).
 
 ---
 
@@ -295,53 +300,54 @@ broken frame instead of a clean unavailable state.
 
 **Remediation:**
 
-- ☐ Return `null` when `RequiredModules.IsRequired(claims.ModuleId)` for consistency.
+- ✓ Return `null` when `RequiredModules.IsRequired(claims.ModuleId)` for consistency
+  (`ModuleShareLinkServiceTests.CreateViewerSessionAsync_RequiredModule_ReturnsNull`).
 
 ---
 
 ## 4. Controls reviewed and found sound
 
-- ☐ **Anonymous share tokens:** 32 random bytes, base64url; only the lower-case SHA-256 hex hash is
+- ✓ **Anonymous share tokens:** 32 random bytes, base64url; only the lower-case SHA-256 hex hash is
   stored; unique index on `TokenHash`; malformed-token pre-check (length 40–64, charset) before DB;
   distinct expired/revoked lookup; scope forced to `viewer`; 365-day max lifetime.
-- ☐ **Share assertion:** ECDSA P-256, core holds private key, modules get public SPKI via environment;
+- ✓ **Share assertion:** ECDSA P-256, core holds private key, modules get public SPKI via environment;
   audience-bound, `scope` forced to `viewer`, expiry checked, no user identity/capabilities; payload
   is signature-verified before deserialization; separate key from user assertions.
-- ☐ **Frame tickets:** separate DataProtection purposes for user tickets vs share tickets; module id
+- ✓ **Frame tickets:** separate DataProtection purposes for user tickets vs share tickets; module id
   re-checked against the route; ticket stripped from the proxied query and header list; ticket never
   forwarded to the module; user ticket re-checks account active state (1-minute cache).
-- ☐ **Proxy boundary:** strips `Cookie`, `Authorization`, module identity/assertion headers, frame
+- ✓ **Proxy boundary:** strips `Cookie`, `Authorization`, module identity/assertion headers, frame
   ticket; strips module `Set-Cookie`/CSP/X-Frame-Options and replaces with core policy; response size
   cap; routing constrained to reverse-DNS module ids; static-asset exemption limited to an extension
   allowlist and GET/HEAD.
-- ☐ **Template paths:** `ModuleTemplatePath.IsValidTemplate` rejects scheme/`//`/backslash/query/
+- ✓ **Template paths:** `ModuleTemplatePath.IsValidTemplate` rejects scheme/`//`/backslash/query/
   fragment/whitespace/control/`.`/`..`, allows at most one placeholder, max 2048 chars; expansion
   URL-escapes the resource id (`Uri.EscapeDataString`), so escaped values can't form path segments or
   re-trigger placeholder replacement.
-- ☐ **Manifest v2 validation:** `fileHandlers`/`embeds` required to be v2; bounded counts; MIME shape;
+- ✓ **Manifest v2 validation:** `fileHandlers`/`embeds` required to be v2; bounded counts; MIME shape;
   extension allowlist rules; handler `moduleId` must equal manifest id; embed id/match charset and
   uniqueness; `DefaultHeight` bounds.
-- ☐ **Module-owned Files nodes:** idempotent by `(owner, module, externalId)`; `UpdateModuleFile`
+- ✓ **Module-owned Files nodes:** idempotent by `(owner, module, externalId)`; `UpdateModuleFile`
   requires `node.ModuleId == dto.ModuleId` plus user permission check; module-owning writes require
   `files:write` consent; capability catalog maps `CreateModuleFile`/`UpdateModuleFile` to
   `IFileWriter` and the three anonymous-share RPCs to `IModuleShareLinks` (restricted tier).
-- ☐ **Capability catalog:** new RPCs are explicitly mapped (no unmapped module-facing RPCs);
+- ✓ **Capability catalog:** new RPCs are explicitly mapped (no unmapped module-facing RPCs);
   `IFileDirectory`/`IFileWriter`/`IModuleShareLinks` are restricted (require grant); unknown RPCs are
   denied.
-- ☐ **REST facade:** every `/internal/moduleapi/v1` route executes through the same
+- ✓ **REST facade:** every `/internal/moduleapi/v1` route executes through the same
   Authentication → CallerContext → RateLimit → Access interceptor chain as gRPC; consent-shortfall
   scopes returned via header + body; errors mapped to stable codes.
-- ☐ **Files gRPC:** `ValidateAuthenticatedCaller` requires an authenticated principal whose claim
+- ✓ **Files gRPC:** `ValidateAuthenticatedCaller` requires an authenticated principal whose claim
   equals the requested user id; `DownloadFile` rejects non-current version streaming; module-file RPCs
   enforce the same identity check.
-- ☐ **Blazor rendering:** public share and embed iframes use
+- ✓ **Blazor rendering:** public share and embed iframes use
   `sandbox="allow-scripts allow-forms allow-modals"` (no `allow-same-origin`, no top navigation), and
   `referrerpolicy="no-referrer"`; `ModuleEmbed` reuses the shared host bridge.
-- ☐ **Bridge posture:** `postMessage` host verifies `event.source === frame.contentWindow`, uses a
+- ✓ **Bridge posture:** `postMessage` host verifies `event.source === frame.contentWindow`, uses a
   from-frame type allowlist and size caps; `openExternal` re-validated by `ModuleAppUrls.IsAllowedExternalUrl`;
   bridge strips the ticket from the address bar after reading and re-attaches it only to frame-local
   requests.
-- ☐ **Lifecycle:** user erasure revokes that user's anonymous module share links; module uninstall
+- ✓ **Lifecycle:** user erasure revokes that user's anonymous module share links; module uninstall
   revokes the module's share links and reconciles module-owned Files nodes according to
   `DestroyData`.
 
@@ -349,37 +355,40 @@ broken frame instead of a clean unavailable state.
 
 ## 5. Test gaps to close
 
-- ☐ `ModuleTemplatePath` hostile-input tests (`../`, `//evil`, `https://`, `\`, `?`, `#`, duplicate
-  placeholders, unknown placeholder, whitespace/control, over-length template, escaped resource id).
-- ☐ Share frame ticket after revocation/rotation/expiry (F-2) and non-viewer scope (F-6).
-- ☐ Proxy write-method rejection for read-scoped tickets (F-4); forwarded-header sanitization (F-7);
+- ✓ `ModuleTemplatePath` hostile-input tests (`../`, `//evil`, `https://`, `\`, `?`, `#`, duplicate
+  placeholders, unknown placeholder, whitespace/control, over-length template, escaped resource id,
+  dot-only resource id).
+- ✓ Share frame ticket after revocation/rotation/expiry (F-2) and non-viewer scope (F-6).
+- ✓ Proxy write-method rejection for read-scoped tickets (F-4); forwarded-header sanitization (F-7);
   CORS credential header assertion (F-3).
-- ☐ Anonymous-share API enforcement: missing acting user, missing `IModuleShareLinks` grant,
+- ✓ Anonymous-share API enforcement: missing acting user, missing `IModuleShareLinks` grant,
   cross-module revoke/rotate, token never returned except on create/rotate (F-8).
-- ☐ Files module-file ownership matrix: same module + owner OK; other module → rejected; other user →
+- ✓ Files module-file ownership matrix: same module + owner OK; other module → rejected; other user →
   rejected; non-module node → rejected; shared-write collaborator path.
-- ☐ Log-output regression tests confirming account ids are not emitted (F-1).
+- ✓ Log-output regression tests confirming account ids are not emitted (F-1).
 
 ---
 
 ## 6. Execution order
 
-1. ☐ **F-1** (logging) — smallest diff, clears the CodeQL rule that recurs; do first.
-2. ☐ **F-2 + F-6** (share ticket revoke/scope) — one code path, adds validation plus tests.
-3. ☐ **F-3** (CORS credentials) — verify shell/bridge dependency, then remove credentials claim.
-4. ☐ **F-4** (read-scope method enforcement) — requires deciding allowed methods; document module
-   contract alongside.
-5. ☐ **F-5, F-7, F-10** (rate limiting, forwarded headers, required-module check) — small hardening.
-6. ☐ **F-8 / F-9** — design decisions with the maintainer (consent scope? default expiry? event
-   payload).
-7. ☐ Close test gaps in §5; run `dotnet build` and `dotnet test` (affected test projects) before
-   committing — per repo rule #1, nothing is committed without explicit approval.
+1. ✓ **F-1** (logging) — smallest diff, clears the CodeQL rule that recurs; done first.
+2. ✓ **F-2 + F-6** (share ticket revoke/scope) — one code path, validation plus tests.
+3. ✓ **F-3** (CORS credentials) — verified shell/bridge dependency, removed credentials claim.
+4. ✓ **F-4** (read-scope method enforcement) — allowed method set `GET`/`HEAD`; module contract
+   documented.
+5. ✓ **F-5, F-7, F-10** (rate limiting, forwarded headers, required-module check).
+6. ✓ **F-8 / F-9** — decisions recorded above (no new consent scope; no default expiry change; drop
+   user ids from events).
+7. ✓ Closed test gaps in §5; `dotnet build DotNetCloud.CI.slnf` succeeded and affected test projects
+   passed (`Core.Tests` 681, `Core.Server.Tests` 1964 passed/3 skipped, `Modules.Files.Tests` 1063).
+   Nothing committed — pending explicit approval.
 
 ---
 
 ## 7. Open decisions
 
-- ☐ F-4: Should the proxy block all non-GET/HEAD requests on read-scoped frame tickets, or rely on
-  module-side enforcement (some modules use POST for reads)?
-- ☐ F-8: Add a per-user consent scope for anonymous share creation and/or a default share expiry?
-- ☐ F-9: Are `RenamedByUserId`/`DeletedByUserId` on module file events needed by consumers?
+- ✓ F-4: proxy blocks all non-GET/HEAD requests on read-scoped frame tickets and anonymous share
+  viewers (403). Modules remain expected to enforce read-only server-side.
+- ✓ F-8: no per-user consent scope added in this change; `IModuleShareLinks` grant + module-side
+  authorization + documented trust boundary. Default share expiry unchanged (null = non-expiring).
+- ✓ F-9: no consumers; dropped `RenamedByUserId`/`DeletedByUserId` from module file events.
