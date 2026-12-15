@@ -373,6 +373,12 @@ public class Program
             ModuleDbContextConfiguration.Configure(options, provider, connectionString, "DotNetCloud.Modules.Files.Data.SqlServer"),
             ServiceLifetime.Transient);
         builder.Services.AddFilesUiServices(builder.Configuration!);
+        builder.Services.AddScoped<
+            DotNetCloud.Core.Modules.FileHandlers.IModuleFileAvailabilityResolver,
+            DotNetCloud.Core.Server.Services.ModuleFileAvailabilityResolver>();
+        builder.Services.AddScoped<
+            DotNetCloud.Core.Modules.Ui.IModuleEmbedResolver,
+            DotNetCloud.Core.Server.Services.ModuleEmbedResolver>();
 
         // Shared-with-me aggregation for the Files virtual "_DotNetCloud/SharedWithMe" tree.
         // Each module registers an ISharedWithMeProvider; the registry facade feeds the Files

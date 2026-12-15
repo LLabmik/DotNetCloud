@@ -129,6 +129,25 @@ service ModuleApi {
   // reduced by the core to a single path segment; a name with no usable characters is rejected.
   rpc CreateFolder (CreateFolderRequest) returns (CreateFolderResponse);
 
+  // Creates (or returns) a module-owned Files node referencing one of this module's records.
+  // Requires `files:write` consent; the module id comes from the authenticated module identity.
+  rpc CreateModuleFile (CreateModuleFileRequest) returns (CreateModuleFileResponse);
+
+  // Updates the name, MIME type or external id of a node owned by this module.
+  rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse);
+
+  // --- Anonymous share links (IModuleShareLinks) ----------------------------------------------
+  //
+  // Creates a core-issued, revocable, read-only anonymous viewer link for one module resource.
+  // Requires a verified acting user; the core stores only a hash of the token and audits creation.
+  rpc CreateAnonymousShare (CreateAnonymousShareRequest) returns (CreateAnonymousShareResponse);
+
+  // Revokes one anonymous share link owned by this module and created by the acting user.
+  rpc RevokeAnonymousShare (RevokeAnonymousShareRequest) returns (RevokeAnonymousShareResponse);
+
+  // Rotates one anonymous share link's token, invalidating the previous token.
+  rpc RotateAnonymousShare (RotateAnonymousShareRequest) returns (RotateAnonymousShareResponse);
+
   // --- Media library (IMediaLibrary) ----------------------------------------------------------
   //
   // Per-user scan sources for the module's own media type (photos / music / video), plus the
@@ -504,6 +523,10 @@ message ModuleFileNode {
   string parent_id = 6;
   // RFC 3339 timestamp of the last content change.
   string updated_at = 7;
+  // Owning module id for a module-owned node; empty for ordinary files.
+  string module_id = 8;
+  // Owning module's external record id; empty for ordinary files.
+  string external_id = 9;
 }
 
 message ListFilesResponse {
@@ -572,6 +595,93 @@ message CreateFolderRequest {
 
 message CreateFolderResponse {
   ModuleFileNode node = 1;
+}
+
+message CreateModuleFileRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Parent folder; empty = the root of the acting user's files.
+  string parent_id = 2;
+  string file_name = 3;
+  string mime_type = 4;
+  // Stable identifier of the module record this node points at.
+  string external_id = 5;
+}
+
+message CreateModuleFileResponse {
+  ModuleFileNode node = 1;
+}
+
+message UpdateModuleFileRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+  // Empty means "keep the current value".
+  string file_name = 3;
+  string mime_type = 4;
+  string external_id = 5;
+}
+
+message UpdateModuleFileResponse {
+  bool success = 1;
+  ModuleFileNode node = 2;
+}
+
+// --- Anonymous share links --------------------------------------------------------------------
+
+// One issued anonymous share link. The raw token is returned only by the create/rotate call.
+message AnonymousShareLink {
+  string share_id = 1;
+  string module_id = 2;
+  string resource_id = 3;
+  string scope = 4;
+  string token = 5;
+  string relative_url = 6;
+  string issued_at = 7;
+  string expires_at = 8;
+}
+
+message CreateAnonymousShareRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Module resource identifier (for example a board id).
+  string resource_id = 2;
+  // Optional RFC 3339 expiry; empty means no expiry (bounded rotation/revocation still apply).
+  string expires_at = 3;
+}
+
+message CreateAnonymousShareResponse {
+  bool success = 1;
+  AnonymousShareLink link = 2;
+  string error_message = 3;
+}
+
+message RevokeAnonymousShareRequest {
+  reserved 1;
+  reserved "caller";
+
+  string share_id = 2;
+}
+
+message RevokeAnonymousShareResponse {
+  bool success = 1;
+  string error_message = 2;
+}
+
+message RotateAnonymousShareRequest {
+  reserved 1;
+  reserved "caller";
+
+  string share_id = 2;
+}
+
+message RotateAnonymousShareResponse {
+  bool success = 1;
+  AnonymousShareLink link = 2;
+  string error_message = 3;
 }
 
 // --- Media library ----------------------------------------------------------------------------

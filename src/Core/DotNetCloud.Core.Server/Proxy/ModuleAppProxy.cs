@@ -83,6 +83,24 @@ internal static class ModuleAppProxy
     /// <summary>The assertion operation minted for UI-plane requests.</summary>
     internal const string UiOperation = "ui";
 
+    /// <summary>The assertion operation minted for read-scoped embed UI requests.</summary>
+    internal const string UiReadOperation = "ui-read";
+
+    /// <summary>Claim carrying the frame ticket's scope on the adopted request principal.</summary>
+    internal const string FrameTicketScopeClaim = "dnc-frame-scope";
+
+    /// <summary>Authentication type for a principal adopted from an anonymous-share frame ticket.</summary>
+    internal const string ShareTicketAuthType = "DncModuleShareFrameTicket";
+
+    /// <summary>Claim carrying the share id on a share-ticket principal.</summary>
+    internal const string ShareIdClaim = "dnc-share-id";
+
+    /// <summary>Claim carrying the module resource id on a share-ticket principal.</summary>
+    internal const string ShareResourceClaim = "dnc-share-resource";
+
+    /// <summary>Claim carrying the viewer scope on a share-ticket principal.</summary>
+    internal const string ShareScopeClaim = "dnc-share-scope";
+
     /// <summary>Request header carrying the frame ticket on the module's own API calls.</summary>
     internal const string FrameTicketHeader = "dnc-frame-ticket";
 
@@ -118,6 +136,7 @@ internal static class ModuleAppProxy
         var forwarder = app.Services.GetRequiredService<IHttpForwarder>();
         var assertionKeyRing = app.Services.GetRequiredService<ModuleAssertionKeyRing>();
         var frameTickets = app.Services.GetRequiredService<ModuleFrameTicketService>();
+        var shareRateLimiter = app.Services.GetRequiredService<Services.ModuleShareLinkRateLimiter>();
         var invokerCache = app.Services.GetRequiredService<ModuleHttpInvokerCache>();
         var rateLimiter = app.Services.GetRequiredService<ModuleRateLimiter>();
         var quotaCache = app.Services.GetRequiredService<ModuleQuotaCache>();
@@ -168,6 +187,19 @@ internal static class ModuleAppProxy
                     // 401 rather than a login redirect: this endpoint is loaded by an iframe, where a
                     // redirect to the sign-in page would be framed instead of navigating the user.
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+            }
+
+            // Anonymous share viewers get their own tighter per-share bucket. They carry no user
+            // identity, so the share id is the only stable partition key.
+            if (string.Equals(context.User?.Identity?.AuthenticationType, ShareTicketAuthType, StringComparison.Ordinal))
+            {
+                var shareId = context.User?.FindFirst(ShareIdClaim)?.Value ?? "unknown";
+                if (!shareRateLimiter.TryAcquire($"share:{shareId}"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.Response.Headers["Retry-After"] = "60";
                     return;
                 }
             }
@@ -295,27 +327,42 @@ internal static class ModuleAppProxy
             ticket = fromQuery.ToString();
         }
 
-        if (!tickets.TryValidate(ticket, moduleId, out var userId))
+        if (tickets.TryValidate(ticket, moduleId, out var userId, out var scope))
         {
-            return false;
+            // A ticket is a bearer credential in a URL. Validating its signature and expiry is not
+            // enough: an account disabled after the ticket was issued must not keep working for the
+            // rest of its lifetime. Active state is cached for one minute to avoid a DB hit per call.
+            if (!await IsFrameUserActiveAsync(context, userId))
+            {
+                return false;
+            }
+
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+                    new Claim("sub", userId.ToString()),
+                    new Claim(FrameTicketScopeClaim, scope),
+                ],
+                authenticationType: "DncModuleFrameTicket"));
+
+            return true;
         }
 
-        // A ticket is a bearer credential in a URL. Validating its signature and expiry is not
-        // enough: an account disabled after the ticket was issued must not keep working for the
-        // rest of its lifetime. Active state is cached for one minute to avoid a DB hit per call.
-        if (!await IsFrameUserActiveAsync(context, userId))
+        if (tickets.TryValidateShare(ticket, moduleId, out var shareTicket) && shareTicket is not null)
         {
-            return false;
+            // Anonymous share frame: no user identity, only a read-only viewer grant on one record.
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ShareIdClaim, shareTicket.ShareId.ToString()),
+                    new Claim(ShareResourceClaim, shareTicket.ResourceId),
+                    new Claim(ShareScopeClaim, shareTicket.Scope),
+                ],
+                authenticationType: ShareTicketAuthType));
+
+            return true;
         }
 
-        context.User = new ClaimsPrincipal(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
-                new Claim("sub", userId.ToString()),
-            ],
-            authenticationType: "DncModuleFrameTicket"));
-
-        return true;
+        return false;
     }
 
     private static async Task<bool> IsFrameUserActiveAsync(HttpContext context, Guid userId)
@@ -479,8 +526,10 @@ internal sealed partial class ModuleIdRouteConstraint : IRouteConstraint
 /// </summary>
 /// <remarks>
 /// The assertion is the same token type the REST API proxy mints — audience-bound to the module and
-/// valid for 60 seconds — with the operation set to <c>ui</c> so a module can tell UI-originated
-/// context apart from an API-proxied call. No cookie ever reaches the module.
+/// valid for 60 seconds — with the operation set to <c>ui</c> (or <c>ui-read</c> for a read-scoped
+/// embed) so a module can tell UI-originated context apart from an API-proxied call. Anonymous
+/// share frames instead receive a read-only <c>X-Dnc-Anonymous-Share</c> assertion and no user
+/// assertion. No cookie ever reaches the module.
 /// </remarks>
 internal sealed class ModuleAppProxyTransformer : HttpTransformer
 {
@@ -492,6 +541,7 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
         "Authorization",
         "Proxy-Authorization",
         ModuleIdentityMetadata.UserAssertionHeader,
+        ModuleIdentityMetadata.AnonymousShareAssertionHeader,
         ModuleIdentityMetadata.ModuleIdHeader,
         ModuleIdentityMetadata.ModuleTokenHeader,
         "X-Forwarded-User",
@@ -535,12 +585,43 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
         proxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
         proxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-Host", httpContext.Request.Host.Value);
 
+        if (string.Equals(
+                httpContext.User?.Identity?.AuthenticationType,
+                ModuleAppProxy.ShareTicketAuthType,
+                StringComparison.Ordinal))
+        {
+            var shareId = httpContext.User?.FindFirst(ModuleAppProxy.ShareIdClaim)?.Value;
+            var resourceId = httpContext.User?.FindFirst(ModuleAppProxy.ShareResourceClaim)?.Value;
+            var shareScope = httpContext.User?.FindFirst(ModuleAppProxy.ShareScopeClaim)?.Value;
+
+            if (Guid.TryParse(shareId, out var parsedShareId)
+                && parsedShareId != Guid.Empty
+                && !string.IsNullOrWhiteSpace(resourceId)
+                && !string.IsNullOrWhiteSpace(shareScope))
+            {
+                var anonymousAssertion = _assertionKeyRing.MintAnonymousShare(
+                    parsedShareId,
+                    _moduleId,
+                    resourceId,
+                    shareScope);
+                proxyRequest.Headers.TryAddWithoutValidation(
+                    ModuleIdentityMetadata.AnonymousShareAssertionHeader,
+                    anonymousAssertion);
+            }
+
+            return;
+        }
+
         var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             ?? httpContext.User?.FindFirst("sub")?.Value;
 
         if (Guid.TryParse(userId, out var parsedUserId) && parsedUserId != Guid.Empty)
         {
-            var assertion = _assertionKeyRing.Mint(parsedUserId, _moduleId, ModuleAppProxy.UiOperation);
+            var scope = httpContext.User?.FindFirst(ModuleAppProxy.FrameTicketScopeClaim)?.Value;
+            var operation = string.Equals(scope, ModuleFrameTicketService.ReadScope, StringComparison.OrdinalIgnoreCase)
+                ? ModuleAppProxy.UiReadOperation
+                : ModuleAppProxy.UiOperation;
+            var assertion = _assertionKeyRing.Mint(parsedUserId, _moduleId, operation);
             proxyRequest.Headers.TryAddWithoutValidation(
                 ModuleIdentityMetadata.UserAssertionHeader, assertion);
         }

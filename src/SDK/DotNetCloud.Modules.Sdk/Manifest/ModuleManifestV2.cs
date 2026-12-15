@@ -85,6 +85,18 @@ public sealed record ModuleManifestV2
     public ModuleUi? Ui { get; init; }
 
     /// <summary>
+    /// File types this module owns in the core Files tree and opens in its own UI.
+    /// </summary>
+    [JsonPropertyName("fileHandlers")]
+    public IReadOnlyList<ModuleFileHandler> FileHandlers { get; init; } = [];
+
+    /// <summary>
+    /// Read-only embedded views contributed to core rich-content surfaces.
+    /// </summary>
+    [JsonPropertyName("embeds")]
+    public IReadOnlyList<ModuleEmbed> Embeds { get; init; } = [];
+
+    /// <summary>
     /// Default values for the module settings plane, written once when the module is first installed.
     /// </summary>
     /// <remarks>
@@ -133,6 +145,54 @@ public sealed record ModuleUi(
 /// <summary>A home-page widget contributed by a module.</summary>
 /// <param name="Path">Module-relative path the widget frame loads (for example <c>/widget/index.html</c>).</param>
 public sealed record ModuleWidget(string Path);
+
+/// <summary>Declares a MIME type / extension set the module owns as first-class Files nodes.</summary>
+public sealed record ModuleFileHandler
+{
+    /// <summary>MIME type of the module-owned file node.</summary>
+    [JsonPropertyName("mimeType")]
+    public string MimeType { get; init; } = string.Empty;
+
+    /// <summary>File extensions matched when only a file name is available.</summary>
+    [JsonPropertyName("extensions")]
+    public IReadOnlyList<string> Extensions { get; init; } = [];
+
+    /// <summary>Owning module id; must equal the manifest id when present.</summary>
+    [JsonPropertyName("moduleId")]
+    public string? ModuleId { get; init; }
+
+    /// <summary>Module-relative route template containing <c>{externalId}</c> (or <c>{id}</c>).</summary>
+    [JsonPropertyName("openPath")]
+    public string OpenPath { get; init; } = string.Empty;
+
+    /// <summary>Whether an ordinary Files node id may be passed as <c>{externalId}</c>.</summary>
+    [JsonPropertyName("acceptsFileNodeId")]
+    public bool AcceptsFileNodeId { get; init; }
+}
+
+/// <summary>Declares a read-only embed view contributed to core rich content.</summary>
+public sealed record ModuleEmbed
+{
+    /// <summary>Stable embed id, unique within the module.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; init; } = string.Empty;
+
+    /// <summary>Match tokens identifying the embed in rich content.</summary>
+    [JsonPropertyName("match")]
+    public IReadOnlyList<string> Match { get; init; } = [];
+
+    /// <summary>Module-relative route template containing <c>{id}</c> (or <c>{externalId}</c>).</summary>
+    [JsonPropertyName("path")]
+    public string Path { get; init; } = string.Empty;
+
+    /// <summary>Default rendered height in CSS pixels.</summary>
+    [JsonPropertyName("defaultHeight")]
+    public int DefaultHeight { get; init; } = 480;
+
+    /// <summary>Whether the embed is read-only.</summary>
+    [JsonPropertyName("readOnly")]
+    public bool ReadOnly { get; init; } = true;
+}
 
 /// <summary>
 /// One default value for the module settings plane.

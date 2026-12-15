@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -379,6 +380,146 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncFileNode> CreateModuleFileAsync(
+        string? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(externalId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "files/module-files",
+            JsonContent.Create(
+                new
+                {
+                    parentId,
+                    fileName,
+                    mimeType = contentType ?? string.Empty,
+                    externalId,
+                },
+                options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<FolderDto>(response, cancellationToken);
+
+        return result.Node is null
+            ? throw new DncModuleApiException(
+                "MODULE_API_EMPTY_RESPONSE",
+                "The core accepted the module file request but returned no node.",
+                (int)response.StatusCode)
+            : ToFileNode(result.Node);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileNode?> UpdateModuleFileAsync(
+        string nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        using var message = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"files/module-files/{Uri.EscapeDataString(nodeId)}")
+        {
+            Content = JsonContent.Create(
+                new
+                {
+                    fileName,
+                    mimeType = contentType,
+                    externalId,
+                },
+                options: Json),
+        };
+
+        using var response = await _http.SendAsync(message, cancellationToken);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        var result = await ReadAsync<FolderDto>(response, cancellationToken);
+        return result.Node is null ? null : ToFileNode(result.Node);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncAnonymousShareLink> CreateAnonymousShareAsync(
+        string resourceId,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "anonymous-shares",
+            JsonContent.Create(
+                new
+                {
+                    resourceId,
+                    expiresAt = expiresAt?.ToString("O", CultureInfo.InvariantCulture),
+                },
+                options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<AnonymousShareResponseDto>(response, cancellationToken);
+        if (!result.Success || result.Link is null)
+        {
+            throw new DncModuleApiException(
+                "ANONYMOUS_SHARE_FAILED",
+                string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "The core did not create the anonymous share link."
+                    : result.ErrorMessage,
+                (int)response.StatusCode);
+        }
+
+        return ToAnonymousShareLink(result.Link);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RevokeAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            $"anonymous-shares/{Uri.EscapeDataString(shareId)}/revoke",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<AnonymousShareRevokeDto>(response, cancellationToken);
+        return result.Success;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncAnonymousShareLink?> RotateAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            $"anonymous-shares/{Uri.EscapeDataString(shareId)}/rotate",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<AnonymousShareResponseDto>(response, cancellationToken);
+        return result.Success && result.Link is not null
+            ? ToAnonymousShareLink(result.Link)
+            : null;
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(
         CancellationToken cancellationToken = default)
     {
@@ -607,7 +748,11 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         node.MimeType ?? string.Empty,
         node.Size,
         node.ParentId ?? string.Empty,
-        node.UpdatedAt ?? string.Empty);
+        node.UpdatedAt ?? string.Empty)
+    {
+        ModuleId = string.IsNullOrEmpty(node.ModuleId) ? null : node.ModuleId,
+        ExternalId = string.IsNullOrEmpty(node.ExternalId) ? null : node.ExternalId,
+    };
 
     private static DncTeam ToTeam(TeamDto team) => new(
         team.Id ?? string.Empty,
@@ -646,6 +791,52 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         folder.VirtualSourceId,
         folder.VirtualRelativePath,
         folder.IconName);
+
+    private static DncAnonymousShareLink ToAnonymousShareLink(AnonymousShareLinkDto link)
+    {
+        var issuedAt = DateTimeOffset.TryParse(
+            link.IssuedAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedIssuedAt)
+            ? parsedIssuedAt
+            : DateTimeOffset.UnixEpoch;
+
+        DateTimeOffset? expiresAt = DateTimeOffset.TryParse(
+            link.ExpiresAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedExpiresAt)
+            ? parsedExpiresAt
+            : null;
+
+        return new DncAnonymousShareLink(
+            link.ShareId ?? string.Empty,
+            link.ModuleId ?? string.Empty,
+            link.ResourceId ?? string.Empty,
+            link.Scope ?? string.Empty,
+            link.Token ?? string.Empty,
+            link.RelativeUrl ?? string.Empty,
+            issuedAt,
+            expiresAt);
+    }
+
+    private sealed record AnonymousShareLinkDto(
+        string? ShareId,
+        string? ModuleId,
+        string? ResourceId,
+        string? Scope,
+        string? Token,
+        string? RelativeUrl,
+        string? IssuedAt,
+        string? ExpiresAt);
+
+    private sealed record AnonymousShareResponseDto(
+        bool Success,
+        AnonymousShareLinkDto? Link,
+        string? ErrorMessage);
+
+    private sealed record AnonymousShareRevokeDto(bool Success, string? ErrorMessage);
 
     private sealed record MediaSourceDto(
         string? SourceKind,
@@ -701,7 +892,9 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         string? MimeType,
         long Size,
         string? ParentId,
-        string? UpdatedAt);
+        string? UpdatedAt,
+        string? ModuleId = null,
+        string? ExternalId = null);
 
     private sealed record FileListDto(IReadOnlyList<FileNodeDto>? Nodes, int TotalCount);
 

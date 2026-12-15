@@ -17,3 +17,16 @@
         padding: 0;
     }
 }
+
+.module-availability-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-left: 0.5rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    color: #92400e;
+    background: #fef3c7;
+    white-space: nowrap;
+}

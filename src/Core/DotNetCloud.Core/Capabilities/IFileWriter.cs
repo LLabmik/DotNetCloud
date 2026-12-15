@@ -65,4 +65,42 @@ public interface IFileWriter : ICapabilityInterface
         Guid? parentId,
         string name,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or returns the existing) module-owned Files node referencing a record in the
+    /// calling module. No bytes are stored in Files; the node stores <c>{ moduleId, externalId,
+    /// mimeType }</c> so Files can show it and deep-link its "Open" action to the module.
+    /// </summary>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="fileName">Display name shown in Files (sanitized by the core).</param>
+    /// <param name="contentType">MIME type declared by the module's manifest file handler.</param>
+    /// <param name="externalId">The module's stable identifier for the referenced record.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The stable module-owned file node.</returns>
+    /// <remarks>
+    /// The module id is taken from the authenticated module identity and cannot be supplied by the
+    /// caller. Calling again with the same owner, module and external id returns the same node id.
+    /// </remarks>
+    Task<FileNodeInfo> CreateModuleFileAsync(
+        Guid? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates the display name, MIME type or external id of a node this module owns.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="fileName">New display name, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="contentType">New MIME type, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="externalId">New external id, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated node, or <see langword="null"/> when the node does not exist or is not owned by this module.</returns>
+    Task<FileNodeInfo?> UpdateModuleFileAsync(
+        Guid nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default);
 }

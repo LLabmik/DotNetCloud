@@ -123,6 +123,31 @@ internal static class ModuleRestContracts
         public Api.SetSettingRequest ToProto() => new() { Value = Value ?? string.Empty };
     }
 
+    /// <summary>Body of <c>POST /files/module-files</c>.</summary>
+    /// <param name="ParentId">Target folder; empty/null = root.</param>
+    /// <param name="FileName">Display name.</param>
+    /// <param name="MimeType">MIME type.</param>
+    /// <param name="ExternalId">The module's stable record id.</param>
+    public sealed record CreateModuleFileRequest(
+        string? ParentId,
+        string? FileName,
+        string? MimeType,
+        string? ExternalId);
+
+    /// <summary>Body of <c>PATCH /files/module-files/{nodeId}</c>.</summary>
+    /// <param name="FileName">New display name, or null to keep.</param>
+    /// <param name="MimeType">New MIME type, or null to keep.</param>
+    /// <param name="ExternalId">New external id, or null to keep.</param>
+    public sealed record UpdateModuleFileRequest(
+        string? FileName,
+        string? MimeType,
+        string? ExternalId);
+
+    /// <summary>Body of <c>POST /anonymous-shares</c>.</summary>
+    /// <param name="ResourceId">The module resource id to share.</param>
+    /// <param name="ExpiresAt">Optional RFC 3339 expiry.</param>
+    public sealed record CreateAnonymousShareRequest(string? ResourceId, string? ExpiresAt);
+
     /// <summary>Body of <c>PUT /media-library/sources</c> and the two not-in-sources queries.</summary>
     /// <param name="Sources">The full source list.</param>
     public sealed record MediaSourcesRequest(IReadOnlyList<MediaSourceRequest>? Sources)

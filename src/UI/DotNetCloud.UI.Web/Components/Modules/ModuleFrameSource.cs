@@ -24,11 +24,13 @@ internal static class ModuleFrameSource
     /// <param name="authenticationState">The component's authentication state provider.</param>
     /// <param name="tickets">The ticket issuer.</param>
     /// <param name="moduleId">The module whose UI is framed.</param>
+    /// <param name="scope">Optional ticket scope (for example <c>read</c> for an embed).</param>
     /// <returns>The ticket value, or <see langword="null"/>.</returns>
     internal static async Task<string?> IssueAsync(
         AuthenticationStateProvider authenticationState,
         IModuleFrameTickets tickets,
-        string moduleId)
+        string moduleId,
+        string? scope = null)
     {
         ArgumentNullException.ThrowIfNull(authenticationState);
         ArgumentNullException.ThrowIfNull(tickets);
@@ -38,9 +40,14 @@ internal static class ModuleFrameSource
         var value = state.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? state.User.FindFirst("sub")?.Value;
 
-        return Guid.TryParse(value, out var userId) && userId != Guid.Empty
+        if (!Guid.TryParse(value, out var userId) || userId == Guid.Empty)
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(scope)
             ? tickets.Issue(userId, moduleId)
-            : null;
+            : tickets.IssueScoped(userId, moduleId, scope);
     }
 
     /// <summary>

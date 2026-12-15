@@ -271,6 +271,18 @@ public class ModuleUninstallResultDto
 
     /// <summary>Gets or sets how many user consent grants were revoked.</summary>
     public int ConsentsRevoked { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many module-owned Files nodes were permanently removed because the module's
+    /// data store was destroyed (<see cref="UninstallModuleDto.DestroyData"/> was true).
+    /// </summary>
+    public int ModuleFileNodesRemoved { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many module-owned Files nodes were kept as unavailable tombstones because
+    /// the module's data store was retained for a possible reinstall.
+    /// </summary>
+    public int ModuleFileNodesRetained { get; set; }
 }
 
 /// <summary>

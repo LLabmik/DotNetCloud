@@ -18,7 +18,7 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("core")
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -417,6 +417,10 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.Property<int>("Depth")
                         .HasColumnType("int");
 
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
@@ -439,6 +443,10 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.Property<string>("MimeType")
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("ModuleId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -498,6 +506,9 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.HasIndex("MaterializedPath")
                         .HasDatabaseName("ix_file_nodes_materialized_path");
 
+                    b.HasIndex("ModuleId")
+                        .HasDatabaseName("ix_file_nodes_module_id");
+
                     b.HasIndex("OriginatingDeviceId")
                         .HasDatabaseName("ix_file_nodes_originating_device_id")
                         .HasFilter("\"OriginatingDeviceId\" IS NOT NULL");
@@ -520,7 +531,7 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.HasIndex("OwnerId", "Name")
                         .IsUnique()
                         .HasDatabaseName("uq_file_nodes_root_name_active")
-                        .HasFilter("\"IsDeleted\" = false AND \"ParentId\" IS NULL");
+                        .HasFilter("[IsDeleted] = 0 AND [ParentId] IS NULL");
 
                     b.HasIndex("OwnerId", "SyncSequence")
                         .HasDatabaseName("ix_file_nodes_owner_sync_sequence");
@@ -528,7 +539,12 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.HasIndex("ParentId", "Name")
                         .IsUnique()
                         .HasDatabaseName("uq_file_nodes_parent_name_active")
-                        .HasFilter("\"IsDeleted\" = false AND \"ParentId\" IS NOT NULL");
+                        .HasFilter("[IsDeleted] = 0 AND [ParentId] IS NOT NULL");
+
+                    b.HasIndex("OwnerId", "ModuleId", "ExternalId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_file_nodes_owner_module_external_active")
+                        .HasFilter("\"IsDeleted\" = false AND \"ModuleId\" IS NOT NULL AND \"ExternalId\" IS NOT NULL");
 
                     b.ToTable("FileNodes", "core");
                 });

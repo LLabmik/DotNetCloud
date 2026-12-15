@@ -151,6 +151,90 @@ internal sealed class ModuleFileAccessService
     }
 
     /// <summary>
+    /// Creates (or returns the existing) module-owned Files node referencing a module record.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="parentId">Target folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="fileName">Display name.</param>
+    /// <param name="contentType">MIME type declared by the manifest handler.</param>
+    /// <param name="externalId">The module's stable record id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or existing node.</returns>
+    public async Task<FileWriteResult> CreateModuleFileAsync(
+        string moduleId,
+        Guid userId,
+        Guid? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken)
+    {
+        var safeName = SanitizeFileName(fileName);
+        var safeMime = SanitizeContentType(contentType);
+        var safeExternalId = SanitizeExternalId(externalId);
+
+        await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesWrite, cancellationToken);
+
+        using var scope = _scopeFactory.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+
+        var result = await files.CreateModuleFileAsync(
+            userId,
+            parentId,
+            safeName,
+            safeMime,
+            moduleId,
+            safeExternalId,
+            cancellationToken);
+
+        ThrowIfFailed(result.Status, result.ErrorMessage, "create module file");
+        return result;
+    }
+
+    /// <summary>
+    /// Updates a module-owned Files node owned by the calling module.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="nodeId">The node id.</param>
+    /// <param name="fileName">New display name, or <see langword="null"/>.</param>
+    /// <param name="contentType">New MIME type, or <see langword="null"/>.</param>
+    /// <param name="externalId">New external id, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated node.</returns>
+    public async Task<FileWriteResult> UpdateModuleFileAsync(
+        string moduleId,
+        Guid userId,
+        Guid nodeId,
+        string? fileName,
+        string? contentType,
+        string? externalId,
+        CancellationToken cancellationToken)
+    {
+        var safeName = fileName is null ? null : SanitizeFileName(fileName);
+        var safeMime = contentType is null ? null : SanitizeContentType(contentType);
+        var safeExternalId = externalId is null ? null : SanitizeExternalId(externalId);
+
+        await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesWrite, cancellationToken);
+
+        using var scope = _scopeFactory.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+
+        var result = await files.UpdateModuleFileAsync(
+            userId,
+            nodeId,
+            moduleId,
+            safeName,
+            safeMime,
+            safeExternalId,
+            cancellationToken);
+
+        ThrowIfFailed(result.Status, result.ErrorMessage, "update module file");
+        return result;
+    }
+
+    /// <summary>
     /// Moves one node of the acting user's files to that user's Files trash.
     /// </summary>
     /// <param name="moduleId">The authenticated module.</param>
@@ -288,6 +372,46 @@ internal sealed class ModuleFileAccessService
         if (cleaned is "" or "." or "..")
         {
             cleaned = "attachment";
+        }
+
+        return cleaned.Length <= 255 ? cleaned : cleaned[..255];
+    }
+
+    /// <summary>Validates the module's external record identifier.</summary>
+    /// <param name="externalId">The proposed id.</param>
+    /// <returns>A trimmed printable id of at most 200 characters.</returns>
+    private static string SanitizeExternalId(string externalId)
+    {
+        if (string.IsNullOrWhiteSpace(externalId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "external_id is required."));
+        }
+
+        var cleaned = new string(externalId.Trim().Where(ch => !char.IsControl(ch)).ToArray());
+        if (cleaned.Length is 0 or > 200)
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "external_id must be between 1 and 200 printable characters."));
+        }
+
+        return cleaned;
+    }
+
+    /// <summary>Normalizes a module-supplied MIME type.</summary>
+    /// <param name="contentType">The proposed content type.</param>
+    /// <returns>A printable content type of at most 255 characters.</returns>
+    private static string SanitizeContentType(string contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return "application/octet-stream";
+        }
+
+        var cleaned = new string(contentType.Trim().Where(ch => !char.IsControl(ch)).ToArray());
+        if (cleaned.Length == 0)
+        {
+            return "application/octet-stream";
         }
 
         return cleaned.Length <= 255 ? cleaned : cleaned[..255];

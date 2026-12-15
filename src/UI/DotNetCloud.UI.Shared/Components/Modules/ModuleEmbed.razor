@@ -1,0 +1,24 @@
+@namespace DotNetCloud.UI.Shared.Components.Modules
+
+<div class="module-embed @(_unavailableMessage is not null ? "module-embed--unavailable" : "")"
+     data-theme="@_theme" style="--module-embed-height: @(_height)px">
+    @if (_resolved is not null && _unavailableMessage is null)
+    {
+        <iframe @ref="_frame" src="@Source" class="module-embed-iframe" title="@Title"
+                sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" loading="lazy"></iframe>
+    }
+    else if (_unavailableMessage is not null)
+    {
+        <div class="module-embed-fallback" role="status">
+            <MaterialIcon Icon="extension" Size="MaterialIconSize.Md" />
+            <span>@_unavailableMessage</span>
+        </div>
+    }
+    else
+    {
+        <div class="module-embed-fallback" role="status">
+            <MaterialIcon Icon="hourglass_empty" Size="MaterialIconSize.Md" />
+            <span>Loading embedded view…</span>
+        </div>
+    }
+</div>

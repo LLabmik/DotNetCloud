@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Modules.Sdk.Api;
 
@@ -52,6 +53,21 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
 
     /// <summary>Gets the folders the module created, as (parent id, name) pairs.</summary>
     public List<(string? ParentId, string Name)> CreatedFolders { get; } = [];
+
+    /// <summary>Gets the module-owned file nodes the module created, as (parent, name, mime, external id) tuples.</summary>
+    public List<(string? ParentId, string FileName, string MimeType, string ExternalId)> CreatedModuleFiles { get; } = [];
+
+    /// <summary>Gets the module file updates applied by the module.</summary>
+    public List<(string NodeId, string? FileName, string? MimeType, string? ExternalId)> UpdatedModuleFiles { get; } = [];
+
+    /// <summary>Gets the simulated anonymous share links, keyed by share id.</summary>
+    public Dictionary<string, Api.DncAnonymousShareLink> AnonymousShares { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets the simulated owning module id for anonymous shares.</summary>
+    public string ModuleIdForShares { get; set; } = "org.example.test";
+
+    /// <summary>Gets or sets the simulated owning module id.</summary>
+    public string ModuleIdForFiles { get; set; } = "org.example.test";
 
     /// <summary>Gets the teams the acting user can see, keyed by team id.</summary>
     public Dictionary<string, Api.DncTeam> Teams { get; } = new(StringComparer.Ordinal);
@@ -269,6 +285,128 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         CreatedFolders.Add((parentId, name));
         return Task.FromResult(node);
     }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileNode> CreateModuleFileAsync(
+        string? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(externalId);
+
+        var existing = Files.Values.FirstOrDefault(node =>
+            string.Equals(node.ModuleId, ModuleIdForFiles, StringComparison.Ordinal)
+            && string.Equals(node.ExternalId, externalId, StringComparison.Ordinal));
+        if (existing is not null)
+        {
+            return Task.FromResult(existing);
+        }
+
+        var node = new Api.DncFileNode(
+            Guid.CreateVersion7().ToString(),
+            fileName,
+            "File",
+            contentType ?? string.Empty,
+            0,
+            parentId ?? string.Empty,
+            DateTimeOffset.UtcNow.ToString("O"))
+        {
+            ModuleId = ModuleIdForFiles,
+            ExternalId = externalId,
+        };
+
+        Files[node.Id] = node;
+        CreatedModuleFiles.Add((parentId, fileName, contentType ?? string.Empty, externalId));
+        return Task.FromResult(node);
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileNode?> UpdateModuleFileAsync(
+        string nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default)
+    {
+        UpdatedModuleFiles.Add((nodeId, fileName, contentType, externalId));
+
+        if (!Files.TryGetValue(nodeId, out var existing)
+            || !string.Equals(existing.ModuleId, ModuleIdForFiles, StringComparison.Ordinal))
+        {
+            return Task.FromResult<Api.DncFileNode?>(null);
+        }
+
+        var updated = existing with
+        {
+            Name = fileName ?? existing.Name,
+            MimeType = contentType ?? existing.MimeType,
+            ExternalId = externalId ?? existing.ExternalId,
+        };
+        Files[nodeId] = updated;
+        return Task.FromResult<Api.DncFileNode?>(updated);
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncAnonymousShareLink> CreateAnonymousShareAsync(
+        string resourceId,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+
+        var shareId = Guid.CreateVersion7().ToString();
+        var token = NewShareToken();
+        var link = new Api.DncAnonymousShareLink(
+            shareId,
+            ModuleIdForShares,
+            resourceId,
+            "viewer",
+            token,
+            $"/s/{token}",
+            DateTimeOffset.UtcNow,
+            expiresAt);
+
+        AnonymousShares[shareId] = link;
+        return Task.FromResult(link);
+    }
+
+    /// <inheritdoc />
+    public Task<bool> RevokeAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareId);
+        return Task.FromResult(AnonymousShares.Remove(shareId));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncAnonymousShareLink?> RotateAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareId);
+
+        if (!AnonymousShares.TryGetValue(shareId, out var existing))
+        {
+            return Task.FromResult<Api.DncAnonymousShareLink?>(null);
+        }
+
+        var token = NewShareToken();
+        var rotated = existing with
+        {
+            Token = token,
+            RelativeUrl = $"/s/{token}",
+            IssuedAt = DateTimeOffset.UtcNow,
+        };
+        AnonymousShares[shareId] = rotated;
+        return Task.FromResult<Api.DncAnonymousShareLink?>(rotated);
+    }
+
+    private static string NewShareToken() =>
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
     /// <inheritdoc />
     public Task<IReadOnlyList<Api.DncMediaLibrarySource>> GetMediaLibrarySourcesAsync(

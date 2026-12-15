@@ -60,6 +60,10 @@ public static class CapabilityCatalog
         // restricted and every call also needs the files:read consent.
         nameof(IMediaLibrary),
 
+        // Core-issued anonymous share links. Creating one publishes a resource outside the
+        // authenticated UI, so it requires an explicit grant and a verified acting user.
+        nameof(IModuleShareLinks),
+
         // Module-facing capability RPCs whose grants were previously absent from the catalog,
         // which left the calls unmapped (and therefore unenforced).
         nameof(IAuditLogger),
@@ -141,6 +145,13 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "DeleteFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "CreateFolder")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "CreateModuleFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "UpdateModuleFile")] = nameof(IFileWriter),
+
+        // Anonymous share links (read-only viewer grants for module-owned resources).
+        [Rpc(ModuleApiService, "CreateAnonymousShare")] = nameof(IModuleShareLinks),
+        [Rpc(ModuleApiService, "RevokeAnonymousShare")] = nameof(IModuleShareLinks),
+        [Rpc(ModuleApiService, "RotateAnonymousShare")] = nameof(IModuleShareLinks),
 
         // Media library: the module manages only its own media type, and the core does the scan.
         [Rpc(ModuleApiService, "GetMediaLibrarySources")] = nameof(IMediaLibrary),

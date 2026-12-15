@@ -237,6 +237,22 @@ A Home-page widget is a framed document, declared in the same `ui` block:
 
 ---
 
+## 6.1 Embeds, anonymous share frames and direct-editing links
+
+- **Embeds** (`embeds` in the manifest) are framed with `role: "embed"`, `data-theme`,
+  `data-readonly` and a read-scoped frame ticket (`ui-read`); the shell listens for `dnc:resize`
+  and ignores navigation/notification messages from an embed. See the module development guide for
+  the manifest shape.
+- **Anonymous share frames** (`/s/{token}`) receive a signed `X-Dnc-Anonymous-Share` header instead
+  of a user assertion. The assertion has no user id, is read-only (`viewer`), resource-scoped and
+  short-lived; validate it with `IAnonymousShareValidator` and return 404/no-access for anything
+  outside the grant. Cookies and the raw share token are never forwarded.
+- **Mobile direct-editing URLs** are ordinary `/apps/{moduleId}/{handlerPath}?dncTicket=…` URLs with a
+  15-minute user frame ticket. The webview frame uses the same bridge; offline editing is not
+  offered.
+
+---
+
 ## 7. Limits and known gaps
 
 - **Consent from a frame is a banner, not an OIDC popup.** `dnc:requestConsent` lists the scopes and

@@ -3,8 +3,29 @@
 > **Document Version:** 1.0  
 > **Purpose:** Comprehensive task breakdown for implementing the DotNetCloud architecture  
 > **Scope:** All phases from Foundation (Phase 0) through Auto-Updates (Phase 11)  
-> **Last Updated:** 2026-11-13
+> **Last Updated:** 2026-12-15
 > **Audience:** Development team, project managers, technical leads
+
+---
+
+## Recent Feature — Module platform Phase E integration (2026-12-15, `fix/improve-whiteboard`)
+
+- ✓ Manifest v2 `fileHandlers` (including `acceptsFileNodeId`) and module-owned Files nodes with
+  create/update SDK + gRPC/REST APIs, availability resolution, download/copy refusal and
+  rename/delete events.
+- ✓ Uninstall lifecycle: `DestroyData = true` removes module-owned nodes; false retains metadata
+  tombstones for reinstall resolution. Missing/disabled/stopped modules show install/enable hints
+  and plain exported files remain ordinary JSON preview/download.
+- ✓ Manifest v2 `embeds` + core `ModuleEmbed` component, read-scoped frame tickets (`ui-read`),
+  theme/read-only bridge support and resize messages.
+- ✓ Core-issued revocable anonymous module share links (`IModuleShareLinks`, `/s/{token}`),
+  `X-Dnc-Anonymous-Share` proxy assertion + SDK validator, per-share rate limits, audit and
+  erasure/uninstall revocation.
+- ✓ Mobile direct-editing endpoint `POST /api/v1/direct-editing/{moduleId}/{documentId}` returning
+  a 15-minute signed module editor URL; offline editing documented as unsupported.
+- ✓ PostgreSQL + SQL Server migrations for `ModuleShareLinks` and Files `AddModuleFileNodes`.
+- ✓ Tests added for manifest parsing/validation (core + SDK), scoped/share frame tickets,
+  module share service lifecycle, module file availability and anonymous assertion validation.
 
 ---
 

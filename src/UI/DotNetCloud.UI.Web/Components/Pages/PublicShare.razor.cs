@@ -3,6 +3,7 @@ using System.Security.Claims;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Localization;
+using DotNetCloud.Core.Modules.ShareLinks;
 using DotNetCloud.Modules.Files.DTOs;
 using DotNetCloud.Modules.Files.Services;
 using DotNetCloud.UI.Shared.Components.DataDisplay;
@@ -38,6 +39,7 @@ public partial class PublicShare : ComponentBase
 {
     [Parameter] public string Token { get; set; } = string.Empty;
 
+    private ModuleShareViewerSession? _moduleSession;
     private FileShareDto? _share;
     private FileNodeDto? _node;
     private string? _error;
@@ -51,7 +53,22 @@ public partial class PublicShare : ComponentBase
     protected override async Task OnInitializedAsync()
     {
         try
-        {
+        {// Module-owned share links are opaque tokens with a read-only viewer grant. Try them
+            // first; a token that is not a module share falls through to the Files public-share flow.
+            try
+            {
+                var moduleSession = await ModuleShareLinks.CreateViewerSessionAsync(Token);
+                if (moduleSession is not null)
+                {
+                    _moduleSession = moduleSession;
+                    return;
+                }
+            }
+            catch
+            {
+                // Fall through to Files share resolution; invalid tokens get the generic error.
+            }
+
             var info = await ShareService.GetPublicLinkInfoAsync(Token);
 
             if (!info.Exists)

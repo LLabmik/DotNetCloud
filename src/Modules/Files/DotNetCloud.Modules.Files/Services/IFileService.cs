@@ -41,6 +41,16 @@ public interface IFileService
     /// <summary>Soft-deletes a file or folder (moves to trash).</summary>
     Task DeleteAsync(Guid nodeId, CallerContext caller, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Creates (or returns the existing) module-owned file node referencing a module record.
+    /// </summary>
+    Task<FileNodeDto> CreateModuleFileAsync(CreateModuleFileDto dto, CallerContext caller, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates a module-owned file node's name, MIME type or external id.
+    /// </summary>
+    Task<FileNodeDto> UpdateModuleFileAsync(Guid nodeId, UpdateModuleFileDto dto, CallerContext caller, CancellationToken cancellationToken = default);
+
     /// <summary>Toggles the favorite status of a node.</summary>
     Task<FileNodeDto> ToggleFavoriteAsync(Guid nodeId, CallerContext caller, CancellationToken cancellationToken = default);
 

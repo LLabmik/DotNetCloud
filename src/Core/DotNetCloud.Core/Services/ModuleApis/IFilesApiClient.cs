@@ -82,6 +82,46 @@ public interface IFilesApiClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Creates (or returns the existing) module-owned Files node referencing a module record.
+    /// </summary>
+    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the root.</param>
+    /// <param name="fileName">Display name.</param>
+    /// <param name="contentType">MIME type.</param>
+    /// <param name="moduleId">Owning module id (set by the core from the authenticated module).</param>
+    /// <param name="externalId">The module's stable record id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or existing node.</returns>
+    Task<FileWriteResult> CreateModuleFileAsync(
+        Guid ownerId,
+        Guid? parentId,
+        string fileName,
+        string contentType,
+        string moduleId,
+        string externalId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates a module-owned Files node owned by <paramref name="moduleId"/>.
+    /// </summary>
+    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="nodeId">The node id.</param>
+    /// <param name="moduleId">The owning module id.</param>
+    /// <param name="fileName">New display name, or <see langword="null"/>.</param>
+    /// <param name="contentType">New MIME type, or <see langword="null"/>.</param>
+    /// <param name="externalId">New external id, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated node or a not-found/failure result.</returns>
+    Task<FileWriteResult> UpdateModuleFileAsync(
+        Guid ownerId,
+        Guid nodeId,
+        string moduleId,
+        string? fileName,
+        string? contentType,
+        string? externalId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Lists one folder for the media-library source picker, including the virtual
     /// <c>_DotNetCloud</c> root and the admin shared mounts beneath it.
     /// </summary>

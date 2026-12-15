@@ -126,6 +126,117 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
     }
 
     /// <inheritdoc />
+    public async Task<FileWriteResult> CreateModuleFileAsync(
+        Guid ownerId,
+        Guid? parentId,
+        string fileName,
+        string contentType,
+        string moduleId,
+        string externalId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.CreateModuleFileAsync(
+                new CreateModuleFileRequest
+                {
+                    UserId = ownerId.ToString(),
+                    ParentId = parentId?.ToString() ?? string.Empty,
+                    Name = fileName,
+                    MimeType = contentType,
+                    ModuleId = moduleId,
+                    ExternalId = externalId,
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            var node = response.Node is null ? null : ToFileNodeInfo(response.Node);
+            if (!response.Success || node is null)
+            {
+                return new FileWriteResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                        ? "The Files module did not create the module file node."
+                        : response.ErrorMessage,
+                };
+            }
+
+            return new FileWriteResult { Status = FilesAccessStatus.Success, Node = node };
+        }
+        catch (RpcException ex)
+        {
+            return new FileWriteResult { Status = MapFailure(ex, "create module file"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to create a module file node for {UserId}", ownerId);
+            return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<FileWriteResult> UpdateModuleFileAsync(
+        Guid ownerId,
+        Guid nodeId,
+        string moduleId,
+        string? fileName,
+        string? contentType,
+        string? externalId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.UpdateModuleFileAsync(
+                new UpdateModuleFileRequest
+                {
+                    UserId = ownerId.ToString(),
+                    NodeId = nodeId.ToString(),
+                    ModuleId = moduleId,
+                    Name = fileName ?? string.Empty,
+                    MimeType = contentType ?? string.Empty,
+                    ExternalId = externalId ?? string.Empty,
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (!response.Found)
+            {
+                return new FileWriteResult { Status = FilesAccessStatus.NotFound };
+            }
+
+            var node = response.Node is null ? null : ToFileNodeInfo(response.Node);
+            if (!response.Success || node is null)
+            {
+                return new FileWriteResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                        ? "The Files module did not update the module file node."
+                        : response.ErrorMessage,
+                };
+            }
+
+            return new FileWriteResult { Status = FilesAccessStatus.Success, Node = node };
+        }
+        catch (RpcException ex)
+        {
+            return new FileWriteResult { Status = MapFailure(ex, "update module file"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to update a module file node for {UserId}", ownerId);
+            return new FileWriteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<MediaFolderListResult> ListMediaFoldersAsync(
         Guid ownerId,
         Guid? parentId,
@@ -647,6 +758,8 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
             Name = node.Name,
             NodeType = string.IsNullOrEmpty(node.NodeType) ? "File" : node.NodeType,
             MimeType = string.IsNullOrEmpty(node.MimeType) ? null : node.MimeType,
+            ModuleId = string.IsNullOrEmpty(node.ModuleId) ? null : node.ModuleId,
+            ExternalId = string.IsNullOrEmpty(node.ExternalId) ? null : node.ExternalId,
             Size = node.Size,
             ParentId = Guid.TryParse(node.ParentId, out var parentId) ? parentId : null,
             UpdatedAt = DateTimeOffset.TryParse(node.UpdatedAt, out var updatedAt) ? updatedAt : null,

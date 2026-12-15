@@ -195,6 +195,17 @@ Immediately removes access. The `LinkToken` becomes invalid.
 
 ---
 
+## Module-owned resource share links
+
+Modules that own rich content (for example Whiteboard) can create core-issued, revocable, read-only
+anonymous links through the `IModuleShareLinks` capability
+(`CreateAnonymousShare`/`RevokeAnonymousShare`/`RotateAnonymousShare`). The public URL is `/s/{token}`;
+the core stores only a SHA-256 hash of the token, frames the module with a short-lived anonymous
+ticket, and sends the module a signed `X-Dnc-Anonymous-Share` viewer assertion instead of a user id.
+These links grant no capabilities, are rate-limited per share, are revoked on account erasure/module
+uninstall/resource delete, and return the generic “link not available” state for invalid, expired or
+revoked tokens. See [module development](../guides/MODULE_DEVELOPMENT.md) for the full contract.
+
 ## API Reference
 
 See the complete endpoint documentation in [API.md](API.md#share-endpoints).

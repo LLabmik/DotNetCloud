@@ -85,6 +85,23 @@ internal static class ModuleRestEndpointExtensions
             api.DeleteFileAsync(http, nodeId));
         group.MapPost("/files/folders", (HttpContext http, ModuleRestApiService api, string? parentId, string name) =>
             api.CreateFolderAsync(http, parentId, name));
+        group.MapPost("/files/module-files",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.CreateModuleFileRequest request) =>
+                api.CreateModuleFileAsync(http, request));
+        group.MapMethods("/files/module-files/{nodeId}", ["PATCH"],
+            (HttpContext http, ModuleRestApiService api, string nodeId, ModuleRestContracts.UpdateModuleFileRequest request) =>
+                api.UpdateModuleFileAsync(http, nodeId, request));
+
+        // Anonymous share links (IModuleShareLinks): read-only viewer grants for module resources.
+        group.MapPost("/anonymous-shares",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.CreateAnonymousShareRequest request) =>
+                api.CreateAnonymousShareAsync(http, request));
+        group.MapPost("/anonymous-shares/{shareId}/revoke",
+            (HttpContext http, ModuleRestApiService api, string shareId) =>
+                api.RevokeAnonymousShareAsync(http, shareId));
+        group.MapPost("/anonymous-shares/{shareId}/rotate",
+            (HttpContext http, ModuleRestApiService api, string shareId) =>
+                api.RotateAnonymousShareAsync(http, shareId));
 
         // Media library (IMediaLibrary): per-module sources, folder picker and core-side scans.
         group.MapGet("/media-library/sources", (HttpContext http, ModuleRestApiService api) =>

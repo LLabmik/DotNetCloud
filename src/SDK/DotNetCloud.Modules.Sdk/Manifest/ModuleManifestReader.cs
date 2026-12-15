@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.Ui;
 
 namespace DotNetCloud.Modules.Sdk.Manifest;
 
@@ -173,6 +174,9 @@ public static partial class ModuleManifestReader
             }
         }
 
+        ValidateFileHandlers(manifest, errors);
+        ValidateEmbeds(manifest, errors);
+
         if (manifest.UserConsentScopes.Count > 0)
         {
             foreach (var scope in ModuleScopes.FindUnknown(manifest.UserConsentScopes))
@@ -203,6 +207,122 @@ public static partial class ModuleManifestReader
         }
 
         return errors;
+    }
+
+    private static void ValidateFileHandlers(ModuleManifestV2 manifest, List<string> errors)
+    {
+        if (manifest.FileHandlers.Count == 0)
+        {
+            return;
+        }
+
+        if (manifest.FileHandlers.Count > 64)
+        {
+            errors.Add("fileHandlers may declare at most 64 entries.");
+        }
+
+        foreach (var handler in manifest.FileHandlers)
+        {
+            if (string.IsNullOrWhiteSpace(handler.MimeType)
+                || handler.MimeType.Length > 255
+                || !handler.MimeType.Contains('/', StringComparison.Ordinal)
+                || handler.MimeType.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+            {
+                errors.Add($"fileHandlers mimeType must be a valid MIME type (found '{handler.MimeType}').");
+            }
+
+            if (handler.Extensions.Count > 16)
+            {
+                errors.Add($"fileHandlers '{handler.MimeType}' declares more than 16 extensions.");
+            }
+
+            foreach (var extension in handler.Extensions)
+            {
+                if (string.IsNullOrWhiteSpace(extension)
+                    || extension.Length < 2
+                    || extension.Length > 32
+                    || extension[0] != '.'
+                    || extension.Contains('/') || extension.Contains('\\')
+                    || extension.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+                {
+                    errors.Add(
+                        $"fileHandlers '{handler.MimeType}' extension '{extension}' must start with '.' and contain no separators.");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(handler.ModuleId)
+                && !string.Equals(handler.ModuleId, manifest.Id, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"fileHandlers moduleId '{handler.ModuleId}' must match the manifest id '{manifest.Id}'.");
+            }
+
+            if (!ModuleTemplatePath.IsValidTemplate(handler.OpenPath, requireToken: true, out var pathError))
+            {
+                errors.Add($"fileHandlers '{handler.MimeType}' openPath is invalid: {pathError}");
+            }
+        }
+    }
+
+    private static void ValidateEmbeds(ModuleManifestV2 manifest, List<string> errors)
+    {
+        if (manifest.Embeds.Count == 0)
+        {
+            return;
+        }
+
+        if (manifest.Embeds.Count > 32)
+        {
+            errors.Add("embeds may declare at most 32 entries.");
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenMatches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var embed in manifest.Embeds)
+        {
+            if (string.IsNullOrWhiteSpace(embed.Id)
+                || embed.Id.Length > 100
+                || !embed.Id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_'))
+            {
+                errors.Add($"embeds id '{embed.Id}' must contain only letters, digits, '-' or '_'.");
+            }
+            else if (!seenIds.Add(embed.Id))
+            {
+                errors.Add($"Duplicate embed id '{embed.Id}'.");
+            }
+
+            if (embed.Match.Count == 0 || embed.Match.Count > 16)
+            {
+                errors.Add($"embeds '{embed.Id}' must declare between 1 and 16 match tokens.");
+            }
+
+            foreach (var match in embed.Match)
+            {
+                if (string.IsNullOrWhiteSpace(match)
+                    || match.Length > 100
+                    || match.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+                {
+                    errors.Add($"embeds '{embed.Id}' match token is invalid.");
+                    continue;
+                }
+
+                if (!seenMatches.Add(match))
+                {
+                    errors.Add($"Duplicate embed match token '{match}'.");
+                }
+            }
+
+            if (!ModuleTemplatePath.IsValidTemplate(embed.Path, requireToken: true, out var pathError))
+            {
+                errors.Add($"embeds '{embed.Id}' path is invalid: {pathError}");
+            }
+
+            if (embed.DefaultHeight is < 200 or > 20_000)
+            {
+                errors.Add($"embeds '{embed.Id}' defaultHeight must be between 200 and 20000.");
+            }
+        }
     }
 
     [GeneratedRegex("^[a-z0-9]+(\\.[a-z0-9][a-z0-9-]*)+$")]

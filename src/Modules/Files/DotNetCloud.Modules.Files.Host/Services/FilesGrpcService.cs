@@ -173,6 +173,116 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     }
 
     /// <inheritdoc />
+    public override async Task<CreateModuleFileResponse> CreateModuleFile(
+        CreateModuleFileRequest request, ServerCallContext context)
+    {
+        if (!Guid.TryParse(request.UserId, out var userId))
+        {
+            return new CreateModuleFileResponse { Success = false, ErrorMessage = "Invalid user ID format." };
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            return new CreateModuleFileResponse { Success = false, ErrorMessage = callerError };
+        }
+
+        if (_fileService is null)
+        {
+            return new CreateModuleFileResponse { Success = false, ErrorMessage = "Module file operations are unavailable." };
+        }
+
+        Guid? parentId = string.IsNullOrEmpty(request.ParentId)
+            ? null
+            : Guid.TryParse(request.ParentId, out var pid) ? pid : null;
+
+        try
+        {
+            var caller = new CallerContext(userId, [], CallerType.User);
+            var created = await _fileService.CreateModuleFileAsync(
+                new DotNetCloud.Modules.Files.DTOs.CreateModuleFileDto
+                {
+                    ParentId = parentId,
+                    Name = request.Name,
+                    MimeType = request.MimeType,
+                    ModuleId = request.ModuleId,
+                    ExternalId = request.ExternalId,
+                },
+                caller,
+                context.CancellationToken);
+
+            var node = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == created.Id, context.CancellationToken);
+
+            return node is null
+                ? new CreateModuleFileResponse { Success = false, ErrorMessage = "The module file node was not returned." }
+                : new CreateModuleFileResponse { Success = true, Node = ToMessage(node) };
+        }
+        catch (DotNetCloudException ex)
+        {
+            return new CreateModuleFileResponse { Success = false, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public override async Task<UpdateModuleFileResponse> UpdateModuleFile(
+        UpdateModuleFileRequest request, ServerCallContext context)
+    {
+        if (!Guid.TryParse(request.NodeId, out var nodeId) ||
+            !Guid.TryParse(request.UserId, out var userId))
+        {
+            return new UpdateModuleFileResponse { Success = false, ErrorMessage = "Invalid ID format." };
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            return new UpdateModuleFileResponse { Success = false, ErrorMessage = callerError };
+        }
+
+        if (_fileService is null)
+        {
+            return new UpdateModuleFileResponse { Success = false, ErrorMessage = "Module file operations are unavailable." };
+        }
+
+        try
+        {
+            var caller = new CallerContext(userId, [], CallerType.User);
+            var updated = await _fileService.UpdateModuleFileAsync(
+                nodeId,
+                new DotNetCloud.Modules.Files.DTOs.UpdateModuleFileDto
+                {
+                    ModuleId = request.ModuleId,
+                    Name = string.IsNullOrEmpty(request.Name) ? null : request.Name,
+                    MimeType = string.IsNullOrEmpty(request.MimeType) ? null : request.MimeType,
+                    ExternalId = string.IsNullOrEmpty(request.ExternalId) ? null : request.ExternalId,
+                },
+                caller,
+                context.CancellationToken);
+
+            var node = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == updated.Id, context.CancellationToken);
+
+            return node is null
+                ? new UpdateModuleFileResponse { Success = false, ErrorMessage = "The module file node was not returned." }
+                : new UpdateModuleFileResponse { Success = true, Found = true, Node = ToMessage(node) };
+        }
+        catch (NotFoundException)
+        {
+            return new UpdateModuleFileResponse
+            {
+                Success = false,
+                Found = false,
+                ErrorMessage = "Node not found.",
+            };
+        }
+        catch (DotNetCloudException ex)
+        {
+            return new UpdateModuleFileResponse { Success = false, Found = true, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
     public override async Task<ListNodesResponse> ListNodes(
         ListNodesRequest request, ServerCallContext context)
     {
@@ -1727,7 +1837,9 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             CreatedAt = node.CreatedAt.ToString("O"),
             UpdatedAt = node.UpdatedAt.ToString("O"),
             PosixOwnerHint = node.PosixOwnerHint ?? string.Empty,
-            LinkTarget = node.LinkTarget ?? string.Empty
+            LinkTarget = node.LinkTarget ?? string.Empty,
+            ModuleId = node.ModuleId ?? string.Empty,
+            ExternalId = node.ExternalId ?? string.Empty
         };
         if (node.PosixMode.HasValue)
             message.PosixMode = node.PosixMode.Value;

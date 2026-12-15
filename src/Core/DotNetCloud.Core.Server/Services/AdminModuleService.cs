@@ -35,6 +35,8 @@ internal sealed class AdminModuleService : IAdminModuleService
     private readonly IModulePackageInstaller _installer;
     private readonly IModuleStoreService _store;
     private readonly IModuleSettingsStore _settings;
+    private readonly DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore? _moduleOwnedFiles;
+    private readonly DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? _shareLinks;
     private readonly ILogger<AdminModuleService> _logger;
 
     /// <summary>
@@ -52,7 +54,9 @@ internal sealed class AdminModuleService : IAdminModuleService
         IModulePackageInstaller installer,
         IModuleStoreService store,
         IModuleSettingsStore settings,
-        ILogger<AdminModuleService> logger)
+        ILogger<AdminModuleService> logger,
+        DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore? moduleOwnedFiles = null,
+        DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? shareLinks = null)
     {
         _dbContext = dbContext;
         _processSupervisor = processSupervisor;
@@ -65,6 +69,8 @@ internal sealed class AdminModuleService : IAdminModuleService
         _installer = installer;
         _store = store;
         _settings = settings;
+        _moduleOwnedFiles = moduleOwnedFiles;
+        _shareLinks = shareLinks;
         _logger = logger;
     }
 
@@ -805,6 +811,51 @@ internal sealed class AdminModuleService : IAdminModuleService
                 store.UpdatedAtUtc = DateTime.UtcNow;
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 result.DataStoreRetained = true;
+            }
+        }
+
+        // 3.5. Module-owned Files nodes: destroy them when the module's data is destroyed, or keep
+        //      them as unavailable tombstones when data is retained so a reinstall can re-resolve
+        //      their external ids. The Files UI shows ModuleNotInstalled instead of a dead Open link.
+        if (_moduleOwnedFiles is not null)
+        {
+            try
+            {
+                if (dto.DestroyData)
+                {
+                    result.ModuleFileNodesRemoved = await _moduleOwnedFiles.RemoveAsync(moduleId, cancellationToken);
+                }
+                else
+                {
+                    result.ModuleFileNodesRetained = await _moduleOwnedFiles.CountAsync(moduleId, cancellationToken);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to reconcile module-owned Files nodes for module {ModuleId} during uninstall",
+                    LogSanitizer.Sanitize(moduleId));
+                return Failed(moduleId, "Could not reconcile module-owned Files nodes; uninstall was aborted so the operator can retry.");
+            }
+        }
+
+        // 3.6. Anonymous module share links are core-issued credentials. Revoke every active link for
+        //      the module so an uninstalled or reinstalled module cannot keep serving an old viewer
+        //      grant (a retained data store still holds the resource, but the public token is dead).
+        if (_shareLinks is not null)
+        {
+            try
+            {
+                await _shareLinks.RevokeAllForModuleAsync(moduleId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to revoke anonymous share links for module {ModuleId} during uninstall",
+                    LogSanitizer.Sanitize(moduleId));
+                return Failed(moduleId, "Could not revoke anonymous share links; uninstall was aborted so the operator can retry.");
             }
         }
 

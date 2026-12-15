@@ -102,6 +102,68 @@ public sealed class ModuleAssertionKeyRing : IDisposable
             out assertion);
     }
 
+    /// <summary>
+    /// Mints a short-lived signed assertion for a read-only anonymous share viewer.
+    /// </summary>
+    /// <param name="shareId">The share id.</param>
+    /// <param name="moduleId">The owning module (audience).</param>
+    /// <param name="resourceId">The module resource id.</param>
+    /// <param name="scope">Viewer scope.</param>
+    /// <param name="lifetime">Optional lifetime override.</param>
+    /// <param name="now">Optional clock value for tests.</param>
+    /// <returns>The signed compact token.</returns>
+    public string MintAnonymousShare(
+        Guid shareId,
+        string moduleId,
+        string resourceId,
+        string scope = "viewer",
+        TimeSpan? lifetime = null,
+        DateTimeOffset? now = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+
+        if (shareId == Guid.Empty)
+        {
+            throw new ArgumentException("An anonymous assertion needs a share id.", nameof(shareId));
+        }
+
+        var issuedAt = now ?? DateTimeOffset.UtcNow;
+        var assertion = new ModuleAnonymousShareAssertion
+        {
+            ShareId = shareId,
+            ModuleId = moduleId,
+            ResourceId = resourceId,
+            Scope = scope,
+            IssuedAtUnixSeconds = issuedAt.ToUnixTimeSeconds(),
+            ExpiresAtUnixSeconds = issuedAt.Add(lifetime ?? DefaultLifetime).ToUnixTimeSeconds(),
+            Id = Guid.CreateVersion7(),
+        };
+
+        return ModuleAnonymousShareAssertions.Sign(assertion, _key);
+    }
+
+    /// <summary>Verifies an anonymous-share assertion token.</summary>
+    /// <param name="token">The compact token.</param>
+    /// <param name="expectedModuleId">The module id the assertion must target.</param>
+    /// <param name="assertion">The verified payload.</param>
+    /// <returns><see langword="true"/> when the token is genuine, in scope and unexpired.</returns>
+    public bool TryValidateAnonymousShare(
+        string? token,
+        string expectedModuleId,
+        out ModuleAnonymousShareAssertion? assertion)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        return ModuleAnonymousShareAssertions.TryVerify(
+            token,
+            _key,
+            expectedModuleId,
+            DateTimeOffset.UtcNow,
+            out assertion);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

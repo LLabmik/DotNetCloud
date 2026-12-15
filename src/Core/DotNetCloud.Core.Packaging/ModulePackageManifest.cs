@@ -28,6 +28,8 @@ namespace DotNetCloud.ModulePackaging;
 /// <param name="MaxCoreVersion">Maximum core version.</param>
 /// <param name="MemoryLimitMb">Requested memory ceiling.</param>
 /// <param name="ConnectionLimit">Requested database connection limit.</param>
+/// <param name="FileHandlers">File handler declarations from the manifest.</param>
+/// <param name="Embeds">Embed declarations from the manifest.</param>
 public sealed record ModulePackageManifestInfo(
     string Id,
     string Name,
@@ -47,7 +49,9 @@ public sealed record ModulePackageManifestInfo(
     string? MinCoreVersion,
     string? MaxCoreVersion,
     int? MemoryLimitMb,
-    int? ConnectionLimit);
+    int? ConnectionLimit,
+    IReadOnlyList<ManifestFileHandler>? FileHandlers = null,
+    IReadOnlyList<ManifestEmbed>? Embeds = null);
 
 /// <summary>
 /// Reads the embedded <c>manifest.json</c> of a package using the same loader the core runs.
@@ -203,7 +207,9 @@ public static class ModulePackageManifest
             manifest.MinCoreVersion,
             manifest.MaxCoreVersion,
             manifest.EffectiveMemoryLimitMb,
-            manifest.Resources?.ConnectionLimit);
+            manifest.Resources?.ConnectionLimit,
+            manifest.FileHandlers,
+            manifest.Embeds);
     }
 
     private static string PeekManifestId(string manifestPath)

@@ -1187,6 +1187,135 @@ public class MyModuleManifestTests
 
 ---
 
+## Module-owned Files, embeds, share links and direct editing
+
+Manifest v2 supports four platform integration contracts. They are opt-in and validated in both the
+core loader and the SDK reader.
+
+### File handlers and module-owned Files nodes
+
+```json
+"fileHandlers": [
+  {
+    "mimeType": "application/vnd.dotnetcloud.whiteboard+json",
+    "extensions": [".whiteboard.json"],
+    "moduleId": "net.llabmik.whiteboard",
+    "openPath": "boards/{externalId}",
+    "acceptsFileNodeId": true
+  }
+]
+```
+
+- `openPath` is a module-relative route template with one `{externalId}` (or `{id}`) placeholder.
+  It must not contain a scheme, query, fragment, backslash or traversal segment.
+- `moduleId` must match the manifest id when present.
+- `acceptsFileNodeId` (default `false`) lets an **ordinary** Files node (for example an exported
+  `.whiteboard.json`) offer “Open with <module>”; the module receives the Files node id as
+  `{externalId}`. Without an active accepting handler the file remains a normal JSON preview/download.
+- The module creates a node with `IDncModuleApi.CreateModuleFileAsync(parentId, fileName, contentType, externalId)`
+  and updates it with `UpdateModuleFileAsync`. Requires `IFileWriter` and `files:write` consent.
+  The core stores `{ moduleId, externalId, mimeType }`; **no file bytes are stored** for module-owned
+  nodes. The node id is stable and idempotent by `(owner, moduleId, externalId)`.
+- Rename in Files publishes `ModuleFileRenamedEvent`; delete publishes `ModuleFileDeletedEvent`.
+  Moving the node between folders does not break the route. Copying a module-owned node is refused.
+
+**Availability and lifecycle:**
+
+| State | UI / Files behavior |
+| --- | --- |
+| Owning module enabled and handler matches | Files offers Open → `/modules/{moduleId}/{expanded openPath}` |
+| Module not installed | Node stays visible with an unavailable badge / install hint (`Install <Module> to open this file.`); no Open link |
+| Module disabled | Visible with an enable hint (`Enable <Module> to open this file.`); no Open link |
+| Module process stopped | Unavailable until running; no broken frame |
+| Installed handler no longer matches MIME | HandlerUnavailable; no dead Open link |
+| Download of module-owned node | Refused — there are no stored bytes to download |
+
+Uninstalling a module with `DestroyData = true` deletes its module-owned Files nodes (reported as
+`moduleFileNodesRemoved`). Uninstalling with `DestroyData = false` keeps them as metadata tombstones
+(`moduleFileNodesRetained`) so a reinstall can re-resolve the returned external ids; until the module
+is installed and enabled again they show the install/enable hint. A reinstall with a restored module
+database resolves matching external ids; a fresh empty module database leaves dangling ids that the
+module must treat as not found / no access (the node becomes unavailable again on lookup). Plain
+exported files are unaffected and remain downloadable/previewable as ordinary JSON.
+
+### Embedded viewer
+
+```json
+"embeds": [
+  {
+    "id": "board",
+    "match": ["whiteboard", "board"],
+    "path": "embed/{id}",
+    "defaultHeight": 480,
+    "readOnly": true
+  }
+]
+```
+
+Core rich-content surfaces render the core-owned `ModuleEmbed` component with `ModuleId`/`EmbedId`
+or `Match` + `ResourceId`. It resolves an installed, enabled module (and running process), issues a
+**read-scoped** frame ticket (`ModuleFrameScopes.Read` → module assertion operation `ui-read`), and
+mounts the frame with `role: "embed"`, `data-theme`, `data-readonly` and resize messages. An embed
+must enforce read-only server-side as well as in its UI; edits are impossible from the embed.
+
+### Public share links
+
+A module creates a revocable read-only link with the `IModuleShareLinks` capability:
+
+- RPCs (`module_api.proto`): `CreateAnonymousShare`, `RevokeAnonymousShare`,
+  `RotateAnonymousShare`; REST facade: `POST /internal/moduleapi/v1/anonymous-shares`,
+  `.../{shareId}/revoke`, `.../{shareId}/rotate`.
+- SDK: `IDncModuleApi.CreateAnonymousShareAsync(resourceId, expiresAt?)`,
+  `RevokeAnonymousShareAsync(shareId)`, `RotateAnonymousShareAsync(shareId)`.
+- The core generates a 256-bit opaque token, returns it once, stores only its SHA-256 hash, bounds
+  expiry to 365 days, audits creation/rotation/revocation, and revokes all links on user erasure,
+  module uninstall and (via the module) resource deletion.
+- Public URL: `/s/{token}`. The core page validates the token, resolves the module's embed/open
+  route, and frames a short-lived anonymous-share ticket. The module **never** sees the raw token.
+- The proxy sends the module a signed `X-Dnc-Anonymous-Share` assertion (no user id, no capability
+  grants, read-only `viewer` scope, one `resourceId`, short expiry). Validate it in the module with
+  `IAnonymousShareValidator` (`AnonymousShareValidator` verifies the core's public ECDSA key from
+  `DOTNETCLOUD_ASSERTION_PUBLIC_KEY`):
+
+```csharp
+var grant = await anonymousShares.ValidateAsync(http.Request.Headers["X-Dnc-Anonymous-Share"]);
+if (grant is null || !grant.ResourceId.Equals(boardId, StringComparison.Ordinal))
+{
+    return Results.NotFound();
+}
+```
+
+  Use `grant.ResourceId` server-side and return `404`/no-access for unknown ids. Anonymous callers
+  are read-only: reject writes and do not create hub write subscriptions. Rate limits apply per share
+  id; malformed, expired, revoked and wrong-module links all render the generic “link not available”.
+- SDK model: `DncAnonymousShareLink` (`ShareId`, `ModuleId`, `ResourceId`, `Scope`, `Token`,
+  `RelativeUrl`, `IssuedAt`, `ExpiresAt`).
+
+### Mobile direct editing (option 1)
+
+`POST /api/v1/direct-editing/{moduleId}/{documentId}` (authenticated user session) returns:
+
+```json
+{
+  "success": true,
+  "data": {
+    "url": "/apps/net.llabmik.whiteboard/boards/{id}?dncTicket=…",
+    "expiresAt": "…",
+    "moduleId": "net.llabmik.whiteboard",
+    "moduleName": "Whiteboard",
+    "documentId": "…"
+  }
+}
+```
+
+The URL carries a short-lived (15 minute) frame ticket bound to the user and module and routes via
+the module's declared file-handler `openPath`. The mobile app opens it in an in-app webview with the
+existing frame bridge; the module's normal authorization applies. **Offline editing is not offered**
+— the webview needs network access to the core. Missing/disabled modules return `404`, a stopped
+module returns `503`, and a missing handler/route returns `404`.
+
+---
+
 ## Reference implementation
 
 The **Example module** is the canonical reference: the smallest module that is fully sandboxed

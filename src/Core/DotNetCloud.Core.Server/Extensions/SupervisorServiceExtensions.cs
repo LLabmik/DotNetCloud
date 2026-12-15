@@ -137,6 +137,13 @@ internal static class SupervisorServiceExtensions
         services.AddSingleton<ModuleRateLimiter>();
         services.AddSingleton<ModuleRateLimitInterceptor>();
 
+        // Anonymous module share links: per-share rate limiter plus the core-owned token service.
+        services.AddSingleton(sp => new ModuleShareLinkRateLimiter(
+            sp.GetService<Configuration.RateLimitingOptions>() ?? new Configuration.RateLimitingOptions(),
+            sp.GetService<TimeProvider>() ?? TimeProvider.System));
+        services.AddSingleton<DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService, ModuleShareLinkService>();
+        services.AddScoped<DotNetCloud.Core.Modules.Ui.IDirectEditingLinkResolver, DirectEditingLinkResolver>();
+
         // Measured data-store/data-directory usage with QuotaExceeded suspension (F10).
         services.AddSingleton<ModuleUsageMeasurer>();
         services.AddHostedService<ModuleUsageMonitor>();

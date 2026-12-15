@@ -71,6 +71,12 @@
 
   window.dotnetcloudModuleApp = {
     /**
+     * Returns the shell's current theme (`light` or `dark`) so a core-owned embed can stamp it
+     * on its container as well as sending it in the frame handshake.
+     */
+    currentTheme: currentTheme,
+
+    /**
      * Mounts a host bridge on an iframe element.
      * @param {HTMLIFrameElement} frame the sandboxed module frame
      * @param {object} dotNetRef DotNetObjectReference to the host component
@@ -83,7 +89,11 @@
       }
 
       options = options || {};
-      var role = options.role === 'widget' ? 'widget' : 'app';
+      var role = options.role === 'widget'
+        ? 'widget'
+        : options.role === 'embed'
+          ? 'embed'
+          : 'app';
       var hostContext = {
         timeZone:
           typeof options.timeZone === 'string' && options.timeZone.length > 0
@@ -114,6 +124,7 @@
         post({
           type: 'dnc:init',
           role: role,
+          readOnly: options.readOnly === true,
           moduleId: options.moduleId || '',
           theme: currentTheme(),
           locale: currentLocale(),

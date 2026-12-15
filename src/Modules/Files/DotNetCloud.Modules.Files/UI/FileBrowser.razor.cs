@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Net.Http.Json;
 using System.Diagnostics;
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.DTOs;
@@ -747,7 +748,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected async Task HandleNodeDoubleClick(FileNodeViewModel node)
     {
         Logger.LogInformation("HandleNodeDoubleClick: Name={Name} Type={Type} Mime={Mime} CanNative={CanNative} CanDocEditor={CanDocEditor}",
-            node.Name, node.NodeType, node.MimeType,
+            LogSanitizer.Sanitize(node.Name), node.NodeType, LogSanitizer.Sanitize(node.MimeType ?? string.Empty),
             CanOpenInNativePreview(node), CanOpenInDocumentEditor(node));
 
         // Cross-module shared-with-me shortcut: open the item in its owning module instead of
@@ -757,6 +758,37 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             Logger.LogInformation("Opening cross-module shared item {Name} via {DeepLinkUrl}", node.Name, node.DeepLinkUrl);
             Navigation.NavigateTo(node.DeepLinkUrl!);
             return;
+        }
+
+        // Module-owned file node: open the owning module only while it is available and its
+        // manifest handler resolves to an open route. Missing/disabled/stopped modules show a
+        // user-safe state instead of a dead frame or 404 page.
+        if (!string.IsNullOrWhiteSpace(node.ModuleId))
+        {
+            if (!string.IsNullOrWhiteSpace(node.ModuleOpenUrl))
+            {
+                Navigation.NavigateTo(node.ModuleOpenUrl);
+                return;
+            }
+
+            var message = string.IsNullOrWhiteSpace(node.ModuleAvailabilityMessage)
+                ? $"{node.ModuleDisplayName ?? node.ModuleId} is not available to open this file."
+                : node.ModuleAvailabilityMessage;
+            Logger.LogInformation("Module-owned file {FileId} is unavailable: {Message}", node.Id, message);
+            await Js.InvokeVoidAsync("alert", message);
+            return;
+        }
+
+        // Ordinary file matching an active module handler: offer Open with <module> only when the
+        // handler is available; otherwise it stays a normal preview/download file.
+        if (!string.IsNullOrWhiteSpace(node.OpenWithUrl))
+        {
+            if (await Js.InvokeAsync<bool>("confirm",
+                $"Open this file with {node.OpenWithModuleName ?? node.OpenWithModuleId}?\n\nOK = Open with module, Cancel = Files"))
+            {
+                Navigation.NavigateTo(node.OpenWithUrl);
+                return;
+            }
         }
 
         if (node.NodeType == "Folder")
@@ -3061,6 +3093,14 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             VirtualSourceId = dto.VirtualSourceId,
             VirtualRelativePath = dto.VirtualRelativePath,
             ModuleId = dto.ModuleId,
+            ExternalId = dto.ExternalId,
+            ModuleAvailability = dto.ModuleAvailability,
+            ModuleDisplayName = dto.ModuleDisplayName,
+            ModuleAvailabilityMessage = dto.ModuleAvailabilityMessage,
+            ModuleOpenUrl = dto.ModuleOpenUrl,
+            OpenWithModuleId = dto.OpenWithModuleId,
+            OpenWithModuleName = dto.OpenWithModuleName,
+            OpenWithUrl = dto.OpenWithUrl,
             EntityType = dto.EntityType,
             SourceEntityId = dto.SourceEntityId,
             DeepLinkUrl = dto.DeepLinkUrl,

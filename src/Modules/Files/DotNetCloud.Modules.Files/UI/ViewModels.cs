@@ -17,6 +17,33 @@ public sealed class FileNodeViewModel
     /// <summary>MIME type (null for folders).</summary>
     public string? MimeType { get; init; }
 
+    /// <summary>Owning module id for a module-owned file node, or null for ordinary files.</summary>
+    public string? ModuleId { get; init; }
+
+    /// <summary>Owning module's identifier for the referenced record.</summary>
+    public string? ExternalId { get; init; }
+
+    /// <summary>Resolved availability state for a module-owned node.</summary>
+    public string? ModuleAvailability { get; init; }
+
+    /// <summary>Display name of the owning module.</summary>
+    public string? ModuleDisplayName { get; init; }
+
+    /// <summary>User-safe install/enable/unavailable hint for a module-owned node.</summary>
+    public string? ModuleAvailabilityMessage { get; init; }
+
+    /// <summary>Core route that opens the module record when available.</summary>
+    public string? ModuleOpenUrl { get; init; }
+
+    /// <summary>Module id for the "Open with" action on an ordinary file.</summary>
+    public string? OpenWithModuleId { get; init; }
+
+    /// <summary>Module display name for the "Open with" action on an ordinary file.</summary>
+    public string? OpenWithModuleName { get; init; }
+
+    /// <summary>Core route for the "Open with" action on an ordinary file.</summary>
+    public string? OpenWithUrl { get; init; }
+
     /// <summary>Size in bytes.</summary>
     public long Size { get; init; }
 
@@ -79,9 +106,6 @@ public sealed class FileNodeViewModel
 
     /// <summary>Optional relative path within a synthetic source.</summary>
     public string? VirtualRelativePath { get; init; }
-
-    /// <summary>Module that owns a shared-with-me virtual item (e.g. "notes").</summary>
-    public string? ModuleId { get; init; }
 
     /// <summary>Entity type of a shared-with-me virtual item (e.g. "Note").</summary>
     public string? EntityType { get; init; }

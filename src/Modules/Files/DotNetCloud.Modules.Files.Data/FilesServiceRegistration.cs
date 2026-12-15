@@ -70,6 +70,7 @@ public static class FilesServiceRegistration
         services.AddScoped<IAdminSharedFolderService, AdminSharedFolderService>();
         services.AddScoped<IPermissionService, PermissionService>();
         services.AddScoped<IFileService, FileService>();
+        services.AddScoped<DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore, ModuleOwnedFileStore>();
         services.AddScoped<IChunkedUploadService, ChunkedUploadService>();
         services.AddScoped<IDownloadService, DownloadService>();
         services.AddScoped<IWholeFileStorageService, WholeFileStorageService>();
@@ -233,6 +234,7 @@ public static class FilesServiceRegistration
         services.AddScoped<IAdminSharedFolderService, AdminSharedFolderService>();
         services.AddScoped<IPermissionService, PermissionService>();
         services.AddScoped<IFileService, FileService>();
+        services.AddScoped<DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore, ModuleOwnedFileStore>();
         services.AddScoped<IChunkedUploadService, ChunkedUploadService>();
         services.AddScoped<IDownloadService, DownloadService>();
         services.AddScoped<IWholeFileStorageService, WholeFileStorageService>();
