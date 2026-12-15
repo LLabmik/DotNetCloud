@@ -438,8 +438,9 @@ The user identity reaches the module exactly as it does for the REST API plane: 
 
 ### 10.2 The iframe itself
 
-`ModuleAppHost` frames the module with `sandbox="allow-scripts allow-forms allow-popups allow-modals"`
-— deliberately **without** `allow-same-origin`. The document therefore has an opaque origin:
+`ModuleAppHost` frames the module with
+`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` — deliberately
+**without** `allow-same-origin`. The document therefore has an opaque origin:
 
 - It cannot read core cookies, `localStorage`, the DOM, or core storage.
 - It cannot read the response of anything it fetches from the core. It **can** read its own module's

@@ -255,6 +255,24 @@ public class ModuleAppProxyTests
     }
 
     [TestMethod]
+    public void IsTunnelRequest_ConnectRequest_ReturnsTrue()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Connect;
+
+        Assert.IsTrue(ModuleAppProxy.IsTunnelRequest(context));
+    }
+
+    [TestMethod]
+    public void IsTunnelRequest_GetRequest_ReturnsFalse()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+
+        Assert.IsFalse(ModuleAppProxy.IsTunnelRequest(context));
+    }
+
+    [TestMethod]
     [DataRow("/apps/vendor.receipts/hubs/board/negotiate")]
     [DataRow("/apps/vendor.receipts/hubs/board/negotiate/")]
     [DataRow("/apps/vendor.receipts/negotiate")]

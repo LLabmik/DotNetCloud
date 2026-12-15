@@ -954,8 +954,8 @@ than rendering blank.
 
 ### What the frame can and cannot do
 
-The frame is `sandbox="allow-scripts allow-forms allow-popups allow-modals"`, so it has an **opaque
-origin**:
+The frame is `sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"`, so it
+has an **opaque origin**:
 
 - ❌ No cookies, no `localStorage` shared with the core, no same-origin fetch to core routes.
 - ❌ No `window.top` access; a link opened in a new tab inherits the opaque origin and cannot carry

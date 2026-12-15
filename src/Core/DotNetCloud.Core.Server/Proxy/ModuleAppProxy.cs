@@ -11,6 +11,7 @@ using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Quotas;
 using DotNetCloud.Core.Server.Supervisor;
 using DotNetCloud.Core.Data.Entities.Identity;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
@@ -60,6 +61,32 @@ internal static class ModuleAppProxy
     /// <returns>The byte ceiling for this response.</returns>
     internal static long ResolveResponseCap(string? contentType) =>
         IsMediaContentType(contentType) ? MaxMediaResponseBytes : MaxResponseBytes;
+
+    /// <summary>
+    /// Determines whether the request is a long-lived tunnel rather than an ordinary HTTP request.
+    /// </summary>
+    /// <param name="context">The request context.</param>
+    /// <returns>
+    /// <see langword="true"/> for HTTP/1.1 WebSocket upgrades and HTTP/2 extended CONNECT tunnels.
+    /// </returns>
+    /// <remarks>
+    /// Tunnel responses have no HTTP body stream to cap. Wrapping <c>Response.Body</c> for a
+    /// successful CONNECT makes Kestrel throw when the tunnel ends, and YARP already copies the
+    /// tunnel through the connection features.
+    /// </remarks>
+    internal static bool IsTunnelRequest(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (HttpMethods.IsConnect(context.Request.Method)
+            || context.Features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect == true)
+        {
+            return true;
+        }
+
+        return context.WebSockets.IsWebSocketRequest
+            || context.Features.Get<IHttpUpgradeFeature>()?.IsUpgradableRequest == true;
+    }
 
     /// <summary>
     /// Determines whether a content type is a media or archive stream that may legitimately be large.
@@ -266,12 +293,18 @@ internal static class ModuleAppProxy
 
             var originalBody = context.Response.Body;
 
-            // The module's content type is only known once YARP has copied its headers, so the cap is
-            // resolved on the first body write rather than here.
-            await using var capped = new CappedResponseStream(
-                originalBody,
-                () => ResolveResponseCap(context.Response.ContentType));
-            context.Response.Body = capped;
+            // Tunnels (WebSocket upgrades and HTTP/2 extended CONNECT) have no response body to cap.
+            // Wrapping Response.Body for a successful CONNECT makes Kestrel throw when the tunnel ends.
+            CappedResponseStream? capped = null;
+            if (!IsTunnelRequest(context))
+            {
+                // The module's content type is only known once YARP has copied its headers, so the cap is
+                // resolved on the first body write rather than here.
+                capped = new CappedResponseStream(
+                    originalBody,
+                    () => ResolveResponseCap(context.Response.ContentType));
+                context.Response.Body = capped;
+            }
 
             try
             {
@@ -303,8 +336,12 @@ internal static class ModuleAppProxy
             }
             finally
             {
-                await capped.FlushAsync(context.RequestAborted);
-                context.Response.Body = originalBody;
+                if (capped is not null)
+                {
+                    await capped.FlushAsync(context.RequestAborted);
+                    await capped.DisposeAsync();
+                    context.Response.Body = originalBody;
+                }
             }
         }
 

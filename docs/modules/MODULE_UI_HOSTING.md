@@ -126,7 +126,7 @@ No npm, no Node.js toolchain, no bundler: it is a plain static asset.
 ### Things to design for
 
 - **Opaque origin.** Your document is sandboxed with
-  `allow-scripts allow-forms allow-popups allow-modals` and **no** `allow-same-origin`.
+  `allow-scripts allow-forms allow-popups allow-modals allow-downloads` and **no** `allow-same-origin`.
   `document.cookie`, `localStorage` and `sessionStorage` are unavailable. Keep state on your server
   and reach it through the same proxied path the document came from.
 - **Your own API is cross-origin.** Because the frame's origin is opaque, every `fetch` is a
