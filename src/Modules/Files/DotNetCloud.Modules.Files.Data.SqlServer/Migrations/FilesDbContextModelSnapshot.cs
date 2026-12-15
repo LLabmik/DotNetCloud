@@ -544,7 +544,7 @@ namespace DotNetCloud.Modules.Files.Data.SqlServer.Migrations
                     b.HasIndex("OwnerId", "ModuleId", "ExternalId")
                         .IsUnique()
                         .HasDatabaseName("uq_file_nodes_owner_module_external_active")
-                        .HasFilter("\"IsDeleted\" = false AND \"ModuleId\" IS NOT NULL AND \"ExternalId\" IS NOT NULL");
+                        .HasFilter("[IsDeleted] = 0 AND [ModuleId] IS NOT NULL AND [ExternalId] IS NOT NULL");
 
                     b.ToTable("FileNodes", "core");
                 });

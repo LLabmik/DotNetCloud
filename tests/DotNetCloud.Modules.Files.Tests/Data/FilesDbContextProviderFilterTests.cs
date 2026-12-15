@@ -21,11 +21,11 @@ public class FilesDbContextProviderFilterTests
         using var db = new FilesDbContext(options);
 
         var filters = db.Model.FindEntityType(typeof(FileNode))!.GetIndexes()
-            .Where(i => i.GetDatabaseName() is "uq_file_nodes_parent_name_active" or "uq_file_nodes_root_name_active")
+            .Where(i => i.GetDatabaseName() is "uq_file_nodes_parent_name_active" or "uq_file_nodes_root_name_active" or "uq_file_nodes_owner_module_external_active")
             .Select(i => i.GetFilter())
             .ToList();
 
-        Assert.AreEqual(2, filters.Count);
+        Assert.AreEqual(3, filters.Count);
         foreach (var filter in filters)
         {
             StringAssert.Contains(filter, "[IsDeleted] = 0");
@@ -43,11 +43,11 @@ public class FilesDbContextProviderFilterTests
         using var db = new FilesDbContext(options);
 
         var filters = db.Model.FindEntityType(typeof(FileNode))!.GetIndexes()
-            .Where(i => i.GetDatabaseName() is "uq_file_nodes_parent_name_active" or "uq_file_nodes_root_name_active")
+            .Where(i => i.GetDatabaseName() is "uq_file_nodes_parent_name_active" or "uq_file_nodes_root_name_active" or "uq_file_nodes_owner_module_external_active")
             .Select(i => i.GetFilter())
             .ToList();
 
-        Assert.AreEqual(2, filters.Count);
+        Assert.AreEqual(3, filters.Count);
         foreach (var filter in filters)
         {
             StringAssert.Contains(filter, "= false");
