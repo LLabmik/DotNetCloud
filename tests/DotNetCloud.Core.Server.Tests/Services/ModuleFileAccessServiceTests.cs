@@ -265,6 +265,244 @@ public class ModuleFileAccessServiceTests
         files.VerifyNoOtherCalls();
     }
 
+    [TestMethod]
+    public async Task GetNodeInfoAsync_WithoutFilesReadConsent_ThrowsConsentRequired()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.GetNodeInfoAsync(ModuleId, UserId, Guid.CreateVersion7(), CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
+        Assert.AreEqual("MODULE_CONSENT_REQUIRED", ex.Trailers.GetValue("error-code"));
+        StringAssert.Contains(ex.Trailers.GetValue("consent-scopes"), "files:read");
+        files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task GetNodeInfoAsync_NodeNotOwned_ReturnsNull()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.GetNodeAsync(UserId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResult { Status = FilesAccessStatus.NotFound });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        var result = await service.GetNodeInfoAsync(ModuleId, UserId, Guid.CreateVersion7(), CancellationToken.None);
+
+        Assert.IsNull(result);
+    }
+
+    [TestMethod]
+    public async Task GetNodeInfoAsync_OwnedFolder_ReturnsNode()
+    {
+        var folderId = Guid.CreateVersion7();
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.GetNodeAsync(UserId, folderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResult
+            {
+                Status = FilesAccessStatus.Success,
+                Node = new FileNodeInfo { Id = folderId, Name = "Boards", NodeType = "Folder" },
+            });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        var result = await service.GetNodeInfoAsync(ModuleId, UserId, folderId, CancellationToken.None);
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual("Folder", result!.NodeType);
+        Assert.AreEqual("Boards", result.Name);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_UndeclaredMime_IsRejected()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead, ModuleScopes.FilesWrite]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.CreateModuleFileAsync(
+                ModuleId,
+                UserId,
+                parentId: null,
+                "board.pdf",
+                "application/pdf",
+                "board-1",
+                CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.FailedPrecondition, ex.StatusCode);
+        files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_DeclaredMime_CallsFilesModule()
+    {
+        var node = new FileNodeInfo
+        {
+            Id = Guid.CreateVersion7(),
+            Name = "board.whiteboard.json",
+            NodeType = "File",
+            MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+        };
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.CreateModuleFileAsync(
+                UserId,
+                null,
+                "board.whiteboard.json",
+                "application/vnd.dotnetcloud.whiteboard+json",
+                ModuleId,
+                "board-1",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileWriteResult { Status = FilesAccessStatus.Success, Node = node });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var result = await service.CreateModuleFileAsync(
+            ModuleId,
+            UserId,
+            parentId: null,
+            "board.whiteboard.json",
+            "application/vnd.dotnetcloud.whiteboard+json",
+            "board-1",
+            CancellationToken.None);
+
+        Assert.AreEqual(FilesAccessStatus.Success, result.Status);
+        Assert.AreEqual(node.Id, result.Node!.Id);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShareAsync_WithoutFilesWriteConsent_ThrowsConsentRequired()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.CreateModuleFileShareAsync(
+                ModuleId,
+                UserId,
+                Guid.CreateVersion7(),
+                ModuleFileShareType.User,
+                Guid.CreateVersion7(),
+                ModuleFileSharePermission.Read,
+                expiresAt: null,
+                CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
+        Assert.AreEqual("MODULE_CONSENT_REQUIRED", ex.Trailers.GetValue("error-code"));
+        StringAssert.Contains(ex.Trailers.GetValue("consent-scopes"), "files:write");
+        files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShareAsync_NodeNotOwned_ThrowsNotFound()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.CreateModuleFileShareAsync(
+                UserId,
+                It.IsAny<Guid>(),
+                ModuleId,
+                It.IsAny<ModuleFileShareType>(),
+                It.IsAny<Guid>(),
+                It.IsAny<ModuleFileSharePermission>(),
+                It.IsAny<DateTimeOffset?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileShareResult { Status = FilesAccessStatus.NotFound });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.CreateModuleFileShareAsync(
+                ModuleId,
+                UserId,
+                Guid.CreateVersion7(),
+                ModuleFileShareType.User,
+                Guid.CreateVersion7(),
+                ModuleFileSharePermission.Read,
+                expiresAt: null,
+                CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.NotFound, ex.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShareAsync_WithConsent_ReturnsShare()
+    {
+        var nodeId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var shareId = Guid.CreateVersion7();
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.CreateModuleFileShareAsync(
+                UserId,
+                nodeId,
+                ModuleId,
+                ModuleFileShareType.Team,
+                targetId,
+                ModuleFileSharePermission.ReadWrite,
+                null,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileShareResult
+            {
+                Status = FilesAccessStatus.Success,
+                Share = new ModuleFileShareInfo
+                {
+                    ShareId = shareId,
+                    NodeId = nodeId,
+                    ShareType = ModuleFileShareType.Team,
+                    SharedWithId = targetId,
+                    Permission = ModuleFileSharePermission.ReadWrite,
+                    CreatedAt = DateTimeOffset.UtcNow,
+                },
+            });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var share = await service.CreateModuleFileShareAsync(
+            ModuleId,
+            UserId,
+            nodeId,
+            ModuleFileShareType.Team,
+            targetId,
+            ModuleFileSharePermission.ReadWrite,
+            expiresAt: null,
+            CancellationToken.None);
+
+        Assert.AreEqual(shareId, share.ShareId);
+        Assert.AreEqual(targetId, share.SharedWithId);
+    }
+
+    [TestMethod]
+    public async Task DeleteModuleFileSharesAsync_NodeNotOwned_ReturnsZero()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.DeleteModuleFileSharesAsync(
+                UserId,
+                It.IsAny<Guid>(),
+                ModuleId,
+                ModuleFileShareType.User,
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileShareDeleteResult { Status = FilesAccessStatus.NotFound });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesWrite]);
+
+        var removed = await service.DeleteModuleFileSharesAsync(
+            ModuleId,
+            UserId,
+            Guid.CreateVersion7(),
+            ModuleFileShareType.User,
+            Guid.CreateVersion7(),
+            CancellationToken.None);
+
+        Assert.AreEqual(0, removed);
+    }
+
     private static ModuleFileAccessService CreateService(
         Mock<IFilesApiClient> files,
         IReadOnlyList<string> grantedScopes)
@@ -281,6 +519,15 @@ public class ModuleFileAccessServiceTests
             Version = "1.2.0",
             ManifestVersion = 2,
             UserConsentScopes = [ModuleScopes.FilesRead, ModuleScopes.FilesWrite],
+            FileHandlers =
+            [
+                new DotNetCloud.Core.Server.ModuleLoading.ManifestFileHandler
+                {
+                    MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+                    Extensions = [".whiteboard.json"],
+                    OpenPath = "boards/{externalId}",
+                },
+            ],
         });
 
         var policy = ConsentTestDoubles.Policy(
@@ -290,6 +537,7 @@ public class ModuleFileAccessServiceTests
         return new ModuleFileAccessService(
             provider.GetRequiredService<IServiceScopeFactory>(),
             policy,
+            manifests,
             NullLogger<ModuleFileAccessService>.Instance);
     }
 }

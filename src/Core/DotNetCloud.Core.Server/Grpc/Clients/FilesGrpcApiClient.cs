@@ -237,6 +237,121 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
     }
 
     /// <inheritdoc />
+    public async Task<FileShareResult> CreateModuleFileShareAsync(
+        Guid ownerId,
+        Guid nodeId,
+        string moduleId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        ModuleFileSharePermission permission,
+        DateTimeOffset? expiresAt,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.CreateModuleFileShareAsync(
+                new CreateModuleFileShareRequest
+                {
+                    NodeId = nodeId.ToString(),
+                    UserId = ownerId.ToString(),
+                    ModuleId = moduleId,
+                    ShareType = shareType.ToString(),
+                    SharedWithId = sharedWithId.ToString(),
+                    Permission = permission.ToString(),
+                    ExpiresAt = expiresAt?.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (!response.Found)
+            {
+                return new FileShareResult { Status = FilesAccessStatus.NotFound };
+            }
+
+            var share = response.Share is null ? null : ToModuleFileShare(response.Share);
+            if (!response.Success || share is null)
+            {
+                return new FileShareResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                        ? "The Files module did not create the share."
+                        : response.ErrorMessage,
+                };
+            }
+
+            return new FileShareResult { Status = FilesAccessStatus.Success, Share = share };
+        }
+        catch (RpcException ex)
+        {
+            return new FileShareResult { Status = MapFailure(ex, "create module file share"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to create a module file share for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+            return new FileShareResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<FileShareDeleteResult> DeleteModuleFileSharesAsync(
+        Guid ownerId,
+        Guid nodeId,
+        string moduleId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.DeleteModuleFileSharesAsync(
+                new DeleteModuleFileSharesRequest
+                {
+                    NodeId = nodeId.ToString(),
+                    UserId = ownerId.ToString(),
+                    ModuleId = moduleId,
+                    ShareType = shareType.ToString(),
+                    SharedWithId = sharedWithId.ToString(),
+                },
+                UserHeaders(ownerId, "files.write"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            if (!response.Found)
+            {
+                return new FileShareDeleteResult { Status = FilesAccessStatus.NotFound };
+            }
+
+            if (!response.Success)
+            {
+                return new FileShareDeleteResult
+                {
+                    Status = FilesAccessStatus.Failed,
+                    ErrorMessage = string.IsNullOrEmpty(response.ErrorMessage)
+                        ? "The Files module did not remove the shares."
+                        : response.ErrorMessage,
+                };
+            }
+
+            return new FileShareDeleteResult { Status = FilesAccessStatus.Success, Removed = response.Removed };
+        }
+        catch (RpcException ex)
+        {
+            return new FileShareDeleteResult { Status = MapFailure(ex, "delete module file shares"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to delete module file shares for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+            return new FileShareDeleteResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<MediaFolderListResult> ListMediaFoldersAsync(
         Guid ownerId,
         Guid? parentId,
@@ -325,6 +440,45 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         {
             _logger.LogError(ex, "Failed to read a media folder for a module caller");
             return new MediaFolderResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<FileNodeResult> GetNodeAsync(
+        Guid ownerId,
+        Guid nodeId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var client = new FilesService.FilesServiceClient(_channel.Value);
+
+            var response = await client.GetNodeAsync(
+                new GetNodeRequest
+                {
+                    NodeId = nodeId.ToString(),
+                    UserId = ownerId.ToString(),
+                },
+                UserHeaders(ownerId, "files.read"),
+                deadline: DateTime.UtcNow.Add(_options.Timeout),
+                cancellationToken: cancellationToken);
+
+            var node = response.Found && response.Node is not null ? ToFileNodeInfo(response.Node) : null;
+            if (node is null)
+            {
+                return new FileNodeResult { Status = FilesAccessStatus.NotFound };
+            }
+
+            return new FileNodeResult { Status = FilesAccessStatus.Success, Node = node };
+        }
+        catch (RpcException ex)
+        {
+            return new FileNodeResult { Status = MapFailure(ex, "get node info"), ErrorMessage = ex.Status.Detail };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to get node info for a module caller");
+            return new FileNodeResult { Status = FilesAccessStatus.Failed, ErrorMessage = ex.Message };
         }
     }
 
@@ -743,6 +897,45 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         }
 
         return projected;
+    }
+
+    private static ModuleFileShareInfo? ToModuleFileShare(FileShareMessage share)
+    {
+        if (!Guid.TryParse(share.Id, out var shareId)
+            || !Guid.TryParse(share.NodeId, out var nodeId)
+            || !Guid.TryParse(share.SharedWithId, out var sharedWithId)
+            || !Enum.TryParse<ModuleFileShareType>(share.ShareType, true, out var shareType)
+            || !Enum.TryParse<ModuleFileSharePermission>(share.Permission, true, out var permission))
+        {
+            return null;
+        }
+
+        DateTimeOffset? expiresAt = DateTimeOffset.TryParse(
+            share.ExpiresAt,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var parsedExpiry)
+            ? parsedExpiry
+            : null;
+
+        var createdAt = DateTimeOffset.TryParse(
+            share.CreatedAt,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var parsedCreated)
+            ? parsedCreated
+            : DateTimeOffset.UnixEpoch;
+
+        return new ModuleFileShareInfo
+        {
+            ShareId = shareId,
+            NodeId = nodeId,
+            ShareType = shareType,
+            SharedWithId = sharedWithId,
+            Permission = permission,
+            ExpiresAt = expiresAt,
+            CreatedAt = createdAt,
+        };
     }
 
     private static FileNodeInfo? ToFileNodeInfo(FileNodeMessage node)

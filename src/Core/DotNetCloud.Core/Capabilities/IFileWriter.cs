@@ -103,4 +103,39 @@ public interface IFileWriter : ICapabilityInterface
         string? contentType = null,
         string? externalId = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or updates) a user, team or group Files share on a module-owned node owned by the
+    /// acting user. Requires <c>files:write</c> consent. The node must belong to the calling module
+    /// and to the acting user; unknown or foreign nodes are answered not-found.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind (user, team or group).</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="permission">Permission to grant.</param>
+    /// <param name="expiresAt">Optional expiry; <see langword="null"/> means no expiry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or updated share.</returns>
+    Task<ModuleFileShareInfo> CreateModuleFileShareAsync(
+        Guid nodeId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        ModuleFileSharePermission permission = ModuleFileSharePermission.Read,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes matching user, team or group Files shares from a module-owned node owned by the
+    /// acting user. Requires <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind to remove.</param>
+    /// <param name="sharedWithId">Target user, team or group id to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of share rows removed; 0 when none matched or the node is not owned.</returns>
+    Task<int> DeleteModuleFileSharesAsync(
+        Guid nodeId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        CancellationToken cancellationToken = default);
 }

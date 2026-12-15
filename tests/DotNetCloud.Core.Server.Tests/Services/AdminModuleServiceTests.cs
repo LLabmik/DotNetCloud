@@ -67,7 +67,9 @@ public class AdminModuleServiceTests
         IModuleDataStoreProvisioningService? dataStores = null,
         ModuleCredentialStore? credentials = null,
         string? modulesDirectory = null,
-        IModuleStoreService? store = null)
+        IModuleStoreService? store = null,
+        DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore? moduleOwnedFiles = null,
+        DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? shareLinks = null)
     {
         var quotas = CreateQuotaResolver(db);
 
@@ -91,7 +93,9 @@ public class AdminModuleServiceTests
             Mock.Of<IModulePackageInstaller>(),
             store ?? Mock.Of<IModuleStoreService>(),
             Mock.Of<IModuleSettingsStore>(),
-            NullLogger<AdminModuleService>.Instance);
+            NullLogger<AdminModuleService>.Instance,
+            moduleOwnedFiles,
+            shareLinks);
     }
 
     private static ModuleQuotaResolver CreateQuotaResolver(CoreDbContext db)
@@ -662,6 +666,112 @@ public class AdminModuleServiceTests
         Assert.IsFalse(result!.Success);
         Assert.IsFalse(result.Error!.Contains("secret", StringComparison.OrdinalIgnoreCase),
             "the sanitized error must not leak credentials");
+
+        using var verify = CreateContext();
+        Assert.IsTrue(await verify.InstalledModules.AnyAsync(m => m.ModuleId == ModuleId));
+    }
+
+    [TestMethod]
+    public async Task UninstallModuleAsync_DestroyData_RemovesModuleFilesAndReportsCount()
+    {
+        using var db = CreateContext();
+        SeedModule(db, "Enabled", dataStoreMode: ModuleDataStoreMode.Isolated);
+        SeedStore(db, ModuleDataStoreStatus.Active);
+
+        var dataStores = new Mock<IModuleDataStoreProvisioningService>();
+        dataStores.Setup(d => d.DestroyAsync(ModuleId, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var files = new Mock<DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore>();
+        files.Setup(f => f.RemoveAsync(ModuleId, It.IsAny<CancellationToken>())).ReturnsAsync(3);
+
+        var service = CreateService(db, CreateSupervisor().Object, dataStores.Object, moduleOwnedFiles: files.Object);
+
+        var result = await service.UninstallModuleAsync(
+            ModuleId,
+            new UninstallModuleDto { DestroyData = true, RemoveFiles = false },
+            Guid.CreateVersion7(),
+            CancellationToken.None);
+
+        Assert.IsNotNull(result);
+        Assert.IsTrue(result!.Success, result.Error);
+        Assert.AreEqual(3, result.ModuleFileNodesRemoved);
+        Assert.AreEqual(0, result.ModuleFileNodesRetained);
+        files.Verify(f => f.RemoveAsync(ModuleId, It.IsAny<CancellationToken>()), Times.Once);
+        files.Verify(f => f.CountAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task UninstallModuleAsync_KeepData_RetainsModuleFilesAndReportsCount()
+    {
+        using var db = CreateContext();
+        SeedModule(db, "Enabled");
+
+        var files = new Mock<DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore>();
+        files.Setup(f => f.CountAsync(ModuleId, It.IsAny<CancellationToken>())).ReturnsAsync(4);
+
+        var service = CreateService(db, CreateSupervisor().Object, moduleOwnedFiles: files.Object);
+
+        var result = await service.UninstallModuleAsync(
+            ModuleId,
+            new UninstallModuleDto { DestroyData = false, RemoveFiles = false },
+            Guid.CreateVersion7(),
+            CancellationToken.None);
+
+        Assert.IsNotNull(result);
+        Assert.IsTrue(result!.Success, result.Error);
+        Assert.AreEqual(4, result.ModuleFileNodesRetained);
+        Assert.AreEqual(0, result.ModuleFileNodesRemoved);
+        files.Verify(f => f.RemoveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task UninstallModuleAsync_RevokesAnonymousShareLinks()
+    {
+        using var db = CreateContext();
+        SeedModule(db, "Enabled");
+
+        var shareLinks = new Mock<DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService>();
+        shareLinks
+            .Setup(s => s.RevokeAllForModuleAsync(ModuleId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(2);
+
+        var service = CreateService(db, CreateSupervisor().Object, shareLinks: shareLinks.Object);
+
+        var result = await service.UninstallModuleAsync(
+            ModuleId,
+            new UninstallModuleDto { DestroyData = false, RemoveFiles = false },
+            Guid.CreateVersion7(),
+            CancellationToken.None);
+
+        Assert.IsNotNull(result);
+        Assert.IsTrue(result!.Success, result.Error);
+        shareLinks.Verify(s => s.RevokeAllForModuleAsync(ModuleId, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task UninstallModuleAsync_ModuleFileCleanupFails_AbortsUninstall()
+    {
+        using var db = CreateContext();
+        SeedModule(db, "Enabled", dataStoreMode: ModuleDataStoreMode.Isolated);
+        SeedStore(db, ModuleDataStoreStatus.Active);
+
+        var dataStores = new Mock<IModuleDataStoreProvisioningService>();
+        dataStores.Setup(d => d.DestroyAsync(ModuleId, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var files = new Mock<DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore>();
+        files
+            .Setup(f => f.RemoveAsync(ModuleId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("files module is down"));
+
+        var service = CreateService(db, CreateSupervisor().Object, dataStores.Object, moduleOwnedFiles: files.Object);
+
+        var result = await service.UninstallModuleAsync(
+            ModuleId,
+            new UninstallModuleDto { DestroyData = true, RemoveFiles = false },
+            Guid.CreateVersion7(),
+            CancellationToken.None);
+
+        Assert.IsNotNull(result);
+        Assert.IsFalse(result!.Success);
+        StringAssert.Contains(result.Error, "module-owned Files nodes");
 
         using var verify = CreateContext();
         Assert.IsTrue(await verify.InstalledModules.AnyAsync(m => m.ModuleId == ModuleId));

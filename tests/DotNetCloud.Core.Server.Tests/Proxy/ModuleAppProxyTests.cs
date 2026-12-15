@@ -255,6 +255,30 @@ public class ModuleAppProxyTests
     }
 
     [TestMethod]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate")]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate/")]
+    [DataRow("/apps/vendor.receipts/negotiate")]
+    public void IsReadOnlyFrameMethod_HubNegotiatePost_IsAllowed(string path)
+    {
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Post, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Put, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Patch, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Delete, new PathString(path)));
+    }
+
+    [TestMethod]
+    [DataRow("/apps/vendor.receipts/api/items")]
+    [DataRow("/apps/vendor.receipts/hubs/board")]
+    [DataRow("/apps/vendor.receipts/hubs/board/send")]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate-other")]
+    public void IsReadOnlyFrameMethod_OtherPost_IsDenied(string path)
+    {
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Post, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Put, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Delete, new PathString(path)));
+    }
+
+    [TestMethod]
     public void IsReadOnlyFramePrincipal_ReadScopedTicketAndShareViewer_AreReadOnly()
     {
         var readPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -556,6 +580,53 @@ public class ModuleAppProxyTests
 
         Assert.IsFalse(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
         Assert.IsFalse(context.User.Identity?.IsAuthenticated ?? false);
+    }
+
+    [TestMethod]
+    public async Task TryAdoptFrameTicket_CookieOnlyPostWithoutTicket_IsRejected()
+    {
+        var service = CreateTicketService();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = $"/apps/{ModuleId}/api/items";
+        context.Request.Headers.Cookie = ".AspNetCore.Identity.Application=session";
+
+        Assert.IsFalse(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
+        Assert.IsFalse(context.User.Identity?.IsAuthenticated ?? false);
+    }
+
+    [TestMethod]
+    public async Task TryAdoptFrameTicket_TicketBearingPost_IsAcceptedAndCookieNotForwarded()
+    {
+        var service = CreateTicketService();
+        var userId = Guid.CreateVersion7();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = $"/apps/{ModuleId}/api/items";
+        context.Request.Headers.Cookie = ".AspNetCore.Identity.Application=session";
+        context.Request.Headers[ModuleAppProxy.FrameTicketHeader] = service.Issue(userId, ModuleId);
+
+        Assert.IsTrue(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
+        Assert.AreEqual(userId.ToString(), context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+
+        using var keyRing = new ModuleAssertionKeyRing();
+        var transformer = new ModuleAppProxyTransformer(ModuleId, keyRing);
+        var proxyRequest = new HttpRequestMessage(HttpMethod.Post, "http://localhost/api/items");
+        await transformer.TransformRequestAsync(context, proxyRequest, "http://localhost", CancellationToken.None);
+
+        Assert.IsFalse(proxyRequest.Headers.Contains("Cookie"), "cookies must never reach the module");
+        Assert.IsFalse(
+            proxyRequest.Headers.Contains(ModuleAppProxy.FrameTicketHeader),
+            "the frame ticket is a core-proxy credential and is never forwarded");
+        Assert.IsTrue(
+            proxyRequest.Headers.Contains(ModuleIdentityMetadata.UserAssertionHeader),
+            "the adopted principal is forwarded as a core-minted assertion");
     }
 
     [TestMethod]

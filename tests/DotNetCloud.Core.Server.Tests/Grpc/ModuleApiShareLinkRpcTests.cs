@@ -128,6 +128,7 @@ public class ModuleApiShareLinkRpcTests
         var fileAccess = new ModuleFileAccessService(
             provider.GetRequiredService<IServiceScopeFactory>(),
             consentPolicy,
+            manifests,
             NullLogger<ModuleFileAccessService>.Instance);
 
         return new ModuleApiV1Service(

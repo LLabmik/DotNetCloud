@@ -93,6 +93,66 @@ public class FileServiceTests
     }
 
     [TestMethod]
+    public async Task CreateModuleFileAsync_SharedFolderRetry_ReturnsExistingNode()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var collaboratorId = Guid.CreateVersion7();
+
+        var folder = new FileNode
+        {
+            Name = "Shared",
+            NodeType = FileNodeType.Folder,
+            OwnerId = ownerId,
+            Depth = 0,
+        };
+        folder.MaterializedPath = $"/{folder.Id}";
+        db.FileNodes.Add(folder);
+        db.FileShares.Add(new FilesFileShare
+        {
+            FileNodeId = folder.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.ReadWrite,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = collaboratorId,
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var dto = new CreateModuleFileDto
+        {
+            ParentId = folder.Id,
+            Name = "board.whiteboard.json",
+            MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+            ModuleId = "net.llabmik.whiteboard",
+            ExternalId = "board-1",
+        };
+
+        var first = await service.CreateModuleFileAsync(dto, UserCaller(collaboratorId));
+        var second = await service.CreateModuleFileAsync(dto, UserCaller(collaboratorId));
+
+        Assert.AreEqual(first.Id, second.Id, "a retry in a shared folder must return the stable node");
+        Assert.AreEqual(ownerId, first.OwnerId, "the node belongs to the shared folder's owner");
+        Assert.AreEqual(1, await db.FileNodes.CountAsync(n => n.ExternalId == "board-1"));
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_SameExternalIdDifferentOwner_CreatesSeparateNodes()
+    {
+        using var db = CreateContext();
+        var ownerA = Guid.CreateVersion7();
+        var ownerB = Guid.CreateVersion7();
+        var service = CreateService(db);
+
+        var first = await CreateModuleNodeAsync(service, ownerA);
+        var second = await CreateModuleNodeAsync(service, ownerB);
+
+        Assert.AreNotEqual(first.Id, second.Id);
+        Assert.AreEqual(ownerA, first.OwnerId);
+        Assert.AreEqual(ownerB, second.OwnerId);
+    }
+
+    [TestMethod]
     public async Task CreateFolderAsync_AtRoot_CreatesSuccessfully()
     {
         using var db = CreateContext();

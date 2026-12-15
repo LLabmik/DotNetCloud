@@ -406,6 +406,26 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        try
+        {
+            var response = await _client.GetFileInfoAsync(
+                new ModuleApiV1.GetFileInfoRequest { NodeId = nodeId },
+                Metadata(),
+                cancellationToken: cancellationToken);
+
+            return response.Found && response.Node is not null ? ToFileNode(response.Node) : null;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<Stream> DownloadFileAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
@@ -603,6 +623,66 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        var response = await _client.CreateModuleFileShareAsync(
+            new ModuleApiV1.CreateModuleFileShareRequest
+            {
+                NodeId = nodeId,
+                ShareType = shareType,
+                SharedWithId = sharedWithId,
+                Permission = permission ?? string.Empty,
+                ExpiresAt = expiresAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        if (response.Share is null)
+        {
+            throw new DncModuleApiException(
+                "MODULE_API_EMPTY_RESPONSE",
+                "The core accepted the share request but returned no share.",
+                statusCode: 200);
+        }
+
+        return ToModuleFileShare(response.Share);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        var response = await _client.DeleteModuleFileSharesAsync(
+            new ModuleApiV1.DeleteModuleFileSharesRequest
+            {
+                NodeId = nodeId,
+                ShareType = shareType,
+                SharedWithId = sharedWithId,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return response.Removed;
+    }
+
+    /// <inheritdoc />
     public async Task<DncAnonymousShareLink> CreateAnonymousShareAsync(
         string resourceId,
         DateTimeOffset? expiresAt = null,
@@ -665,6 +745,34 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     private Metadata Metadata() => _environment.CreateMetadata();
+
+    private static DncModuleFileShare ToModuleFileShare(ModuleApiV1.ModuleFileShare share)
+    {
+        var createdAt = DateTimeOffset.TryParse(
+            share.CreatedAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedCreated)
+            ? parsedCreated
+            : DateTimeOffset.UnixEpoch;
+
+        DateTimeOffset? expiresAt = DateTimeOffset.TryParse(
+            share.ExpiresAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedExpiry)
+            ? parsedExpiry
+            : null;
+
+        return new DncModuleFileShare(
+            share.ShareId,
+            share.NodeId,
+            share.ShareType,
+            share.SharedWithId,
+            share.Permission,
+            expiresAt,
+            createdAt);
+    }
 
     private static DncAnonymousShareLink ToAnonymousShareLink(ModuleApiV1.AnonymousShareLink link)
     {

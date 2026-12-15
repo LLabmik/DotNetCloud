@@ -82,6 +82,23 @@ public sealed record DncFileNode(
     public string? ExternalId { get; init; }
 }
 
+/// <summary>One Files share row created by a module on a module-owned node.</summary>
+/// <param name="ShareId">The Files share id.</param>
+/// <param name="NodeId">The module-owned file node id.</param>
+/// <param name="ShareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+/// <param name="SharedWithId">Target user, team or group id.</param>
+/// <param name="Permission"><c>Read</c>, <c>ReadWrite</c> or <c>Full</c>.</param>
+/// <param name="ExpiresAt">Optional expiry (UTC).</param>
+/// <param name="CreatedAt">Creation time (UTC).</param>
+public sealed record DncModuleFileShare(
+    string ShareId,
+    string NodeId,
+    string ShareType,
+    string SharedWithId,
+    string Permission,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset CreatedAt);
+
 /// <summary>A core-issued read-only anonymous share link for one module resource.</summary>
 /// <param name="ShareId">The stable share id (use it to revoke or rotate).</param>
 /// <param name="ModuleId">The owning module id.</param>
@@ -303,6 +320,16 @@ public interface IDncModuleApi
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Resolves metadata for one node in the acting user's files (for example to verify a folder id).
+    /// Requires the <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
+    /// Returns the same node shape as <see cref="ListFilesAsync"/>.
+    /// </summary>
+    /// <param name="nodeId">The file or folder node id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The node, or <see langword="null"/> when it is unknown or not owned by the user.</returns>
+    Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Opens the current content of one of the acting user's files. Requires <c>files:read</c> consent.
     /// </summary>
     /// <param name="nodeId">The file node id.</param>
@@ -385,6 +412,41 @@ public interface IDncModuleApi
         string? fileName = null,
         string? contentType = null,
         string? externalId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or updates) a user, team or group Files share on a module-owned node owned by the
+    /// acting user. Requires <c>IFileWriter</c> and <c>files:write</c> consent. Unknown or foreign
+    /// nodes fail with <c>NOT_FOUND</c>.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="permission"><c>Read</c>, <c>ReadWrite</c> or <c>Full</c>.</param>
+    /// <param name="expiresAt">Optional expiry; null means no expiry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or updated share.</returns>
+    Task<DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes matching user, team or group Files shares from a module-owned node owned by the
+    /// acting user. Requires <c>IFileWriter</c> and <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of share rows removed; 0 when none matched or the node is not owned.</returns>
+    Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
         CancellationToken cancellationToken = default);
 
     /// <summary>

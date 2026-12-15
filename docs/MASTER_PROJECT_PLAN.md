@@ -12,6 +12,19 @@
 
 ---
 
+> **Recent fix (2026-12-15, branch `fix/improve-whiteboard`):** **Phase E core drift findings D1–D8
+> resolved.** Added `GetNodeInfoAsync`/`GetFileInfo` metadata lookup across proto, capability catalog,
+> gRPC, REST (`GET /internal/moduleapi/v1/files/{nodeId}`), SDK clients and InMemory harness;
+> narrow module file-sharing surface (`CreateModuleFileShareAsync`/`DeleteModuleFileSharesAsync`,
+> `CreateModuleFileShare`/`DeleteModuleFileShares` RPCs + REST routes, `User`/`Team`/`Group` shares
+> on the acting user's nodes or matching module-owned nodes) with `ForbiddenException` →
+> `PermissionDenied` in `FilesGrpcService.DownloadFile` and shared-board attachment download tests;
+> fixed shared-folder `(owner, module, externalId)` idempotency; added uninstall
+> cleanup/retention + reinstall tests; enforced manifest `fileHandlers` MIME on
+> `CreateModuleFile`; corrected dangling-external-id docs; confirmed multipart CSRF boundary with
+> proxy tests; allowed read-only frame `POST .../negotiate` (module must enforce read-only hubs).
+> Tests: Core.Server, Files and Sdk suites green.
+
 > **Recent feature (2026-12-15, branch `fix/improve-whiteboard`):** **Module platform Phase E contracts
 > shipped.** Manifest v2 `fileHandlers` + `acceptsFileNodeId` and module-owned Files nodes (create/
 > update RPCs, idempotent external ids, availability states, uninstall delete/tombstone, reinstall

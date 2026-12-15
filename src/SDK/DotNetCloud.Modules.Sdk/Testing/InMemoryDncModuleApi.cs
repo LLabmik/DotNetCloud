@@ -60,6 +60,9 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     /// <summary>Gets the module file updates applied by the module.</summary>
     public List<(string NodeId, string? FileName, string? MimeType, string? ExternalId)> UpdatedModuleFiles { get; } = [];
 
+    /// <summary>Gets the module file shares the module created.</summary>
+    public List<Api.DncModuleFileShare> ModuleFileShares { get; } = [];
+
     /// <summary>Gets the simulated anonymous share links, keyed by share id.</summary>
     public Dictionary<string, Api.DncAnonymousShareLink> AnonymousShares { get; } = new(StringComparer.Ordinal);
 
@@ -212,6 +215,13 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     }
 
     /// <inheritdoc />
+    public Task<Api.DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        return Task.FromResult(Files.TryGetValue(nodeId, out var node) ? node : null);
+    }
+
+    /// <inheritdoc />
     public Task<Stream> DownloadFileAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         if (!FileContents.TryGetValue(nodeId, out var content))
@@ -347,6 +357,70 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         };
         Files[nodeId] = updated;
         return Task.FromResult<Api.DncFileNode?>(updated);
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        if (!Files.TryGetValue(nodeId, out var node)
+            || !string.Equals(node.ModuleId, ModuleIdForFiles, StringComparison.Ordinal))
+        {
+            throw new DncModuleApiException("NOT_FOUND", "The file node was not found.", 404);
+        }
+
+        var existingIndex = ModuleFileShares.FindIndex(share =>
+            string.Equals(share.NodeId, nodeId, StringComparison.Ordinal)
+            && string.Equals(share.ShareType, shareType, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(share.SharedWithId, sharedWithId, StringComparison.Ordinal));
+
+        var share = new Api.DncModuleFileShare(
+            existingIndex >= 0 ? ModuleFileShares[existingIndex].ShareId : Guid.CreateVersion7().ToString(),
+            nodeId,
+            shareType,
+            sharedWithId,
+            permission ?? "Read",
+            expiresAt,
+            existingIndex >= 0 ? ModuleFileShares[existingIndex].CreatedAt : DateTimeOffset.UtcNow);
+
+        if (existingIndex >= 0)
+        {
+            ModuleFileShares[existingIndex] = share;
+        }
+        else
+        {
+            ModuleFileShares.Add(share);
+        }
+
+        return Task.FromResult(share);
+    }
+
+    /// <inheritdoc />
+    public Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        var removed = ModuleFileShares.RemoveAll(share =>
+            string.Equals(share.NodeId, nodeId, StringComparison.Ordinal)
+            && string.Equals(share.ShareType, shareType, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(share.SharedWithId, sharedWithId, StringComparison.Ordinal));
+
+        return Task.FromResult(removed);
     }
 
     /// <inheritdoc />

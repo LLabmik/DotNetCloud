@@ -113,6 +113,10 @@ service ModuleApi {
   // Lists one folder of the acting user's files (folders first). Requires `files:read` consent.
   rpc ListFiles (ListFilesRequest) returns (ListFilesResponse);
 
+  // Gets metadata for one node in the acting user's files (for example to verify a folder id).
+  // Requires `files:read` consent. Unknown or not-owned ids answer `found = false`.
+  rpc GetFileInfo (GetFileInfoRequest) returns (GetFileInfoResponse);
+
   // Streams the current content of one of the acting user's files. Requires `files:read` consent.
   rpc DownloadFile (DownloadFileRequest) returns (stream FileContentChunk);
 
@@ -135,6 +139,14 @@ service ModuleApi {
 
   // Updates the name, MIME type or external id of a node owned by this module.
   rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse);
+
+  // Creates (or updates) a user, team or group Files share on a module-owned node owned by the
+  // acting user. Requires `files:write` consent. Unknown or foreign nodes answer not-found.
+  rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFileShareResponse);
+
+  // Removes matching user, team or group Files shares from a module-owned node owned by the
+  // acting user. Requires `files:write` consent.
+  rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse);
 
   // --- Anonymous share links (IModuleShareLinks) ----------------------------------------------
   //
@@ -535,6 +547,18 @@ message ListFilesResponse {
   int32 total_count = 2;
 }
 
+message GetFileInfoRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+}
+
+message GetFileInfoResponse {
+  bool found = 1;
+  ModuleFileNode node = 2;
+}
+
 message DownloadFileRequest {
   reserved 1;
   reserved "caller";
@@ -627,6 +651,52 @@ message UpdateModuleFileRequest {
 message UpdateModuleFileResponse {
   bool success = 1;
   ModuleFileNode node = 2;
+}
+
+message CreateModuleFileShareRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+  // "User", "Team" or "Group".
+  string share_type = 3;
+  // Target user, team or group id.
+  string shared_with_id = 4;
+  // "Read", "ReadWrite" or "Full".
+  string permission = 5;
+  // Optional RFC 3339 expiry; empty means no expiry.
+  string expires_at = 6;
+}
+
+message ModuleFileShare {
+  string share_id = 1;
+  string node_id = 2;
+  string share_type = 3;
+  string shared_with_id = 4;
+  string permission = 5;
+  string expires_at = 6;
+  string created_at = 7;
+}
+
+message CreateModuleFileShareResponse {
+  bool success = 1;
+  string error_message = 2;
+  ModuleFileShare share = 3;
+}
+
+message DeleteModuleFileSharesRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+  string share_type = 3;
+  string shared_with_id = 4;
+}
+
+message DeleteModuleFileSharesResponse {
+  bool success = 1;
+  string error_message = 2;
+  int32 removed = 3;
 }
 
 // --- Anonymous share links --------------------------------------------------------------------

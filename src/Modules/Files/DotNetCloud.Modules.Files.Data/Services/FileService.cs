@@ -173,10 +173,35 @@ internal sealed class FileService : IFileService
         var externalId = RequireBoundedToken(dto.ExternalId, nameof(dto.ExternalId), 200);
         var mimeType = RequireBoundedToken(dto.MimeType, nameof(dto.MimeType), 255);
 
-        var ownerId = caller.UserId;
+        string parentPath;
+        int parentDepth;
+        Guid ownerId;
 
-        // Idempotent by (owner, module, external id): a module retrying after a timeout gets the
-        // stable node it already owns instead of a duplicate Files entry.
+        if (dto.ParentId.HasValue)
+        {
+            var parent = await _db.FileNodes.FindAsync([dto.ParentId.Value], cancellationToken)
+                ?? throw new NotFoundException("FileNode", dto.ParentId.Value);
+
+            if (parent.NodeType != FileNodeType.Folder)
+                throw new Core.Errors.ValidationException("ParentId", "Parent must be a folder.");
+
+            await _permissions.RequirePermissionAsync(dto.ParentId.Value, caller, SharePermission.ReadWrite, cancellationToken);
+
+            parentPath = parent.MaterializedPath;
+            parentDepth = parent.Depth;
+            ownerId = parent.OwnerId;
+        }
+        else
+        {
+            parentPath = string.Empty;
+            parentDepth = -1;
+            ownerId = caller.UserId;
+        }
+
+        // Idempotent by (effective owner, module, external id): a module retrying after a timeout
+        // gets the stable node it already owns instead of a duplicate Files entry. The node owner
+        // is the parent folder's owner when created inside a shared folder, so the lookup must use
+        // that same effective owner rather than the caller.
         var existing = await _db.FileNodes
             .FirstOrDefaultAsync(
                 n => n.OwnerId == ownerId
@@ -209,29 +234,13 @@ internal sealed class FileService : IFileService
             return await EnrichDtoAsync(ToDto(existing), cancellationToken);
         }
 
-        string parentPath;
-        int parentDepth;
-
         if (dto.ParentId.HasValue)
         {
-            var parent = await _db.FileNodes.FindAsync([dto.ParentId.Value], cancellationToken)
-                ?? throw new NotFoundException("FileNode", dto.ParentId.Value);
-
-            if (parent.NodeType != FileNodeType.Folder)
-                throw new Core.Errors.ValidationException("ParentId", "Parent must be a folder.");
-
-            await _permissions.RequirePermissionAsync(dto.ParentId.Value, caller, SharePermission.ReadWrite, cancellationToken);
             await ValidateNameUniqueAsync(dto.ParentId.Value, dto.Name, null, cancellationToken);
-
-            parentPath = parent.MaterializedPath;
-            parentDepth = parent.Depth;
-            ownerId = parent.OwnerId;
         }
         else
         {
             await ValidateRootNameUniqueAsync(caller.UserId, dto.Name, null, cancellationToken);
-            parentPath = string.Empty;
-            parentDepth = -1;
         }
 
         if (parentDepth + 1 >= MaxDepth)

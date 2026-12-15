@@ -16,6 +16,12 @@ service FilesService {
   // Updates a module-owned file node's name, MIME type or external id.
   rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse);
 
+  // Creates or updates a user, team or group share on a module-owned node owned by the acting user.
+  rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFileShareResponse);
+
+  // Removes matching user, team or group shares from a module-owned node owned by the acting user.
+  rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse);
+
   // Lists children of a folder (or root).
   rpc ListNodes (ListNodesRequest) returns (ListNodesResponse);
 
@@ -209,6 +215,38 @@ message UpdateModuleFileResponse {
   bool success = 1;
   string error_message = 2;
   FileNodeMessage node = 3;
+  bool found = 4;
+}
+
+message CreateModuleFileShareRequest {
+  string node_id = 1;
+  string user_id = 2;
+  string module_id = 3;
+  string share_type = 4;      // User, Team or Group
+  string shared_with_id = 5;
+  string permission = 6;      // Read, ReadWrite or Full
+  string expires_at = 7;      // optional RFC 3339
+}
+
+message CreateModuleFileShareResponse {
+  bool success = 1;
+  string error_message = 2;
+  FileShareMessage share = 3;
+  bool found = 4;
+}
+
+message DeleteModuleFileSharesRequest {
+  string node_id = 1;
+  string user_id = 2;
+  string module_id = 3;
+  string share_type = 4;      // User, Team or Group
+  string shared_with_id = 5;
+}
+
+message DeleteModuleFileSharesResponse {
+  bool success = 1;
+  string error_message = 2;
+  int32 removed = 3;
   bool found = 4;
 }
 

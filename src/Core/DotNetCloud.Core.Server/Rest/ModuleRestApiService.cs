@@ -68,6 +68,9 @@ internal static class ModuleRestMethods
     /// <summary><c>GET /files</c>.</summary>
     public const string ListFiles = Service + "ListFiles";
 
+    /// <summary><c>GET /files/{nodeId}</c>.</summary>
+    public const string GetFileInfo = Service + "GetFileInfo";
+
     /// <summary><c>GET /files/{nodeId}/content</c>.</summary>
     public const string DownloadFile = Service + "DownloadFile";
 
@@ -85,6 +88,12 @@ internal static class ModuleRestMethods
 
     /// <summary><c>PATCH /files/module-files/{nodeId}</c>.</summary>
     public const string UpdateModuleFile = Service + "UpdateModuleFile";
+
+    /// <summary><c>POST /files/module-files/{nodeId}/shares</c>.</summary>
+    public const string CreateModuleFileShare = Service + "CreateModuleFileShare";
+
+    /// <summary><c>DELETE /files/module-files/{nodeId}/shares</c>.</summary>
+    public const string DeleteModuleFileShares = Service + "DeleteModuleFileShares";
 
     /// <summary><c>POST /anonymous-shares</c>.</summary>
     public const string CreateAnonymousShare = Service + "CreateAnonymousShare";
@@ -483,6 +492,29 @@ internal sealed class ModuleRestApiService
             });
         });
 
+    /// <summary>Handles <c>GET /files/{nodeId}</c>: resolves metadata for one node.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The file or folder node.</param>
+    /// <returns>The node, or <c>found = false</c> when it is unknown or not owned by the user.</returns>
+    public Task<IResult> GetFileInfoAsync(HttpContext http, string nodeId) =>
+        ExecuteAsync(http, ModuleRestMethods.GetFileInfo, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            if (!Guid.TryParse(nodeId, out var id) || id == Guid.Empty)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "nodeId must be a GUID."));
+            }
+
+            var node = await _files.GetNodeInfoAsync(moduleId, userId, id, context.CancellationToken);
+
+            return Json(new
+            {
+                found = node is not null,
+                node = node is null ? null : ToFileNode(node),
+            });
+        });
+
     /// <summary>Handles <c>GET /files/{nodeId}/content</c>: streams one file's current content.</summary>
     /// <param name="http">The HTTP request.</param>
     /// <param name="nodeId">The file node.</param>
@@ -624,6 +656,60 @@ internal sealed class ModuleRestApiService
                 context.CancellationToken);
 
             return Json(new { node = ToFileNode(updated.Node!) });
+        });
+
+    /// <summary>Handles <c>POST /files/module-files/{nodeId}/shares</c>: creates or updates a Files share.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="request">The share request body.</param>
+    /// <returns>The created or updated share.</returns>
+    public Task<IResult> CreateModuleFileShareAsync(
+        HttpContext http,
+        string nodeId,
+        ModuleRestContracts.CreateModuleFileShareRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.CreateModuleFileShare, async context =>
+        {
+            var response = await _api.CreateModuleFileShare(
+                new Api.CreateModuleFileShareRequest
+                {
+                    NodeId = nodeId ?? string.Empty,
+                    ShareType = request.ShareType ?? string.Empty,
+                    SharedWithId = request.SharedWithId ?? string.Empty,
+                    Permission = request.Permission ?? string.Empty,
+                    ExpiresAt = request.ExpiresAt ?? string.Empty,
+                },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                share = response.Share is null ? null : ToModuleFileShare(response.Share),
+            });
+        });
+
+    /// <summary>Handles <c>DELETE /files/module-files/{nodeId}/shares?shareType=&amp;sharedWithId=</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <returns>The number of share rows removed.</returns>
+    public Task<IResult> DeleteModuleFileSharesAsync(
+        HttpContext http,
+        string nodeId,
+        string? shareType,
+        string? sharedWithId) =>
+        ExecuteAsync(http, ModuleRestMethods.DeleteModuleFileShares, async context =>
+        {
+            var response = await _api.DeleteModuleFileShares(
+                new Api.DeleteModuleFileSharesRequest
+                {
+                    NodeId = nodeId ?? string.Empty,
+                    ShareType = shareType ?? string.Empty,
+                    SharedWithId = sharedWithId ?? string.Empty,
+                },
+                context);
+
+            return Json(new { success = response.Success, removed = response.Removed });
         });
 
     /// <summary>Handles <c>POST /anonymous-shares</c>: creates a read-only anonymous share link.</summary>
@@ -989,6 +1075,17 @@ internal sealed class ModuleRestApiService
         relativeUrl = link.RelativeUrl,
         issuedAt = link.IssuedAt,
         expiresAt = link.ExpiresAt,
+    };
+
+    private static object ToModuleFileShare(Api.ModuleFileShare share) => new
+    {
+        shareId = share.ShareId,
+        nodeId = share.NodeId,
+        shareType = share.ShareType,
+        sharedWithId = share.SharedWithId,
+        permission = share.Permission,
+        expiresAt = share.ExpiresAt,
+        createdAt = share.CreatedAt,
     };
 
     private static object ToFileNode(Api.ModuleFileNode node) => new

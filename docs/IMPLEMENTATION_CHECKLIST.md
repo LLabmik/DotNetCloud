@@ -26,6 +26,13 @@
 - ✓ PostgreSQL + SQL Server migrations for `ModuleShareLinks` and Files `AddModuleFileNodes`.
 - ✓ Tests added for manifest parsing/validation (core + SDK), scoped/share frame tickets,
   module share service lifecycle, module file availability and anonymous assertion validation.
+- ✓ Phase E drift follow-ups (D1–D8): `GetNodeInfoAsync`/`GetFileInfo` node lookup across
+  core/proto/gRPC/REST/SDK; narrow module file-sharing surface (`CreateModuleFileShare`/
+  `DeleteModuleFileShares` + SDK/REST) with shared-board attachment download tests and
+  `ForbiddenException` → `PermissionDenied` mapping; uninstall cleanup/retention + reinstall tests;
+  shared-folder module-file idempotency fix; manifest `fileHandlers` MIME enforcement on
+  `CreateModuleFile`; dangling-external-id docs split; multipart CSRF boundary docs/tests;
+  read-only frame `POST .../negotiate` allowance with module hub-enforcement docs.
 
 ---
 

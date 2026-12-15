@@ -271,6 +271,21 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        using var response = await SendAsync(
+            HttpMethod.Get,
+            $"files/{Uri.EscapeDataString(nodeId)}",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<FileNodeResultDto>(response, cancellationToken);
+        return result.Found && result.Node is not null ? ToFileNode(result.Node) : null;
+    }
+
+    /// <inheritdoc />
     public async Task<Stream> DownloadFileAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
@@ -447,6 +462,64 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
 
         var result = await ReadAsync<FolderDto>(response, cancellationToken);
         return result.Node is null ? null : ToFileNode(result.Node);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            $"files/module-files/{Uri.EscapeDataString(nodeId)}/shares",
+            JsonContent.Create(
+                new
+                {
+                    shareType,
+                    sharedWithId,
+                    permission = permission ?? string.Empty,
+                    expiresAt = expiresAt?.ToString("O", CultureInfo.InvariantCulture),
+                },
+                options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<ModuleFileShareResponseDto>(response, cancellationToken);
+        return result.Share is null
+            ? throw new DncModuleApiException(
+                "MODULE_API_EMPTY_RESPONSE",
+                "The core accepted the share request but returned no share.",
+                (int)response.StatusCode)
+            : ToModuleFileShare(result.Share);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shareType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sharedWithId);
+
+        using var response = await SendAsync(
+            HttpMethod.Delete,
+            $"files/module-files/{Uri.EscapeDataString(nodeId)}/shares" +
+            $"?shareType={Uri.EscapeDataString(shareType)}&sharedWithId={Uri.EscapeDataString(sharedWithId)}",
+            content: null,
+            cancellationToken);
+
+        var result = await ReadAsync<DeleteModuleFileSharesDto>(response, cancellationToken);
+        return result.Removed;
     }
 
     /// <inheritdoc />
@@ -754,6 +827,34 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         ExternalId = string.IsNullOrEmpty(node.ExternalId) ? null : node.ExternalId,
     };
 
+    private static DncModuleFileShare ToModuleFileShare(ModuleFileShareDto share)
+    {
+        var createdAt = DateTimeOffset.TryParse(
+            share.CreatedAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedCreated)
+            ? parsedCreated
+            : DateTimeOffset.UnixEpoch;
+
+        DateTimeOffset? expiresAt = DateTimeOffset.TryParse(
+            share.ExpiresAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsedExpiry)
+            ? parsedExpiry
+            : null;
+
+        return new DncModuleFileShare(
+            share.ShareId ?? string.Empty,
+            share.NodeId ?? string.Empty,
+            share.ShareType ?? string.Empty,
+            share.SharedWithId ?? string.Empty,
+            share.Permission ?? string.Empty,
+            expiresAt,
+            createdAt);
+    }
+
     private static DncTeam ToTeam(TeamDto team) => new(
         team.Id ?? string.Empty,
         team.OrganizationId ?? string.Empty,
@@ -897,6 +998,21 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         string? ExternalId = null);
 
     private sealed record FileListDto(IReadOnlyList<FileNodeDto>? Nodes, int TotalCount);
+
+    private sealed record FileNodeResultDto(bool Found, FileNodeDto? Node);
+
+    private sealed record ModuleFileShareDto(
+        string? ShareId,
+        string? NodeId,
+        string? ShareType,
+        string? SharedWithId,
+        string? Permission,
+        string? ExpiresAt,
+        string? CreatedAt);
+
+    private sealed record ModuleFileShareResponseDto(bool Success, ModuleFileShareDto? Share);
+
+    private sealed record DeleteModuleFileSharesDto(bool Success, int Removed);
 
     private sealed record UploadFileDto(FileNodeDto? Node);
 

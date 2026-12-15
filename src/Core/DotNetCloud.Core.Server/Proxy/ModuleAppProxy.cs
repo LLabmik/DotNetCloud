@@ -195,9 +195,12 @@ internal static class ModuleAppProxy
             }
 
             // Read-only frames (read-scoped embed tickets and anonymous share viewers) may not
-            // write: the proxy refuses anything other than GET/HEAD so the guarantee does not
-            // depend on the module checking the assertion operation.
-            if (IsReadOnlyFramePrincipal(context.User) && !IsReadOnlyFrameMethod(context.Request.Method))
+            // write: the proxy refuses every non-GET/HEAD request except a SignalR hub negotiate
+            // POST, so the guarantee does not depend on the module checking the assertion
+            // operation. Negotiate only issues connection info; the module must still reject
+            // state-changing hub methods for these principals (the proxy cannot inspect frames).
+            if (IsReadOnlyFramePrincipal(context.User)
+                && !IsReadOnlyFrameMethod(context.Request.Method, context.Request.Path))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -387,12 +390,35 @@ internal static class ModuleAppProxy
 
     /// <summary>
     /// Determines whether a read-only frame principal (read-scoped ticket or anonymous share)
-    /// may issue a request with the given HTTP method.
+    /// may issue a request with the given HTTP method and path. Reads (GET/HEAD) are always
+    /// allowed; POST is allowed only for a hub negotiate endpoint (a path ending in
+    /// <c>/negotiate</c>), which returns connection information without mutating module state.
     /// </summary>
     /// <param name="method">The request method.</param>
-    /// <returns><see langword="true"/> for reads (GET/HEAD).</returns>
-    internal static bool IsReadOnlyFrameMethod(string method) =>
-        HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+    /// <param name="path">The request path.</param>
+    /// <returns><see langword="true"/> for reads and hub negotiate POSTs.</returns>
+    internal static bool IsReadOnlyFrameMethod(string method, PathString path = default) =>
+        HttpMethods.IsGet(method)
+        || HttpMethods.IsHead(method)
+        || (HttpMethods.IsPost(method) && IsHubNegotiatePath(path));
+
+    /// <summary>
+    /// Determines whether a path targets a SignalR hub negotiate endpoint (ends in
+    /// <c>/negotiate</c>, ignoring a trailing slash and case).
+    /// </summary>
+    /// <param name="path">The request path.</param>
+    /// <returns><see langword="true"/> when the last path segment is <c>negotiate</c>.</returns>
+    internal static bool IsHubNegotiatePath(PathString path)
+    {
+        if (!path.HasValue)
+        {
+            return false;
+        }
+
+        var value = path.Value!.TrimEnd('/');
+        var lastSegment = value[(value.LastIndexOf('/') + 1)..];
+        return string.Equals(lastSegment, "negotiate", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// Determines whether the principal is a read-only frame (read-scoped embed or share viewer).

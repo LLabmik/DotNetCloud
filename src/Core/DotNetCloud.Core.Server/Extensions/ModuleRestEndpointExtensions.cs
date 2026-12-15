@@ -77,6 +77,8 @@ internal static class ModuleRestEndpointExtensions
         // response body is the file content on GET, so neither side needs a base64 envelope.
         group.MapGet("/files", (HttpContext http, ModuleRestApiService api, string? parentId, int? page, int? pageSize) =>
             api.ListFilesAsync(http, parentId, page, pageSize));
+        group.MapGet("/files/{nodeId}", (HttpContext http, ModuleRestApiService api, string nodeId) =>
+            api.GetFileInfoAsync(http, nodeId));
         group.MapGet("/files/{nodeId}/content", (HttpContext http, ModuleRestApiService api, string nodeId) =>
             api.DownloadFileAsync(http, nodeId));
         group.MapPost("/files", (HttpContext http, ModuleRestApiService api, string? parentId, string fileName, string? contentType) =>
@@ -91,6 +93,12 @@ internal static class ModuleRestEndpointExtensions
         group.MapMethods("/files/module-files/{nodeId}", ["PATCH"],
             (HttpContext http, ModuleRestApiService api, string nodeId, ModuleRestContracts.UpdateModuleFileRequest request) =>
                 api.UpdateModuleFileAsync(http, nodeId, request));
+        group.MapPost("/files/module-files/{nodeId}/shares",
+            (HttpContext http, ModuleRestApiService api, string nodeId, ModuleRestContracts.CreateModuleFileShareRequest request) =>
+                api.CreateModuleFileShareAsync(http, nodeId, request));
+        group.MapDelete("/files/module-files/{nodeId}/shares",
+            (HttpContext http, ModuleRestApiService api, string nodeId, string? shareType, string? sharedWithId) =>
+                api.DeleteModuleFileSharesAsync(http, nodeId, shareType, sharedWithId));
 
         // Anonymous share links (IModuleShareLinks): read-only viewer grants for module resources.
         group.MapPost("/anonymous-shares",

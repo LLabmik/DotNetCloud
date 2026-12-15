@@ -81,6 +81,44 @@ public class ModuleApiFilesRpcTests
     }
 
     [TestMethod]
+    public async Task GetFileInfo_OwnedNode_ReturnsTheNode()
+    {
+        var nodeId = Guid.CreateVersion7();
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.GetNodeAsync(UserId, nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResult
+            {
+                Status = FilesAccessStatus.Success,
+                Node = new FileNodeInfo { Id = nodeId, Name = "Boards", NodeType = "Folder" },
+            });
+
+        var response = await harness.Service.GetFileInfo(
+            new Api.GetFileInfoRequest { NodeId = nodeId.ToString() },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/GetFileInfo"));
+
+        Assert.IsTrue(response.Found);
+        Assert.AreEqual(nodeId.ToString(), response.Node.Id);
+        Assert.AreEqual("Folder", response.Node.NodeType);
+    }
+
+    [TestMethod]
+    public async Task GetFileInfo_UnknownOrNotOwned_ReturnsFoundFalse()
+    {
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.GetNodeAsync(UserId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResult { Status = FilesAccessStatus.NotFound });
+
+        var response = await harness.Service.GetFileInfo(
+            new Api.GetFileInfoRequest { NodeId = Guid.CreateVersion7().ToString() },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/GetFileInfo"));
+
+        Assert.IsFalse(response.Found);
+        Assert.IsNull(response.Node);
+    }
+
+    [TestMethod]
     public async Task DownloadFile_StreamsTheFilesModulesContent()
     {
         var payload = new byte[] { 1, 2, 3, 4, 5 };
@@ -251,6 +289,100 @@ public class ModuleApiFilesRpcTests
     }
 
     [TestMethod]
+    public async Task CreateModuleFileShare_ValidRequest_CallsFilesAndMapsShare()
+    {
+        var nodeId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var shareId = Guid.CreateVersion7();
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.CreateModuleFileShareAsync(
+                UserId,
+                nodeId,
+                ModuleId,
+                ModuleFileShareType.User,
+                targetId,
+                ModuleFileSharePermission.Read,
+                null,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileShareResult
+            {
+                Status = FilesAccessStatus.Success,
+                Share = new ModuleFileShareInfo
+                {
+                    ShareId = shareId,
+                    NodeId = nodeId,
+                    ShareType = ModuleFileShareType.User,
+                    SharedWithId = targetId,
+                    Permission = ModuleFileSharePermission.Read,
+                    CreatedAt = DateTimeOffset.UtcNow,
+                },
+            });
+
+        var response = await harness.Service.CreateModuleFileShare(
+            new Api.CreateModuleFileShareRequest
+            {
+                NodeId = nodeId.ToString(),
+                ShareType = "User",
+                SharedWithId = targetId.ToString(),
+                Permission = "Read",
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateModuleFileShare"));
+
+        Assert.IsTrue(response.Success);
+        Assert.AreEqual(shareId.ToString(), response.Share.ShareId);
+        Assert.AreEqual(targetId.ToString(), response.Share.SharedWithId);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_InvalidShareType_ThrowsInvalidArgument()
+    {
+        var harness = new Harness();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(() => harness.Service.CreateModuleFileShare(
+            new Api.CreateModuleFileShareRequest
+            {
+                NodeId = Guid.CreateVersion7().ToString(),
+                ShareType = "PublicLink",
+                SharedWithId = Guid.CreateVersion7().ToString(),
+                Permission = "Read",
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateModuleFileShare")));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        harness.Files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task DeleteModuleFileShares_ValidRequest_ReturnsRemovedCount()
+    {
+        var nodeId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.DeleteModuleFileSharesAsync(
+                UserId,
+                nodeId,
+                ModuleId,
+                ModuleFileShareType.Team,
+                targetId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileShareDeleteResult { Status = FilesAccessStatus.Success, Removed = 2 });
+
+        var response = await harness.Service.DeleteModuleFileShares(
+            new Api.DeleteModuleFileSharesRequest
+            {
+                NodeId = nodeId.ToString(),
+                ShareType = "Team",
+                SharedWithId = targetId.ToString(),
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/DeleteModuleFileShares"));
+
+        Assert.IsTrue(response.Success);
+        Assert.AreEqual(2, response.Removed);
+    }
+
+    [TestMethod]
     public async Task CreateFolder_HostileName_IsReducedToOneSegment()
     {
         string? capturedName = null;
@@ -310,6 +442,7 @@ public class ModuleApiFilesRpcTests
             var fileAccess = new ModuleFileAccessService(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 policy,
+                manifests,
                 NullLogger<ModuleFileAccessService>.Instance);
 
             var legacy = new Mock<CoreCapabilitiesServiceImpl>(

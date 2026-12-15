@@ -126,6 +126,53 @@ public class ModuleFileAvailabilityResolverTests
     }
 
     [TestMethod]
+    public async Task ResolveAsync_ReinstalledModuleWithMatchingHandler_ReturnsOpenUrl()
+    {
+        SeedModule("Enabled");
+        RecordManifest();
+        var before = await _resolver.ResolveAsync(ModuleId, BoardMime, "board-1");
+        Assert.AreEqual(ModuleFileAvailabilityState.Available, before.State);
+
+        // Uninstalled while data is retained: the node is still there, but unavailable.
+        var module = await _db.InstalledModules.SingleAsync(m => m.ModuleId == ModuleId);
+        _db.InstalledModules.Remove(module);
+        await _db.SaveChangesAsync();
+        var whileUninstalled = await _resolver.ResolveAsync(ModuleId, BoardMime, "board-1");
+        Assert.AreEqual(ModuleFileAvailabilityState.ModuleNotInstalled, whileUninstalled.State);
+
+        // Reinstalled (same or retained data): enabled module with matching handler resolves again.
+        SeedModule("Enabled");
+        RecordManifest();
+        var reinstalled = await _resolver.ResolveAsync(ModuleId, BoardMime, "board-1");
+
+        Assert.AreEqual(ModuleFileAvailabilityState.Available, reinstalled.State);
+        Assert.IsTrue(reinstalled.IsOpenable);
+        Assert.IsNotNull(reinstalled.OpenUrl);
+        StringAssert.Contains(reinstalled.OpenUrl, "/modules/net.llabmik.whiteboard/boards/board-1");
+    }
+
+    [TestMethod]
+    public async Task ResolveAsync_ReinstalledModuleWithoutMatchingHandler_ReturnsHandlerUnavailable()
+    {
+        SeedModule("Enabled");
+        RecordManifest();
+
+        // Reinstalled version drops the handler that created the node's external id.
+        _manifests.Record(ModuleId, new ModuleManifestData
+        {
+            ManifestVersion = 2,
+            Id = ModuleId,
+            Name = "Whiteboard",
+            Version = "0.5.0",
+        });
+
+        var result = await _resolver.ResolveAsync(ModuleId, BoardMime, "board-1");
+
+        Assert.AreEqual(ModuleFileAvailabilityState.HandlerUnavailable, result.State);
+        Assert.IsNull(result.OpenUrl);
+    }
+
+    [TestMethod]
     public async Task FindHandlerAsync_PlainFileWithActiveAcceptingHandler_ReturnsOpenWith()
     {
         SeedModule("Enabled");

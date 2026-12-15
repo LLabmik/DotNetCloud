@@ -485,6 +485,29 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     }
 
     /// <inheritdoc />
+    public override async Task<Api.GetFileInfoResponse> GetFileInfo(
+        Api.GetFileInfoRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var node = await _files.GetNodeInfoAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            context.CancellationToken);
+
+        return node is null
+            ? new Api.GetFileInfoResponse { Found = false }
+            : new Api.GetFileInfoResponse { Found = true, Node = ToModuleFileNode(node) };
+    }
+
+    /// <inheritdoc />
     public override async Task DownloadFile(
         Api.DownloadFileRequest request,
         IServerStreamWriter<Api.FileContentChunk> responseStream,
@@ -720,6 +743,100 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         }
 
         return new Api.UpdateModuleFileResponse { Success = true, Node = ToModuleFileNode(result.Node) };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.CreateModuleFileShareResponse> CreateModuleFileShare(
+        Api.CreateModuleFileShareRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        if (!Guid.TryParse(request.SharedWithId, out var sharedWithId) || sharedWithId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
+        }
+
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
+        }
+
+        if (!Enum.TryParse<ModuleFileSharePermission>(request.Permission, ignoreCase: true, out var permission))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "permission must be Read, ReadWrite or Full."));
+        }
+
+        DateTimeOffset? expiresAt = null;
+        if (!string.IsNullOrWhiteSpace(request.ExpiresAt))
+        {
+            if (!DateTimeOffset.TryParse(
+                    request.ExpiresAt,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var parsedExpiry))
+            {
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    "expires_at must be an RFC 3339 timestamp."));
+            }
+
+            expiresAt = parsedExpiry;
+        }
+
+        var share = await _files.CreateModuleFileShareAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            shareType,
+            sharedWithId,
+            permission,
+            expiresAt,
+            context.CancellationToken);
+
+        return new Api.CreateModuleFileShareResponse
+        {
+            Success = true,
+            Share = ToModuleFileShare(share),
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.DeleteModuleFileSharesResponse> DeleteModuleFileShares(
+        Api.DeleteModuleFileSharesRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        if (!Guid.TryParse(request.SharedWithId, out var sharedWithId) || sharedWithId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
+        }
+
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
+        }
+
+        var removed = await _files.DeleteModuleFileSharesAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            shareType,
+            sharedWithId,
+            context.CancellationToken);
+
+        return new Api.DeleteModuleFileSharesResponse { Success = true, Removed = removed };
     }
 
     // --- Anonymous share links (IModuleShareLinks) ----------------------------------------------
@@ -1170,6 +1287,21 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         IssuedAt = link.IssuedAtUtc.ToString("O", CultureInfo.InvariantCulture),
         ExpiresAt = link.ExpiresAtUtc?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
     };
+
+    /// <summary>Maps a module file share onto the wire shape.</summary>
+    /// <param name="share">The share.</param>
+    /// <returns>The proto share.</returns>
+    private static Api.ModuleFileShare ToModuleFileShare(ModuleFileShareInfo share) =>
+        new()
+        {
+            ShareId = share.ShareId.ToString(),
+            NodeId = share.NodeId.ToString(),
+            ShareType = share.ShareType.ToString(),
+            SharedWithId = share.SharedWithId.ToString(),
+            Permission = share.Permission.ToString(),
+            ExpiresAt = share.ExpiresAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
+            CreatedAt = share.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
+        };
 
     /// <summary>Maps a capability-level file node onto the wire shape.</summary>
     /// <param name="node">The node.</param>

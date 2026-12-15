@@ -564,10 +564,10 @@ explicit operator grant. A capped grant that the store policy narrows is re-revi
 A module that needs the user's real files does **not** call the Files module. It calls the core, which
 brokers the request and enforces the user's consent:
 
-| Capability       | Scope         | Calls (via `IDncModuleApi`)                                |
-| ---------------- | ------------- | ---------------------------------------------------------- |
-| `IFileDirectory` | `files:read`  | `ListFilesAsync`, `DownloadFileAsync`                      |
-| `IFileWriter`    | `files:write` | `UploadFileAsync`, `DeleteFileAsync`, `CreateFolderAsync`  |
+| Capability       | Scope         | Calls (via `IDncModuleApi`)                                                                                              |
+| ---------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `IFileDirectory` | `files:read`  | `ListFilesAsync`, `GetNodeInfoAsync`, `DownloadFileAsync`                                                                 |
+| `IFileWriter`    | `files:write` | `UploadFileAsync`, `DeleteFileAsync`, `CreateFolderAsync`, `CreateModuleFileAsync`, `UpdateModuleFileAsync`, `CreateModuleFileShareAsync`, `DeleteModuleFileSharesAsync` |
 
 Both are **Restricted** and per-user consent is required on top of the grant. Declare the capability
 and the scope in the manifest:
@@ -1215,10 +1215,27 @@ core loader and the SDK reader.
 - The module creates a node with `IDncModuleApi.CreateModuleFileAsync(parentId, fileName, contentType, externalId)`
   and updates it with `UpdateModuleFileAsync`. Requires `IFileWriter` and `files:write` consent.
   The core stores `{ moduleId, externalId, mimeType }`; **no file bytes are stored** for module-owned
-  nodes. The node id is stable and idempotent by `(owner, moduleId, externalId)`.
+  nodes. The node id is stable and idempotent by `(owner, moduleId, externalId)` (including when
+  created inside a shared folder, where the effective owner is the folder's owner). `contentType`
+  must match a `fileHandlers` entry declared in the module's manifest — an undeclared MIME is
+  rejected with `FailedPrecondition`.
 - Rename in Files publishes `ModuleFileRenamedEvent`; delete publishes `ModuleFileDeletedEvent`.
   The events carry node/module/external ids and never an acting account id. Moving the node between
   folders does not break the route. Copying a module-owned node is refused.
+- **Node lookup:** `IDncModuleApi.GetNodeInfoAsync(nodeId)` returns the same node shape as
+  `ListFilesAsync` (`Id`, `Name`, `NodeType`, `MimeType`, `ModuleId`, `ExternalId`, `Size`,
+  `ParentId`, `UpdatedAt`) under `IFileDirectory` + `files:read` consent. Unknown or not-owned ids
+  return `null`/`found = false` (non-enumerating), so a module can verify a folder id without a
+  prior listing. REST: `GET /internal/moduleapi/v1/files/{nodeId}`. RPC: `GetFileInfo`.
+- **Sharing module nodes / attachments:** `IDncModuleApi.CreateModuleFileShareAsync(nodeId, shareType, sharedWithId, permission = "Read", expiresAt = null)`
+  creates (or updates) a `User`/`Team`/`Group` Files share on a node owned by the acting user; the
+  node must not be a module-owned node of a different module (ordinary user-owned attachment files
+  are allowed). `DeleteModuleFileSharesAsync(nodeId, shareType, sharedWithId)` removes matching rows
+  and returns the count. Both require `IFileWriter` + `files:write` consent; unknown/foreign nodes
+  return not-found on create and 0 on delete. REST: `POST`/`DELETE`
+  `/internal/moduleapi/v1/files/module-files/{nodeId}/shares`; RPCs: `CreateModuleFileShare`,
+  `DeleteModuleFileShares`. A module should mirror board shares onto its attachment nodes' Files
+  shares so collaborators can download them, and remove them on share revoke/expiry/erasure.
 
 **Availability and lifecycle:**
 
@@ -1234,10 +1251,13 @@ core loader and the SDK reader.
 Uninstalling a module with `DestroyData = true` deletes its module-owned Files nodes (reported as
 `moduleFileNodesRemoved`). Uninstalling with `DestroyData = false` keeps them as metadata tombstones
 (`moduleFileNodesRetained`) so a reinstall can re-resolve the returned external ids; until the module
-is installed and enabled again they show the install/enable hint. A reinstall with a restored module
-database resolves matching external ids; a fresh empty module database leaves dangling ids that the
-module must treat as not found / no access (the node becomes unavailable again on lookup). Plain
-exported files are unaffected and remain downloadable/previewable as ordinary JSON.
+is installed and enabled again they show the install/enable hint. Files availability is
+module/handler state only: once the module is reinstalled and enabled with a matching handler, the
+node resolves as `Available` and offers Open regardless of whether the external record exists. A
+reinstall with a restored module database resolves matching external ids; a fresh empty module
+database leaves dangling ids, which the module **must** enforce itself by answering `404`/no-access
+for unknown external ids (Files cannot know whether the record exists). Plain exported files are
+unaffected and remain downloadable/previewable as ordinary JSON.
 
 ### Embedded viewer
 
@@ -1258,9 +1278,11 @@ or `Match` + `ResourceId`. It resolves an installed, enabled module (and running
 **read-scoped** frame ticket (`ModuleFrameScopes.Read` → module assertion operation `ui-read`), and
 mounts the frame with `role: "embed"`, `data-theme`, `data-readonly` and resize messages. The
 proxy enforces the read-only scope as well as the module: a read-scoped ticket (and an anonymous
-share ticket) may only issue `GET` and `HEAD` requests, and any other method is refused with `403`.
-State-changing operations from a read-only embed are therefore impossible at the proxy boundary
-before the module sees them.
+share ticket) may issue `GET` and `HEAD`, plus `POST` **only** to a SignalR hub negotiate path
+(ending in `/negotiate`) so a live read-only viewer can connect. Every other non-GET/HEAD request is
+refused with `403`. Negotiate returns connection information only, and the proxy cannot inspect
+WebSocket frames: the module **must** reject every state-changing hub method for `ui-read` /
+anonymous-share principals and cap/rate-limit read-only viewer connections.
 
 ### Public share links
 
@@ -1297,8 +1319,20 @@ if (grant is null || !grant.ResourceId.Equals(boardId, StringComparison.Ordinal)
 ```
 
   Use `grant.ResourceId` server-side and return `404`/no-access for unknown ids. Anonymous callers
-  are read-only: reject writes and do not create hub write subscriptions. Rate limits apply per share
-  id; malformed, expired, revoked and wrong-module links all render the generic “link not available”.
+  are read-only: reject writes, do not create hub write subscriptions, and reject state-changing hub
+  methods (the proxy allows only `GET`/`HEAD` and hub-negotiate `POST`; live read-only hub
+  connections must be capped/rate-limited by the module). Rate limits apply per share id; malformed,
+  expired, revoked and wrong-module links all render the generic “link not available”.
+
+### CSRF and proxied multipart endpoints
+
+Module endpoints that call `.DisableAntiforgery()` (for example multipart upload handlers) are not
+protected by a module cookie or form token. The CSRF boundary is the core proxy: a proxied frame
+request must carry the short-lived `dnc-frame-ticket` header (or an anonymous-share ticket/assertion)
+that a cross-site opaque-origin page cannot obtain. The core's session cookie is `SameSite=Lax`, and
+the proxy strips `Cookie`/`Authorization`/`dnc-frame-ticket` before forwarding, so a cookie-only
+cross-origin POST without a ticket is rejected with `401` (unauthenticated) or `403` (read-only
+principal attempting a write). Do not add a module-side CSRF cookie as a substitute.
 - SDK model: `DncAnonymousShareLink` (`ShareId`, `ModuleId`, `ResourceId`, `Scope`, `Token`,
   `RelativeUrl`, `IssuedAt`, `ExpiresAt`).
 

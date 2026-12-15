@@ -109,8 +109,10 @@ when rendering:
 - **Disabled:** badge + `Enable <Module> to open this file.`
 - **Handler missing:** unavailable; no dead frame.
 - **Uninstall:** `DestroyData = true` deletes module-owned nodes; `DestroyData = false` keeps them as
-  tombstones so a reinstall with matching data resolves them again. Dangling external ids show the
-  installer/unavailable state until the module handles them (the module must return no-access).
+  tombstones so a reinstall with matching data resolves them again. Availability is module/handler
+  state only: after reinstall + enable with a matching handler the node shows as Available even if
+  the module database is empty, so the module itself must answer 404/no-access for dangling external
+  ids.
 - **Plain exported files** (for example `.whiteboard.json`) remain ordinary preview/download files;
   “Open with <module>” is offered only while an enabled handler with `acceptsFileNodeId: true` exists.
 

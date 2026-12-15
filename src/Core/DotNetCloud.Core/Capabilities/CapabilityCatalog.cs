@@ -141,12 +141,15 @@ public static class CapabilityCatalog
         // that only exports can be granted read-only access. Both are brokered to the Files module
         // by the core; the module never reaches it directly.
         [Rpc(ModuleApiService, "ListFiles")] = nameof(IFileDirectory),
+        [Rpc(ModuleApiService, "GetFileInfo")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "DownloadFile")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "DeleteFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "CreateFolder")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "CreateModuleFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "UpdateModuleFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "CreateModuleFileShare")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "DeleteModuleFileShares")] = nameof(IFileWriter),
 
         // Anonymous share links (read-only viewer grants for module-owned resources).
         [Rpc(ModuleApiService, "CreateAnonymousShare")] = nameof(IModuleShareLinks),

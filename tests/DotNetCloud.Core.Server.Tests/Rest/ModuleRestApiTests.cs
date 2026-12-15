@@ -67,6 +67,56 @@ public class ModuleRestApiTests
     }
 
     [TestMethod]
+    public async Task GetFileInfo_NotFound_ReturnsFoundFalse()
+    {
+        var harness = CreateHarness();
+        var userId = Guid.CreateVersion7();
+        harness.Identity.UserId = userId;
+        var nodeId = Guid.CreateVersion7();
+        harness.Files
+            .Setup(client => client.GetNodeAsync(userId, nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DotNetCloud.Core.Services.ModuleApis.FileNodeResult
+            {
+                Status = DotNetCloud.Core.Services.ModuleApis.FilesAccessStatus.NotFound,
+            });
+
+        var http = CreateAuthenticatedHttp(harness, harness.KeyRing.Mint(userId, ModuleId));
+
+        var (status, body) = await ExecuteAsync(await harness.Api.GetFileInfoAsync(http, nodeId.ToString()), http);
+
+        Assert.AreEqual(StatusCodes.Status200OK, status);
+        using var json = JsonDocument.Parse(body);
+        Assert.IsFalse(json.RootElement.GetProperty("found").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Null, json.RootElement.GetProperty("node").ValueKind);
+    }
+
+    [TestMethod]
+    public async Task GetFileInfo_OwnedFolder_ReturnsNodeJson()
+    {
+        var harness = CreateHarness();
+        var userId = Guid.CreateVersion7();
+        harness.Identity.UserId = userId;
+        var nodeId = Guid.CreateVersion7();
+        harness.Files
+            .Setup(client => client.GetNodeAsync(userId, nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DotNetCloud.Core.Services.ModuleApis.FileNodeResult
+            {
+                Status = DotNetCloud.Core.Services.ModuleApis.FilesAccessStatus.Success,
+                Node = new FileNodeInfo { Id = nodeId, Name = "Boards", NodeType = "Folder" },
+            });
+
+        var http = CreateAuthenticatedHttp(harness, harness.KeyRing.Mint(userId, ModuleId));
+
+        var (status, body) = await ExecuteAsync(await harness.Api.GetFileInfoAsync(http, nodeId.ToString()), http);
+
+        Assert.AreEqual(StatusCodes.Status200OK, status);
+        using var json = JsonDocument.Parse(body);
+        Assert.IsTrue(json.RootElement.GetProperty("found").GetBoolean());
+        Assert.AreEqual("Folder", json.RootElement.GetProperty("node").GetProperty("nodeType").GetString());
+        Assert.AreEqual(nodeId.ToString(), json.RootElement.GetProperty("node").GetProperty("id").GetString());
+    }
+
+    [TestMethod]
     public async Task ListFiles_CapabilityNotGranted_Returns403AndNeverCallsFiles()
     {
         var harness = CreateHarness(allowed: false);
@@ -315,6 +365,7 @@ public class ModuleRestApiTests
                 NullLogger<ModuleEventInbox>.Instance),
             ConsentTestDoubles.NoConsent());
 
+        var manifests = new DotNetCloud.Core.Server.ModuleLoading.ModuleManifestRegistry();
         var api = new ModuleApiV1Service(
             legacy,
             new ModuleHealthRegistry(TimeProvider.System),
@@ -322,6 +373,7 @@ public class ModuleRestApiTests
             new DotNetCloud.Core.Server.Services.ModuleFileAccessService(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 ConsentTestDoubles.NoConsent(),
+                manifests,
                 NullLogger<DotNetCloud.Core.Server.Services.ModuleFileAccessService>.Instance),
             NullLogger<ModuleApiV1Service>.Instance);
 
@@ -374,6 +426,7 @@ public class ModuleRestApiTests
                 new DotNetCloud.Core.Server.Services.ModuleFileAccessService(
                     scopeFactory,
                     ConsentTestDoubles.NoConsent(),
+                    manifests,
                     NullLogger<DotNetCloud.Core.Server.Services.ModuleFileAccessService>.Instance)),
         };
     }

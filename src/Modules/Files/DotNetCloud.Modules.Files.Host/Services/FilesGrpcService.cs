@@ -283,6 +283,186 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     }
 
     /// <inheritdoc />
+    public override async Task<CreateModuleFileShareResponse> CreateModuleFileShare(
+        CreateModuleFileShareRequest request, ServerCallContext context)
+    {
+        if (!Guid.TryParse(request.NodeId, out var nodeId)
+            || !Guid.TryParse(request.UserId, out var userId)
+            || !Guid.TryParse(request.SharedWithId, out var sharedWithId)
+            || sharedWithId == Guid.Empty)
+        {
+            return new CreateModuleFileShareResponse { Success = false, ErrorMessage = "Invalid share request id." };
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            return new CreateModuleFileShareResponse { Success = false, ErrorMessage = callerError };
+        }
+
+        if (!Enum.TryParse<ShareType>(request.ShareType, ignoreCase: true, out var shareType)
+            || shareType is not (ShareType.User or ShareType.Team or ShareType.Group))
+        {
+            return new CreateModuleFileShareResponse { Success = false, ErrorMessage = "Invalid share type." };
+        }
+
+        if (!Enum.TryParse<SharePermission>(request.Permission, ignoreCase: true, out var permission))
+        {
+            return new CreateModuleFileShareResponse { Success = false, ErrorMessage = "Invalid permission." };
+        }
+
+        DateTime? expiresAt = null;
+        if (!string.IsNullOrWhiteSpace(request.ExpiresAt))
+        {
+            if (!DateTimeOffset.TryParse(
+                    request.ExpiresAt,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind,
+                    out var parsedExpiry))
+            {
+                return new CreateModuleFileShareResponse { Success = false, ErrorMessage = "expires_at must be an RFC 3339 timestamp." };
+            }
+
+            expiresAt = parsedExpiry.UtcDateTime;
+        }
+
+        // Only the acting user's own node: a module cannot share another account's file. A
+        // module-owned node must also belong to the calling module, so one module cannot share
+        // another module's record. Ordinary user-owned files (for example an attachment the module
+        // uploaded through UploadFileAsync) remain shareable because the acting user owns them.
+        var node = await _db.FileNodes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                n => n.Id == nodeId
+                     && n.OwnerId == userId
+                     && (string.IsNullOrEmpty(n.ModuleId) || n.ModuleId == request.ModuleId)
+                     && !n.IsDeleted,
+                context.CancellationToken);
+
+        if (node is null)
+        {
+            return new CreateModuleFileShareResponse { Success = false, Found = false, ErrorMessage = "Node not found." };
+        }
+
+        var share = await _db.FileShares.FirstOrDefaultAsync(
+            s => s.FileNodeId == nodeId
+                 && s.CreatedByUserId == userId
+                 && s.ShareType == shareType
+                 && ((s.SharedWithUserId == sharedWithId && shareType == ShareType.User)
+                     || (s.SharedWithTeamId == sharedWithId && shareType == ShareType.Team)
+                     || (s.SharedWithGroupId == sharedWithId && shareType == ShareType.Group)),
+            context.CancellationToken);
+
+        if (share is null)
+        {
+            share = new Models.FileShare
+            {
+                FileNodeId = nodeId,
+                ShareType = shareType,
+                Permission = permission,
+                CreatedByUserId = userId,
+                ExpiresAt = expiresAt,
+                Note = "module-managed",
+                SharedWithUserId = shareType == ShareType.User ? sharedWithId : null,
+                SharedWithTeamId = shareType == ShareType.Team ? sharedWithId : null,
+                SharedWithGroupId = shareType == ShareType.Group ? sharedWithId : null,
+            };
+            _db.FileShares.Add(share);
+        }
+        else
+        {
+            share.Permission = permission;
+            share.ExpiresAt = expiresAt;
+        }
+
+        await _db.SaveChangesAsync(context.CancellationToken);
+
+        await _auditLogger.LogAsync(new AuditEntry
+        {
+            Caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User),
+            ModuleId = "dotnetcloud.files",
+            Action = AuditAction.Share,
+            EntityType = "FileShare",
+            EntityId = share.Id,
+            Description = $"create-module-file-share:{nodeId}:{shareType}:{permission}",
+        }, context.CancellationToken);
+
+        return new CreateModuleFileShareResponse
+        {
+            Success = true,
+            Found = true,
+            Share = ToShareMessage(share),
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<DeleteModuleFileSharesResponse> DeleteModuleFileShares(
+        DeleteModuleFileSharesRequest request, ServerCallContext context)
+    {
+        if (!Guid.TryParse(request.NodeId, out var nodeId)
+            || !Guid.TryParse(request.UserId, out var userId)
+            || !Guid.TryParse(request.SharedWithId, out var sharedWithId)
+            || sharedWithId == Guid.Empty)
+        {
+            return new DeleteModuleFileSharesResponse { Success = false, ErrorMessage = "Invalid share request id." };
+        }
+
+        if (!ValidateAuthenticatedCaller(userId, context, out var callerError))
+        {
+            return new DeleteModuleFileSharesResponse { Success = false, ErrorMessage = callerError };
+        }
+
+        if (!Enum.TryParse<ShareType>(request.ShareType, ignoreCase: true, out var shareType)
+            || shareType is not (ShareType.User or ShareType.Team or ShareType.Group))
+        {
+            return new DeleteModuleFileSharesResponse { Success = false, ErrorMessage = "Invalid share type." };
+        }
+
+        var nodeExists = await _db.FileNodes
+            .AsNoTracking()
+            .AnyAsync(
+                n => n.Id == nodeId
+                     && n.OwnerId == userId
+                     && (string.IsNullOrEmpty(n.ModuleId) || n.ModuleId == request.ModuleId)
+                     && !n.IsDeleted,
+                context.CancellationToken);
+
+        if (!nodeExists)
+        {
+            return new DeleteModuleFileSharesResponse { Success = false, Found = false, ErrorMessage = "Node not found." };
+        }
+
+        var shares = await _db.FileShares
+            .Where(s => s.FileNodeId == nodeId
+                        && s.CreatedByUserId == userId
+                        && s.ShareType == shareType
+                        && ((s.SharedWithUserId == sharedWithId && shareType == ShareType.User)
+                            || (s.SharedWithTeamId == sharedWithId && shareType == ShareType.Team)
+                            || (s.SharedWithGroupId == sharedWithId && shareType == ShareType.Group)))
+            .ToListAsync(context.CancellationToken);
+
+        if (shares.Count > 0)
+        {
+            _db.FileShares.RemoveRange(shares);
+            await _db.SaveChangesAsync(context.CancellationToken);
+
+            foreach (var share in shares)
+            {
+                await _auditLogger.LogAsync(new AuditEntry
+                {
+                    Caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User),
+                    ModuleId = "dotnetcloud.files",
+                    Action = AuditAction.Unshare,
+                    EntityType = "FileShare",
+                    EntityId = share.Id,
+                    Description = $"delete-module-file-shares:{nodeId}:{shareType}",
+                }, context.CancellationToken);
+            }
+        }
+
+        return new DeleteModuleFileSharesResponse { Success = true, Found = true, Removed = shares.Count };
+    }
+
+    /// <inheritdoc />
     public override async Task<ListNodesResponse> ListNodes(
         ListNodesRequest request, ServerCallContext context)
     {
@@ -345,6 +525,22 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         if (!ValidateAuthenticatedCaller(userId, context, out _))
         {
             return new GetNodeResponse { Found = false };
+        }
+
+        // Parity with IFileDirectory.GetFileInfoAsync: the virtual root resolves as a folder node.
+        if (nodeId == VirtualMountedNodeRegistry.DotNetCloudRootId)
+        {
+            return new GetNodeResponse
+            {
+                Found = true,
+                Node = new FileNodeMessage
+                {
+                    Id = nodeId.ToString(),
+                    Name = "My Files",
+                    NodeType = "Folder",
+                    OwnerId = userId.ToString(),
+                },
+            };
         }
 
         var node = await _db.FileNodes
@@ -1373,6 +1569,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         catch (DotNetCloud.Core.Errors.NotFoundException ex)
         {
             throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+        }
+        catch (DotNetCloud.Core.Errors.ForbiddenException ex)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, ex.Message));
         }
         catch (Core.Errors.InvalidOperationException ex)
         {

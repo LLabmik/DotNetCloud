@@ -143,6 +143,17 @@ internal static class ModuleRestContracts
         string? MimeType,
         string? ExternalId);
 
+    /// <summary>Body of <c>POST /files/module-files/{nodeId}/shares</c>.</summary>
+    /// <param name="ShareType">Target kind: <c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+    /// <param name="SharedWithId">Target user, team or group id.</param>
+    /// <param name="Permission"><c>Read</c>, <c>ReadWrite</c> or <c>Full</c>.</param>
+    /// <param name="ExpiresAt">Optional RFC 3339 expiry.</param>
+    public sealed record CreateModuleFileShareRequest(
+        string? ShareType,
+        string? SharedWithId,
+        string? Permission,
+        string? ExpiresAt);
+
     /// <summary>Body of <c>POST /anonymous-shares</c>.</summary>
     /// <param name="ResourceId">The module resource id to share.</param>
     /// <param name="ExpiresAt">Optional RFC 3339 expiry.</param>

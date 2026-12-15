@@ -27,16 +27,16 @@ below are the exceptions.
 
 ## Summary
 
-| ID  | Severity | Area                     | Finding                                                                                         | Where to fix             |
-| --- | -------- | ------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------ |
+| ID  | Severity | Area                     | Finding                                                                                         | Where to fix                         |
+| --- | -------- | ------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------ |
 | D1  | Medium   | Module file API          | `GetNodeInfoAsync` follow-up not implemented (no SDK/RPC/REST surface)                          | DotNetCloud (+ module after release) |
 | D2  | Medium   | Shared-board attachments | Non-owner download authorization untested and currently denied; shared-board images break       | DotNetCloud (+ module after release) |
-| D3  | Low      | Multipart CSRF           | Requested confirmation of the CSRF boundary for proxied multipart POSTs not recorded            | DotNetCloud docs/tests   |
-| D4  | Medium   | Tests                    | Uninstall cleanup/retention branches untested; no reinstall matching/missing-data test          | DotNetCloud tests        |
-| D5  | Medium   | Module file idempotency  | Shared-folder create breaks `(owner, module, externalId)` idempotency and returns wrong error   | DotNetCloud              |
-| D6  | Low      | Contract validation      | `CreateModuleFile` does not verify the MIME is declared in the module manifest `fileHandlers`   | DotNetCloud              |
-| D7  | Low      | Docs                     | `MODULE_DEVELOPMENT.md` dangling-external-id wording disagrees with actual Files behaviour      | DotNetCloud docs         |
-| D8  | Info     | Read-only frames         | Proxy rejects all non-GET/HEAD for read-only/share principals, including SignalR negotiate POST | DotNetCloud              |
+| D3  | Low      | Multipart CSRF           | Requested confirmation of the CSRF boundary for proxied multipart POSTs not recorded            | DotNetCloud docs/tests               |
+| D4  | Medium   | Tests                    | Uninstall cleanup/retention branches untested; no reinstall matching/missing-data test          | DotNetCloud tests                    |
+| D5  | Medium   | Module file idempotency  | Shared-folder create breaks `(owner, module, externalId)` idempotency and returns wrong error   | DotNetCloud                          |
+| D6  | Low      | Contract validation      | `CreateModuleFile` does not verify the MIME is declared in the module manifest `fileHandlers`   | DotNetCloud                          |
+| D7  | Low      | Docs                     | `MODULE_DEVELOPMENT.md` dangling-external-id wording disagrees with actual Files behaviour      | DotNetCloud docs                     |
+| D8  | Info     | Read-only frames         | Proxy rejects all non-GET/HEAD for read-only/share principals, including SignalR negotiate POST | DotNetCloud                          |
 
 Verified as matching (no action): manifest v2 `fileHandlers`/`embeds` schema, validation and strict
 reader; module-owned node storage and download/copy refusal; rename/delete events; availability
