@@ -26,6 +26,20 @@ public sealed class FileNodeConfiguration : IEntityTypeConfiguration<FileNode>
         builder.Property(n => n.MimeType)
             .HasMaxLength(255);
 
+        builder.Property(n => n.ModuleId)
+            .HasMaxLength(200);
+
+        builder.Property(n => n.ExternalId)
+            .HasMaxLength(200);
+
+        builder.HasIndex(n => n.ModuleId)
+            .HasDatabaseName("ix_file_nodes_module_id");
+
+        builder.HasIndex(n => new { n.OwnerId, n.ModuleId, n.ExternalId })
+            .IsUnique()
+            .HasFilter("\"IsDeleted\" = false AND \"ModuleId\" IS NOT NULL AND \"ExternalId\" IS NOT NULL")
+            .HasDatabaseName("uq_file_nodes_owner_module_external_active");
+
         builder.Property(n => n.MaterializedPath)
             .IsRequired()
             .HasMaxLength(4000);

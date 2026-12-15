@@ -73,7 +73,50 @@ public sealed record DncFileNode(
     string MimeType,
     long Size,
     string ParentId,
-    string UpdatedAt);
+    string UpdatedAt)
+{
+    /// <summary>Owning module id for a module-owned node; null for ordinary files.</summary>
+    public string? ModuleId { get; init; }
+
+    /// <summary>Owning module's external record id for a module-owned node.</summary>
+    public string? ExternalId { get; init; }
+}
+
+/// <summary>One Files share row created by a module on a module-owned node.</summary>
+/// <param name="ShareId">The Files share id.</param>
+/// <param name="NodeId">The module-owned file node id.</param>
+/// <param name="ShareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+/// <param name="SharedWithId">Target user, team or group id.</param>
+/// <param name="Permission"><c>Read</c>, <c>ReadWrite</c> or <c>Full</c>.</param>
+/// <param name="ExpiresAt">Optional expiry (UTC).</param>
+/// <param name="CreatedAt">Creation time (UTC).</param>
+public sealed record DncModuleFileShare(
+    string ShareId,
+    string NodeId,
+    string ShareType,
+    string SharedWithId,
+    string Permission,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset CreatedAt);
+
+/// <summary>A core-issued read-only anonymous share link for one module resource.</summary>
+/// <param name="ShareId">The stable share id (use it to revoke or rotate).</param>
+/// <param name="ModuleId">The owning module id.</param>
+/// <param name="ResourceId">The module resource id.</param>
+/// <param name="Scope">Granted scope; currently <c>viewer</c>.</param>
+/// <param name="Token">The opaque public token. Shown once; the core stores only its hash.</param>
+/// <param name="RelativeUrl">Site-relative public URL (<c>/s/{token}</c>).</param>
+/// <param name="IssuedAt">Issue time (UTC).</param>
+/// <param name="ExpiresAt">Optional expiry (UTC).</param>
+public sealed record DncAnonymousShareLink(
+    string ShareId,
+    string ModuleId,
+    string ResourceId,
+    string Scope,
+    string Token,
+    string RelativeUrl,
+    DateTimeOffset IssuedAt,
+    DateTimeOffset? ExpiresAt);
 
 /// <summary>One persisted media-library scan source.</summary>
 /// <param name="SourceKind"><c>OwnedFileNode</c> or <c>SharedMount</c>.</param>
@@ -277,6 +320,16 @@ public interface IDncModuleApi
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Resolves metadata for one node in the acting user's files (for example to verify a folder id).
+    /// Requires the <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
+    /// Returns the same node shape as <see cref="ListFilesAsync"/>.
+    /// </summary>
+    /// <param name="nodeId">The file or folder node id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The node, or <see langword="null"/> when it is unknown or not owned by the user.</returns>
+    Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Opens the current content of one of the acting user's files. Requires <c>files:read</c> consent.
     /// </summary>
     /// <param name="nodeId">The file node id.</param>
@@ -324,6 +377,111 @@ public interface IDncModuleApi
     Task<DncFileNode> CreateFolderAsync(
         string? parentId,
         string name,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or returns the existing) module-owned Files node referencing one of this module's
+    /// records. No bytes are stored in Files; the node stores this module's id, the external id and
+    /// the MIME type. Requires <c>IFileWriter</c> and <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="parentId">Target folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="fileName">Display name (sanitized by the core).</param>
+    /// <param name="contentType">MIME type declared in the manifest file handler.</param>
+    /// <param name="externalId">The module's stable identifier for the referenced record.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The stable module-owned node.</returns>
+    Task<DncFileNode> CreateModuleFileAsync(
+        string? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates the display name, MIME type or external id of a node this module owns.
+    /// Requires <c>IFileWriter</c> and <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="fileName">New display name, or null to keep.</param>
+    /// <param name="contentType">New MIME type, or null to keep.</param>
+    /// <param name="externalId">New external id, or null to keep.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated node, or <see langword="null"/> when the node is not owned by this module.</returns>
+    Task<DncFileNode?> UpdateModuleFileAsync(
+        string nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or updates) a user, team or group Files share on a module-owned node owned by the
+    /// acting user. Requires <c>IFileWriter</c> and <c>files:write</c> consent. Unknown or foreign
+    /// nodes fail with <c>NOT_FOUND</c>.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="permission"><c>Read</c>, <c>ReadWrite</c> or <c>Full</c>.</param>
+    /// <param name="expiresAt">Optional expiry; null means no expiry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or updated share.</returns>
+    Task<DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes matching user, team or group Files shares from a module-owned node owned by the
+    /// acting user. Requires <c>IFileWriter</c> and <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType"><c>User</c>, <c>Team</c> or <c>Group</c>.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of share rows removed; 0 when none matched or the node is not owned.</returns>
+    Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a core-issued, revocable, read-only anonymous viewer link for one module resource.
+    /// Requires <c>IModuleShareLinks</c> and a verified acting user.
+    /// </summary>
+    /// <param name="resourceId">The module resource id (for example a board id).</param>
+    /// <param name="expiresAt">Optional bounded expiry; null uses no expiry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created link, including the raw token shown once.</returns>
+    Task<DncAnonymousShareLink> CreateAnonymousShareAsync(
+        string resourceId,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Revokes one anonymous share link owned by this module and created by the acting user.
+    /// Requires <c>IModuleShareLinks</c> and a verified acting user.
+    /// </summary>
+    /// <param name="shareId">The share id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><see langword="true"/> when the link was found and revoked.</returns>
+    Task<bool> RevokeAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Rotates an anonymous share link's token, invalidating the previous token.
+    /// Requires <c>IModuleShareLinks</c> and a verified acting user.
+    /// </summary>
+    /// <param name="shareId">The share id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The rotated link with a new token, or <see langword="null"/> when not found/active.</returns>
+    Task<DncAnonymousShareLink?> RotateAnonymousShareAsync(
+        string shareId,
         CancellationToken cancellationToken = default);
 
     /// <summary>Gets the acting user's persisted scan sources for this module's media type.</summary>

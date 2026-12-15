@@ -26,4 +26,17 @@ public interface IModuleFrameTickets
     /// <param name="moduleId">The module whose UI the frame hosts.</param>
     /// <returns>The opaque ticket value.</returns>
     string Issue(Guid userId, string moduleId);
+
+    /// <summary>
+    /// Issues a scoped ticket (for example a read-only embed ticket).
+    /// </summary>
+    /// <param name="userId">The signed-in user the frame acts as.</param>
+    /// <param name="moduleId">The module whose UI the frame hosts.</param>
+    /// <param name="scope">Coarse scope carried into the core-asserted module operation.</param>
+    /// <returns>The opaque ticket value.</returns>
+    /// <remarks>
+    /// The default implementation keeps existing implementations source compatible by falling back
+    /// to <see cref="Issue(Guid, string)"/>.
+    /// </remarks>
+    string IssueScoped(Guid userId, string moduleId, string scope) => Issue(userId, moduleId);
 }

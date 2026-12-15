@@ -172,6 +172,73 @@ public class DncModuleRestClientTests
     }
 
     [TestMethod]
+    public async Task GetNodeInfo_Found_ReturnsTheNode()
+    {
+        var handler = new RecordingHandler(_ => Json(
+            """{"found":true,"node":{"id":"n1","name":"Boards","nodeType":"Folder","mimeType":"","size":0,"parentId":"","updatedAt":""}}"""));
+
+        using var client = CreateClient(handler);
+
+        var node = await client.GetNodeInfoAsync("n1");
+
+        Assert.IsNotNull(node);
+        Assert.AreEqual("Boards", node!.Name);
+        Assert.AreEqual("Folder", node.NodeType);
+        Assert.AreEqual("/internal/moduleapi/v1/files/n1", handler.LastRequest!.RequestUri!.AbsolutePath);
+    }
+
+    [TestMethod]
+    public async Task GetNodeInfo_NotFound_ReturnsNull()
+    {
+        var handler = new RecordingHandler(_ => Json("""{"found":false,"node":null}"""));
+
+        using var client = CreateClient(handler);
+
+        Assert.IsNull(await client.GetNodeInfoAsync("missing"));
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_PostsTargetAndMapsTheShare()
+    {
+        var nodeId = Guid.CreateVersion7().ToString();
+        var targetId = Guid.CreateVersion7().ToString();
+        string? body = null;
+        var handler = new RecordingHandler(request =>
+        {
+            body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json("""{"success":true,"share":{"shareId":"s1","nodeId":"n1","shareType":"User","sharedWithId":"u2","permission":"Read","expiresAt":"","createdAt":"2026-12-15T00:00:00Z"}}""");
+        });
+
+        using var client = CreateClient(handler);
+
+        var share = await client.CreateModuleFileShareAsync(nodeId, "User", targetId);
+
+        Assert.AreEqual("s1", share.ShareId);
+        Assert.AreEqual("u2", share.SharedWithId);
+        Assert.AreEqual(HttpMethod.Post, handler.LastRequest!.Method);
+        Assert.AreEqual($"/internal/moduleapi/v1/files/module-files/{nodeId}/shares", handler.LastRequest.RequestUri!.AbsolutePath);
+        StringAssert.Contains(body!, "\"shareType\":\"User\"");
+        StringAssert.Contains(body!, targetId);
+    }
+
+    [TestMethod]
+    public async Task DeleteModuleFileShares_SendsQueryAndReturnsCount()
+    {
+        var nodeId = Guid.CreateVersion7().ToString();
+        var targetId = Guid.CreateVersion7().ToString();
+        var handler = new RecordingHandler(_ => Json("""{"success":true,"removed":2}"""));
+
+        using var client = CreateClient(handler);
+
+        var removed = await client.DeleteModuleFileSharesAsync(nodeId, "Team", targetId);
+
+        Assert.AreEqual(2, removed);
+        Assert.AreEqual(HttpMethod.Delete, handler.LastRequest!.Method);
+        StringAssert.Contains(handler.LastRequest.RequestUri!.Query, "shareType=Team");
+        StringAssert.Contains(handler.LastRequest.RequestUri.Query, "sharedWithId=" + targetId);
+    }
+
+    [TestMethod]
     public async Task DownloadFile_SpoolsTheResponseBodyToAStream()
     {
         var payload = new byte[] { 4, 5, 6 };
@@ -215,6 +282,10 @@ public class DncModuleRestClientTests
 
         Assert.HasCount(1, await api.ListFilesAsync());
         Assert.HasCount(1, ((InMemoryDncModuleApi)api).UploadedFiles);
+        var resolved = await api.GetNodeInfoAsync(node.Id);
+        Assert.IsNotNull(resolved);
+        Assert.AreEqual("a.txt", resolved!.Name);
+        Assert.IsNull(await api.GetNodeInfoAsync("missing"));
 
         await using var content = await api.DownloadFileAsync(node.Id);
         using var buffer = new MemoryStream();
@@ -296,6 +367,24 @@ public class DncModuleRestClientTests
         await api.DeleteFileAsync(folder.Id);
         Assert.HasCount(0, await api.ListFilesAsync());
         CollectionAssert.AreEqual(new[] { folder.Id }, api.DeletedFiles.ToArray());
+    }
+
+    [TestMethod]
+    public async Task InMemoryHarness_RoundTripsModuleFileShares()
+    {
+        IDncModuleApi api = new InMemoryDncModuleApi();
+        var node = await api.CreateModuleFileAsync(null, "board.whiteboard.json", "application/vnd.dotnetcloud.whiteboard+json", "board-1");
+        var targetId = Guid.CreateVersion7().ToString();
+
+        var share = await api.CreateModuleFileShareAsync(node.Id, "User", targetId, "ReadWrite");
+        Assert.AreEqual("ReadWrite", share.Permission);
+        Assert.AreEqual(1, (((InMemoryDncModuleApi)api).ModuleFileShares.Count));
+
+        var updated = await api.CreateModuleFileShareAsync(node.Id, "User", targetId, "Read");
+        Assert.AreEqual(share.ShareId, updated.ShareId);
+        Assert.AreEqual("Read", updated.Permission);
+        Assert.AreEqual(1, await api.DeleteModuleFileSharesAsync(node.Id, "User", targetId));
+        Assert.AreEqual(0, await api.DeleteModuleFileSharesAsync(node.Id, "User", targetId));
     }
 
     private static DncModuleRestClient CreateClient(RecordingHandler handler, string? assertion = null) =>

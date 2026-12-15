@@ -217,6 +217,10 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
         throw new NotSupportedException();
 
     /// <inheritdoc />
+    public Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
     public Task<DncFileNode> UploadFileAsync(string? parentId, string fileName, string contentType, Stream content, long totalSize = 0, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
@@ -226,6 +230,61 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
 
     /// <inheritdoc />
     public Task<DncFileNode> CreateFolderAsync(string? parentId, string name, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileNode> CreateModuleFileAsync(
+        string? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileNode?> UpdateModuleFileAsync(
+        string nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncModuleFileShare> CreateModuleFileShareAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        string permission = "Read",
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<int> DeleteModuleFileSharesAsync(
+        string nodeId,
+        string shareType,
+        string sharedWithId,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncAnonymousShareLink> CreateAnonymousShareAsync(
+        string resourceId,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<bool> RevokeAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncAnonymousShareLink?> RotateAnonymousShareAsync(
+        string shareId,
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     /// <inheritdoc />

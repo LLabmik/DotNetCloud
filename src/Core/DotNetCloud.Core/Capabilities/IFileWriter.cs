@@ -65,4 +65,77 @@ public interface IFileWriter : ICapabilityInterface
         Guid? parentId,
         string name,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or returns the existing) module-owned Files node referencing a record in the
+    /// calling module. No bytes are stored in Files; the node stores <c>{ moduleId, externalId,
+    /// mimeType }</c> so Files can show it and deep-link its "Open" action to the module.
+    /// </summary>
+    /// <param name="parentId">Parent folder; <see langword="null"/> creates at the user's root.</param>
+    /// <param name="fileName">Display name shown in Files (sanitized by the core).</param>
+    /// <param name="contentType">MIME type declared by the module's manifest file handler.</param>
+    /// <param name="externalId">The module's stable identifier for the referenced record.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The stable module-owned file node.</returns>
+    /// <remarks>
+    /// The module id is taken from the authenticated module identity and cannot be supplied by the
+    /// caller. Calling again with the same owner, module and external id returns the same node id.
+    /// </remarks>
+    Task<FileNodeInfo> CreateModuleFileAsync(
+        Guid? parentId,
+        string fileName,
+        string contentType,
+        string externalId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates the display name, MIME type or external id of a node this module owns.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="fileName">New display name, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="contentType">New MIME type, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="externalId">New external id, or <see langword="null"/> to keep the current one.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated node, or <see langword="null"/> when the node does not exist or is not owned by this module.</returns>
+    Task<FileNodeInfo?> UpdateModuleFileAsync(
+        Guid nodeId,
+        string? fileName = null,
+        string? contentType = null,
+        string? externalId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates (or updates) a user, team or group Files share on a module-owned node owned by the
+    /// acting user. Requires <c>files:write</c> consent. The node must belong to the calling module
+    /// and to the acting user; unknown or foreign nodes are answered not-found.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind (user, team or group).</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <param name="permission">Permission to grant.</param>
+    /// <param name="expiresAt">Optional expiry; <see langword="null"/> means no expiry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created or updated share.</returns>
+    Task<ModuleFileShareInfo> CreateModuleFileShareAsync(
+        Guid nodeId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        ModuleFileSharePermission permission = ModuleFileSharePermission.Read,
+        DateTimeOffset? expiresAt = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes matching user, team or group Files shares from a module-owned node owned by the
+    /// acting user. Requires <c>files:write</c> consent.
+    /// </summary>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind to remove.</param>
+    /// <param name="sharedWithId">Target user, team or group id to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of share rows removed; 0 when none matched or the node is not owned.</returns>
+    Task<int> DeleteModuleFileSharesAsync(
+        Guid nodeId,
+        ModuleFileShareType shareType,
+        Guid sharedWithId,
+        CancellationToken cancellationToken = default);
 }

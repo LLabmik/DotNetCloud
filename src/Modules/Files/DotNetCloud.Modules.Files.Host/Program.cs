@@ -173,6 +173,11 @@ builder.Services.AddSingleton<ITableNamingStrategy>(string.Equals(dbProvider, "P
 // Files module business logic services
 builder.Services.AddFilesServices(builder.Configuration);
 
+// Availability for module-owned Files nodes (missing/disabled/missing handler state) in API responses.
+builder.Services.AddScoped<
+    DotNetCloud.Core.Modules.FileHandlers.IModuleFileAvailabilityResolver,
+    DotNetCloud.Modules.Files.Data.Services.FilesInstalledModuleFileAvailabilityResolver>();
+
 // Share-expiry warnings are raised as platform events for the core to deliver. This host owns the
 // shares, so it — and only it — runs the sweep.
 builder.Services.AddShareExpiryNotifications();

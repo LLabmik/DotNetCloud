@@ -1,7 +1,10 @@
+using System.Globalization;
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
 using Legacy = DotNetCloud.Core.Grpc.Capabilities;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.ShareLinks;
 using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.Services;
 using DotNetCloud.Core.Services.ModuleApis;
@@ -39,6 +42,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     private readonly ModuleConsentPolicy _consentPolicy;
     private readonly ModuleFileAccessService _files;
     private readonly ModuleMediaLibraryService? _media;
+    private readonly IModuleShareLinkService? _shareLinks;
     private readonly ILogger<ModuleApiV1Service> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleApiV1Service"/> class.</summary>
@@ -51,13 +55,17 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     /// Broker for the media-library capability, or <see langword="null"/> in hosts that do not wire
     /// it (unit tests construct this service directly).
     /// </param>
+    /// <param name="shareLinks">
+    /// Core anonymous share-link service, or <see langword="null"/> in hosts that do not wire it.
+    /// </param>
     public ModuleApiV1Service(
         CoreCapabilitiesServiceImpl legacy,
         ModuleHealthRegistry health,
         ModuleConsentPolicy consentPolicy,
         ModuleFileAccessService files,
         ILogger<ModuleApiV1Service> logger,
-        ModuleMediaLibraryService? media = null)
+        ModuleMediaLibraryService? media = null,
+        IModuleShareLinkService? shareLinks = null)
     {
         _legacy = legacy;
         _health = health;
@@ -65,6 +73,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         _files = files;
         _logger = logger;
         _media = media;
+        _shareLinks = shareLinks;
     }
 
     /// <inheritdoc />
@@ -476,6 +485,29 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     }
 
     /// <inheritdoc />
+    public override async Task<Api.GetFileInfoResponse> GetFileInfo(
+        Api.GetFileInfoRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var node = await _files.GetNodeInfoAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            context.CancellationToken);
+
+        return node is null
+            ? new Api.GetFileInfoResponse { Found = false }
+            : new Api.GetFileInfoResponse { Found = true, Node = ToModuleFileNode(node) };
+    }
+
+    /// <inheritdoc />
     public override async Task DownloadFile(
         Api.DownloadFileRequest request,
         IServerStreamWriter<Api.FileContentChunk> responseStream,
@@ -654,6 +686,268 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         }
 
         return new Api.CreateFolderResponse { Node = ToModuleFileNode(result.Node) };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.CreateModuleFileResponse> CreateModuleFile(
+        Api.CreateModuleFileRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        var result = await _files.CreateModuleFileAsync(
+            GetModuleId(context),
+            userId,
+            ParseOptionalGuid(request.ParentId),
+            request.FileName,
+            request.MimeType,
+            request.ExternalId,
+            context.CancellationToken);
+
+        if (result.Node is null)
+        {
+            throw new RpcException(new Status(
+                StatusCode.Internal,
+                "The Files module did not return the module file node."));
+        }
+
+        return new Api.CreateModuleFileResponse { Node = ToModuleFileNode(result.Node) };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.UpdateModuleFileResponse> UpdateModuleFile(
+        Api.UpdateModuleFileRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var result = await _files.UpdateModuleFileAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            string.IsNullOrEmpty(request.FileName) ? null : request.FileName,
+            string.IsNullOrEmpty(request.MimeType) ? null : request.MimeType,
+            string.IsNullOrEmpty(request.ExternalId) ? null : request.ExternalId,
+            context.CancellationToken);
+
+        if (result.Node is null)
+        {
+            throw new RpcException(new Status(
+                StatusCode.Internal,
+                "The Files module did not return the updated module file node."));
+        }
+
+        return new Api.UpdateModuleFileResponse { Success = true, Node = ToModuleFileNode(result.Node) };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.CreateModuleFileShareResponse> CreateModuleFileShare(
+        Api.CreateModuleFileShareRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        if (!Guid.TryParse(request.SharedWithId, out var sharedWithId) || sharedWithId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
+        }
+
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
+        }
+
+        if (!Enum.TryParse<ModuleFileSharePermission>(request.Permission, ignoreCase: true, out var permission))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "permission must be Read, ReadWrite or Full."));
+        }
+
+        DateTimeOffset? expiresAt = null;
+        if (!string.IsNullOrWhiteSpace(request.ExpiresAt))
+        {
+            if (!DateTimeOffset.TryParse(
+                    request.ExpiresAt,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var parsedExpiry))
+            {
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    "expires_at must be an RFC 3339 timestamp."));
+            }
+
+            expiresAt = parsedExpiry;
+        }
+
+        var share = await _files.CreateModuleFileShareAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            shareType,
+            sharedWithId,
+            permission,
+            expiresAt,
+            context.CancellationToken);
+
+        return new Api.CreateModuleFileShareResponse
+        {
+            Success = true,
+            Share = ToModuleFileShare(share),
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.DeleteModuleFileSharesResponse> DeleteModuleFileShares(
+        Api.DeleteModuleFileSharesRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        if (!Guid.TryParse(request.SharedWithId, out var sharedWithId) || sharedWithId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
+        }
+
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
+        }
+
+        var removed = await _files.DeleteModuleFileSharesAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            shareType,
+            sharedWithId,
+            context.CancellationToken);
+
+        return new Api.DeleteModuleFileSharesResponse { Success = true, Removed = removed };
+    }
+
+    // --- Anonymous share links (IModuleShareLinks) ----------------------------------------------
+
+    /// <inheritdoc />
+    public override async Task<Api.CreateAnonymousShareResponse> CreateAnonymousShare(
+        Api.CreateAnonymousShareRequest request,
+        ServerCallContext context)
+    {
+        var links = RequireShareLinks();
+        var userId = RequireActingUser(context);
+        var moduleId = GetModuleId(context);
+
+        DateTimeOffset? expiresAt = null;
+        if (!string.IsNullOrWhiteSpace(request.ExpiresAt))
+        {
+            if (!DateTimeOffset.TryParse(
+                    request.ExpiresAt,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var parsedExpiry))
+            {
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    "expires_at must be an RFC 3339 timestamp."));
+            }
+
+            expiresAt = parsedExpiry;
+        }
+
+        try
+        {
+            var created = await links.CreateAsync(
+                moduleId,
+                request.ResourceId,
+                userId,
+                expiresAt,
+                context.CancellationToken);
+
+            return new Api.CreateAnonymousShareResponse
+            {
+                Success = true,
+                Link = ToAnonymousShareLink(created),
+            };
+        }
+        catch (ValidationException ex)
+        {
+            return new Api.CreateAnonymousShareResponse
+            {
+                Success = false,
+                ErrorMessage = ex.Message,
+            };
+        }
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.RevokeAnonymousShareResponse> RevokeAnonymousShare(
+        Api.RevokeAnonymousShareRequest request,
+        ServerCallContext context)
+    {
+        var links = RequireShareLinks();
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.ShareId, out var shareId) || shareId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_id must be a GUID."));
+        }
+
+        var revoked = await links.RevokeAsync(
+            shareId,
+            GetModuleId(context),
+            userId,
+            context.CancellationToken);
+
+        return new Api.RevokeAnonymousShareResponse
+        {
+            Success = revoked,
+            ErrorMessage = revoked ? string.Empty : "Share link not found.",
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.RotateAnonymousShareResponse> RotateAnonymousShare(
+        Api.RotateAnonymousShareRequest request,
+        ServerCallContext context)
+    {
+        var links = RequireShareLinks();
+        var userId = RequireActingUser(context);
+
+        if (!Guid.TryParse(request.ShareId, out var shareId) || shareId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "share_id must be a GUID."));
+        }
+
+        var rotated = await links.RotateAsync(
+            shareId,
+            GetModuleId(context),
+            userId,
+            context.CancellationToken);
+
+        return rotated is null
+            ? new Api.RotateAnonymousShareResponse
+            {
+                Success = false,
+                ErrorMessage = "Share link not found or no longer active.",
+            }
+            : new Api.RotateAnonymousShareResponse
+            {
+                Success = true,
+                Link = ToAnonymousShareLink(rotated),
+            };
     }
 
     // --- Media library (IMediaLibrary) ----------------------------------------------------------
@@ -973,6 +1267,42 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         return binding.UserId;
     }
 
+    /// <inheritdoc />
+    private IModuleShareLinkService RequireShareLinks() =>
+        _shareLinks ?? throw new RpcException(new Status(
+            StatusCode.Unimplemented,
+            "Anonymous share links are not wired in this host."));
+
+    /// <summary>Maps a share link onto the wire shape.</summary>
+    /// <param name="link">The created/rotated link.</param>
+    /// <returns>The proto link.</returns>
+    private static Api.AnonymousShareLink ToAnonymousShareLink(ModuleShareLinkCreated link) => new()
+    {
+        ShareId = link.ShareId.ToString(),
+        ModuleId = link.ModuleId,
+        ResourceId = link.ResourceId,
+        Scope = link.Scope,
+        Token = link.Token,
+        RelativeUrl = link.RelativeUrl,
+        IssuedAt = link.IssuedAtUtc.ToString("O", CultureInfo.InvariantCulture),
+        ExpiresAt = link.ExpiresAtUtc?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
+    };
+
+    /// <summary>Maps a module file share onto the wire shape.</summary>
+    /// <param name="share">The share.</param>
+    /// <returns>The proto share.</returns>
+    private static Api.ModuleFileShare ToModuleFileShare(ModuleFileShareInfo share) =>
+        new()
+        {
+            ShareId = share.ShareId.ToString(),
+            NodeId = share.NodeId.ToString(),
+            ShareType = share.ShareType.ToString(),
+            SharedWithId = share.SharedWithId.ToString(),
+            Permission = share.Permission.ToString(),
+            ExpiresAt = share.ExpiresAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
+            CreatedAt = share.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
+        };
+
     /// <summary>Maps a capability-level file node onto the wire shape.</summary>
     /// <param name="node">The node.</param>
     /// <returns>The proto node.</returns>
@@ -986,6 +1316,8 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             Size = node.Size,
             ParentId = node.ParentId?.ToString() ?? string.Empty,
             UpdatedAt = node.UpdatedAt?.ToString("O") ?? string.Empty,
+            ModuleId = node.ModuleId ?? string.Empty,
+            ExternalId = node.ExternalId ?? string.Empty,
         };
 
     /// <summary>Parses an optional GUID field, where empty means "not set".</summary>

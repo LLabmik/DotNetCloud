@@ -44,14 +44,15 @@ public class ModuleApiV1ServiceTests
             legacy.Object,
             _health,
             ConsentTestDoubles.Policy(manifests, consentService),
-            CreateFileAccess(),
+            CreateFileAccess(manifests),
             NullLogger<ModuleApiV1Service>.Instance);
     }
 
-    private static DotNetCloud.Core.Server.Services.ModuleFileAccessService CreateFileAccess() =>
+    private static DotNetCloud.Core.Server.Services.ModuleFileAccessService CreateFileAccess(ModuleManifestRegistry manifests) =>
         new(
             new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             ConsentTestDoubles.NoConsent(),
+            manifests,
             NullLogger<DotNetCloud.Core.Server.Services.ModuleFileAccessService>.Instance);
 
     [TestMethod]

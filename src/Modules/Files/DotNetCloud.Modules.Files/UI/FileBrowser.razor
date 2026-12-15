@@ -84,6 +84,13 @@
                                                 @onclick="() => OpenNodeAsync(node)">
                                             @node.Name
                                         </button>
+                                        @if (!string.IsNullOrEmpty(node.ModuleAvailability) && node.ModuleAvailability != "Available")
+                                        {
+                                            <span class="module-availability-badge" title="@node.ModuleAvailabilityMessage">
+                                                <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                                                <span>@(node.ModuleDisplayName ?? node.ModuleId) unavailable</span>
+                                            </span>
+                                        }
                                         <span class="file-meta">
                                             @if (node.NodeType == "File")
                                             {
@@ -396,7 +403,15 @@ else
                                                                         @onclick="() => OpenNodeAsync(node)">
                                                                     @node.Name
                                                                 </button>
-                                                            }                                                            @if (node.IsDefaultContent)
+                                                            }
+                                                            @if (!string.IsNullOrEmpty(node.ModuleAvailability) && node.ModuleAvailability != "Available")
+                                                            {
+                                                                <span class="module-availability-badge" title="@node.ModuleAvailabilityMessage">
+                                                                    <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                                                                    <span>@(node.ModuleDisplayName ?? node.ModuleId) unavailable</span>
+                                                                </span>
+                                                            }
+                                                            @if (node.IsDefaultContent)
                                                             {
                                                                 <span class="default-content-badge" title="Default content — read-only. Copy or delete it.">
                                                                     <MaterialIcon Icon="lock" Size="MaterialIconSize.Sm" />

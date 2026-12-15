@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.Ui;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Server.ModuleLoading;
@@ -74,6 +75,17 @@ public sealed record ModuleManifestData
 
     /// <summary>Module UI descriptor (v2).</summary>
     public ManifestUi? Ui { get; init; }
+
+    /// <summary>
+    /// File types this module opens as first-class Files nodes (v2). Each entry declares the MIME
+    /// type / extensions and the module-relative route that opens the referenced module record.
+    /// </summary>
+    public IReadOnlyList<ManifestFileHandler> FileHandlers { get; init; } = [];
+
+    /// <summary>
+    /// Embedded read-only views this module offers to other core surfaces (v2).
+    /// </summary>
+    public IReadOnlyList<ManifestEmbed> Embeds { get; init; } = [];
 
     /// <summary>
     /// Default values for the module settings plane (v2). Seeded once, on first install, and only
@@ -208,6 +220,67 @@ public sealed record ManifestSettingDefault
     /// targeted message instead of an "unknown member" parse error.
     /// </summary>
     public bool Secret { get; init; }
+}
+
+/// <summary>
+/// Declares that a module owns Files nodes of a MIME type and serves their "Open" action.
+/// </summary>
+/// <remarks>
+/// The node stores <c>{ moduleId, externalId, mimeType }</c>; the module's bytes never enter the
+/// core file store. The core resolves the owning module from this declaration and deep-links the
+/// Files "Open" action to <see cref="OpenPath"/> with the node's external id.
+/// </remarks>
+public sealed record ManifestFileHandler
+{
+    /// <summary>MIME type of the module-owned file node (for example <c>application/vnd.dotnetcloud.whiteboard+json</c>).</summary>
+    public required string MimeType { get; init; }
+
+    /// <summary>File extensions matched when a file name is used instead of the MIME type.</summary>
+    public IReadOnlyList<string> Extensions { get; init; } = [];
+
+    /// <summary>
+    /// Declaring module id. When present it must equal the manifest id; omitted means the manifest
+    /// id (the only safe value — a module may not claim another module's handler).
+    /// </summary>
+    public string? ModuleId { get; init; }
+
+    /// <summary>
+    /// Module-relative route template opened by the Files "Open" action, containing
+    /// <c>{externalId}</c> (or <c>{id}</c>), for example <c>boards/{externalId}</c>.
+    /// </summary>
+    public required string OpenPath { get; init; }
+
+    /// <summary>
+    /// Whether the handler also accepts an ordinary Files node id as <c>{externalId}</c>, so an
+    /// exported file (for example <c>.whiteboard.json</c>) can offer "Open with &lt;module&gt;" when
+    /// the module is installed. Defaults to <see langword="false"/>: plain files remain ordinary
+    /// preview/download files unless a handler opts in.
+    /// </summary>
+    public bool AcceptsFileNodeId { get; init; }
+}
+
+/// <summary>
+/// Declares a read-only embed view a module offers to core rich-content surfaces.
+/// </summary>
+public sealed record ManifestEmbed
+{
+    /// <summary>Stable embed id, unique within the module (for example <c>board</c>).</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Match tokens that identify the embed in rich content (for example <c>whiteboard</c>).</summary>
+    public IReadOnlyList<string> Match { get; init; } = [];
+
+    /// <summary>
+    /// Module-relative route template containing <c>{id}</c> (or <c>{externalId}</c>), for example
+    /// <c>embed/{id}</c>.
+    /// </summary>
+    public required string Path { get; init; }
+
+    /// <summary>Default rendered height in CSS pixels.</summary>
+    public int DefaultHeight { get; init; } = 480;
+
+    /// <summary>Whether the embedded view is read-only.</summary>
+    public bool ReadOnly { get; init; } = true;
 }
 
 /// <summary>Navigation entry from a v2 manifest.</summary>
@@ -564,6 +637,139 @@ public sealed class ModuleManifestLoader
         }
     }
 
+    private const int MaxFileHandlers = 64;
+    private const int MaxEmbeds = 32;
+    private const int MaxExtensionsPerHandler = 16;
+    private const int MaxEmbedMatches = 16;
+
+    private static void ValidateFileHandlers(ModuleManifestData manifest, List<string> errors)
+    {
+        if (manifest.FileHandlers.Count == 0)
+        {
+            return;
+        }
+
+        if (manifest.ManifestVersion < 2)
+        {
+            errors.Add("fileHandlers requires manifestVersion 2.");
+            return;
+        }
+
+        if (manifest.FileHandlers.Count > MaxFileHandlers)
+        {
+            errors.Add($"A manifest may declare at most {MaxFileHandlers} file handlers. Got {manifest.FileHandlers.Count}.");
+        }
+
+        foreach (var handler in manifest.FileHandlers)
+        {
+            if (string.IsNullOrWhiteSpace(handler.MimeType)
+                || handler.MimeType.Length > 255
+                || !handler.MimeType.Contains('/', StringComparison.Ordinal)
+                || handler.MimeType.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+            {
+                errors.Add($"fileHandlers mimeType must be a valid MIME type. Got: '{handler.MimeType}'.");
+            }
+
+            if (handler.Extensions.Count > MaxExtensionsPerHandler)
+            {
+                errors.Add($"fileHandlers '{handler.MimeType}' declares more than {MaxExtensionsPerHandler} extensions.");
+            }
+
+            foreach (var extension in handler.Extensions)
+            {
+                if (string.IsNullOrWhiteSpace(extension)
+                    || extension.Length < 2
+                    || extension.Length > 32
+                    || extension[0] != '.'
+                    || extension.Contains('/') || extension.Contains('\\')
+                    || extension.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+                {
+                    errors.Add(
+                        $"fileHandlers '{handler.MimeType}' extension '{extension}' must start with '.' and contain no separators.");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(handler.ModuleId)
+                && !string.Equals(handler.ModuleId, manifest.Id, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"fileHandlers moduleId '{handler.ModuleId}' must match the manifest id '{manifest.Id}'.");
+            }
+
+            if (!ModuleTemplatePath.IsValidTemplate(handler.OpenPath, requireToken: true, out var pathError))
+            {
+                errors.Add($"fileHandlers '{handler.MimeType}' openPath is invalid: {pathError}");
+            }
+        }
+    }
+
+    private static void ValidateEmbeds(ModuleManifestData manifest, List<string> errors)
+    {
+        if (manifest.Embeds.Count == 0)
+        {
+            return;
+        }
+
+        if (manifest.ManifestVersion < 2)
+        {
+            errors.Add("embeds requires manifestVersion 2.");
+            return;
+        }
+
+        if (manifest.Embeds.Count > MaxEmbeds)
+        {
+            errors.Add($"A manifest may declare at most {MaxEmbeds} embeds. Got {manifest.Embeds.Count}.");
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenMatches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var embed in manifest.Embeds)
+        {
+            if (string.IsNullOrWhiteSpace(embed.Id)
+                || embed.Id.Length > 100
+                || !embed.Id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_'))
+            {
+                errors.Add($"embeds id '{embed.Id}' must contain only letters, digits, '-' or '_'.");
+            }
+            else if (!seenIds.Add(embed.Id))
+            {
+                errors.Add($"Duplicate embed id '{embed.Id}'.");
+            }
+
+            if (embed.Match.Count == 0 || embed.Match.Count > MaxEmbedMatches)
+            {
+                errors.Add($"embeds '{embed.Id}' must declare between 1 and {MaxEmbedMatches} match tokens.");
+            }
+
+            foreach (var match in embed.Match)
+            {
+                if (string.IsNullOrWhiteSpace(match)
+                    || match.Length > 100
+                    || match.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+                {
+                    errors.Add($"embeds '{embed.Id}' match token is invalid.");
+                    continue;
+                }
+
+                if (!seenMatches.Add(match))
+                {
+                    errors.Add($"Duplicate embed match token '{match}'.");
+                }
+            }
+
+            if (!ModuleTemplatePath.IsValidTemplate(embed.Path, requireToken: true, out var pathError))
+            {
+                errors.Add($"embeds '{embed.Id}' path is invalid: {pathError}");
+            }
+
+            if (embed.DefaultHeight is < 200 or > 20_000)
+            {
+                errors.Add($"embeds '{embed.Id}' defaultHeight must be between 200 and 20000.");
+            }
+        }
+    }
+
     private static void ValidateSandboxFields(ModuleManifestData manifest, List<string> errors)
     {
         if (manifest.ModuleApiVersion is { } apiVersion && apiVersion != SupportedModuleApiVersion)
@@ -578,6 +784,8 @@ public sealed class ModuleManifestLoader
         {
             errors.Add($"dataStore must be 'isolated' or 'none'. Got: '{dataStore}'");
         }
+        ValidateFileHandlers(manifest, errors);
+        ValidateEmbeds(manifest, errors);
 
         ValidateSettingDefaults(manifest, errors);
 

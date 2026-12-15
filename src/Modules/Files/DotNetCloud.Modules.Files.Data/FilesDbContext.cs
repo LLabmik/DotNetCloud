@@ -147,6 +147,13 @@ public class FilesDbContext : DbContext
                 ? "[IsDeleted] = 0 AND [ParentId] IS NULL"
                 : "\"IsDeleted\" = false AND \"ParentId\" IS NULL");
 
+        fileNode.HasIndex(n => new { n.OwnerId, n.ModuleId, n.ExternalId })
+            .IsUnique()
+            .HasDatabaseName("uq_file_nodes_owner_module_external_active")
+            .HasFilter(isSqlServer
+                ? "[IsDeleted] = 0 AND [ModuleId] IS NOT NULL AND [ExternalId] IS NOT NULL"
+                : "\"IsDeleted\" = false AND \"ModuleId\" IS NOT NULL AND \"ExternalId\" IS NOT NULL");
+
         SequentialGuidConfigurationExtensions.ApplySequentialGuidDefaults(modelBuilder, _namingStrategy.Provider);
     }
 }

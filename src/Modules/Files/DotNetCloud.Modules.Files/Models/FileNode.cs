@@ -19,6 +19,22 @@ public sealed class FileNode
     /// <summary>MIME type of the file (null for folders).</summary>
     public string? MimeType { get; set; }
 
+    /// <summary>
+    /// Owning module id for a module-owned file node. When set, the node references the module's
+    /// own record instead of storing bytes in Files; <see cref="StoragePath"/> and
+    /// <see cref="ContentHash"/> are empty.
+    /// </summary>
+    public string? ModuleId { get; set; }
+
+    /// <summary>
+    /// The owning module's stable identifier for the record this node represents
+    /// (for example a Whiteboard board id). Null for ordinary files and folders.
+    /// </summary>
+    public string? ExternalId { get; set; }
+
+    /// <summary>Gets a value indicating whether this node is owned by a module rather than storing bytes.</summary>
+    public bool IsModuleOwned => !string.IsNullOrWhiteSpace(ModuleId) && !string.IsNullOrWhiteSpace(ExternalId);
+
     /// <summary>File size in bytes (0 for folders).</summary>
     public long Size { get; set; }
 

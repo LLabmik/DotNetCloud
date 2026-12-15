@@ -301,6 +301,14 @@ public class CoreDbContext : IdentityDbContext<ApplicationUser, ApplicationRole,
     /// </remarks>
     public DbSet<ModuleUserConsent> ModuleUserConsents => Set<ModuleUserConsent>();
 
+    /// <summary>
+    /// Gets or sets the ModuleShareLinks DbSet.
+    /// </summary>
+    /// <remarks>
+    /// Core-issued, revocable read-only public share links for module-owned resources.
+    /// </remarks>
+    public DbSet<ModuleShareLink> ModuleShareLinks => Set<ModuleShareLink>();
+
     // Authentication (OpenIddict) DbSets
     /// <summary>
     /// Gets or sets the OpenIddict Applications DbSet.
@@ -517,6 +525,7 @@ public class CoreDbContext : IdentityDbContext<ApplicationUser, ApplicationRole,
         modelBuilder.ApplyConfiguration(new UserErasureRequestConfiguration());
         modelBuilder.ApplyConfiguration(new ModuleUserErasureConfiguration());
         modelBuilder.ApplyConfiguration(new ModuleUserConsentConfiguration());
+        modelBuilder.ApplyConfiguration(new ModuleShareLinkConfiguration());
     }
 
     /// <summary>

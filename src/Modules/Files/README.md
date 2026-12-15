@@ -97,6 +97,25 @@ Client → REST API / gRPC → Service Layer → EF Core → Database
 | SQL Server | ✅ Supported (schema: `files.*`)             |
 | MariaDB    | ⏳ Pending (awaiting Pomelo .NET 10 support) |
 
+## Module-owned file nodes
+
+Files can list module-owned nodes (`moduleId`, `externalId`, `mimeType`) created through
+`IDncModuleApi.CreateModuleFileAsync` / `UpdateModuleFileAsync`. They store no bytes: download is
+refused and copying is not allowed. Files resolves the owning module and its manifest `fileHandlers`
+when rendering:
+
+- **Enabled + matching handler:** Open navigates to `/modules/{moduleId}/{openPath}`.
+- **Not installed:** node remains visible with an unavailable badge and `Install <Module> to open this file.`; no Open link.
+- **Disabled:** badge + `Enable <Module> to open this file.`
+- **Handler missing:** unavailable; no dead frame.
+- **Uninstall:** `DestroyData = true` deletes module-owned nodes; `DestroyData = false` keeps them as
+  tombstones so a reinstall with matching data resolves them again. Availability is module/handler
+  state only: after reinstall + enable with a matching handler the node shows as Available even if
+  the module database is empty, so the module itself must answer 404/no-access for dangling external
+  ids.
+- **Plain exported files** (for example `.whiteboard.json`) remain ordinary preview/download files;
+  “Open with <module>” is offered only while an enabled handler with `acceptsFileNodeId: true` exists.
+
 ## Configuration
 
 Configuration is managed via `appsettings.json` sections:

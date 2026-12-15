@@ -10,6 +10,18 @@ service FilesService {
   // Creates a new folder.
   rpc CreateFolder (CreateFolderRequest) returns (CreateFolderResponse);
 
+  // Creates (or returns) a module-owned file node referencing a module record.
+  rpc CreateModuleFile (CreateModuleFileRequest) returns (CreateModuleFileResponse);
+
+  // Updates a module-owned file node's name, MIME type or external id.
+  rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse);
+
+  // Creates or updates a user, team or group share on a module-owned node owned by the acting user.
+  rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFileShareResponse);
+
+  // Removes matching user, team or group shares from a module-owned node owned by the acting user.
+  rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse);
+
   // Lists children of a folder (or root).
   rpc ListNodes (ListNodesRequest) returns (ListNodesResponse);
 
@@ -171,6 +183,71 @@ message CreateFolderResponse {
   bool success = 1;
   string error_message = 2;
   FileNodeMessage node = 3;
+}
+
+// --- Module-owned file nodes ---
+
+message CreateModuleFileRequest {
+  string name = 1;
+  string parent_id = 2;   // empty string = root
+  string user_id = 3;
+  string mime_type = 4;
+  string module_id = 5;
+  string external_id = 6;
+}
+
+message CreateModuleFileResponse {
+  bool success = 1;
+  string error_message = 2;
+  FileNodeMessage node = 3;
+}
+
+message UpdateModuleFileRequest {
+  string node_id = 1;
+  string user_id = 2;
+  string module_id = 3;
+  string name = 4;        // empty = unchanged
+  string mime_type = 5;   // empty = unchanged
+  string external_id = 6; // empty = unchanged
+}
+
+message UpdateModuleFileResponse {
+  bool success = 1;
+  string error_message = 2;
+  FileNodeMessage node = 3;
+  bool found = 4;
+}
+
+message CreateModuleFileShareRequest {
+  string node_id = 1;
+  string user_id = 2;
+  string module_id = 3;
+  string share_type = 4;      // User, Team or Group
+  string shared_with_id = 5;
+  string permission = 6;      // Read, ReadWrite or Full
+  string expires_at = 7;      // optional RFC 3339
+}
+
+message CreateModuleFileShareResponse {
+  bool success = 1;
+  string error_message = 2;
+  FileShareMessage share = 3;
+  bool found = 4;
+}
+
+message DeleteModuleFileSharesRequest {
+  string node_id = 1;
+  string user_id = 2;
+  string module_id = 3;
+  string share_type = 4;      // User, Team or Group
+  string shared_with_id = 5;
+}
+
+message DeleteModuleFileSharesResponse {
+  bool success = 1;
+  string error_message = 2;
+  int32 removed = 3;
+  bool found = 4;
 }
 
 // --- ListNodes ---
@@ -500,6 +577,10 @@ message FileNodeMessage {
   string posix_owner_hint = 15;
   // For SymbolicLink nodes: relative target path within the sync root. Empty for files/folders.
   string link_target = 16;
+  // Owning module id for a module-owned file node; empty for ordinary files.
+  string module_id = 17;
+  // Owning module's external record id; empty for ordinary files.
+  string external_id = 18;
 }
 
 message FileVersionMessage {

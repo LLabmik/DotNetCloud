@@ -77,7 +77,6 @@
   async function load() {
     try {
       var response = await fetch(ENDPOINT, {
-        credentials: "include",
         headers: { Accept: "application/json" },
       });
 

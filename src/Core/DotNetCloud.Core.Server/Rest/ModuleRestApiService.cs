@@ -68,6 +68,9 @@ internal static class ModuleRestMethods
     /// <summary><c>GET /files</c>.</summary>
     public const string ListFiles = Service + "ListFiles";
 
+    /// <summary><c>GET /files/{nodeId}</c>.</summary>
+    public const string GetFileInfo = Service + "GetFileInfo";
+
     /// <summary><c>GET /files/{nodeId}/content</c>.</summary>
     public const string DownloadFile = Service + "DownloadFile";
 
@@ -79,6 +82,27 @@ internal static class ModuleRestMethods
 
     /// <summary><c>POST /files/folders</c>.</summary>
     public const string CreateFolder = Service + "CreateFolder";
+
+    /// <summary><c>POST /files/module-files</c>.</summary>
+    public const string CreateModuleFile = Service + "CreateModuleFile";
+
+    /// <summary><c>PATCH /files/module-files/{nodeId}</c>.</summary>
+    public const string UpdateModuleFile = Service + "UpdateModuleFile";
+
+    /// <summary><c>POST /files/module-files/{nodeId}/shares</c>.</summary>
+    public const string CreateModuleFileShare = Service + "CreateModuleFileShare";
+
+    /// <summary><c>DELETE /files/module-files/{nodeId}/shares</c>.</summary>
+    public const string DeleteModuleFileShares = Service + "DeleteModuleFileShares";
+
+    /// <summary><c>POST /anonymous-shares</c>.</summary>
+    public const string CreateAnonymousShare = Service + "CreateAnonymousShare";
+
+    /// <summary><c>POST /anonymous-shares/{shareId}/revoke</c>.</summary>
+    public const string RevokeAnonymousShare = Service + "RevokeAnonymousShare";
+
+    /// <summary><c>POST /anonymous-shares/{shareId}/rotate</c>.</summary>
+    public const string RotateAnonymousShare = Service + "RotateAnonymousShare";
 
     /// <summary><c>GET /media-library/sources</c>.</summary>
     public const string GetMediaLibrarySources = Service + "GetMediaLibrarySources";
@@ -468,6 +492,29 @@ internal sealed class ModuleRestApiService
             });
         });
 
+    /// <summary>Handles <c>GET /files/{nodeId}</c>: resolves metadata for one node.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The file or folder node.</param>
+    /// <returns>The node, or <c>found = false</c> when it is unknown or not owned by the user.</returns>
+    public Task<IResult> GetFileInfoAsync(HttpContext http, string nodeId) =>
+        ExecuteAsync(http, ModuleRestMethods.GetFileInfo, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            if (!Guid.TryParse(nodeId, out var id) || id == Guid.Empty)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "nodeId must be a GUID."));
+            }
+
+            var node = await _files.GetNodeInfoAsync(moduleId, userId, id, context.CancellationToken);
+
+            return Json(new
+            {
+                found = node is not null,
+                node = node is null ? null : ToFileNode(node),
+            });
+        });
+
     /// <summary>Handles <c>GET /files/{nodeId}/content</c>: streams one file's current content.</summary>
     /// <param name="http">The HTTP request.</param>
     /// <param name="nodeId">The file node.</param>
@@ -556,6 +603,171 @@ internal sealed class ModuleRestApiService
                 context.CancellationToken);
 
             return Json(new { node = ToFileNode(created.Node!) });
+        });
+
+    /// <summary>Handles <c>POST /files/module-files</c>: creates a module-owned node.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The module-file request body.</param>
+    /// <returns>The created node.</returns>
+    public Task<IResult> CreateModuleFileAsync(
+        HttpContext http,
+        ModuleRestContracts.CreateModuleFileRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.CreateModuleFile, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            var created = await _files.CreateModuleFileAsync(
+                moduleId,
+                userId,
+                Guid.TryParse(request.ParentId, out var folderId) && folderId != Guid.Empty ? folderId : null,
+                request.FileName ?? string.Empty,
+                request.MimeType ?? string.Empty,
+                request.ExternalId ?? string.Empty,
+                context.CancellationToken);
+
+            return Json(new { node = ToFileNode(created.Node!) });
+        });
+
+    /// <summary>Handles <c>PATCH /files/module-files/{nodeId}</c>: updates a module-owned node.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The node id.</param>
+    /// <param name="request">The update body.</param>
+    /// <returns>The updated node.</returns>
+    public Task<IResult> UpdateModuleFileAsync(
+        HttpContext http,
+        string nodeId,
+        ModuleRestContracts.UpdateModuleFileRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.UpdateModuleFile, async context =>
+        {
+            var (moduleId, userId) = RequireActingUser(context);
+
+            if (!Guid.TryParse(nodeId, out var id) || id == Guid.Empty)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "nodeId must be a GUID."));
+            }
+
+            var updated = await _files.UpdateModuleFileAsync(
+                moduleId,
+                userId,
+                id,
+                request.FileName,
+                request.MimeType,
+                request.ExternalId,
+                context.CancellationToken);
+
+            return Json(new { node = ToFileNode(updated.Node!) });
+        });
+
+    /// <summary>Handles <c>POST /files/module-files/{nodeId}/shares</c>: creates or updates a Files share.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="request">The share request body.</param>
+    /// <returns>The created or updated share.</returns>
+    public Task<IResult> CreateModuleFileShareAsync(
+        HttpContext http,
+        string nodeId,
+        ModuleRestContracts.CreateModuleFileShareRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.CreateModuleFileShare, async context =>
+        {
+            var response = await _api.CreateModuleFileShare(
+                new Api.CreateModuleFileShareRequest
+                {
+                    NodeId = nodeId ?? string.Empty,
+                    ShareType = request.ShareType ?? string.Empty,
+                    SharedWithId = request.SharedWithId ?? string.Empty,
+                    Permission = request.Permission ?? string.Empty,
+                    ExpiresAt = request.ExpiresAt ?? string.Empty,
+                },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                share = response.Share is null ? null : ToModuleFileShare(response.Share),
+            });
+        });
+
+    /// <summary>Handles <c>DELETE /files/module-files/{nodeId}/shares?shareType=&amp;sharedWithId=</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The module-owned node id.</param>
+    /// <param name="shareType">Target kind.</param>
+    /// <param name="sharedWithId">Target user, team or group id.</param>
+    /// <returns>The number of share rows removed.</returns>
+    public Task<IResult> DeleteModuleFileSharesAsync(
+        HttpContext http,
+        string nodeId,
+        string? shareType,
+        string? sharedWithId) =>
+        ExecuteAsync(http, ModuleRestMethods.DeleteModuleFileShares, async context =>
+        {
+            var response = await _api.DeleteModuleFileShares(
+                new Api.DeleteModuleFileSharesRequest
+                {
+                    NodeId = nodeId ?? string.Empty,
+                    ShareType = shareType ?? string.Empty,
+                    SharedWithId = sharedWithId ?? string.Empty,
+                },
+                context);
+
+            return Json(new { success = response.Success, removed = response.Removed });
+        });
+
+    /// <summary>Handles <c>POST /anonymous-shares</c>: creates a read-only anonymous share link.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The create body.</param>
+    /// <returns>The created link.</returns>
+    public Task<IResult> CreateAnonymousShareAsync(
+        HttpContext http,
+        ModuleRestContracts.CreateAnonymousShareRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.CreateAnonymousShare, async context =>
+        {
+            var response = await _api.CreateAnonymousShare(
+                new Api.CreateAnonymousShareRequest
+                {
+                    ResourceId = request.ResourceId ?? string.Empty,
+                    ExpiresAt = request.ExpiresAt ?? string.Empty,
+                },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                link = response.Link is null ? null : ToAnonymousShareLink(response.Link),
+                errorMessage = response.ErrorMessage,
+            });
+        });
+
+    /// <summary>Handles <c>POST /anonymous-shares/{shareId}/revoke</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="shareId">The share id.</param>
+    /// <returns>The revoke outcome.</returns>
+    public Task<IResult> RevokeAnonymousShareAsync(HttpContext http, string shareId) =>
+        ExecuteAsync(http, ModuleRestMethods.RevokeAnonymousShare, async context =>
+        {
+            var response = await _api.RevokeAnonymousShare(
+                new Api.RevokeAnonymousShareRequest { ShareId = shareId ?? string.Empty },
+                context);
+
+            return Json(new { success = response.Success, errorMessage = response.ErrorMessage });
+        });
+
+    /// <summary>Handles <c>POST /anonymous-shares/{shareId}/rotate</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="shareId">The share id.</param>
+    /// <returns>The rotated link.</returns>
+    public Task<IResult> RotateAnonymousShareAsync(HttpContext http, string shareId) =>
+        ExecuteAsync(http, ModuleRestMethods.RotateAnonymousShare, async context =>
+        {
+            var response = await _api.RotateAnonymousShare(
+                new Api.RotateAnonymousShareRequest { ShareId = shareId ?? string.Empty },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                link = response.Link is null ? null : ToAnonymousShareLink(response.Link),
+                errorMessage = response.ErrorMessage,
+            });
         });
 
     // --- Media library (IMediaLibrary) ----------------------------------------------------------
@@ -853,6 +1065,29 @@ internal sealed class ModuleRestApiService
         createdAt = team.CreatedAt,
     };
 
+    private static object ToAnonymousShareLink(Api.AnonymousShareLink link) => new
+    {
+        shareId = link.ShareId,
+        moduleId = link.ModuleId,
+        resourceId = link.ResourceId,
+        scope = link.Scope,
+        token = link.Token,
+        relativeUrl = link.RelativeUrl,
+        issuedAt = link.IssuedAt,
+        expiresAt = link.ExpiresAt,
+    };
+
+    private static object ToModuleFileShare(Api.ModuleFileShare share) => new
+    {
+        shareId = share.ShareId,
+        nodeId = share.NodeId,
+        shareType = share.ShareType,
+        sharedWithId = share.SharedWithId,
+        permission = share.Permission,
+        expiresAt = share.ExpiresAt,
+        createdAt = share.CreatedAt,
+    };
+
     private static object ToFileNode(Api.ModuleFileNode node) => new
     {
         id = node.Id,
@@ -862,6 +1097,8 @@ internal sealed class ModuleRestApiService
         size = node.Size,
         parentId = node.ParentId,
         updatedAt = node.UpdatedAt,
+        moduleId = node.ModuleId,
+        externalId = node.ExternalId,
     };
 
     private static object ToFileNode(DotNetCloud.Core.Capabilities.FileNodeInfo node) => new
@@ -873,6 +1110,8 @@ internal sealed class ModuleRestApiService
         size = node.Size,
         parentId = node.ParentId?.ToString() ?? string.Empty,
         updatedAt = node.UpdatedAt?.ToString("O") ?? string.Empty,
+        moduleId = node.ModuleId ?? string.Empty,
+        externalId = node.ExternalId ?? string.Empty,
     };
 
     private static object ToMediaSource(Api.ModuleMediaLibrarySource source) => new

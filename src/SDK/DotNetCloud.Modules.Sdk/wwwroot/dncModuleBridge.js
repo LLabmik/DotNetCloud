@@ -18,9 +18,10 @@
 //   * Modals ARE available: `allow-modals` lets you use `alert`/`confirm`/`prompt` and
 //     `<dialog>.showModal()`. Prefer a `<dialog>` — it does not freeze the rest of the page and
 //     cannot be suppressed by a browser setting the way `confirm()` can.
-//   * Your own API is reachable, but every call is cross-origin (the frame's origin is opaque), so
-//     use `credentials: 'include'`: the core proxy reads the session cookie, mints the module
-//     assertion and returns `Access-Control-Allow-Origin: null`.
+//   * Your own API is reachable, but every call is cross-origin (the frame's origin is opaque).
+//     The bridge attaches the short-lived frame ticket header; do not use `credentials: 'include'`,
+//     the proxy does not advertise `Access-Control-Allow-Credentials` and returns
+//     `Access-Control-Allow-Origin: null`.
 //
 // Protocol (mirrors DotNetCloud.Core.Modules.Ui.ModuleAppProtocol):
 //   host → frame : dnc:init, dnc:theme, dnc:consentResult
@@ -38,6 +39,7 @@
   var state = {
     started: false,
     role: 'app',
+    readOnly: false,
     moduleId: '',
     theme: 'light',
     locale: 'en',
@@ -219,7 +221,8 @@
 
     switch (data.type) {
       case 'dnc:init':
-        state.role = data.role === 'widget' ? 'widget' : 'app';
+        state.role = data.role === 'widget' ? 'widget' : data.role === 'embed' ? 'embed' : 'app';
+        state.readOnly = data.readOnly === true;
         state.moduleId = typeof data.moduleId === 'string' ? data.moduleId : '';
         state.theme = data.theme === 'dark' ? 'dark' : 'light';
         state.locale = typeof data.locale === 'string' ? data.locale : 'en';
@@ -229,6 +232,7 @@
         state.hour12 = data.hour12 !== false;
 
         document.documentElement.setAttribute('data-theme', state.theme);
+        document.documentElement.setAttribute('data-readonly', state.readOnly ? 'true' : 'false');
         document.documentElement.setAttribute('lang', state.locale);
 
         // Announce readiness only after the host handshake: the host uses this as its liveness
@@ -236,6 +240,7 @@
         post({ type: 'dnc:ready' });
         emit('init', {
           role: state.role,
+          readOnly: state.readOnly,
           moduleId: state.moduleId,
           theme: state.theme,
           locale: state.locale,
@@ -281,7 +286,7 @@
   }
 
   function reportResize() {
-    if (state.role !== 'widget' || state.disposed) {
+    if ((state.role !== 'widget' && state.role !== 'embed') || state.disposed) {
       return;
     }
 
@@ -308,19 +313,24 @@
 
       state.started = true;
       state.started_at = Date.now();
-      state.role = options.role === 'widget' ? 'widget' : 'app';
+      state.role = options.role === 'widget' ? 'widget' : options.role === 'embed' ? 'embed' : 'app';
+      state.readOnly = options.readOnly === true;
       state.title = typeof options.title === 'string' ? options.title : '';
       state.ticket = readTicket();
       hideTicket();
 
       window.addEventListener('message', onMessage);
 
-      if (state.role === 'widget' && typeof ResizeObserver === 'function') {
+      if ((state.role === 'widget' || state.role === 'embed') && typeof ResizeObserver === 'function') {
         try {
           new ResizeObserver(reportResize).observe(document.body);
         } catch (e) {
           window.addEventListener('resize', reportResize);
         }
+      }
+
+      if (state.role === 'embed') {
+        document.documentElement.setAttribute('data-readonly', state.readOnly ? 'true' : 'false');
       }
 
       // Announce readiness, and keep announcing until the host answers (see announceReady).

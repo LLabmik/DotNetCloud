@@ -126,7 +126,7 @@ No npm, no Node.js toolchain, no bundler: it is a plain static asset.
 ### Things to design for
 
 - **Opaque origin.** Your document is sandboxed with
-  `allow-scripts allow-forms allow-popups allow-modals` and **no** `allow-same-origin`.
+  `allow-scripts allow-forms allow-popups allow-modals allow-downloads` and **no** `allow-same-origin`.
   `document.cookie`, `localStorage` and `sessionStorage` are unavailable. Keep state on your server
   and reach it through the same proxied path the document came from.
 - **Your own API is cross-origin.** Because the frame's origin is opaque, every `fetch` is a
@@ -234,6 +234,32 @@ A Home-page widget is a framed document, declared in the same `ui` block:
 - Removing the `ui.widget` block on the next refresh unregisters the card; the shell never guesses a
   path.
 - A widget frame has the same opaque origin and the same relative-path rule as the app frame.
+
+---
+
+## 6.1 Embeds, anonymous share frames and direct-editing links
+
+- **Embeds** (`embeds` in the manifest) are framed with `role: "embed"`, `data-theme`,
+  `data-readonly` and a read-scoped frame ticket (`ui-read`); the shell listens for `dnc:resize`
+  and ignores navigation/notification messages from an embed. See the module development guide for
+  the manifest shape.
+- **Anonymous share frames** (`/s/{token}`) receive a signed `X-Dnc-Anonymous-Share` header instead
+  of a user assertion. The assertion has no user id, is read-only (`viewer`), resource-scoped and
+  short-lived; validate it with `IAnonymousShareValidator` and return 404/no-access for anything
+  outside the grant. Cookies and the raw share token are never forwarded.
+- **Read-only frames and SignalR.** The proxy lets a read-scoped ticket or anonymous share viewer
+  issue `GET`, `HEAD`, and `POST` to a hub negotiate path (ending in `/negotiate`) so live read-only
+  viewers can connect; every other non-GET/HEAD request is `403`. The proxy cannot inspect WebSocket
+  frames, so the **module must enforce read-only on hub methods** for `ui-read` / anonymous-share
+  principals (reject all state-changing methods, no write subscriptions) and cap/rate-limit viewer
+  connections.
+- **CSRF for proxied multipart POSTs.** Module endpoints that disable ASP.NET antiforgery rely on
+  the frame credential boundary instead: the proxy requires the `dnc-frame-ticket` header (or
+  anonymous share ticket/assertion), never forwards cookies, and rejects a cookie-only cross-origin
+  request without a ticket.
+- **Mobile direct-editing URLs** are ordinary `/apps/{moduleId}/{handlerPath}?dncTicket=…` URLs with a
+  15-minute user frame ticket. The webview frame uses the same bridge; offline editing is not
+  offered.
 
 ---
 

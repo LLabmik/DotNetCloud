@@ -42,6 +42,7 @@ internal sealed class UserErasureService : IUserErasureService
     private readonly IAuditLogger _audit;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<UserErasureService> _logger;
+    private readonly DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? _shareLinks;
 
     public UserErasureService(
         CoreDbContext db,
@@ -50,7 +51,8 @@ internal sealed class UserErasureService : IUserErasureService
         IModuleConsentService consent,
         IAuditLogger audit,
         TimeProvider timeProvider,
-        ILogger<UserErasureService> logger)
+        ILogger<UserErasureService> logger,
+        DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? shareLinks = null)
     {
         _db = db;
         _manifests = manifests;
@@ -59,6 +61,7 @@ internal sealed class UserErasureService : IUserErasureService
         _audit = audit;
         _timeProvider = timeProvider;
         _logger = logger;
+        _shareLinks = shareLinks;
     }
 
     /// <inheritdoc />
@@ -121,6 +124,13 @@ internal sealed class UserErasureService : IUserErasureService
 
         // Consent rows are personal data: remove them without waiting for the modules.
         await _consent.DeleteAllForUserAsync(userId, cancellationToken);
+
+        // Anonymous module share links are bearer credentials created by the erased user. They live
+        // in core-owned storage, so they are revoked immediately instead of waiting on the module.
+        if (_shareLinks is not null)
+        {
+            await _shareLinks.RevokeAllForUserAsync(userId, cancellationToken);
+        }
 
         _logger.LogInformation(
             "User erasure {RequestId} queued for {ModuleCount} module(s)",

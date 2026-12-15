@@ -72,6 +72,10 @@ internal sealed class DownloadService : IDownloadService
         if (node.NodeType != FileNodeType.File)
             throw new Core.Errors.InvalidOperationException("Cannot download a folder.");
 
+        if (node.IsModuleOwned)
+            throw new Core.Errors.InvalidOperationException(
+                "Module-owned files have no stored content; open them in the owning module.");
+
         var latestVersion = await _db.FileVersions
             .AsNoTracking()
             .Where(v => v.FileNodeId == fileNodeId)

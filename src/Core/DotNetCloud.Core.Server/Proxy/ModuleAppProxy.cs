@@ -2,15 +2,19 @@ using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using DotNetCloud.Core;
+using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Modules.ShareLinks;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Quotas;
 using DotNetCloud.Core.Server.Supervisor;
 using DotNetCloud.Core.Data.Entities.Identity;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -59,6 +63,32 @@ internal static class ModuleAppProxy
         IsMediaContentType(contentType) ? MaxMediaResponseBytes : MaxResponseBytes;
 
     /// <summary>
+    /// Determines whether the request is a long-lived tunnel rather than an ordinary HTTP request.
+    /// </summary>
+    /// <param name="context">The request context.</param>
+    /// <returns>
+    /// <see langword="true"/> for HTTP/1.1 WebSocket upgrades and HTTP/2 extended CONNECT tunnels.
+    /// </returns>
+    /// <remarks>
+    /// Tunnel responses have no HTTP body stream to cap. Wrapping <c>Response.Body</c> for a
+    /// successful CONNECT makes Kestrel throw when the tunnel ends, and YARP already copies the
+    /// tunnel through the connection features.
+    /// </remarks>
+    internal static bool IsTunnelRequest(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (HttpMethods.IsConnect(context.Request.Method)
+            || context.Features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect == true)
+        {
+            return true;
+        }
+
+        return context.WebSockets.IsWebSocketRequest
+            || context.Features.Get<IHttpUpgradeFeature>()?.IsUpgradableRequest == true;
+    }
+
+    /// <summary>
     /// Determines whether a content type is a media or archive stream that may legitimately be large.
     /// </summary>
     /// <param name="contentType">The response content type.</param>
@@ -82,6 +112,24 @@ internal static class ModuleAppProxy
 
     /// <summary>The assertion operation minted for UI-plane requests.</summary>
     internal const string UiOperation = "ui";
+
+    /// <summary>The assertion operation minted for read-scoped embed UI requests.</summary>
+    internal const string UiReadOperation = "ui-read";
+
+    /// <summary>Claim carrying the frame ticket's scope on the adopted request principal.</summary>
+    internal const string FrameTicketScopeClaim = "dnc-frame-scope";
+
+    /// <summary>Authentication type for a principal adopted from an anonymous-share frame ticket.</summary>
+    internal const string ShareTicketAuthType = "DncModuleShareFrameTicket";
+
+    /// <summary>Claim carrying the share id on a share-ticket principal.</summary>
+    internal const string ShareIdClaim = "dnc-share-id";
+
+    /// <summary>Claim carrying the module resource id on a share-ticket principal.</summary>
+    internal const string ShareResourceClaim = "dnc-share-resource";
+
+    /// <summary>Claim carrying the viewer scope on a share-ticket principal.</summary>
+    internal const string ShareScopeClaim = "dnc-share-scope";
 
     /// <summary>Request header carrying the frame ticket on the module's own API calls.</summary>
     internal const string FrameTicketHeader = "dnc-frame-ticket";
@@ -118,6 +166,7 @@ internal static class ModuleAppProxy
         var forwarder = app.Services.GetRequiredService<IHttpForwarder>();
         var assertionKeyRing = app.Services.GetRequiredService<ModuleAssertionKeyRing>();
         var frameTickets = app.Services.GetRequiredService<ModuleFrameTicketService>();
+        var shareRateLimiter = app.Services.GetRequiredService<Services.ModuleShareLinkRateLimiter>();
         var invokerCache = app.Services.GetRequiredService<ModuleHttpInvokerCache>();
         var rateLimiter = app.Services.GetRequiredService<ModuleRateLimiter>();
         var quotaCache = app.Services.GetRequiredService<ModuleQuotaCache>();
@@ -172,6 +221,31 @@ internal static class ModuleAppProxy
                 }
             }
 
+            // Read-only frames (read-scoped embed tickets and anonymous share viewers) may not
+            // write: the proxy refuses every non-GET/HEAD request except a SignalR hub negotiate
+            // POST, so the guarantee does not depend on the module checking the assertion
+            // operation. Negotiate only issues connection info; the module must still reject
+            // state-changing hub methods for these principals (the proxy cannot inspect frames).
+            if (IsReadOnlyFramePrincipal(context.User)
+                && !IsReadOnlyFrameMethod(context.Request.Method, context.Request.Path))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            // Anonymous share viewers get their own tighter per-share bucket. They carry no user
+            // identity, so the share id is the only stable partition key.
+            if (string.Equals(context.User?.Identity?.AuthenticationType, ShareTicketAuthType, StringComparison.Ordinal))
+            {
+                var shareId = context.User?.FindFirst(ShareIdClaim)?.Value ?? "unknown";
+                if (!shareRateLimiter.TryAcquire($"share:{shareId}"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.Response.Headers["Retry-After"] = "60";
+                    return;
+                }
+            }
+
             // Only a module that declared an iframe UI may be served through the core origin.
             var manifest = manifests.GetManifest(moduleId);
             if (manifest?.Ui is null
@@ -219,12 +293,18 @@ internal static class ModuleAppProxy
 
             var originalBody = context.Response.Body;
 
-            // The module's content type is only known once YARP has copied its headers, so the cap is
-            // resolved on the first body write rather than here.
-            await using var capped = new CappedResponseStream(
-                originalBody,
-                () => ResolveResponseCap(context.Response.ContentType));
-            context.Response.Body = capped;
+            // Tunnels (WebSocket upgrades and HTTP/2 extended CONNECT) have no response body to cap.
+            // Wrapping Response.Body for a successful CONNECT makes Kestrel throw when the tunnel ends.
+            CappedResponseStream? capped = null;
+            if (!IsTunnelRequest(context))
+            {
+                // The module's content type is only known once YARP has copied its headers, so the cap is
+                // resolved on the first body write rather than here.
+                capped = new CappedResponseStream(
+                    originalBody,
+                    () => ResolveResponseCap(context.Response.ContentType));
+                context.Response.Body = capped;
+            }
 
             try
             {
@@ -256,8 +336,12 @@ internal static class ModuleAppProxy
             }
             finally
             {
-                await capped.FlushAsync(context.RequestAborted);
-                context.Response.Body = originalBody;
+                if (capped is not null)
+                {
+                    await capped.FlushAsync(context.RequestAborted);
+                    await capped.DisposeAsync();
+                    context.Response.Body = originalBody;
+                }
             }
         }
 
@@ -295,27 +379,135 @@ internal static class ModuleAppProxy
             ticket = fromQuery.ToString();
         }
 
-        if (!tickets.TryValidate(ticket, moduleId, out var userId))
+        if (tickets.TryValidate(ticket, moduleId, out var userId, out var scope))
+        {
+            // A ticket is a bearer credential in a URL. Validating its signature and expiry is not
+            // enough: an account disabled after the ticket was issued must not keep working for the
+            // rest of its lifetime. Active state is cached for one minute to avoid a DB hit per call.
+            if (!await IsFrameUserActiveAsync(context, userId))
+            {
+                return false;
+            }
+
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+                    new Claim("sub", userId.ToString()),
+                    new Claim(FrameTicketScopeClaim, scope),
+                ],
+                authenticationType: "DncModuleFrameTicket"));
+
+            return true;
+        }
+
+        if (tickets.TryValidateShare(ticket, moduleId, out var shareTicket) && shareTicket is not null)
+        {
+            // A signed, unexpired ticket is not enough: the link may have been revoked, rotated or
+            // expired since the viewer page loaded. Re-check the link row so revocation takes effect
+            // immediately instead of at the ticket's 15-minute expiry.
+            if (!await IsShareActiveAsync(context, shareTicket))
+            {
+                return false;
+            }
+
+            // Anonymous share frame: no user identity, only a read-only viewer grant on one record.
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ShareIdClaim, shareTicket.ShareId.ToString()),
+                    new Claim(ShareResourceClaim, shareTicket.ResourceId),
+                    new Claim(ShareScopeClaim, shareTicket.Scope),
+                ],
+                authenticationType: ShareTicketAuthType));
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Determines whether a read-only frame principal (read-scoped ticket or anonymous share)
+    /// may issue a request with the given HTTP method and path. Reads (GET/HEAD) are always
+    /// allowed; POST is allowed only for a hub negotiate endpoint (a path ending in
+    /// <c>/negotiate</c>), which returns connection information without mutating module state.
+    /// </summary>
+    /// <param name="method">The request method.</param>
+    /// <param name="path">The request path.</param>
+    /// <returns><see langword="true"/> for reads and hub negotiate POSTs.</returns>
+    internal static bool IsReadOnlyFrameMethod(string method, PathString path = default) =>
+        HttpMethods.IsGet(method)
+        || HttpMethods.IsHead(method)
+        || (HttpMethods.IsPost(method) && IsHubNegotiatePath(path));
+
+    /// <summary>
+    /// Determines whether a path targets a SignalR hub negotiate endpoint (ends in
+    /// <c>/negotiate</c>, ignoring a trailing slash and case).
+    /// </summary>
+    /// <param name="path">The request path.</param>
+    /// <returns><see langword="true"/> when the last path segment is <c>negotiate</c>.</returns>
+    internal static bool IsHubNegotiatePath(PathString path)
+    {
+        if (!path.HasValue)
         {
             return false;
         }
 
-        // A ticket is a bearer credential in a URL. Validating its signature and expiry is not
-        // enough: an account disabled after the ticket was issued must not keep working for the
-        // rest of its lifetime. Active state is cached for one minute to avoid a DB hit per call.
-        if (!await IsFrameUserActiveAsync(context, userId))
+        var value = path.Value!.TrimEnd('/');
+        var lastSegment = value[(value.LastIndexOf('/') + 1)..];
+        return string.Equals(lastSegment, "negotiate", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Determines whether the principal is a read-only frame (read-scoped embed or share viewer).
+    /// </summary>
+    /// <param name="user">The request principal.</param>
+    /// <returns><see langword="true"/> when write methods must be refused.</returns>
+    internal static bool IsReadOnlyFramePrincipal(ClaimsPrincipal? user)
+    {
+        if (user?.Identity?.IsAuthenticated != true)
         {
             return false;
         }
 
-        context.User = new ClaimsPrincipal(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
-                new Claim("sub", userId.ToString()),
-            ],
-            authenticationType: "DncModuleFrameTicket"));
+        if (string.Equals(user.Identity.AuthenticationType, ShareTicketAuthType, StringComparison.Ordinal))
+        {
+            return true;
+        }
 
-        return true;
+        var scope = user.FindFirst(FrameTicketScopeClaim)?.Value;
+        return string.Equals(scope, ModuleFrameTicketService.ReadScope, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<bool> IsShareActiveAsync(HttpContext context, ModuleShareFrameTicket shareTicket)
+    {
+        var db = context.RequestServices.GetService<CoreDbContext>();
+        if (db is null)
+        {
+            // Minimal host (tests, tooling): no data store to consult, trust the signed ticket.
+            return true;
+        }
+
+        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System)
+            .GetUtcNow().UtcDateTime;
+        var row = await db.ModuleShareLinks
+            .AsNoTracking()
+            .Where(link => link.Id == shareTicket.ShareId)
+            .Select(link => new
+            {
+                link.ModuleId,
+                link.RevokedAtUtc,
+                link.ExpiresAtUtc,
+                link.Rotation,
+                link.Scope,
+            })
+            .FirstOrDefaultAsync(context.RequestAborted);
+
+        return row is not null
+            && string.Equals(row.ModuleId, shareTicket.ModuleId, StringComparison.OrdinalIgnoreCase)
+            && row.RevokedAtUtc is null
+            && (row.ExpiresAtUtc is null || row.ExpiresAtUtc > now)
+            && row.Rotation == shareTicket.Rotation
+            && string.Equals(row.Scope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<bool> IsFrameUserActiveAsync(HttpContext context, Guid userId)
@@ -479,8 +671,10 @@ internal sealed partial class ModuleIdRouteConstraint : IRouteConstraint
 /// </summary>
 /// <remarks>
 /// The assertion is the same token type the REST API proxy mints — audience-bound to the module and
-/// valid for 60 seconds — with the operation set to <c>ui</c> so a module can tell UI-originated
-/// context apart from an API-proxied call. No cookie ever reaches the module.
+/// valid for 60 seconds — with the operation set to <c>ui</c> (or <c>ui-read</c> for a read-scoped
+/// embed) so a module can tell UI-originated context apart from an API-proxied call. Anonymous
+/// share frames instead receive a read-only <c>X-Dnc-Anonymous-Share</c> assertion and no user
+/// assertion. No cookie ever reaches the module.
 /// </remarks>
 internal sealed class ModuleAppProxyTransformer : HttpTransformer
 {
@@ -492,9 +686,15 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
         "Authorization",
         "Proxy-Authorization",
         ModuleIdentityMetadata.UserAssertionHeader,
+        ModuleIdentityMetadata.AnonymousShareAssertionHeader,
         ModuleIdentityMetadata.ModuleIdHeader,
         ModuleIdentityMetadata.ModuleTokenHeader,
         "X-Forwarded-User",
+        // Client-supplied forwarding headers are dropped before the core adds its own values,
+        // otherwise the module sees two values and could trust the wrong one.
+        "X-Forwarded-Proto",
+        "X-Forwarded-Host",
+        "X-Forwarded-For",
         // The frame ticket is a credential for the core proxy only; a module never sees it.
         ModuleAppProxy.FrameTicketHeader,
     ];
@@ -535,12 +735,44 @@ internal sealed class ModuleAppProxyTransformer : HttpTransformer
         proxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
         proxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-Host", httpContext.Request.Host.Value);
 
+        if (string.Equals(
+                httpContext.User?.Identity?.AuthenticationType,
+                ModuleAppProxy.ShareTicketAuthType,
+                StringComparison.Ordinal))
+        {
+            var shareId = httpContext.User?.FindFirst(ModuleAppProxy.ShareIdClaim)?.Value;
+            var resourceId = httpContext.User?.FindFirst(ModuleAppProxy.ShareResourceClaim)?.Value;
+            var shareScope = httpContext.User?.FindFirst(ModuleAppProxy.ShareScopeClaim)?.Value;
+
+            if (Guid.TryParse(shareId, out var parsedShareId)
+                && parsedShareId != Guid.Empty
+                && resourceId is { Length: > 0 }
+                && shareScope is { Length: > 0 }
+                && string.Equals(shareScope, ModuleShareScopes.Viewer, StringComparison.OrdinalIgnoreCase))
+            {
+                var anonymousAssertion = _assertionKeyRing.MintAnonymousShare(
+                    parsedShareId,
+                    _moduleId,
+                    resourceId,
+                    shareScope);
+                proxyRequest.Headers.TryAddWithoutValidation(
+                    ModuleIdentityMetadata.AnonymousShareAssertionHeader,
+                    anonymousAssertion);
+            }
+
+            return;
+        }
+
         var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             ?? httpContext.User?.FindFirst("sub")?.Value;
 
         if (Guid.TryParse(userId, out var parsedUserId) && parsedUserId != Guid.Empty)
         {
-            var assertion = _assertionKeyRing.Mint(parsedUserId, _moduleId, ModuleAppProxy.UiOperation);
+            var scope = httpContext.User?.FindFirst(ModuleAppProxy.FrameTicketScopeClaim)?.Value;
+            var operation = string.Equals(scope, ModuleFrameTicketService.ReadScope, StringComparison.OrdinalIgnoreCase)
+                ? ModuleAppProxy.UiReadOperation
+                : ModuleAppProxy.UiOperation;
+            var assertion = _assertionKeyRing.Mint(parsedUserId, _moduleId, operation);
             proxyRequest.Headers.TryAddWithoutValidation(
                 ModuleIdentityMetadata.UserAssertionHeader, assertion);
         }
@@ -702,11 +934,16 @@ internal static class ModuleAppResponsePolicy
     /// Allows the sandboxed frame to read its own module's API responses.
     /// </summary>
     /// <remarks>
-    /// Credentials are allowed because the proxy is what authenticates the call — it reads the user's
-    /// session cookie and mints the module assertion — and the request is same-site, so that cookie
-    /// travels. Credentials cannot be combined with <c>*</c>, hence the explicit <c>null</c> origin.
-    /// A third-party page cannot exploit this: its requests to the core origin are cross-site, so the
-    /// SameSite cookie is not attached and the proxy answers 401.
+    /// <para>
+    /// The frame is authenticated by the <c>dnc-frame-ticket</c> header (or the share assertion),
+    /// never by a cookie, so credentialed CORS mode is neither needed nor advertised: combining
+    /// <c>Access-Control-Allow-Origin: null</c> with <c>Access-Control-Allow-Credentials: true</c> is
+    /// a documented CORS anti-pattern. Same-origin cookie requests are not CORS at all.
+    /// </para>
+    /// <para>
+    /// A third-party page cannot exploit the <c>null</c> origin: its requests to the core origin
+    /// are cross-site, carry no ticket or session cookie, and the proxy answers 401.
+    /// </para>
     /// </remarks>
     public static void ApplyCors(HttpResponseHeaders headers)
     {
@@ -716,7 +953,6 @@ internal static class ModuleAppResponsePolicy
         headers.Remove("Access-Control-Allow-Credentials");
         headers.Remove("Access-Control-Expose-Headers");
         headers.TryAddWithoutValidation("Access-Control-Allow-Origin", CrossOriginFrameOrigin);
-        headers.TryAddWithoutValidation("Access-Control-Allow-Credentials", "true");
         headers.TryAddWithoutValidation("Access-Control-Expose-Headers", ExposedResponseHeaders);
     }
 
@@ -744,7 +980,6 @@ internal static class ModuleAppResponsePolicy
         headers.Remove("Access-Control-Allow-Origin");
         headers.Remove("Access-Control-Allow-Credentials");
         headers["Access-Control-Allow-Origin"] = CrossOriginFrameOrigin;
-        headers["Access-Control-Allow-Credentials"] = "true";
         headers["Access-Control-Allow-Methods"] = PreflightAllowedMethods;
         headers["Access-Control-Allow-Headers"] = PreflightAllowedHeaders;
         headers["Access-Control-Max-Age"] = PreflightMaxAgeSeconds;

@@ -60,6 +60,10 @@ public static class CapabilityCatalog
         // restricted and every call also needs the files:read consent.
         nameof(IMediaLibrary),
 
+        // Core-issued anonymous share links. Creating one publishes a resource outside the
+        // authenticated UI, so it requires an explicit grant and a verified acting user.
+        nameof(IModuleShareLinks),
+
         // Module-facing capability RPCs whose grants were previously absent from the catalog,
         // which left the calls unmapped (and therefore unenforced).
         nameof(IAuditLogger),
@@ -137,10 +141,20 @@ public static class CapabilityCatalog
         // that only exports can be granted read-only access. Both are brokered to the Files module
         // by the core; the module never reaches it directly.
         [Rpc(ModuleApiService, "ListFiles")] = nameof(IFileDirectory),
+        [Rpc(ModuleApiService, "GetFileInfo")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "DownloadFile")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "DeleteFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "CreateFolder")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "CreateModuleFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "UpdateModuleFile")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "CreateModuleFileShare")] = nameof(IFileWriter),
+        [Rpc(ModuleApiService, "DeleteModuleFileShares")] = nameof(IFileWriter),
+
+        // Anonymous share links (read-only viewer grants for module-owned resources).
+        [Rpc(ModuleApiService, "CreateAnonymousShare")] = nameof(IModuleShareLinks),
+        [Rpc(ModuleApiService, "RevokeAnonymousShare")] = nameof(IModuleShareLinks),
+        [Rpc(ModuleApiService, "RotateAnonymousShare")] = nameof(IModuleShareLinks),
 
         // Media library: the module manages only its own media type, and the core does the scan.
         [Rpc(ModuleApiService, "GetMediaLibrarySources")] = nameof(IMediaLibrary),

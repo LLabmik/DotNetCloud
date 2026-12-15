@@ -93,6 +93,11 @@ public static class ModuleIdentityMetadata
     public const string UserAssertionHeader = "dnc-user-assertion";
 
     /// <summary>
+    /// The request header carrying the core-signed read-only anonymous-share assertion.
+    /// </summary>
+    public const string AnonymousShareAssertionHeader = "X-Dnc-Anonymous-Share";
+
+    /// <summary>
     /// The environment variable carrying the core's public assertion-signing key, so a module can
     /// verify a user assertion without being able to mint one.
     /// </summary>

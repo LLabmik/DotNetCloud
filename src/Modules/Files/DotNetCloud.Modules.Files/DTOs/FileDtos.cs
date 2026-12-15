@@ -19,6 +19,37 @@ public sealed record FileNodeDto
     /// <summary>MIME type (null for folders).</summary>
     public string? MimeType { get; init; }
 
+    /// <summary>Owning module id for a module-owned file node, or null for ordinary files.</summary>
+    public string? ModuleId { get; init; }
+
+    /// <summary>The owning module's stable identifier for the referenced record.</summary>
+    public string? ExternalId { get; init; }
+
+    /// <summary>
+    /// For module-owned nodes: resolved availability state (<c>Available</c>,
+    /// <c>ModuleNotInstalled</c>, <c>ModuleDisabled</c>, <c>ModuleStopped</c>,
+    /// <c>HandlerUnavailable</c>). Null when no availability resolver is registered.
+    /// </summary>
+    public string? ModuleAvailability { get; init; }
+
+    /// <summary>For module-owned nodes: display name of the owning module.</summary>
+    public string? ModuleDisplayName { get; init; }
+
+    /// <summary>For module-owned nodes: user-safe install/enable/unavailable hint.</summary>
+    public string? ModuleAvailabilityMessage { get; init; }
+
+    /// <summary>For module-owned nodes: core route that opens the record when available.</summary>
+    public string? ModuleOpenUrl { get; init; }
+
+    /// <summary>For ordinary files matching a module handler: module id for "Open with".</summary>
+    public string? OpenWithModuleId { get; init; }
+
+    /// <summary>For ordinary files matching a module handler: module display name.</summary>
+    public string? OpenWithModuleName { get; init; }
+
+    /// <summary>For ordinary files matching a module handler: core route that opens the file.</summary>
+    public string? OpenWithUrl { get; init; }
+
     /// <summary>Size in bytes.</summary>
     public long Size { get; init; }
 
@@ -97,12 +128,6 @@ public sealed record FileNodeDto
     public string? VirtualRelativePath { get; init; }
 
     /// <summary>
-    /// For a shared-with-me module virtual entry: the module that owns the underlying item
-    /// (e.g. <c>"notes"</c>). <see langword="null"/> for normal and other virtual nodes.
-    /// </summary>
-    public string? ModuleId { get; init; }
-
-    /// <summary>
     /// For a shared-with-me module virtual entry: the type discriminator of the underlying item
     /// (e.g. <c>"Note"</c>). <see langword="null"/> otherwise.
     /// </summary>
@@ -126,6 +151,45 @@ public sealed record FileNodeDto
     /// folders and shared-with-me module items, e.g. <c>"edit_note"</c>). <see langword="null"/> to use defaults.
     /// </summary>
     public string? IconName { get; init; }
+}
+
+/// <summary>
+/// Request DTO for creating a module-owned file node (no bytes are stored in Files).
+/// </summary>
+public sealed record CreateModuleFileDto
+{
+    /// <summary>Target folder; null creates at the user's root.</summary>
+    public Guid? ParentId { get; init; }
+
+    /// <summary>Display name shown in Files.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>MIME type of the module-owned content.</summary>
+    public required string MimeType { get; init; }
+
+    /// <summary>Owning module id (set by the core from the authenticated module identity).</summary>
+    public required string ModuleId { get; init; }
+
+    /// <summary>Stable identifier of the module record this node points at.</summary>
+    public required string ExternalId { get; init; }
+}
+
+/// <summary>
+/// Request DTO for updating a module-owned file node's name / MIME type / external id.
+/// </summary>
+public sealed record UpdateModuleFileDto
+{
+    /// <summary>New display name, when changing.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>New MIME type, when changing.</summary>
+    public string? MimeType { get; init; }
+
+    /// <summary>New external id, when changing.</summary>
+    public string? ExternalId { get; init; }
+
+    /// <summary>Owning module id; the update only applies when the node belongs to this module.</summary>
+    public required string ModuleId { get; init; }
 }
 
 /// <summary>

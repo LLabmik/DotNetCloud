@@ -124,8 +124,8 @@ logging and store review.
 ## Browser-side boundary (module UI plane)
 
 A module's UI is a separate document in an **opaque-origin** iframe
-(`sandbox="allow-scripts allow-forms allow-popups allow-modals"`), served by the module's own process
-and proxied at `/apps/{moduleId}/**`.
+(`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"`), served by the
+module's own process and proxied at `/apps/{moduleId}/**`.
 
 | Concern                    | Control                                                                                                     |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------ |

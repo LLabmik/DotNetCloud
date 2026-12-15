@@ -56,10 +56,13 @@ public class ModuleRpcCapabilityMappingTests
 
     [TestMethod]
     [DataRow("ListFiles", nameof(IFileDirectory))]
+    [DataRow("GetFileInfo", nameof(IFileDirectory))]
     [DataRow("DownloadFile", nameof(IFileDirectory))]
     [DataRow("UploadFile", nameof(IFileWriter))]
     [DataRow("DeleteFile", nameof(IFileWriter))]
     [DataRow("CreateFolder", nameof(IFileWriter))]
+    [DataRow("CreateModuleFileShare", nameof(IFileWriter))]
+    [DataRow("DeleteModuleFileShares", nameof(IFileWriter))]
     public void ModuleApi_FilesRpc_MapsToTheFileCapability(string rpc, string expected)
     {
         var capability = CapabilityCatalog.ResolveCapability(
@@ -90,6 +93,21 @@ public class ModuleRpcCapabilityMappingTests
         Assert.IsTrue(
             CapabilityCatalog.RequiresGrant(nameof(IMediaLibrary)),
             "The media library reads the user's file tree, so it must stay grant-gated.");
+    }
+
+    [TestMethod]
+    [DataRow("CreateAnonymousShare")]
+    [DataRow("RevokeAnonymousShare")]
+    [DataRow("RotateAnonymousShare")]
+    public void ModuleApi_AnonymousShareRpc_MapsToRestrictedShareLinksCapability(string rpc)
+    {
+        var capability = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, rpc));
+
+        Assert.AreEqual(nameof(IModuleShareLinks), capability);
+        Assert.IsTrue(
+            CapabilityCatalog.RequiresGrant(nameof(IModuleShareLinks)),
+            "publishing a resource outside the authenticated UI requires an explicit grant.");
     }
 
     private static void AssertEveryRpcIsKnown(ServiceDescriptor service)

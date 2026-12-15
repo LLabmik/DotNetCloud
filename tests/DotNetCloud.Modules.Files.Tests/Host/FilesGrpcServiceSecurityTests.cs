@@ -28,9 +28,51 @@ public class FilesGrpcServiceSecurityTests
     private static FilesGrpcService CreateService(
         FilesDbContext db,
         IDownloadService? downloadService = null,
-        ITrashService? trashService = null)
+        ITrashService? trashService = null,
+        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null)
     {
-        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), logger ?? NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_HostileName_LogIsSanitizedAndCarriesNoAccountId()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var logger = new CapturingLogger<FilesGrpcService>();
+        var service = CreateService(db, logger: logger);
+
+        var response = await service.CreateFolder(
+            new CreateFolderRequest
+            {
+                Name = "evil\r\nforged log line",
+                UserId = userId.ToString(),
+            },
+            CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        Assert.IsTrue(logger.Messages.Count > 0);
+        Assert.IsFalse(logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')));
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains(userId.ToString(), StringComparison.OrdinalIgnoreCase)),
+            "the account id must not be written to the log");
+    }
+
+    private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     [TestMethod]
@@ -287,6 +329,218 @@ public class FilesGrpcServiceSecurityTests
             CreateContextWithAuthenticatedUser(userId));
 
         CollectionAssert.AreEqual(payload, writer.Items.SelectMany(item => item.ChunkData.ToByteArray()).ToArray());
+    }
+
+    [TestMethod]
+    public async Task DownloadFileAsync_SharedBoardCollaborator_ReadsOwnerAttachment()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var collaboratorId = Guid.CreateVersion7();
+        var payload = new byte[] { 1, 2, 3, 4 };
+
+        var node = new FileNode { Name = "board-image.png", NodeType = FileNodeType.File, OwnerId = ownerId, Size = payload.Length };
+        db.FileNodes.Add(node);
+        var chunk = new FileChunk { ChunkHash = "chunk-hash", StoragePath = "chunks/ch/chunk-hash", Size = payload.Length };
+        db.FileChunks.Add(chunk);
+        var version = new FileVersion
+        {
+            FileNodeId = node.Id,
+            VersionNumber = 1,
+            Size = payload.Length,
+            ContentHash = "chunk-hash",
+            StoragePath = "files/board-image",
+            CreatedByUserId = ownerId,
+        };
+        db.FileVersions.Add(version);
+        db.FileVersionChunks.Add(new FileVersionChunk
+        {
+            FileVersionId = version.Id,
+            FileChunkId = chunk.Id,
+            SequenceIndex = 0,
+        });
+        // Option A: the module mirrors the board share as a Files FileShare row on the attachment.
+        db.FileShares.Add(new DotNetCloud.Modules.Files.Models.FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = collaboratorId,
+        });
+        await db.SaveChangesAsync();
+
+        var storage = new Mock<IFileStorageEngine>();
+        storage
+            .Setup(engine => engine.OpenReadStreamAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MemoryStream(payload));
+        var download = new DotNetCloud.Modules.Files.Data.Services.DownloadService(
+            db,
+            storage.Object,
+            NullLogger<DotNetCloud.Modules.Files.Data.Services.DownloadService>.Instance,
+            new DotNetCloud.Modules.Files.Data.Services.PermissionService(db),
+            Microsoft.Extensions.Options.Options.Create(new DotNetCloud.Modules.Files.Options.FileUploadOptions()));
+
+        var service = CreateService(db, download);
+        var writer = new CollectingWriter();
+
+        await service.DownloadFile(
+            new DownloadFileRequest { NodeId = node.Id.ToString(), UserId = collaboratorId.ToString() },
+            writer,
+            CreateContextWithAuthenticatedUser(collaboratorId));
+
+        CollectionAssert.AreEqual(payload, writer.Items.SelectMany(item => item.ChunkData.ToByteArray()).ToArray());
+    }
+
+    [TestMethod]
+    public async Task DownloadFile_WithoutShare_ThrowsPermissionDenied()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var collaboratorId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "owner-only.txt", NodeType = FileNodeType.File, OwnerId = ownerId };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var download = new Mock<IDownloadService>();
+        download
+            .Setup(service => service.DownloadCurrentAsync(node.Id, It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DotNetCloud.Core.Errors.ForbiddenException("You do not have permission to perform this operation."));
+        var service = CreateService(db, download.Object);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(() => service.DownloadFile(
+            new DownloadFileRequest { NodeId = node.Id.ToString(), UserId = collaboratorId.ToString() },
+            new CollectingWriter(),
+            CreateContextWithAuthenticatedUser(collaboratorId)));
+
+        Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_OwnedAttachment_AddsShare()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "attachment.png", NodeType = FileNodeType.File, OwnerId = ownerId };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.CreateModuleFileShare(
+            new CreateModuleFileShareRequest
+            {
+                NodeId = node.Id.ToString(),
+                UserId = ownerId.ToString(),
+                ModuleId = "net.llabmik.whiteboard",
+                ShareType = "User",
+                SharedWithId = targetId.ToString(),
+                Permission = "Read",
+            },
+            CreateContextWithAuthenticatedUser(ownerId));
+
+        Assert.IsTrue(response.Success);
+        Assert.IsTrue(response.Found);
+        var share = await db.FileShares.SingleAsync(s => s.FileNodeId == node.Id);
+        Assert.AreEqual(ShareType.User, share.ShareType);
+        Assert.AreEqual(targetId, share.SharedWithUserId);
+        Assert.AreEqual(SharePermission.Read, share.Permission);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_OtherUsersNode_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var callerId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "secret.txt", NodeType = FileNodeType.File, OwnerId = ownerId };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.CreateModuleFileShare(
+            new CreateModuleFileShareRequest
+            {
+                NodeId = node.Id.ToString(),
+                UserId = callerId.ToString(),
+                ModuleId = "net.llabmik.whiteboard",
+                ShareType = "User",
+                SharedWithId = Guid.CreateVersion7().ToString(),
+                Permission = "Read",
+            },
+            CreateContextWithAuthenticatedUser(callerId));
+
+        Assert.IsFalse(response.Found);
+        Assert.IsFalse(response.Success);
+        Assert.AreEqual(0, await db.FileShares.CountAsync());
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_OtherModulesNode_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "other-module.json",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId,
+            ModuleId = "org.example.other",
+            ExternalId = "record-1",
+        };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.CreateModuleFileShare(
+            new CreateModuleFileShareRequest
+            {
+                NodeId = node.Id.ToString(),
+                UserId = ownerId.ToString(),
+                ModuleId = "net.llabmik.whiteboard",
+                ShareType = "User",
+                SharedWithId = Guid.CreateVersion7().ToString(),
+                Permission = "Read",
+            },
+            CreateContextWithAuthenticatedUser(ownerId));
+
+        Assert.IsFalse(response.Found);
+        Assert.AreEqual(0, await db.FileShares.CountAsync());
+    }
+
+    [TestMethod]
+    public async Task DeleteModuleFileShares_OwnedNode_RemovesMatchingShare()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "attachment.png", NodeType = FileNodeType.File, OwnerId = ownerId };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new DotNetCloud.Modules.Files.Models.FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = targetId,
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.DeleteModuleFileShares(
+            new DeleteModuleFileSharesRequest
+            {
+                NodeId = node.Id.ToString(),
+                UserId = ownerId.ToString(),
+                ModuleId = "net.llabmik.whiteboard",
+                ShareType = "User",
+                SharedWithId = targetId.ToString(),
+            },
+            CreateContextWithAuthenticatedUser(ownerId));
+
+        Assert.IsTrue(response.Success);
+        Assert.AreEqual(1, response.Removed);
+        Assert.AreEqual(0, await db.FileShares.CountAsync());
     }
 
     private sealed class CollectingWriter : IServerStreamWriter<DownloadFileResponse>

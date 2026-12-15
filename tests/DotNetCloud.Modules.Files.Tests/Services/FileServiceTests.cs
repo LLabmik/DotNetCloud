@@ -27,8 +27,8 @@ public class FileServiceTests
         return new FilesDbContext(options);
     }
 
-    private static FileService CreateService(FilesDbContext db, IQuotaService? quotaService = null, FileSystemOptions? fileSystemOptions = null, IShareAccessMembershipResolver? shareAccessMembershipResolver = null) =>
-        new(db, Mock.Of<IEventBus>(), NullLoggerFactory.Instance.CreateLogger<FileService>(), new PermissionService(db), new DeviceContext(), quotaService ?? Mock.Of<IQuotaService>(),
+    private static FileService CreateService(FilesDbContext db, IQuotaService? quotaService = null, FileSystemOptions? fileSystemOptions = null, IShareAccessMembershipResolver? shareAccessMembershipResolver = null, ILogger<FileService>? logger = null) =>
+        new(db, Mock.Of<IEventBus>(), logger ?? NullLoggerFactory.Instance.CreateLogger<FileService>(), new PermissionService(db), new DeviceContext(), quotaService ?? Mock.Of<IQuotaService>(),
             Microsoft.Extensions.Options.Options.Create(fileSystemOptions ?? new FileSystemOptions()),
             Mock.Of<ISyncChangeNotifier>(),
             shareAccessMembershipResolver);
@@ -66,6 +66,90 @@ public class FileServiceTests
         var mountedFile = (await service.ListChildrenAsync(adminFolder.Id, UserCaller(callerUserId))).First(node => node.Name == "readme.txt");
 
         return (service, adminFolder.Id, mountedFile.Id);
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_CreatesNodeAndLogsWithoutAccountId()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var logger = new CapturingLogger<FileService>();
+        var service = CreateService(db, logger: logger);
+
+        await service.CreateModuleFileAsync(
+            new CreateModuleFileDto
+            {
+                Name = "board.whiteboard.json",
+                MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+                ModuleId = "net.llabmik.whiteboard",
+                ExternalId = "board-1",
+            },
+            UserCaller(userId));
+
+        Assert.IsTrue(logger.Messages.Any(m => m.Contains("Module file node", StringComparison.Ordinal)));
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains(userId.ToString(), StringComparison.OrdinalIgnoreCase)),
+            "the account id must not be written to the log");
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_SharedFolderRetry_ReturnsExistingNode()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var collaboratorId = Guid.CreateVersion7();
+
+        var folder = new FileNode
+        {
+            Name = "Shared",
+            NodeType = FileNodeType.Folder,
+            OwnerId = ownerId,
+            Depth = 0,
+        };
+        folder.MaterializedPath = $"/{folder.Id}";
+        db.FileNodes.Add(folder);
+        db.FileShares.Add(new FilesFileShare
+        {
+            FileNodeId = folder.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.ReadWrite,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = collaboratorId,
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var dto = new CreateModuleFileDto
+        {
+            ParentId = folder.Id,
+            Name = "board.whiteboard.json",
+            MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+            ModuleId = "net.llabmik.whiteboard",
+            ExternalId = "board-1",
+        };
+
+        var first = await service.CreateModuleFileAsync(dto, UserCaller(collaboratorId));
+        var second = await service.CreateModuleFileAsync(dto, UserCaller(collaboratorId));
+
+        Assert.AreEqual(first.Id, second.Id, "a retry in a shared folder must return the stable node");
+        Assert.AreEqual(ownerId, first.OwnerId, "the node belongs to the shared folder's owner");
+        Assert.AreEqual(1, await db.FileNodes.CountAsync(n => n.ExternalId == "board-1"));
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileAsync_SameExternalIdDifferentOwner_CreatesSeparateNodes()
+    {
+        using var db = CreateContext();
+        var ownerA = Guid.CreateVersion7();
+        var ownerB = Guid.CreateVersion7();
+        var service = CreateService(db);
+
+        var first = await CreateModuleNodeAsync(service, ownerA);
+        var second = await CreateModuleNodeAsync(service, ownerB);
+
+        Assert.AreNotEqual(first.Id, second.Id);
+        Assert.AreEqual(ownerA, first.OwnerId);
+        Assert.AreEqual(ownerB, second.OwnerId);
     }
 
     [TestMethod]
@@ -172,6 +256,127 @@ public class FileServiceTests
                 Directory.Delete(tempPath, recursive: true);
             }
         }
+    }
+
+    [TestMethod]
+    public async Task UpdateModuleFileAsync_SameModuleAndOwner_UpdatesNode()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var service = CreateService(db);
+        var created = await CreateModuleNodeAsync(service, userId);
+
+        var updated = await service.UpdateModuleFileAsync(
+            created.Id,
+            new UpdateModuleFileDto { ModuleId = "net.llabmik.whiteboard", Name = "renamed.json" },
+            UserCaller(userId));
+
+        Assert.AreEqual("renamed.json", updated.Name);
+    }
+
+    [TestMethod]
+    public async Task UpdateModuleFileAsync_OtherModule_IsRejected()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var service = CreateService(db);
+        var created = await CreateModuleNodeAsync(service, userId);
+
+        await Assert.ThrowsExactlyAsync<ValidationException>(() => service.UpdateModuleFileAsync(
+            created.Id,
+            new UpdateModuleFileDto { ModuleId = "org.example.other", Name = "hijack.json" },
+            UserCaller(userId)));
+    }
+
+    [TestMethod]
+    public async Task UpdateModuleFileAsync_OtherUser_IsRejected()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var service = CreateService(db);
+        var created = await CreateModuleNodeAsync(service, ownerId);
+
+        await Assert.ThrowsExactlyAsync<ForbiddenException>(() => service.UpdateModuleFileAsync(
+            created.Id,
+            new UpdateModuleFileDto { ModuleId = "net.llabmik.whiteboard", Name = "hijack.json" },
+            UserCaller(Guid.CreateVersion7())));
+    }
+
+    [TestMethod]
+    public async Task UpdateModuleFileAsync_NonModuleNode_IsRejected()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "ordinary.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = userId,
+            Depth = 0,
+        };
+        node.MaterializedPath = $"/{node.Id}";
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+        var service = CreateService(db);
+
+        await Assert.ThrowsExactlyAsync<ValidationException>(() => service.UpdateModuleFileAsync(
+            node.Id,
+            new UpdateModuleFileDto { ModuleId = "net.llabmik.whiteboard", Name = "renamed.txt" },
+            UserCaller(userId)));
+    }
+
+    [TestMethod]
+    public async Task UpdateModuleFileAsync_SharedWriteCollaborator_UpdatesNode()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var collaboratorId = Guid.CreateVersion7();
+        var service = CreateService(db);
+        var created = await CreateModuleNodeAsync(service, ownerId);
+        db.FileShares.Add(new FilesFileShare
+        {
+            FileNodeId = created.Id,
+            ShareType = ShareType.User,
+            Permission = SharePermission.ReadWrite,
+            CreatedByUserId = ownerId,
+            SharedWithUserId = collaboratorId,
+        });
+        await db.SaveChangesAsync();
+
+        var updated = await service.UpdateModuleFileAsync(
+            created.Id,
+            new UpdateModuleFileDto { ModuleId = "net.llabmik.whiteboard", Name = "collab.json" },
+            UserCaller(collaboratorId));
+
+        Assert.AreEqual("collab.json", updated.Name);
+    }
+
+    private static Task<FileNodeDto> CreateModuleNodeAsync(FileService service, Guid ownerId) =>
+        service.CreateModuleFileAsync(
+            new CreateModuleFileDto
+            {
+                Name = "board.whiteboard.json",
+                MimeType = "application/vnd.dotnetcloud.whiteboard+json",
+                ModuleId = "net.llabmik.whiteboard",
+                ExternalId = "board-1",
+            },
+            UserCaller(ownerId));
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     [TestMethod]

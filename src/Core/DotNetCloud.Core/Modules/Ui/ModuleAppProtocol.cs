@@ -23,13 +23,22 @@ public static class ModuleAppProtocol
     /// <summary>Host → frame: handshake carrying theme, locale, title and the frame's role.</summary>
     public const string Init = "dnc:init";
 
+    /// <summary>Frame role for a full module app.</summary>
+    public const string RoleApp = "app";
+
+    /// <summary>Frame role for a Home-page widget.</summary>
+    public const string RoleWidget = "widget";
+
+    /// <summary>Frame role for a read-only embedded viewer.</summary>
+    public const string RoleEmbed = "embed";
+
     /// <summary>Frame → host: the module UI is mounted and ready for the init payload.</summary>
     public const string Ready = "dnc:ready";
 
     /// <summary>Frame → host: request navigation to a module-relative path.</summary>
     public const string Navigate = "dnc:navigate";
 
-    /// <summary>Frame → host: report the rendered document height in CSS pixels.</summary>
+    /// <summary>Frame → host: report the rendered document height in CSS pixels (widget and embed roles).</summary>
     public const string Resize = "dnc:resize";
 
     /// <summary>Frame → host: request a document title change.</summary>

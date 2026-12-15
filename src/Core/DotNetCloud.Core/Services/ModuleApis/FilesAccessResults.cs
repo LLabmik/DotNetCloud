@@ -78,6 +78,51 @@ public sealed record FileWriteResult
 }
 
 /// <summary>
+/// Result of resolving one node in a user's Files tree.
+/// </summary>
+public sealed record FileNodeResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets the node metadata, when <see cref="Status"/> is <see cref="FilesAccessStatus.Success"/>.</summary>
+    public FileNodeInfo? Node { get; init; }
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// Result of creating or updating a module-owned Files share.
+/// </summary>
+public sealed record FileShareResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets the created or updated share.</summary>
+    public ModuleFileShareInfo? Share { get; init; }
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// Result of removing matching module-owned Files shares.
+/// </summary>
+public sealed record FileShareDeleteResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets how many share rows were removed.</summary>
+    public int Removed { get; init; }
+
+    /// <summary>Gets the module's error message, when it reported one.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
 /// Result of moving one node of a user's Files tree to that user's trash.
 /// </summary>
 public sealed record FileDeleteResult

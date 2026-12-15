@@ -12,6 +12,33 @@
 
 ---
 
+> **Recent fix (2026-12-15, branch `fix/improve-whiteboard`):** **Phase E core drift findings D1–D8
+> resolved.** Added `GetNodeInfoAsync`/`GetFileInfo` metadata lookup across proto, capability catalog,
+> gRPC, REST (`GET /internal/moduleapi/v1/files/{nodeId}`), SDK clients and InMemory harness;
+> narrow module file-sharing surface (`CreateModuleFileShareAsync`/`DeleteModuleFileSharesAsync`,
+> `CreateModuleFileShare`/`DeleteModuleFileShares` RPCs + REST routes, `User`/`Team`/`Group` shares
+> on the acting user's nodes or matching module-owned nodes) with `ForbiddenException` →
+> `PermissionDenied` in `FilesGrpcService.DownloadFile` and shared-board attachment download tests;
+> fixed shared-folder `(owner, module, externalId)` idempotency; added uninstall
+> cleanup/retention + reinstall tests; enforced manifest `fileHandlers` MIME on
+> `CreateModuleFile`; corrected dangling-external-id docs; confirmed multipart CSRF boundary with
+> proxy tests; allowed read-only frame `POST .../negotiate` (module must enforce read-only hubs).
+> Tests: Core.Server, Files and Sdk suites green.
+
+> **Recent feature (2026-12-15, branch `fix/improve-whiteboard`):** **Module platform Phase E contracts
+> shipped.** Manifest v2 `fileHandlers` + `acceptsFileNodeId` and module-owned Files nodes (create/
+> update RPCs, idempotent external ids, availability states, uninstall delete/tombstone, reinstall
+> resolution, download/copy refusal, rename/delete events); `embeds` resolver + core `ModuleEmbed`
+> with read-scoped frame tickets and `ui-read` assertion; core-issued revocable anonymous module
+> share links (`IModuleShareLinks`, `/s/{token}`, anonymous `X-Dnc-Anonymous-Share` assertion and
+> SDK validator, audit/rate-limit/erasure/uninstall revocation); mobile direct-editing endpoint
+> `POST /api/v1/direct-editing/{moduleId}/{documentId}` with 15-minute frame ticket and documented
+> no-offline-editing. Core modules migrations (Postgres + SQL Server) added; core/SDK/Files/UI
+> builds pass; new manifest/ticket/share/availability/validator tests pass. Whiteboard handoff
+> updated in `docs/development/CLIENT_SERVER_MEDIATION_HANDOFF.md` companion repo doc.
+
+---
+
 > **Recent fix (2026-12-14, branch `fix/sync-client`):** **Module hosts no longer flap when a supervisor
 > thread-pool thread retires.** Linux `PR_SET_PDEATHSIG` is bound to the creating thread, so hosts
 > spawned by short-lived pool threads received `SIGTERM` while the core was alive and consumed

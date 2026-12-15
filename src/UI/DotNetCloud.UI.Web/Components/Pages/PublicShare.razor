@@ -1,16 +1,31 @@
 @page "/s/{Token}"
 @using DotNetCloud.Core.Authorization
+@using DotNetCloud.Core.Modules.ShareLinks
 @using DotNetCloud.Modules.Files.DTOs
 @using DotNetCloud.Modules.Files.Services
 @using Microsoft.AspNetCore.Authorization
 @attribute [AllowAnonymous]
 @inject IShareService ShareService
 @inject IFileService FileService
+@inject IModuleShareLinkService ModuleShareLinks
 
-<PageTitle>@(_node?.Name ?? "Shared File") - DotNetCloud</PageTitle>
+<PageTitle>@(_moduleSession?.ModuleName ?? _node?.Name ?? "Shared File") - DotNetCloud</PageTitle>
 
-<div class="public-share-page">
-    @if (_loading)
+<div class="public-share-page @(_moduleSession is not null ? "public-share-page-module" : null)">
+    @if (_moduleSession is not null)
+    {
+        <div class="public-share-module-shell">
+            <iframe class="public-share-module-frame"
+                    title="@_moduleSession.ModuleName shared content"
+                    src="@_moduleSession.FrameUrl"
+                    sandbox="allow-scripts allow-forms allow-modals"
+                    referrerpolicy="no-referrer"></iframe>
+        </div>
+        <div class="public-share-branding">
+            <span>Shared via <strong>DotNetCloud</strong></span>
+        </div>
+    }
+    else if (_loading)
     {
         <div class="public-share-card">
             <p class="text-muted">Loading shared file…</p>

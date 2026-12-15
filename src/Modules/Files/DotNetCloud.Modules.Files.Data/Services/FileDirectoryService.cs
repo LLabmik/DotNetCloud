@@ -76,6 +76,8 @@ public sealed class FileDirectoryService : IFileDirectory
                     : n.NodeType == FileNodeType.SymbolicLink ? "SymbolicLink"
                     : "File",
                 MimeType = n.MimeType,
+                ModuleId = n.ModuleId,
+                ExternalId = n.ExternalId,
                 Size = n.Size,
                 ParentId = n.ParentId
             })
@@ -109,6 +111,8 @@ public sealed class FileDirectoryService : IFileDirectory
                     : n.NodeType == FileNodeType.SymbolicLink ? "SymbolicLink"
                     : "File",
                 MimeType = n.MimeType,
+                ModuleId = n.ModuleId,
+                ExternalId = n.ExternalId,
                 Size = n.Size,
                 ParentId = n.ParentId
             })
@@ -128,7 +132,7 @@ public sealed class FileDirectoryService : IFileDirectory
             .FirstOrDefaultAsync(n => n.Id == fileNodeId && n.OwnerId == userId
                 && !n.IsDeleted && n.NodeType == FileNodeType.File, cancellationToken);
 
-        if (node is null)
+        if (node is null || node.IsModuleOwned)
             return null;
 
         try

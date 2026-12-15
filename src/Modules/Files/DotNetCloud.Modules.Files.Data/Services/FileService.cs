@@ -1,8 +1,10 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.DTOs.Search;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Events.Search;
+using DotNetCloud.Core.Modules.FileHandlers;
 using DotNetCloud.Core.SharedWithMe;
 using DotNetCloud.Modules.Files.Data;
 using DotNetCloud.Modules.Files.DTOs;
@@ -55,8 +57,9 @@ internal sealed class FileService : IFileService
     private readonly FileSystemOptions _fileSystemOptions;
     private readonly IShareAccessMembershipResolver? _shareAccessMembershipResolver;
     private readonly ISharedWithMeModuleRegistry? _sharedWithMe;
+    private readonly IModuleFileAvailabilityResolver? _moduleFileAvailability;
 
-    public FileService(FilesDbContext db, IEventBus eventBus, ILogger<FileService> logger, IPermissionService permissions, IDeviceContext deviceContext, IQuotaService quotaService, IOptions<FileSystemOptions> fileSystemOptions, ISyncChangeNotifier syncNotifier, IShareAccessMembershipResolver? shareAccessMembershipResolver = null, ISharedWithMeModuleRegistry? sharedWithMe = null)
+    public FileService(FilesDbContext db, IEventBus eventBus, ILogger<FileService> logger, IPermissionService permissions, IDeviceContext deviceContext, IQuotaService quotaService, IOptions<FileSystemOptions> fileSystemOptions, ISyncChangeNotifier syncNotifier, IShareAccessMembershipResolver? shareAccessMembershipResolver = null, ISharedWithMeModuleRegistry? sharedWithMe = null, IModuleFileAvailabilityResolver? moduleFileAvailability = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -68,6 +71,7 @@ internal sealed class FileService : IFileService
         _syncNotifier = syncNotifier;
         _shareAccessMembershipResolver = shareAccessMembershipResolver;
         _sharedWithMe = sharedWithMe;
+        _moduleFileAvailability = moduleFileAvailability;
     }
 
     /// <inheritdoc />
@@ -154,6 +158,208 @@ internal sealed class FileService : IFileService
     }
 
     /// <inheritdoc />
+    public async Task<FileNodeDto> CreateModuleFileAsync(
+        CreateModuleFileDto dto,
+        CallerContext caller,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        ArgumentNullException.ThrowIfNull(caller);
+
+        await MountedWriteAccessGuard.EnsureWritableFolderAsync(_db, dto.ParentId, cancellationToken);
+        ValidateFilenameCompatibility(dto.Name, _fileSystemOptions);
+
+        var moduleId = RequireBoundedToken(dto.ModuleId, nameof(dto.ModuleId), 200);
+        var externalId = RequireBoundedToken(dto.ExternalId, nameof(dto.ExternalId), 200);
+        var mimeType = RequireBoundedToken(dto.MimeType, nameof(dto.MimeType), 255);
+
+        string parentPath;
+        int parentDepth;
+        Guid ownerId;
+
+        if (dto.ParentId.HasValue)
+        {
+            var parent = await _db.FileNodes.FindAsync([dto.ParentId.Value], cancellationToken)
+                ?? throw new NotFoundException("FileNode", dto.ParentId.Value);
+
+            if (parent.NodeType != FileNodeType.Folder)
+                throw new Core.Errors.ValidationException("ParentId", "Parent must be a folder.");
+
+            await _permissions.RequirePermissionAsync(dto.ParentId.Value, caller, SharePermission.ReadWrite, cancellationToken);
+
+            parentPath = parent.MaterializedPath;
+            parentDepth = parent.Depth;
+            ownerId = parent.OwnerId;
+        }
+        else
+        {
+            parentPath = string.Empty;
+            parentDepth = -1;
+            ownerId = caller.UserId;
+        }
+
+        // Idempotent by (effective owner, module, external id): a module retrying after a timeout
+        // gets the stable node it already owns instead of a duplicate Files entry. The node owner
+        // is the parent folder's owner when created inside a shared folder, so the lookup must use
+        // that same effective owner rather than the caller.
+        var existing = await _db.FileNodes
+            .FirstOrDefaultAsync(
+                n => n.OwnerId == ownerId
+                     && n.ModuleId == moduleId
+                     && n.ExternalId == externalId,
+                cancellationToken);
+
+        if (existing is not null)
+        {
+            var changed = false;
+            if (!string.Equals(existing.Name, dto.Name, StringComparison.Ordinal))
+            {
+                existing.Name = dto.Name;
+                changed = true;
+            }
+
+            if (!string.Equals(existing.MimeType, mimeType, StringComparison.Ordinal))
+            {
+                existing.MimeType = mimeType;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                existing.UpdatedAt = DateTime.UtcNow;
+                await SyncCursorHelper.AssignNextSequenceAsync(_db, existing, existing.OwnerId, _syncNotifier, cancellationToken);
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+
+            return await EnrichDtoAsync(ToDto(existing), cancellationToken);
+        }
+
+        if (dto.ParentId.HasValue)
+        {
+            await ValidateNameUniqueAsync(dto.ParentId.Value, dto.Name, null, cancellationToken);
+        }
+        else
+        {
+            await ValidateRootNameUniqueAsync(caller.UserId, dto.Name, null, cancellationToken);
+        }
+
+        if (parentDepth + 1 >= MaxDepth)
+            throw new Core.Errors.ValidationException("Depth", $"Maximum folder depth of {MaxDepth} exceeded.");
+
+        var node = new FileNode
+        {
+            Name = dto.Name,
+            NodeType = FileNodeType.File,
+            MimeType = mimeType,
+            ModuleId = moduleId,
+            ExternalId = externalId,
+            ParentId = dto.ParentId,
+            OwnerId = ownerId,
+            Depth = parentDepth + 1,
+            Size = 0,
+            CurrentVersion = 1,
+            OriginatingDeviceId = _deviceContext.DeviceId
+        };
+        node.MaterializedPath = string.IsNullOrEmpty(parentPath)
+            ? $"/{node.Id}"
+            : $"{parentPath}/{node.Id}";
+
+        _db.FileNodes.Add(node);
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, node, node.OwnerId, _syncNotifier, cancellationToken);
+
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbExceptionClassifier.IsUniqueConstraintViolation(ex))
+        {
+            _db.ChangeTracker.Clear();
+            throw new Core.Errors.ValidationException("Name", $"A file named '{dto.Name}' already exists in this location.");
+        }
+
+        _logger.LogInformation(
+            "Module file node {NodeId} created for module {ModuleId}",
+            node.Id, LogSanitizer.Sanitize(moduleId));
+
+        await _eventBus.PublishAsync(new SearchIndexRequestEvent
+        {
+            EventId = Guid.CreateVersion7(),
+            CreatedAt = DateTime.UtcNow,
+            ModuleId = "files",
+            EntityId = node.Id.ToString(),
+            Action = SearchIndexAction.Index
+        }, caller, cancellationToken);
+
+        return await EnrichDtoAsync(ToDto(node), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<FileNodeDto> UpdateModuleFileAsync(
+        Guid nodeId,
+        UpdateModuleFileDto dto,
+        CallerContext caller,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        ArgumentNullException.ThrowIfNull(caller);
+
+        await MountedWriteAccessGuard.EnsureWritableNodeAsync(_db, nodeId, cancellationToken);
+
+        var node = await _db.FileNodes.FindAsync([nodeId], cancellationToken)
+            ?? throw new NotFoundException("FileNode", nodeId);
+
+        await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.ReadWrite, cancellationToken);
+
+        if (!string.Equals(node.ModuleId, dto.ModuleId, StringComparison.Ordinal))
+        {
+            // A module may only update nodes it owns; do not leak another module's association.
+            throw new Core.Errors.ValidationException("ModuleId", "The node is not owned by this module.");
+        }
+
+        if (dto.Name is not null)
+        {
+            ValidateFilenameCompatibility(dto.Name, _fileSystemOptions);
+            if (node.ParentId.HasValue)
+                await ValidateNameUniqueAsync(node.ParentId.Value, dto.Name, nodeId, cancellationToken);
+            else
+                await ValidateRootNameUniqueAsync(node.OwnerId, dto.Name, nodeId, cancellationToken);
+
+            node.Name = dto.Name;
+        }
+
+        if (dto.MimeType is not null)
+        {
+            node.MimeType = RequireBoundedToken(dto.MimeType, nameof(dto.MimeType), 255);
+        }
+
+        if (dto.ExternalId is not null)
+        {
+            node.ExternalId = RequireBoundedToken(dto.ExternalId, nameof(dto.ExternalId), 200);
+        }
+
+        node.UpdatedAt = DateTime.UtcNow;
+        await SyncCursorHelper.AssignNextSequenceAsync(_db, node, node.OwnerId, _syncNotifier, cancellationToken);
+        await _db.SaveChangesAsync(cancellationToken);
+
+        return await EnrichDtoAsync(ToDto(node), cancellationToken);
+    }
+
+    private static string RequireBoundedToken(string value, string field, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maxLength)
+        {
+            throw new Core.Errors.ValidationException(field, $"{field} must be a non-empty value of at most {maxLength} characters.");
+        }
+
+        if (value.Any(ch => char.IsControl(ch)))
+        {
+            throw new Core.Errors.ValidationException(field, $"{field} must not contain control characters.");
+        }
+
+        return value.Trim();
+    }
+
+    /// <inheritdoc />
     public async Task<FileNodeDto?> GetNodeAsync(Guid nodeId, CallerContext caller, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(caller);
@@ -179,7 +385,7 @@ internal sealed class FileService : IFileService
             ? await _db.FileNodes.CountAsync(n => n.ParentId == nodeId, cancellationToken)
             : 0;
 
-        return ToDto(node, childCount);
+        return await EnrichDtoAsync(ToDto(node, childCount), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -203,7 +409,9 @@ internal sealed class FileService : IFileService
 
         var childCounts = await GetChildCountsAsync(children, cancellationToken);
         var subtreeSizes = await GetSubtreeSizesAsync(children, cancellationToken);
-        return children.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList();
+        return await EnrichListAsync(
+            children.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList(),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -221,8 +429,9 @@ internal sealed class FileService : IFileService
 
         var childCounts = await GetChildCountsAsync(roots, cancellationToken);
         var subtreeSizes = await GetSubtreeSizesAsync(roots, cancellationToken);
-
-        var result = roots.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList();
+        var result = await EnrichListAsync(
+            roots.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList(),
+            cancellationToken);
         result.Insert(0, await CreateDotNetCloudRootDtoAsync(caller, cancellationToken));
         return result;
     }
@@ -266,7 +475,9 @@ internal sealed class FileService : IFileService
 
         var childCounts = await GetChildCountsAsync(nodes, cancellationToken);
         var subtreeSizes = await GetSubtreeSizesAsync(nodes, cancellationToken);
-        return nodes.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList();
+        return await EnrichListAsync(
+            nodes.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList(),
+            cancellationToken);
     }
 
     /// <summary>
@@ -329,7 +540,9 @@ internal sealed class FileService : IFileService
 
         var childCounts = await GetChildCountsAsync(nodes, cancellationToken);
         var subtreeSizes = await GetSubtreeSizesAsync(nodes, cancellationToken);
-        return nodes.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList();
+        return await EnrichListAsync(
+            nodes.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList(),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -398,6 +611,17 @@ internal sealed class FileService : IFileService
         await _db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Node {NodeId} renamed to '{Name}' by {UserId}", nodeId, dto.Name, caller.UserId);
+
+        if (node.IsModuleOwned)
+        {
+            await _eventBus.PublishAsync(new ModuleFileRenamedEvent
+            {
+                FileNodeId = node.Id,
+                ModuleId = node.ModuleId!,
+                ExternalId = node.ExternalId!,
+                Name = node.Name,
+            }, caller, cancellationToken);
+        }
 
         await _eventBus.PublishAsync(new SearchIndexRequestEvent
         {
@@ -524,6 +748,13 @@ internal sealed class FileService : IFileService
             .AsNoTracking()
             .FirstOrDefaultAsync(n => n.Id == nodeId, cancellationToken)
             ?? throw new NotFoundException("FileNode", nodeId);
+
+        if (source.IsModuleOwned)
+        {
+            throw new Core.Errors.ValidationException(
+                "Copy",
+                "Module-owned files cannot be copied from Files; duplicate the item in the owning module.");
+        }
 
         await _permissions.RequirePermissionAsync(nodeId, caller, SharePermission.Read, cancellationToken);
 
@@ -671,6 +902,16 @@ internal sealed class FileService : IFileService
             Action = SearchIndexAction.Remove
         }, caller, cancellationToken);
 
+        if (node.IsModuleOwned)
+        {
+            await _eventBus.PublishAsync(new ModuleFileDeletedEvent
+            {
+                FileNodeId = node.Id,
+                ModuleId = node.ModuleId!,
+                ExternalId = node.ExternalId!,
+            }, caller, cancellationToken);
+        }
+
         _logger.LogInformation("Node {NodeId} soft-deleted by {UserId}", nodeId, caller.UserId);
     }
 
@@ -706,7 +947,7 @@ internal sealed class FileService : IFileService
             .OrderBy(n => n.Name)
             .ToListAsync(cancellationToken);
 
-        return favorites.Select(n => ToDto(n)).ToList();
+        return await EnrichListAsync(favorites.Select(n => ToDto(n)).ToList(), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -736,7 +977,7 @@ internal sealed class FileService : IFileService
 
         return new PagedResult<FileNodeDto>
         {
-            Items = items.Select(n => ToDto(n)).ToList(),
+            Items = await EnrichListAsync(items.Select(n => ToDto(n)).ToList(), cancellationToken),
             TotalCount = totalCount,
             Page = page,
             PageSize = pageSize
@@ -759,7 +1000,7 @@ internal sealed class FileService : IFileService
             .Take(count)
             .ToListAsync(cancellationToken);
 
-        return nodes.Select(n => ToDto(n)).ToList();
+        return await EnrichListAsync(nodes.Select(n => ToDto(n)).ToList(), cancellationToken);
     }
 
     private async Task ValidateNameUniqueAsync(Guid parentId, string name, Guid? excludeId, CancellationToken cancellationToken)
@@ -1810,12 +2051,70 @@ internal sealed class FileService : IFileService
             VirtualRelativePath = relativePath,
         };
 
+    private async Task<FileNodeDto> EnrichDtoAsync(FileNodeDto dto, CancellationToken cancellationToken)
+    {
+        if (_moduleFileAvailability is null || dto.IsVirtual)
+        {
+            return dto;
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.ModuleId))
+        {
+            var availability = await _moduleFileAvailability.ResolveAsync(
+                dto.ModuleId,
+                dto.MimeType,
+                dto.ExternalId ?? string.Empty,
+                cancellationToken);
+
+            return dto with
+            {
+                ModuleAvailability = availability.State.ToString(),
+                ModuleDisplayName = availability.ModuleName,
+                ModuleAvailabilityMessage = availability.Message,
+                ModuleOpenUrl = availability.IsOpenable ? availability.OpenUrl : null,
+            };
+        }
+
+        if (!string.Equals(dto.NodeType, "File", StringComparison.Ordinal))
+        {
+            return dto;
+        }
+
+        var handler = await _moduleFileAvailability.FindHandlerAsync(
+            dto.MimeType,
+            dto.Name,
+            dto.Id.ToString(),
+            cancellationToken);
+
+        return handler is null
+            ? dto
+            : dto with
+            {
+                OpenWithModuleId = handler.ModuleId,
+                OpenWithModuleName = handler.ModuleName,
+                OpenWithUrl = handler.OpenUrl,
+            };
+    }
+
+    private async Task<List<FileNodeDto>> EnrichListAsync(IReadOnlyList<FileNodeDto> dtos, CancellationToken cancellationToken)
+    {
+        var result = new List<FileNodeDto>(dtos.Count);
+        foreach (var dto in dtos)
+        {
+            result.Add(await EnrichDtoAsync(dto, cancellationToken));
+        }
+
+        return result;
+    }
+
     private static FileNodeDto ToDto(FileNode node, int? childCount = null, long? totalSize = null) => new()
     {
         Id = node.Id,
         Name = node.Name,
         NodeType = node.NodeType.ToString(),
         MimeType = node.MimeType,
+        ModuleId = node.ModuleId,
+        ExternalId = node.ExternalId,
         Size = node.Size,
         TotalSize = totalSize ?? 0,
         ParentId = node.ParentId,

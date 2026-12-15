@@ -18,6 +18,12 @@ public sealed record FileNodeInfo
     /// <summary>MIME content type (null for folders).</summary>
     public string? MimeType { get; init; }
 
+    /// <summary>Owning module id for a module-owned file node, or null for an ordinary file.</summary>
+    public string? ModuleId { get; init; }
+
+    /// <summary>The owning module's identifier for the referenced record.</summary>
+    public string? ExternalId { get; init; }
+
     /// <summary>File size in bytes (0 for folders).</summary>
     public long Size { get; init; }
 

@@ -233,17 +233,25 @@ the drive — reaches them through the core, never through another module:
 
 ```proto
 rpc ListFiles (ListFilesRequest) returns (ListFilesResponse);        // IFileDirectory, files:read
+rpc GetFileInfo (GetFileInfoRequest) returns (GetFileInfoResponse);  // IFileDirectory, files:read
 rpc DownloadFile (DownloadFileRequest) returns (stream FileContentChunk); // IFileDirectory, files:read
 rpc UploadFile (stream UploadFileRequest) returns (UploadFileResponse);   // IFileWriter, files:write
 rpc DeleteFile (DeleteFileRequest) returns (DeleteFileResponse);     // IFileWriter, files:write
 rpc CreateFolder (CreateFolderRequest) returns (CreateFolderResponse);    // IFileWriter, files:write
+rpc CreateModuleFile (CreateModuleFileRequest) returns (CreateModuleFileResponse); // IFileWriter, files:write
+rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse); // IFileWriter, files:write
+rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFileShareResponse); // IFileWriter, files:write
+rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse); // IFileWriter, files:write
 ```
 
 REST facade: `GET /internal/moduleapi/v1/files?parentId=`,
+`GET /internal/moduleapi/v1/files/{nodeId}` (node metadata; `found = false` for unknown/not-owned),
 `GET /internal/moduleapi/v1/files/{nodeId}/content`,
 `POST /internal/moduleapi/v1/files?parentId=&fileName=&contentType=` (the request body is the content),
-`DELETE /internal/moduleapi/v1/files/{nodeId}` and
-`POST /internal/moduleapi/v1/files/folders?parentId=&name=`.
+`DELETE /internal/moduleapi/v1/files/{nodeId}`,
+`POST /internal/moduleapi/v1/files/folders?parentId=&name=`,
+`POST/DELETE /internal/moduleapi/v1/files/module-files/{nodeId}/shares` (module-managed `User`/`Team`/`Group`
+Files shares on the acting user's node; a module-owned node must belong to the calling module).
 
 **Why it is brokered rather than direct.** A module may not dial another module's socket, read its
 schema or hold its credential (§4.1 of the sandbox plan). The core calls the Files module over the
@@ -430,8 +438,9 @@ The user identity reaches the module exactly as it does for the REST API plane: 
 
 ### 10.2 The iframe itself
 
-`ModuleAppHost` frames the module with `sandbox="allow-scripts allow-forms allow-popups allow-modals"`
-— deliberately **without** `allow-same-origin`. The document therefore has an opaque origin:
+`ModuleAppHost` frames the module with
+`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` — deliberately
+**without** `allow-same-origin`. The document therefore has an opaque origin:
 
 - It cannot read core cookies, `localStorage`, the DOM, or core storage.
 - It cannot read the response of anything it fetches from the core. It **can** read its own module's
@@ -459,6 +468,23 @@ origin, it just cannot read the responses. Two controls apply:
    frame are cross-site, so the cookie is not attached to them at all.
 2. The proxy strips the cookie before forwarding, so a module backend never holds a core session even
    when the request carried one.
+
+**Multipart POSTs.** Module endpoints that call `.DisableAntiforgery()` (for example multipart
+upload handlers) are **not** relying on a module-issued CSRF cookie or token. The CSRF boundary for
+proxied module requests is the frame credential the core proxy requires: the `dnc-frame-ticket`
+header (or the anonymous share ticket / `X-Dnc-Anonymous-Share` assertion), which an opaque-origin
+cross-site page cannot obtain. A cookie-only cross-origin POST without a ticket is rejected by the
+proxy with 401 (unauthenticated) or 403 (read-only frame attempting a non-GET/HEAD method); the
+proxy never forwards `Cookie`, `Authorization` or `dnc-frame-ticket` to the module. Proxy regression
+tests cover cookie-only rejection and ticket-bearing acceptance.
+
+**Read-only frames and SignalR.** A read-scoped embed ticket (`ui-read`) or anonymous share viewer
+may issue `GET`, `HEAD`, and `POST` **only** to a SignalR hub negotiate path (path ending in
+`/negotiate`). Every other non-GET/HEAD request is refused with 403 at the proxy. Negotiate returns
+connection information only; because the proxy cannot inspect WebSocket frames, the module **must**
+enforce read-only semantics on hub methods for `ui-read` / anonymous-share principals (reject every
+state-changing hub method, do not create write subscriptions) and must cap/rate-limit read-only
+viewer connections.
 
 What is **not** covered: a module's own server-side code, once it holds a scoped assertion, can call
 the core API as that user for the scopes it has consented to. That is the consent model, not a UI

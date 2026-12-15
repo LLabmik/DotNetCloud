@@ -102,12 +102,18 @@ public class ModuleAppProxyTests
         var transformer = new ModuleAppProxyTransformer(ModuleId, keyRing);
         var context = CreateContext(Guid.CreateVersion7());
         context.Request.Host = new HostString("cloud.example.com");
+        context.Request.Headers["X-Forwarded-Proto"] = "http";
+        context.Request.Headers["X-Forwarded-Host"] = "evil.example";
+        context.Request.Headers["X-Forwarded-For"] = "203.0.113.7";
 
         var proxyRequest = new HttpRequestMessage(HttpMethod.Get, "http://localhost/");
         await transformer.TransformRequestAsync(context, proxyRequest, "http://localhost", CancellationToken.None);
 
         Assert.AreEqual("https", proxyRequest.Headers.GetValues("X-Forwarded-Proto").Single());
         Assert.AreEqual("cloud.example.com", proxyRequest.Headers.GetValues("X-Forwarded-Host").Single());
+        Assert.IsFalse(
+            proxyRequest.Headers.Contains("X-Forwarded-For"),
+            "a client-supplied forwarding chain must not reach the module");
     }
 
     [TestMethod]
@@ -205,8 +211,8 @@ public class ModuleAppProxyTests
     public void Apply_AllowsTheOpaqueFrameOriginSoTheFrameCanReadItsOwnApi()
     {
         // The frame is sandboxed without allow-same-origin, so its document's origin is opaque and
-        // every fetch it makes is cross-origin. Without these two headers the module's own API
-        // responses are unreadable and the UI is dead on arrival.
+        // every fetch it makes is cross-origin. The ticket header authenticates the call; the
+        // `null` origin must not be combined with `Access-Control-Allow-Credentials`.
         var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK);
 
         ModuleAppResponsePolicy.Apply(response.Headers);
@@ -214,7 +220,101 @@ public class ModuleAppProxyTests
         Assert.AreEqual(
             ModuleAppResponsePolicy.CrossOriginFrameOrigin,
             response.Headers.GetValues("Access-Control-Allow-Origin").Single());
-        Assert.AreEqual("true", response.Headers.GetValues("Access-Control-Allow-Credentials").Single());
+        Assert.IsFalse(
+            response.Headers.Contains("Access-Control-Allow-Credentials"),
+            "Access-Control-Allow-Origin: null must not advertise credentialed CORS");
+    }
+
+    [TestMethod]
+    public void ApplyPreflight_DoesNotAdvertiseCredentialedCors()
+    {
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        ModuleAppResponsePolicy.ApplyPreflight(response.Headers);
+
+        Assert.AreEqual(
+            ModuleAppResponsePolicy.CrossOriginFrameOrigin,
+            response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.IsFalse(response.Headers.Contains("Access-Control-Allow-Credentials"));
+
+        var headers = new HeaderDictionary();
+        ModuleAppResponsePolicy.ApplyPreflight(headers);
+
+        Assert.AreEqual(ModuleAppResponsePolicy.CrossOriginFrameOrigin, headers["Access-Control-Allow-Origin"].ToString());
+        Assert.IsFalse(headers.ContainsKey("Access-Control-Allow-Credentials"));
+    }
+
+    [TestMethod]
+    public void IsReadOnlyFrameMethod_AllowsOnlyGetAndHead()
+    {
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Get));
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Head));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Post));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Put));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Patch));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Delete));
+    }
+
+    [TestMethod]
+    public void IsTunnelRequest_ConnectRequest_ReturnsTrue()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Connect;
+
+        Assert.IsTrue(ModuleAppProxy.IsTunnelRequest(context));
+    }
+
+    [TestMethod]
+    public void IsTunnelRequest_GetRequest_ReturnsFalse()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+
+        Assert.IsFalse(ModuleAppProxy.IsTunnelRequest(context));
+    }
+
+    [TestMethod]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate")]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate/")]
+    [DataRow("/apps/vendor.receipts/negotiate")]
+    public void IsReadOnlyFrameMethod_HubNegotiatePost_IsAllowed(string path)
+    {
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Post, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Put, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Patch, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Delete, new PathString(path)));
+    }
+
+    [TestMethod]
+    [DataRow("/apps/vendor.receipts/api/items")]
+    [DataRow("/apps/vendor.receipts/hubs/board")]
+    [DataRow("/apps/vendor.receipts/hubs/board/send")]
+    [DataRow("/apps/vendor.receipts/hubs/board/negotiate-other")]
+    public void IsReadOnlyFrameMethod_OtherPost_IsDenied(string path)
+    {
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Post, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Put, new PathString(path)));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFrameMethod(HttpMethods.Delete, new PathString(path)));
+    }
+
+    [TestMethod]
+    public void IsReadOnlyFramePrincipal_ReadScopedTicketAndShareViewer_AreReadOnly()
+    {
+        var readPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ModuleAppProxy.FrameTicketScopeClaim, DotNetCloud.Core.Modules.Ui.ModuleFrameScopes.Read),
+        ], authenticationType: "DncModuleFrameTicket"));
+        var uiPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ModuleAppProxy.FrameTicketScopeClaim, DotNetCloud.Core.Modules.Ui.ModuleFrameScopes.Ui),
+        ], authenticationType: "DncModuleFrameTicket"));
+        var sharePrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ModuleAppProxy.ShareIdClaim, Guid.CreateVersion7().ToString())],
+            authenticationType: ModuleAppProxy.ShareTicketAuthType));
+
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFramePrincipal(readPrincipal));
+        Assert.IsTrue(ModuleAppProxy.IsReadOnlyFramePrincipal(sharePrincipal));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFramePrincipal(uiPrincipal));
+        Assert.IsFalse(ModuleAppProxy.IsReadOnlyFramePrincipal(null));
     }
 
     [TestMethod]
@@ -498,6 +598,53 @@ public class ModuleAppProxyTests
 
         Assert.IsFalse(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
         Assert.IsFalse(context.User.Identity?.IsAuthenticated ?? false);
+    }
+
+    [TestMethod]
+    public async Task TryAdoptFrameTicket_CookieOnlyPostWithoutTicket_IsRejected()
+    {
+        var service = CreateTicketService();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = $"/apps/{ModuleId}/api/items";
+        context.Request.Headers.Cookie = ".AspNetCore.Identity.Application=session";
+
+        Assert.IsFalse(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
+        Assert.IsFalse(context.User.Identity?.IsAuthenticated ?? false);
+    }
+
+    [TestMethod]
+    public async Task TryAdoptFrameTicket_TicketBearingPost_IsAcceptedAndCookieNotForwarded()
+    {
+        var service = CreateTicketService();
+        var userId = Guid.CreateVersion7();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
+        };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = $"/apps/{ModuleId}/api/items";
+        context.Request.Headers.Cookie = ".AspNetCore.Identity.Application=session";
+        context.Request.Headers[ModuleAppProxy.FrameTicketHeader] = service.Issue(userId, ModuleId);
+
+        Assert.IsTrue(await ModuleAppProxy.TryAdoptFrameTicketAsync(context, ModuleId, service));
+        Assert.AreEqual(userId.ToString(), context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+
+        using var keyRing = new ModuleAssertionKeyRing();
+        var transformer = new ModuleAppProxyTransformer(ModuleId, keyRing);
+        var proxyRequest = new HttpRequestMessage(HttpMethod.Post, "http://localhost/api/items");
+        await transformer.TransformRequestAsync(context, proxyRequest, "http://localhost", CancellationToken.None);
+
+        Assert.IsFalse(proxyRequest.Headers.Contains("Cookie"), "cookies must never reach the module");
+        Assert.IsFalse(
+            proxyRequest.Headers.Contains(ModuleAppProxy.FrameTicketHeader),
+            "the frame ticket is a core-proxy credential and is never forwarded");
+        Assert.IsTrue(
+            proxyRequest.Headers.Contains(ModuleIdentityMetadata.UserAssertionHeader),
+            "the adopted principal is forwarded as a core-minted assertion");
     }
 
     [TestMethod]
