@@ -171,8 +171,8 @@ internal static class SupervisorServiceExtensions
         // Module store client + package installer (B3). A local feed directory or an explicit
         // .dncpkg file by default; setting Modules:Store:IndexUrl switches the client to the remote
         // signed index (module store) without changing the installer or the admin API. The provider
-        // layers the admin-editable store URL (SystemSettings) on top of that configuration and is
-        // re-read at operation time, so saving a URL on /admin/settings needs no restart.
+        // fixes the effective store index URL to the official module store; the SystemSettings row
+        // is read-only and previously stored values never take effect.
         services.AddOptions<ModuleStoreOptions>()
             .BindConfiguration(ModuleStoreOptions.SectionName)
             // Run the pin check once at startup: a mistyped pin otherwise only shows up as a
@@ -182,10 +182,7 @@ internal static class SupervisorServiceExtensions
         // fails closed with a generic "signature does not verify" message (S-10).
         services.AddSingleton<IValidateOptions<ModuleStoreOptions>, ModuleStoreOptionsValidator>();
         services.AddHttpClient();
-        services.AddSingleton(sp => new ModuleStoreSettingsProvider(
-            sp.GetRequiredService<IDbContextFactory>(),
-            sp.GetService<TimeProvider>() ?? TimeProvider.System,
-            sp.GetRequiredService<ILogger<ModuleStoreSettingsProvider>>()));
+        services.AddSingleton<ModuleStoreSettingsProvider>();
         services.AddSingleton<IModuleStoreService>(ModuleStoreServiceFactory.Create);
         services.AddSingleton<IModuleInstallRunner, SupervisorModuleInstallRunner>();
         services.AddScoped<IModulePackageInstaller, ModulePackageInstaller>();

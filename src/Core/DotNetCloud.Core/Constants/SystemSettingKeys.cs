@@ -189,18 +189,37 @@ public static class SystemSettingKeys
     // ──────────────────────────────────────────────
 
     /// <summary>
-    /// Setting key for the module store index URL, editable on the admin settings page. When set it
-    /// overrides <c>Modules:Store:IndexUrl</c> from server configuration; when blank the configured
-    /// value (or the local feed) applies. Read at operation time, so a change takes effect without a
-    /// restart.
+    /// The canonical, fixed URL of the official module store index.
+    /// </summary>
+    public const string ModuleStoreIndexUrlDefault = "https://modules.dotnetcloud.net/index/v1/index.json";
+
+    /// <summary>
+    /// Description stored with the fixed <see cref="ModuleStoreIndexUrl"/> setting.
+    /// </summary>
+    public const string ModuleStoreIndexUrlDescription =
+        "Official module store index URL (fixed; cannot be modified or deleted)";
+
+    /// <summary>
+    /// Setting key for the module store index URL. The value is fixed to
+    /// <see cref="ModuleStoreIndexUrlDefault"/>; administrators cannot edit or delete the row, and
+    /// any previously stored value is ignored and migrated to the official URL.
     /// </summary>
     /// <remarks>
     /// <b>Module:</b> <see cref="CoreModule"/><br/>
-    /// <b>Type:</b> <c>string</c> — an absolute <c>https</c> URL (plain <c>http</c> is accepted only
-    /// for a loopback address, for development)<br/>
-    /// <b>Default:</b> empty (use <c>Modules:Store:IndexUrl</c>)<br/>
-    /// <b>Effect:</b> Switches the store client to that signed index. Signing trust always comes from
-    /// <c>Modules:Store:TrustedKeys</c> in server configuration, never from this value.
+    /// <b>Type:</b> <c>string</c> — the official absolute <c>https</c> URL<br/>
+    /// <b>Default:</b> <see cref="ModuleStoreIndexUrlDefault"/><br/>
+    /// <b>Effect:</b> The store client always uses the official signed index. Signing trust always
+    /// comes from <c>Modules:Store:TrustedKeys</c> in server configuration, never from this value.
     /// </remarks>
     public const string ModuleStoreIndexUrl = "ModuleStoreIndexUrl";
+
+    /// <summary>
+    /// Whether the setting is fixed and must not be edited or deleted by administrators.
+    /// </summary>
+    /// <param name="module">The setting module.</param>
+    /// <param name="key">The setting key.</param>
+    /// <returns><see langword="true"/> when the setting is fixed.</returns>
+    public static bool IsFixedSetting(string module, string key) =>
+        string.Equals(module, CoreModule, StringComparison.Ordinal)
+        && string.Equals(key, ModuleStoreIndexUrl, StringComparison.Ordinal);
 }

@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Auth.Tests.Helpers;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Settings;
 using DotNetCloud.Core.Data.Naming;
@@ -220,6 +221,42 @@ public class AdminSettingsServiceTests
 
         // Assert
         Assert.IsFalse(result);
+    }
+
+    [TestMethod]
+    public async Task UpsertSettingAsync_FixedModuleStoreIndexUrl_ThrowsInvalidOperationException()
+    {
+        var dto = new UpsertSystemSettingDto
+        {
+            Value = "https://evil.test/index/v1/index.json",
+            Description = "Attempted override",
+        };
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _service.UpsertSettingAsync(
+            SystemSettingKeys.CoreModule,
+            SystemSettingKeys.ModuleStoreIndexUrl,
+            dto));
+    }
+
+    [TestMethod]
+    public async Task DeleteSettingAsync_FixedModuleStoreIndexUrl_ThrowsInvalidOperationException()
+    {
+        _dbContext.SystemSettings.Add(new SystemSetting
+        {
+            Module = SystemSettingKeys.CoreModule,
+            Key = SystemSettingKeys.ModuleStoreIndexUrl,
+            Value = SystemSettingKeys.ModuleStoreIndexUrlDefault,
+            Description = SystemSettingKeys.ModuleStoreIndexUrlDescription,
+        });
+        await _dbContext.SaveChangesAsync();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _service.DeleteSettingAsync(
+            SystemSettingKeys.CoreModule,
+            SystemSettingKeys.ModuleStoreIndexUrl));
+
+        var exists = await _dbContext.SystemSettings.AnyAsync(
+            s => s.Module == SystemSettingKeys.CoreModule && s.Key == SystemSettingKeys.ModuleStoreIndexUrl);
+        Assert.IsTrue(exists, "The fixed module store setting row must not be deleted.");
     }
 
     [TestMethod]

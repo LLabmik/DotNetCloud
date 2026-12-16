@@ -5,23 +5,22 @@ using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.Modules.Store;
 using DotNetCloud.ModulePackaging;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotNetCloud.Core.Server.Tests.Packaging;
 
 /// <summary>
-/// Tests for the admin-editable module store URL: the effective options layer the
-/// <c>dotnetcloud.core</c>/<c>ModuleStoreIndexUrl</c> setting over <c>Modules:Store:IndexUrl</c>,
-/// and the store client re-resolves its source so a saved URL applies without a restart.
+/// Tests for the fixed module store URL: the provider always uses the official index URL, a
+/// previously stored <c>dotnetcloud.core</c>/<c>ModuleStoreIndexUrl</c> row never takes effect, and
+/// the store client resolves that fixed source.
 /// </summary>
 [TestClass]
 public class ModuleStoreSettingsProviderTests
 {
+    private const string OfficialUrl = SystemSettingKeys.ModuleStoreIndexUrlDefault;
     private const string ConfiguredUrl = "https://configured.test/index/v1/index.json";
     private const string AdminUrl = "https://admin.test/index/v1/index.json";
 
     private TestDbContextFactory _dbFactory = null!;
-    private FakeTimeProvider _time = null!;
 
     [TestInitialize]
     public void Setup()
@@ -31,11 +30,9 @@ public class ModuleStoreSettingsProviderTests
             .Options;
 
         _dbFactory = new TestDbContextFactory(options);
-        _time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 14, 0, 0, 0, TimeSpan.Zero));
     }
 
-    private ModuleStoreSettingsProvider CreateProvider() =>
-        new(_dbFactory, _time, NullLogger<ModuleStoreSettingsProvider>.Instance);
+    private static ModuleStoreSettingsProvider CreateProvider() => new();
 
     private async Task SetAdminUrlAsync(string value)
     {
@@ -69,83 +66,54 @@ public class ModuleStoreSettingsProviderTests
         new() { IndexUrl = ConfiguredUrl };
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_NoAdminRow_UsesConfiguredIndexUrl()
+    public async Task GetEffectiveOptionsAsync_NoAdminRow_UsesOfficialIndexUrl()
     {
         var effective = await CreateProvider().GetEffectiveOptionsAsync(ConfiguredOptions());
 
-        Assert.AreEqual(ConfiguredUrl, effective.IndexUrl);
+        Assert.AreEqual(OfficialUrl, effective.IndexUrl);
     }
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_AdminRowOverridesConfiguredIndexUrl()
+    public async Task GetEffectiveOptionsAsync_PreviouslyStoredAdminRow_IsIgnoredAndOfficialUrlUsed()
     {
         await SetAdminUrlAsync(AdminUrl);
 
         var effective = await CreateProvider().GetEffectiveOptionsAsync(ConfiguredOptions());
 
-        Assert.AreEqual(AdminUrl, effective.IndexUrl);
+        Assert.AreEqual(OfficialUrl, effective.IndexUrl);
     }
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_BlankAdminRow_FallsBackToConfiguredIndexUrl()
+    public async Task GetEffectiveOptionsAsync_BlankAdminRow_UsesOfficialIndexUrl()
     {
         await SetAdminUrlAsync("   ");
 
         var effective = await CreateProvider().GetEffectiveOptionsAsync(ConfiguredOptions());
 
-        Assert.AreEqual(ConfiguredUrl, effective.IndexUrl);
+        Assert.AreEqual(OfficialUrl, effective.IndexUrl);
     }
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_InvalidAdminUrl_FallsBackToConfiguredIndexUrl()
+    public async Task GetEffectiveOptionsAsync_ConfiguredIndexUrl_IsReplacedByOfficialUrl()
     {
-        // Plain http on a non-loopback host is refused by the store client, so it must not be
-        // selected as the effective source either.
-        await SetAdminUrlAsync("http://store.test/index/v1/index.json");
-
         var effective = await CreateProvider().GetEffectiveOptionsAsync(ConfiguredOptions());
 
-        Assert.AreEqual(ConfiguredUrl, effective.IndexUrl);
+        Assert.AreEqual(OfficialUrl, effective.IndexUrl);
     }
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_AdminOverride_DoesNotMutateConfiguredOptions()
+    public async Task GetEffectiveOptionsAsync_FixedIndexUrl_DoesNotMutateConfiguredOptions()
     {
-        await SetAdminUrlAsync(AdminUrl);
         var configured = ConfiguredOptions();
 
         var effective = await CreateProvider().GetEffectiveOptionsAsync(configured);
 
-        Assert.AreEqual(AdminUrl, effective.IndexUrl);
+        Assert.AreEqual(OfficialUrl, effective.IndexUrl);
         Assert.AreEqual(ConfiguredUrl, configured.IndexUrl);
     }
 
     [TestMethod]
-    public async Task GetEffectiveOptionsAsync_WithinCacheDuration_DoesNotReReadTheRow()
-    {
-        var provider = CreateProvider();
-        Assert.AreEqual(ConfiguredUrl, (await provider.GetEffectiveOptionsAsync(ConfiguredOptions())).IndexUrl);
-
-        await SetAdminUrlAsync(AdminUrl);
-        _time.Advance(ModuleStoreSettingsProvider.CacheDuration - TimeSpan.FromSeconds(1));
-
-        Assert.AreEqual(ConfiguredUrl, (await provider.GetEffectiveOptionsAsync(ConfiguredOptions())).IndexUrl);
-    }
-
-    [TestMethod]
-    public async Task GetEffectiveOptionsAsync_AfterCacheDuration_PicksUpTheAdminUrl()
-    {
-        var provider = CreateProvider();
-        Assert.AreEqual(ConfiguredUrl, (await provider.GetEffectiveOptionsAsync(ConfiguredOptions())).IndexUrl);
-
-        await SetAdminUrlAsync(AdminUrl);
-        _time.Advance(ModuleStoreSettingsProvider.CacheDuration + TimeSpan.FromSeconds(1));
-
-        Assert.AreEqual(AdminUrl, (await provider.GetEffectiveOptionsAsync(ConfiguredOptions())).IndexUrl);
-    }
-
-    [TestMethod]
-    public async Task ConfiguredModuleStoreService_AdminOverride_SwitchesSourceWithoutRestart()
+    public async Task ConfiguredModuleStoreService_StoredRowChange_KeepsOfficialSource()
     {
         var provider = CreateProvider();
         var service = new ConfiguredModuleStoreService(
@@ -153,16 +121,14 @@ public class ModuleStoreSettingsProviderTests
             provider,
             ConfiguredOptions());
 
-        Assert.AreEqual(ConfiguredUrl, service.SourceId);
+        Assert.AreEqual(OfficialUrl, service.SourceId);
         await service.ListPackagesAsync();
-        Assert.AreEqual(ConfiguredUrl, service.SourceId);
+        Assert.AreEqual(OfficialUrl, service.SourceId);
 
         await SetAdminUrlAsync(AdminUrl);
-        _time.Advance(ModuleStoreSettingsProvider.CacheDuration + TimeSpan.FromSeconds(1));
-
         await service.ListPackagesAsync();
 
-        Assert.AreEqual(AdminUrl, service.SourceId);
+        Assert.AreEqual(OfficialUrl, service.SourceId);
         Assert.AreEqual(ModuleStoreSourceKind.RemoteIndex, service.SourceKind);
     }
 
@@ -181,7 +147,6 @@ public class ModuleStoreSettingsProviderTests
             ConfiguredOptions());
 
         await service.ListPackagesAsync();
-        _time.Advance(ModuleStoreSettingsProvider.CacheDuration + TimeSpan.FromSeconds(1));
         await service.ResolveAsync("org.example");
 
         Assert.AreEqual(1, builds, "An unchanged source must not rebuild the store client (index caches stay warm).");
@@ -226,16 +191,5 @@ public class ModuleStoreSettingsProviderTests
         public DatabaseProvider Provider => DatabaseProvider.PostgreSQL;
 
         public ITableNamingStrategy NamingStrategy => _namingStrategy;
-    }
-
-    private sealed class FakeTimeProvider : TimeProvider
-    {
-        private DateTimeOffset _utcNow;
-
-        public FakeTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
-
-        public override DateTimeOffset GetUtcNow() => _utcNow;
-
-        public void Advance(TimeSpan delta) => _utcNow += delta;
     }
 }

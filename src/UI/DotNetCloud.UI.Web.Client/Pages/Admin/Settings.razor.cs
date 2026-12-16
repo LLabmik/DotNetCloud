@@ -57,11 +57,8 @@ public partial class Settings : ComponentBase
     private int _presenceIdleMinutes = PresenceIdleMinutesDefault;
 
     // Dedicated "Module store" field (system setting dotnetcloud.core / ModuleStoreIndexUrl).
-    // Empty means "use the server configuration (Modules:Store:IndexUrl)".
-    private const string StoreIndexUrlKey = "ModuleStoreIndexUrl";
-    private const string StoreIndexUrlDescription =
-        "Module store index URL (https). Empty uses Modules:Store:IndexUrl from server configuration; a saved value takes effect without a restart";
-    private string _storeIndexUrl = string.Empty;
+    // The URL is fixed to the official store and shown read-only.
+    private static string StoreIndexUrl => SystemSettingKeys.ModuleStoreIndexUrlDefault;
 
     // Dedicated "Security" toggle (system setting dotnetcloud.core / MfaRequiredForAllUsers).
     // When enabled, every account must complete TOTP enrollment before accessing the system.
@@ -75,7 +72,6 @@ public partial class Settings : ComponentBase
         await LoadSettingsAsync();
         await LoadOidcKeyRotationStatusAsync();
         await LoadPresenceIdleAsync();
-        await LoadStoreIndexUrlAsync();
         await LoadMfaRequiredForAllUsersAsync();
     }
 
@@ -123,94 +119,6 @@ public partial class Settings : ComponentBase
             _actionInProgress = false;
         }
     }
-
-    private async Task LoadStoreIndexUrlAsync()
-    {
-        try
-        {
-            var setting = await Api.GetSettingAsync(PresenceModule, StoreIndexUrlKey);
-            _storeIndexUrl = setting?.Value ?? string.Empty;
-        }
-        catch
-        {
-            // A missing row (404) or an unreachable API leaves the field empty: the store then uses
-            // the server configuration, which is the documented default.
-            _storeIndexUrl = string.Empty;
-        }
-    }
-
-    private async Task SaveStoreIndexUrlAsync()
-    {
-        var value = _storeIndexUrl.Trim();
-
-        if (!IsUsableStoreUrl(value))
-        {
-            Toast.ShowError("Enter an absolute https URL for the store index (http is allowed only for loopback addresses).");
-            return;
-        }
-
-        _actionInProgress = true;
-        try
-        {
-            var dto = new UpsertSystemSettingDto
-            {
-                Value = value,
-                Description = StoreIndexUrlDescription
-            };
-
-            if (await Api.UpsertSettingAsync(PresenceModule, StoreIndexUrlKey, dto))
-            {
-                _storeIndexUrl = value;
-                Toast.ShowSuccess("Module store URL saved. The store uses it within about 30 seconds — no restart needed.");
-                await LoadSettingsAsync();
-            }
-            else
-            {
-                Toast.ShowError("Failed to save the module store URL.");
-            }
-        }
-        finally
-        {
-            _actionInProgress = false;
-        }
-    }
-
-    private async Task ClearStoreIndexUrlAsync()
-    {
-        _actionInProgress = true;
-        try
-        {
-            var dto = new UpsertSystemSettingDto
-            {
-                Value = string.Empty,
-                Description = StoreIndexUrlDescription
-            };
-
-            if (await Api.UpsertSettingAsync(PresenceModule, StoreIndexUrlKey, dto))
-            {
-                _storeIndexUrl = string.Empty;
-                Toast.ShowSuccess("The module store now uses the server configuration (Modules:Store:IndexUrl).");
-                await LoadSettingsAsync();
-            }
-            else
-            {
-                Toast.ShowError("Failed to clear the module store URL.");
-            }
-        }
-        finally
-        {
-            _actionInProgress = false;
-        }
-    }
-
-    /// <summary>
-    /// The store client only fetches an absolute <c>https</c> index (plain <c>http</c> is accepted
-    /// for a loopback address in development), so the UI rejects anything it would refuse.
-    /// </summary>
-    private static bool IsUsableStoreUrl(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
-            || (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal) && uri.IsLoopback));
 
     private async Task LoadPresenceIdleAsync()
     {
@@ -287,6 +195,9 @@ public partial class Settings : ComponentBase
 
     private void EditSetting(SystemSettingDto setting)
     {
+        if (IsFixedSetting(setting))
+            return;
+
         _editing = setting;
         _editValue = setting.Value;
         _editDescription = setting.Description ?? string.Empty;
@@ -296,7 +207,7 @@ public partial class Settings : ComponentBase
 
     private async Task SaveSettingAsync()
     {
-        if (_editing is null)
+        if (_editing is null || IsFixedSetting(_editing))
             return;
         _actionInProgress = true;
         var dto = new UpsertSystemSettingDto
@@ -317,6 +228,9 @@ public partial class Settings : ComponentBase
 
     private async Task DeleteSettingAsync(SystemSettingDto setting)
     {
+        if (IsFixedSetting(setting))
+            return;
+
         if (!await _confirmDialog.ShowAsync($"Delete setting '{setting.Module}.{setting.Key}'?", "Delete Setting"))
             return;
         _actionInProgress = true;
@@ -329,6 +243,9 @@ public partial class Settings : ComponentBase
             Toast.ShowError("Failed to delete setting.");
         _actionInProgress = false;
     }
+
+    private static bool IsFixedSetting(SystemSettingDto setting) =>
+        SystemSettingKeys.IsFixedSetting(setting.Module, setting.Key);
 
     private static string Truncate(string value, int maxLength) =>
         value.Length > maxLength ? string.Concat(value.AsSpan(0, maxLength), "...") : value;

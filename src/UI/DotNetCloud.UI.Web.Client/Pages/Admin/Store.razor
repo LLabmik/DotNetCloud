@@ -232,9 +232,9 @@
     else if (_catalogue.Count == 0)
     {
         <p class="text-muted">
-            No packages are listed. Set the store index URL in
-            <a href="/admin/settings">Admin Settings → Module store</a> (or point
-            <code>Modules:Store:IndexUrl</code> at a published store index), or install a file above.
+            No packages are listed. The store index URL is fixed to
+            <code>@StoreIndexUrl</code>; check that the server can reach the module store, or install
+            a file above.
         </p>
     }
     else

@@ -42,6 +42,8 @@ public sealed class ModuleStoreOptions
     /// Must be <c>https</c> (plain <c>http</c> is accepted only for loopback, for development).
     /// The detached signature at <c>&lt;IndexUrl&gt;.sig</c> must verify against one of
     /// <see cref="TrustedKeys"/>; an index signed by any other key is rejected outright.
+    /// On hosts using <see cref="ModuleStoreSettingsProvider"/> the effective URL is fixed to
+    /// <see cref="DotNetCloud.Core.Constants.SystemSettingKeys.ModuleStoreIndexUrlDefault"/>.
     /// </remarks>
     public string? IndexUrl { get; set; }
 
