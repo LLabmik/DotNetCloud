@@ -148,12 +148,9 @@ internal static class ServiceProviderFactory
         {
             services.AddOptions<ModuleStoreOptions>().Bind(configuration.GetSection(ModuleStoreOptions.SectionName));
             services.AddOptions<ProcessSupervisorOptions>().Bind(configuration.GetSection(ProcessSupervisorOptions.SectionName));
-            // The CLI reads the same effective store source as the server: the admin-editable URL
-            // (SystemSettings) layered over Modules:Store:IndexUrl.
-            services.AddSingleton(sp => new ModuleStoreSettingsProvider(
-                sp.GetRequiredService<IDbContextFactory>(),
-                TimeProvider.System,
-                sp.GetRequiredService<ILogger<ModuleStoreSettingsProvider>>()));
+            // The CLI reads the same effective store source as the server: the index URL is fixed
+            // to the official module store URL.
+            services.AddSingleton<ModuleStoreSettingsProvider>();
             services.AddSingleton<IModuleStoreService>(ModuleStoreServiceFactory.Create);
             services.AddSingleton<IModuleInstallRunner>(OfflineModuleInstallRunner.Instance);
             services.AddScoped<IModulePackageInstaller, ModulePackageInstaller>();

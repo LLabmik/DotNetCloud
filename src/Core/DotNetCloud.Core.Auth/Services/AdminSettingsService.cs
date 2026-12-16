@@ -78,6 +78,12 @@ public sealed class AdminSettingsService : IAdminSettingsService
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(dto);
 
+        if (SystemSettingKeys.IsFixedSetting(module, key))
+        {
+            throw new InvalidOperationException(
+                $"Setting '{SystemSettingKeys.CoreModule}:{SystemSettingKeys.ModuleStoreIndexUrl}' is fixed and cannot be modified.");
+        }
+
         await using var dbContext = _dbContextFactory.CreateDbContext();
 
         // Mutual exclusion validation: Demo Mode and Closed System cannot both be enabled
@@ -176,6 +182,12 @@ public sealed class AdminSettingsService : IAdminSettingsService
     {
         ArgumentNullException.ThrowIfNull(module);
         ArgumentNullException.ThrowIfNull(key);
+
+        if (SystemSettingKeys.IsFixedSetting(module, key))
+        {
+            throw new InvalidOperationException(
+                $"Setting '{SystemSettingKeys.CoreModule}:{SystemSettingKeys.ModuleStoreIndexUrl}' is fixed and cannot be deleted.");
+        }
 
         await using var dbContext = _dbContextFactory.CreateDbContext();
 

@@ -3,15 +3,13 @@ using DotNetCloud.Core.Modules.Store;
 namespace DotNetCloud.ModulePackaging;
 
 /// <summary>
-/// An <see cref="IModuleStoreService"/> that re-resolves the configured store source at operation
-/// time, so an administrator can change the store index URL from the admin settings page without
-/// restarting the server.
+/// An <see cref="IModuleStoreService"/> that resolves the effective store source at operation time.
 /// </summary>
 /// <remarks>
 /// The underlying remote/local client is rebuilt only when the effective source changes; otherwise
 /// the same instance is reused, which keeps its in-memory index and download caches warm. The
-/// effective source comes from <see cref="ModuleStoreSettingsProvider"/> (configuration with the
-/// admin override on top), so trust keys and every other option still come from configuration.
+/// effective source comes from <see cref="ModuleStoreSettingsProvider"/>, which fixes the index URL
+/// to the official module store; trust keys and every other option still come from configuration.
 /// </remarks>
 public sealed class ConfiguredModuleStoreService : IModuleStoreService
 {
@@ -25,7 +23,7 @@ public sealed class ConfiguredModuleStoreService : IModuleStoreService
 
     /// <summary>Initializes a new instance of the <see cref="ConfiguredModuleStoreService"/> class.</summary>
     /// <param name="build">Builds the concrete client for a given set of effective options.</param>
-    /// <param name="settings">Provider of the effective options (configuration plus admin override).</param>
+    /// <param name="settings">Provider of the effective options (configuration with the fixed official store URL).</param>
     /// <param name="configured">The configuration-bound options, used until the first refresh.</param>
     public ConfiguredModuleStoreService(
         Func<ModuleStoreOptions, IModuleStoreService> build,
@@ -39,8 +37,10 @@ public sealed class ConfiguredModuleStoreService : IModuleStoreService
         _build = build;
         _settings = settings;
         _configured = configured;
-        _current = build(configured);
-        _currentKey = SourceKey(configured);
+
+        var initial = settings.GetEffectiveOptions(configured);
+        _current = build(initial);
+        _currentKey = SourceKey(initial);
     }
 
     /// <inheritdoc/>

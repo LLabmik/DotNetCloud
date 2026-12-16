@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Organizations;
 using DotNetCloud.Core.Data.Entities.Permissions;
@@ -501,10 +502,10 @@ public class DbInitializer
             },
             new SystemSetting
             {
-                Module = "dotnetcloud.core",
-                Key = "ModuleStoreIndexUrl",
-                Value = "",
-                Description = "Module store index URL (https). Empty uses Modules:Store:IndexUrl from server configuration; a saved value takes effect without a restart"
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.ModuleStoreIndexUrl,
+                Value = SystemSettingKeys.ModuleStoreIndexUrlDefault,
+                Description = SystemSettingKeys.ModuleStoreIndexUrlDescription
             },
 
             // Files module settings
@@ -716,13 +717,40 @@ public class DbInitializer
             .Select(s => s.Module + "|" + s.Key)
             .ToHashSetAsync(cancellationToken);
 
+        // The module store index URL is fixed to the official URL. Migrate any previously stored
+        // row (for example a blank or incorrect administrator override) back to the official value.
+        var existingStoreSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(
+                s => s.Module == SystemSettingKeys.CoreModule && s.Key == SystemSettingKeys.ModuleStoreIndexUrl,
+                cancellationToken);
+
+        var storeSettingChanged = false;
+        if (existingStoreSetting is not null
+            && (!string.Equals(existingStoreSetting.Value, SystemSettingKeys.ModuleStoreIndexUrlDefault, StringComparison.Ordinal)
+                || !string.Equals(existingStoreSetting.Description, SystemSettingKeys.ModuleStoreIndexUrlDescription, StringComparison.Ordinal)))
+        {
+            existingStoreSetting.Value = SystemSettingKeys.ModuleStoreIndexUrlDefault;
+            existingStoreSetting.Description = SystemSettingKeys.ModuleStoreIndexUrlDescription;
+            existingStoreSetting.UpdatedAt = DateTime.UtcNow;
+            storeSettingChanged = true;
+        }
+
         var newSettings = defaultSettings
             .Where(s => !existingKeys.Contains(s.Module + "|" + s.Key))
             .ToArray();
 
         if (newSettings.Length == 0)
         {
-            _logger.LogInformation("All default system settings already exist. Nothing to seed.");
+            if (storeSettingChanged)
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+                _logger.LogInformation("Updated the fixed module store index URL setting to the official URL.");
+            }
+            else
+            {
+                _logger.LogInformation("All default system settings already exist. Nothing to seed.");
+            }
+
             return;
         }
 

@@ -114,6 +114,19 @@ public class AdminController : ApiControllerBase
     [HttpPut("settings/{module}/{key}")]
     public async Task<IActionResult> UpsertSettingAsync(string module, string key, [FromBody] UpsertSystemSettingDto dto)
     {
+        if (SystemSettingKeys.IsFixedSetting(module, key))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "SETTING_FIXED",
+                    message = $"Setting '{module}:{key}' is fixed and cannot be modified.",
+                },
+            });
+        }
+
         var setting = await _settingsService.UpsertSettingAsync(module, key, dto);
 
         await _auditLogger.LogAsync(new AuditEntry
@@ -138,6 +151,19 @@ public class AdminController : ApiControllerBase
     [HttpDelete("settings/{module}/{key}")]
     public async Task<IActionResult> DeleteSettingAsync(string module, string key)
     {
+        if (SystemSettingKeys.IsFixedSetting(module, key))
+        {
+            return BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "SETTING_FIXED",
+                    message = $"Setting '{module}:{key}' is fixed and cannot be deleted.",
+                },
+            });
+        }
+
         var deleted = await _settingsService.DeleteSettingAsync(module, key);
         if (!deleted)
         {

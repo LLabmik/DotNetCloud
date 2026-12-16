@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Modules.Store;
 using DotNetCloud.UI.Web.Client.Services;
@@ -20,6 +21,8 @@ public partial class Store : ComponentBase
 {
     /// <summary>Matches the server's upload limit for a package.</summary>
     private const long MaxUploadBytes = 512L * 1024 * 1024;
+
+    private static string StoreIndexUrl => SystemSettingKeys.ModuleStoreIndexUrlDefault;
 
     [Inject]
     private DotNetCloudApiClient Api { get; set; } = default!;

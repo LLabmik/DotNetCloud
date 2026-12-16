@@ -28,8 +28,8 @@ only adds _acquisition_ (fetch, cache, download), never trust of its own.
   (default one hour), so restarts do not refetch. A failed refresh keeps serving the cached copy and
   logs a warning; it never breaks the admin store page, and it does **not** renew the cache clock, so
   staleness keeps growing (see _Freshness and trust bounds_). The cache is tied to the index URL that
-  produced it: changing the store URL (configuration or Admin Settings) discards the previous
-  source's catalogue instead of serving it, so the new URL takes effect immediately.
+  produced it, so a changed configured source discards the previous source's catalogue instead of
+  serving it. The Admin Settings store URL is fixed to the official index and is not modifiable.
 - **The cache stores the signed byte pairs** (`index.json` + `.sig`, `publishers.json` + `.sig`) and
   their verifying key id, not a re-serialised model. Every cache read re-runs the same signature and
   pin check as the network path; a tampered or unverifiable cache is deleted and the document is
@@ -301,19 +301,26 @@ through the store's signed publisher registry (see §1). Pin a publisher key as 
 publisher to keep working if the store is unreachable, or set `TrustStoreApprovedKeys` to `false` to
 require local pins for every publisher.
 
-### Setting the store URL in Admin Settings
+### Store index URL in Admin Settings
 
-Administrators can set (or clear) the store index URL at **Admin → Settings → Module store**
-(`/admin/settings`). It is stored as `dotnetcloud.core`/`ModuleStoreIndexUrl` in the core
-`SystemSettings` table and layered over `Modules:Store:IndexUrl`; an empty value means "use the
-configuration". The store re-reads the effective value within about 30 seconds, so a change needs
-**no restart** — the admin store page and `dotnetcloud module install --from-store` both use the
-same effective source.
+The store index URL is fixed to the official module store index:
 
-Only the URL is editable there: `TrustedKeys` stays in configuration, so an administrator (or a
-compromised browser session) can never change which signing keys are trusted. A value that is not an
-absolute `https` URL (loopback `http` is accepted for development) is ignored with a warning and the
-configured URL is used instead.
+```text
+https://modules.dotnetcloud.net/index/v1/index.json
+```
+
+**Admin → Settings → Module store** (`/admin/settings`) displays this URL read-only. The
+`dotnetcloud.core`/`ModuleStoreIndexUrl` system setting is seeded with the official URL and a
+description stating that it is fixed; the generic settings table does not offer **Edit** or
+**Delete** for that row, and the settings API refuses to modify or delete it. A previously stored or
+incorrect row is migrated to the official URL on startup and is never consulted by the store client,
+so the official URL is always the effective source for the admin store page and
+`dotnetcloud module install --from-store`.
+
+Signing trust remains configuration-only: `TrustedKeys` stays in `Modules:Store`, so an
+administrator (or a compromised browser session) can never change which signing keys are trusted.
+`Modules:Store:IndexUrl` from server configuration is likewise superseded by the fixed official URL
+on hosts using `ModuleStoreSettingsProvider`.
 
 ### Key rotation
 

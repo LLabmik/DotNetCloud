@@ -4,8 +4,8 @@ namespace DotNetCloud.ModulePackaging;
 /// Validation rules for module store index URLs.
 /// </summary>
 /// <remarks>
-/// The same rule is applied wherever a store URL is accepted — the remote index client and the
-/// admin settings overlay — so a URL cannot be saved that the client would later refuse.
+/// The same rule is applied wherever a store URL is accepted — the remote index client and any
+/// configuration-supplied index URL — so a URL cannot be used that the client would later refuse.
 /// </remarks>
 public static class ModuleStoreUrls
 {

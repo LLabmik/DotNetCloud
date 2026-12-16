@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Organizations;
 using DotNetCloud.Core.Data.Initialization;
@@ -277,6 +278,46 @@ public class DbInitializerTests
             .FirstOrDefaultAsync(s => s.Module == "dotnetcloud.files" && s.Key == "DefaultQuotaGB");
         Assert.IsNotNull(defaultQuota, "DefaultQuotaGB setting should exist");
         Assert.AreEqual("10", defaultQuota.Value);
+    }
+
+    [TestMethod]
+    public async Task InitializeAsync_SeedsFixedModuleStoreIndexUrl()
+    {
+        // Act
+        await _initializer.InitializeAsync();
+
+        // Assert
+        var storeSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.ModuleStoreIndexUrl);
+        Assert.IsNotNull(storeSetting, "ModuleStoreIndexUrl setting should exist");
+        Assert.AreEqual(SystemSettingKeys.ModuleStoreIndexUrlDefault, storeSetting.Value);
+        StringAssert.Contains(storeSetting.Description, "fixed", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [TestMethod]
+    public async Task InitializeAsync_ExistingIncorrectModuleStoreIndexUrl_IsMigratedToOfficialUrl()
+    {
+        // Arrange
+        _context.SystemSettings.Add(new DotNetCloud.Core.Data.Entities.Settings.SystemSetting
+        {
+            Module = SystemSettingKeys.CoreModule,
+            Key = SystemSettingKeys.ModuleStoreIndexUrl,
+            Value = "https://wrong.test/index/v1/index.json",
+            Description = "Old editable description"
+        });
+        await _context.SaveChangesAsync();
+
+        // Act
+        await _initializer.InitializeAsync();
+
+        // Assert
+        var storeSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.ModuleStoreIndexUrl);
+        Assert.IsNotNull(storeSetting, "ModuleStoreIndexUrl setting should exist");
+        Assert.AreEqual(SystemSettingKeys.ModuleStoreIndexUrlDefault, storeSetting.Value);
+        Assert.AreEqual(SystemSettingKeys.ModuleStoreIndexUrlDescription, storeSetting.Description);
     }
 
     [TestMethod]

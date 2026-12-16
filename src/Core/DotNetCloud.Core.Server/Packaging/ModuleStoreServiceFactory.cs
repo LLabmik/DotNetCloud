@@ -16,10 +16,11 @@ namespace DotNetCloud.ModulePackaging;
 /// <see cref="IModuleStoreService"/>, so the installer, the CLI and the admin API never know which
 /// one is active — and a server cannot end up silently installing from a feed nobody configured.
 /// <para>
-/// The admin settings page can override the index URL at runtime
-/// (<c>dotnetcloud.core</c>/<see cref="DotNetCloud.Core.Constants.SystemSettingKeys.ModuleStoreIndexUrl"/>).
-/// When the host registers a <see cref="ModuleStoreSettingsProvider"/> the returned client
-/// re-resolves the source on each operation, so a saved URL takes effect without a restart.
+/// The module store index URL is fixed to the official URL
+/// (<see cref="DotNetCloud.Core.Constants.SystemSettingKeys.ModuleStoreIndexUrlDefault"/>) and the
+/// admin system setting is read-only. When the host registers a
+/// <see cref="ModuleStoreSettingsProvider"/> the returned client re-resolves the source on each
+/// operation using that fixed URL.
 /// </para>
 /// </remarks>
 public static class ModuleStoreServiceFactory
