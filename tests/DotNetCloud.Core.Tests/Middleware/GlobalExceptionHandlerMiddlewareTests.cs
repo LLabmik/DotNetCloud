@@ -5,6 +5,7 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.ServiceDefaults.Middleware;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -68,6 +69,47 @@ public class GlobalExceptionHandlerMiddlewareTests
         Assert.IsNotNull(message);
         Assert.AreEqual("The operation could not be completed.", message);
         Assert.IsFalse(message!.Contains("admin", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public async Task InvokeAsync_CrlfInRequestPathAndMethod_SanitizesLogEntry()
+    {
+        // Request-supplied values reach the error log; CR/LF must be neutralised so a hostile
+        // request cannot forge extra log entries (cs/log-forging).
+        var context = CreateContext();
+        context.Request.Method = "GET\r\nINFO forged";
+        context.Request.Path = "/api/v1/test\r\nWARN injected";
+        var logger = new CapturingLogger<GlobalExceptionHandlerMiddleware>();
+        var middleware = new GlobalExceptionHandlerMiddleware(
+            _ => throw new System.InvalidOperationException("boom"),
+            logger);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.IsTrue(logger.Messages.Count > 0, "the unhandled exception must be logged");
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("GET INFO forged", StringComparison.Ordinal)),
+            "the sanitized request values should still be present");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "CR/LF from the request must not reach a log message");
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, null));
     }
 
     private static DefaultHttpContext CreateContext()

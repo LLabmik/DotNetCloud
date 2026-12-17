@@ -804,6 +804,32 @@ public class FileServiceTests
     }
 
     [TestMethod]
+    public async Task RenameAsync_CrlfInName_DoesNotWriteLineBreakToLog()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "old.txt", NodeType = FileNodeType.File, OwnerId = userId };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var logger = new CapturingLogger<FileService>();
+        var service = CreateService(
+            db,
+            fileSystemOptions: new FileSystemOptions { EnforceWindowsFilenameCompatibility = false },
+            logger: logger);
+
+        await service.RenameAsync(
+            node.Id, new RenameNodeDto { Name = "new\r\nINFO forged.txt" }, UserCaller(userId));
+
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("new INFO forged.txt", StringComparison.Ordinal)),
+            "the sanitized file name should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "the user-supplied file name must not inject line breaks into the log");
+    }
+
+    [TestMethod]
     public async Task RenameAsync_NonOwner_ThrowsForbiddenException()
     {
         using var db = CreateContext();

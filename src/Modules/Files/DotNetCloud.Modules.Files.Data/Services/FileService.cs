@@ -143,7 +143,7 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation("Folder '{Name}' created by {UserId} under {ParentId}",
-            dto.Name, caller.UserId, dto.ParentId);
+            LogSanitizer.Sanitize(dto.Name), caller.UserId, dto.ParentId);
 
         await _eventBus.PublishAsync(new SearchIndexRequestEvent
         {
@@ -610,7 +610,7 @@ internal sealed class FileService : IFileService
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("Node {NodeId} renamed to '{Name}' by {UserId}", nodeId, dto.Name, caller.UserId);
+        _logger.LogInformation("Node {NodeId} renamed to '{Name}' by {UserId}", nodeId, LogSanitizer.Sanitize(dto.Name), caller.UserId);
 
         if (node.IsModuleOwned)
         {

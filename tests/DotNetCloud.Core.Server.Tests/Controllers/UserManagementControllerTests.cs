@@ -720,6 +720,105 @@ public sealed class UserManagementControllerTests : IDisposable
     }
 
     // ═══════════════════════════════════════════════════════════════════════
+    // Log sanitization (cs/log-forging)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    [TestMethod]
+    public async Task RemoveUserRoleAsync_CrlfInRoleName_SanitizesLogEntry()
+    {
+        var adminId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = targetId, UserName = "target@example.com", DisplayName = "Target" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(targetId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.RemoveFromRoleAsync(user, It.IsAny<string>())).ReturnsAsync(IdentityResult.Success);
+        _userManagerMock.Setup(m => m.GetRolesAsync(user)).ReturnsAsync(new List<string>());
+
+        var logger = new CapturingLogger<UserManagementController>();
+        var controller = CreateControllerWithLogger(logger, adminId);
+
+        var result = await controller.RemoveUserRoleAsync(targetId, "admin\r\nINFO forged");
+
+        Assert.IsInstanceOfType<OkObjectResult>(result);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("admin INFO forged", StringComparison.Ordinal)),
+            "the sanitized role name should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "a CR/LF-bearing route value must not reach a log message");
+    }
+
+    [TestMethod]
+    public async Task SetUserRolesAsync_CrlfInStoredRoleName_SanitizesLogEntry()
+    {
+        var adminId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        var user = new ApplicationUser { Id = targetId, UserName = "target@example.com", DisplayName = "Target" };
+        _userManagerMock.Setup(m => m.FindByIdAsync(targetId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.GetRolesAsync(user))
+            .ReturnsAsync(new List<string> { "Admin\r\nINFO forged" });
+        _userManagerMock.Setup(m => m.AddToRolesAsync(user, It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(IdentityResult.Success);
+        _userManagerMock.Setup(m => m.RemoveFromRolesAsync(user, It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(IdentityResult.Success);
+
+        var logger = new CapturingLogger<UserManagementController>();
+        var controller = CreateControllerWithLogger(logger, adminId);
+
+        var result = await controller.SetUserRolesAsync(
+            targetId, new SetUserRolesDto { Roles = ["Administrator"] });
+
+        Assert.IsInstanceOfType<OkObjectResult>(result);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("Admin INFO forged", StringComparison.Ordinal)),
+            "the sanitized role list should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "a CR/LF-bearing stored role name must not reach a log message");
+    }
+
+    private UserManagementController CreateControllerWithLogger(
+        ILogger<UserManagementController> logger,
+        Guid actingUserId)
+    {
+        var controller = new UserManagementController(
+            _serviceMock.Object,
+            _fileValidationMock.Object,
+            _userManagerMock.Object,
+            Mock.Of<IAuditLogger>(),
+            logger)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        var identity = new ClaimsIdentity(
+            [
+                new Claim("sub", actingUserId.ToString()),
+                new Claim(ClaimTypes.Role, "Administrator"),
+            ], "TestAuth");
+        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(identity);
+        return controller;
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, null));
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
     // Helpers
     // ═══════════════════════════════════════════════════════════════════════
 
