@@ -2,6 +2,27 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.4
+
+- **Delete to Trash.** A **Delete** action in the thread header and a trashcan on each thread list card
+  move the conversation's messages to the account's Trash folder (IMAP move, Gmail `messages.trash`)
+  through `DELETE /api/v1/email/threads/{id}`; a message already in Trash, or an account with no
+  Trash folder, is soft-deleted.
+- **Server-side reconciliation.** IMAP sync reconciles removed UIDs (deleted, expunged, moved,
+  `\Deleted`) even when there is no new mail; Gmail sync marks rows no longer in the label deleted;
+  messages moved between mailboxes are re-pointed by Message-ID instead of being duplicated.
+- **Folders, rules and read state.** Rule actions apply to the message's own folder and are written
+  back to the row; rules load attachments and honour the mailbox filter; read state is reconciled
+  and `PATCH /api/v1/email/messages/{id}/read` sets it.
+- **Sync correctness.** SMTP honours `SmtpUseStartTls`; `Unstar` works; IMAP records `UIDVALIDITY`
+  and rewinds the watermark when it changes, advancing it only to the highest contiguously
+  committed UID.
+- **Security hardening.** IMAP/SMTP endpoints are validated (loopback, link-local/metadata, private,
+  CGNAT, multicast and invalid ports rejected) and provider errors are no longer echoed to the
+  caller; gRPC message reads are owner-scoped; subject-only thread merging is removed; rule
+  regexes have a timeout; Gmail token refresh shares one `HttpClient` with a timeout and the
+  caller's cancellation token.
+
 ## 1.2.3
 
 - **Drafts icon.** The shared SVG map gains `drafts` (and a `draft` alias), so the sidebar no longer
