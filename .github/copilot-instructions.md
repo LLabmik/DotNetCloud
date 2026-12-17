@@ -63,6 +63,8 @@ Non-negotiables:
 - ✅ `Path.GetFullPath` + a **non-weak** containment guard (`IndexOf`/`string.Equals`) on the same variable before any `File`/`Directory`/`FileStream` call.
 - ❌ Never rely on `StartsWith`, `EndsWith`, `IsNullOrEmpty`, `File.Exists`, or `Directory.Exists` alone as a traversal guard — CodeQL treats them as weak guards.
 - ✅ Add a hostile-input regression test with every security fix.
+- ✅ When running local CodeQL verification, always multithread the analyze step:
+  `codeql database analyze ... --threads=0 --ram=<MB>` (it defaults to `-j 1`, which is slow).
 - 🚫 **npm is only allowed for the browser extension** (`src/Clients/DotNetCloud.Client.BrowserExtension/`). Never add `package.json`, `package-lock.json`, `.npmrc`, `node_modules/`, or npm build steps anywhere else (server, modules, CLI, `tools/`, docs, or repo root).
 
 ## �📋 Documentation Format Standards

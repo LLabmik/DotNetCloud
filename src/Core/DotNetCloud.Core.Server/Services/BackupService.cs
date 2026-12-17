@@ -137,7 +137,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
 
         try
         {
-            _logger.LogInformation("Restoring from backup: {FilePath}", filePath);
+            _logger.LogInformation("Restoring from backup: {FilePath}", LogSanitizer.Sanitize(filePath));
 
             // Extract archive
             ZipFile.ExtractToDirectory(filePath, restoreDir, overwriteFiles: true);
@@ -211,7 +211,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                 await ReverifyRestoredStoreModulesAsync(cancellationToken);
             }
 
-            _logger.LogInformation("Restore completed successfully from: {FilePath}", filePath);
+            _logger.LogInformation("Restore completed successfully from: {FilePath}", LogSanitizer.Sanitize(filePath));
 
             if (failedConfigFiles.Count > 0)
             {
@@ -234,7 +234,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Restore failed from: {FilePath}", filePath);
+            _logger.LogError(ex, "Restore failed from: {FilePath}", LogSanitizer.Sanitize(filePath));
             return new BackupResult
             {
                 Success = false,
@@ -465,7 +465,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
                 "The backup path must be within the configured backup directory.");
         }
 
-        _logger.LogInformation("Starting backup to: {BackupPath}", backupPath);
+        _logger.LogInformation("Starting backup to: {BackupPath}", LogSanitizer.Sanitize(backupPath));
 
         var dbDumpPath = Path.Combine(backupDir, $"dotnetcloud-db-{timestamp}.sql");
         var createdDbDump = false;
@@ -737,7 +737,7 @@ public sealed class BackupService : DotNetCloud.Core.Services.IBackupService
             };
 
             _logger.LogInformation("Backup completed: {BackupPath} ({FileCount} files, {Size:N0} bytes)",
-                backupPath, fileCount, fileInfo.Length);
+                LogSanitizer.Sanitize(backupPath), fileCount, fileInfo.Length);
 
             return result;
         }

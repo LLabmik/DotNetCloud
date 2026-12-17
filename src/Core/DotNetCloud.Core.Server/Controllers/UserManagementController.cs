@@ -313,7 +313,9 @@ public class UserManagementController : ApiControllerBase
             await _userManager.AddToRolesAsync(user, toAdd);
 
         _logger.LogInformation("Roles updated for user {UserId}: added [{Added}], removed [{Removed}]",
-            userId, string.Join(", ", toAdd), string.Join(", ", toRemove));
+            userId,
+            LogSanitizer.Sanitize(string.Join(", ", toAdd)),
+            LogSanitizer.Sanitize(string.Join(", ", toRemove)));
 
         await InvalidateAuthorizationCacheAsync(userId);
 
@@ -361,7 +363,7 @@ public class UserManagementController : ApiControllerBase
             return BadRequest(new { success = false, error = new { code = "ROLE_REMOVE_FAILED", message = errors } });
         }
 
-        _logger.LogInformation("Role '{Role}' removed from user {UserId}", roleName, userId);
+        _logger.LogInformation("Role '{Role}' removed from user {UserId}", LogSanitizer.Sanitize(roleName), userId);
 
         await InvalidateAuthorizationCacheAsync(userId);
 

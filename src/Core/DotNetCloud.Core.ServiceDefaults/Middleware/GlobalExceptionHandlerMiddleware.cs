@@ -53,8 +53,8 @@ public class GlobalExceptionHandlerMiddleware
         _logger.LogError(
             exception,
             "Unhandled exception occurred while processing request {Method} {Path}",
-            context.Request.Method,
-            context.Request.Path);
+            LogSanitizer.Sanitize(context.Request.Method),
+            LogSanitizer.Sanitize(context.Request.Path.Value));
 
         var (statusCode, errorCode, message) = MapException(exception);
 

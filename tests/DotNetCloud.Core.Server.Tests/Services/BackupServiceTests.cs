@@ -4,6 +4,7 @@ using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -41,14 +42,14 @@ public class BackupServiceTests
         }
     }
 
-    private static BackupService CreateService()
+    private static BackupService CreateService(ILogger<BackupService>? logger = null)
     {
         // These tests exercise backup path handling, not restore; an empty provider supplies the
         // scope factory the constructor needs.
         var services = new ServiceCollection().BuildServiceProvider();
 
         return new(
-            NullLogger<BackupService>.Instance,
+            logger ?? NullLogger<BackupService>.Instance,
             new ConfigurationBuilder().Build(),
             new DatabaseBackupTool(NullLogger<DatabaseBackupTool>.Instance),
             services.GetRequiredService<IServiceScopeFactory>(),
@@ -198,5 +199,88 @@ public class BackupServiceTests
         var restoredFile = Path.Combine(restoreTarget, "modules", "vendor.receipts", "data", "receipts.db");
         Assert.IsTrue(File.Exists(restoredFile));
         Assert.AreEqual("module payload", await File.ReadAllTextAsync(restoredFile));
+    }
+
+    [TestMethod]
+    public async Task CreateBackupAsync_CrlfInOutputPath_SanitizesLogEntry()
+    {
+        var backupDirectory = Path.Combine(_root, "backups");
+        var outputPath = Path.Combine(backupDirectory, "evil\r\nINFO forged.zip");
+        var logger = new CapturingLogger<BackupService>();
+
+        var result = await CreateService(logger).CreateBackupAsync(
+            outputPath, FileOnlyOptions(backupDirectory));
+
+        Assert.IsTrue(result.Success, result.ErrorMessage);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("evil INFO forged.zip", StringComparison.Ordinal)),
+            "the sanitized backup path should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "the backup path must not inject line breaks into the log");
+    }
+
+    [TestMethod]
+    public async Task RestoreBackupAsync_CrlfInArchivePath_SanitizesLogEntry()
+    {
+        var backupDirectory = Path.Combine(_root, "backups");
+        Directory.CreateDirectory(backupDirectory);
+        var hostilePath = Path.Combine(backupDirectory, "evil\r\nINFO forged.zip");
+
+        using (var archive = ZipFile.Open(hostilePath, ZipArchiveMode.Create))
+        {
+            archive.CreateEntry("config/database-info.txt");
+        }
+
+        var hash = await DotNetCloud.ModulePackaging.DeterministicPackageWriter
+            .ComputeSha256Async(hostilePath, CancellationToken.None);
+        await File.WriteAllTextAsync(hostilePath + ".sha256", hash + "  evil.zip");
+
+        var configTarget = Path.Combine(_root, "config-restored");
+        Directory.CreateDirectory(configTarget);
+
+        var logger = new CapturingLogger<BackupService>();
+        var previousConfigDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");
+        Environment.SetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR", configTarget);
+        BackupResult restore;
+        try
+        {
+            restore = await CreateService(logger).RestoreBackupAsync(
+                hostilePath,
+                new RestoreOptions
+                {
+                    DataDirectory = Path.Combine(_root, "data-restored"),
+                    RestoreDatabase = false,
+                });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR", previousConfigDir);
+        }
+
+        Assert.IsTrue(restore.Success, restore.ErrorMessage);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("evil INFO forged.zip", StringComparison.Ordinal)),
+            "the sanitized archive path should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "the archive path must not inject line breaks into the log");
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, null));
     }
 }
