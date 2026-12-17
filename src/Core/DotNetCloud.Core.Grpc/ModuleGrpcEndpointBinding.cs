@@ -51,11 +51,6 @@ public static class ModuleGrpcEndpointBinding
         builder.Services.AddSingleton<ModuleShutdownDiagnostics>();
         builder.Services.AddHostedService<ModuleShutdownTraceHostedService>();
 
-        // On Linux a host has no parent-death watch by default. If the core is SIGKILLed or OOM-killed,
-        // the module kept running, the next core unlinked its socket and spawned a second host for the
-        // same schema. Ask the kernel to terminate this process when its parent dies.
-        ParentProcessWatch.EnsureDiesWithParent();
-
         // The supervisor passes the per-module credential on stdin; read it before any caller can
         // build outbound metadata. A developer run has no stdin and keeps the environment fallback.
         ModuleIdentityMetadata.ReadTokenFromStandardInputIfNeeded();
@@ -63,8 +58,19 @@ public static class ModuleGrpcEndpointBinding
         var raw = Environment.GetEnvironmentVariable(GrpcEndpointVariable);
         if (string.IsNullOrWhiteSpace(raw))
         {
+            // Not launched by the supervisor (developer run, or an in-process test host such as
+            // WebApplicationFactory). Do NOT arm the parent-death signal here: PR_SET_PDEATHSIG is
+            // process-wide and fires when the thread that created this process exits, so in a test
+            // host it would SIGTERM the shared test runner mid-run.
             return null;
         }
+
+        // On Linux a host has no parent-death watch by default. If the core is SIGKILLed or OOM-killed,
+        // the module kept running, the next core unlinked its socket and spawned a second host for the
+        // same schema. Ask the kernel to terminate this process when its parent dies. Only the
+        // supervisor launches hosts from a long-lived thread (the kernel tracks that thread, not the
+        // module), so arm the watch for supervisor-launched hosts only.
+        ParentProcessWatch.EnsureDiesWithParent();
 
         if (!ModuleEndpoint.TryParse(raw, out var endpoint))
         {

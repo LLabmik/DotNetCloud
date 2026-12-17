@@ -149,6 +149,25 @@ public class MfaController : ApiControllerBase
             return Unauthorized(new { success = false, error = new { code = "INVALID_TOKEN", message = "Invalid token claims" } });
         }
 
+        // When the administrator requires TOTP for all users, turning it off is not allowed —
+        // the user would simply be redirected back to the enrollment page on the next request.
+        // Checked before the re-authentication prompt so a policy-refused request always gets
+        // 403 MFA_REQUIRED regardless of what proof it carried.
+        var allUsersSetting = await _adminSettings.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
+        if (allUsersSetting?.Value == "true")
+        {
+            return StatusCode(403, new
+            {
+                success = false,
+                error = new
+                {
+                    code = "MFA_REQUIRED",
+                    message = "Two-factor authentication is required for all users by your administrator and cannot be disabled."
+                }
+            });
+        }
+
         if (request is null
             || (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.Password)))
         {
@@ -175,23 +194,6 @@ public class MfaController : ApiControllerBase
                 {
                     code = "INVALID_REAUTH",
                     message = "The supplied authenticator code, recovery code, or password is not valid."
-                }
-            });
-        }
-
-        // When the administrator requires TOTP for all users, turning it off is not allowed —
-        // the user would simply be redirected back to the enrollment page on the next request.
-        var allUsersSetting = await _adminSettings.GetSettingAsync(
-            SystemSettingKeys.CoreModule, SystemSettingKeys.MfaRequiredForAllUsers);
-        if (allUsersSetting?.Value == "true")
-        {
-            return StatusCode(403, new
-            {
-                success = false,
-                error = new
-                {
-                    code = "MFA_REQUIRED",
-                    message = "Two-factor authentication is required for all users by your administrator and cannot be disabled."
                 }
             });
         }

@@ -144,10 +144,14 @@ public class MfaSelfServiceIntegrationTests
         Assert.IsTrue(enrolled.IsMfaEnabled);
         Assert.IsTrue(enrolled.HasPrevious, "An enrolled account has an authenticator key.");
 
-        // Act — disable, then re-enable the way the profile page does.
-        using (var disable = await client.PostAsync("/api/v1/core/auth/mfa/totp/disable", null))
+        // Act — disable, then re-enable the way the profile page does. Disabling requires
+        // proof of identity: an authenticator code, a recovery code, or the account password.
+        using (var disable = await client.PostAsJsonAsync(
+                   "/api/v1/core/auth/mfa/totp/disable",
+                   new { code = ComputeCode(originalKey) }))
         {
-            Assert.AreEqual(HttpStatusCode.OK, disable.StatusCode);
+            Assert.AreEqual(HttpStatusCode.OK, disable.StatusCode,
+                $"Disabling MFA with a valid authenticator code must succeed. Body: {await disable.Content.ReadAsStringAsync()}");
         }
 
         var afterDisable = await GetStatusAsync(client);
