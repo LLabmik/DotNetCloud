@@ -144,6 +144,10 @@
                         <span class="presence-dot @GetPresenceClass(channel)" title="@GetPresenceLabel(channel)"></span>
                     }
                     <span class="channel-name">@channel.Name</span>
+                    @if (channel.Type == "DirectMessage")
+                    {
+                        <span class="channel-last-seen" title="@GetLastSeenTitle(channel)">@GetLastSeenText(channel)</span>
+                    }
                     @if (channel.IsMuted)
                     {
                         <span class="channel-muted-icon" title="Muted">🔇</span>

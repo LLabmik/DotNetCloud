@@ -559,6 +559,9 @@ namespace DotNetCloud.Core.Data.SqlServer.Migrations
                     b.Property<DateTime?>("LastLoginAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<DateTime?>("LastSeenAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("Locale")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

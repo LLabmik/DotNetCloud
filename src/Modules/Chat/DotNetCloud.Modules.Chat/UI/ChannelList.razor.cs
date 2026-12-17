@@ -2,6 +2,7 @@ using System.Security.Claims;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Modules.Chat.DTOs;
 using DotNetCloud.Modules.Chat.Services;
+using DotNetCloud.UI.Shared.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
@@ -15,6 +16,7 @@ public partial class ChannelList : ComponentBase
 {
     [Inject] private IChannelService ChannelService { get; set; } = default!;
     [Inject] private AuthenticationStateProvider AuthenticationStateProvider { get; set; } = default!;
+    [Inject] private BrowserTimeProvider TimeProvider { get; set; } = default!;
 
     private string _searchQuery = string.Empty;
     private bool _isShowCreateChannel;
@@ -395,4 +397,33 @@ public partial class ChannelList : ComponentBase
         => channel.Type == "DirectMessage"
             ? PresenceStatusHelpers.GetLabel(channel.PresenceStatus)
             : string.Empty;
+
+    /// <summary>Gets the last-seen label shown beside a Direct Message peer.</summary>
+    protected string GetLastSeenText(ChannelViewModel channel)
+    {
+        if (channel.Type != "DirectMessage")
+        {
+            return string.Empty;
+        }
+
+        var lastSeenLocal = TimeProvider.ToLocal(channel.PeerLastSeenAt);
+        var nowLocal = TimeProvider.ToLocal(DateTime.UtcNow);
+        return PresenceStatusHelpers.FormatLastSeen(
+            channel.PresenceStatus,
+            lastSeenLocal,
+            nowLocal);
+    }
+
+    /// <summary>Gets the tooltip showing the full local last-seen timestamp for a Direct Message peer.</summary>
+    protected string GetLastSeenTitle(ChannelViewModel channel)
+    {
+        if (channel.Type != "DirectMessage")
+        {
+            return string.Empty;
+        }
+
+        return channel.PeerLastSeenAt is { } lastSeen
+            ? TimeProvider.FormatDateTime(TimeProvider.ToLocal(lastSeen))
+            : PresenceStatusHelpers.GetLabel(channel.PresenceStatus);
+    }
 }

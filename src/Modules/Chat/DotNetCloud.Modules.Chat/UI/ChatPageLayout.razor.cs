@@ -566,6 +566,11 @@ public partial class ChatPageLayout : ComponentBase, IAsyncDisposable
                     if (channel is not null)
                     {
                         channel.PresenceStatus = statusString;
+                        if (notification.Status is PresenceState.Offline or PresenceState.Online)
+                        {
+                            channel.PeerLastSeenAt = DateTime.UtcNow;
+                        }
+
                         changed = true;
                     }
                 }
@@ -2217,17 +2222,32 @@ public partial class ChatPageLayout : ComponentBase, IAsyncDisposable
             }
         }
 
-        // Query 4-state presence for DM peers
+        // Query 4-state presence and last-seen timestamps for DM peers
         var peerIds = dmToOtherUser.Values.Distinct().ToList();
         if (peerIds.Count > 0)
         {
             var presenceStates = await PresenceTracker.GetOnlineStatusAsync(peerIds);
+            var lastSeenByPeer = new Dictionary<Guid, DateTime?>();
+            foreach (var peerId in peerIds)
+            {
+                lastSeenByPeer[peerId] = await PresenceTracker.GetLastSeenAsync(peerId);
+            }
+
             foreach (var dm in dmChannels)
             {
-                if (dmToOtherUser.TryGetValue(dm.Id, out var peerId)
-                    && presenceStates.TryGetValue(peerId, out var state))
+                if (!dmToOtherUser.TryGetValue(dm.Id, out var peerId))
+                {
+                    continue;
+                }
+
+                if (presenceStates.TryGetValue(peerId, out var state))
                 {
                     dm.PresenceStatus = PresenceStatusHelpers.ToStatusString(state);
+                }
+
+                if (lastSeenByPeer.TryGetValue(peerId, out var lastSeen))
+                {
+                    dm.PeerLastSeenAt = lastSeen;
                 }
             }
         }

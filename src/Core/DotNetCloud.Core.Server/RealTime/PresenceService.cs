@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Modules.Chat.Data;
 using DotNetCloud.Modules.Chat.Models;
@@ -40,10 +41,14 @@ internal sealed class PresenceService : IPresenceTracker
     /// </summary>
     internal static readonly TimeSpan DefaultIdleThreshold = TimeSpan.FromMinutes(3);
 
+    private static readonly TimeSpan LastSeenPersistInterval = TimeSpan.FromMinutes(1);
+
     private readonly UserConnectionTracker _connectionTracker;
     private readonly IDbContextFactory<ChatDbContext>? _dbContextFactory;
+    private readonly IDbContextFactory? _coreDbContextFactory;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<Guid, DateTime> _lastSeen = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _lastSeenPersisted = new();
     private readonly ConcurrentDictionary<Guid, PresenceDto> _presence = new();
     private readonly ConcurrentDictionary<Guid, bool> _doNotDisturb = new();
     private readonly ILogger<PresenceService> _logger;
@@ -60,11 +65,13 @@ internal sealed class PresenceService : IPresenceTracker
         UserConnectionTracker connectionTracker,
         ILogger<PresenceService> logger,
         IDbContextFactory<ChatDbContext>? dbContextFactory = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IDbContextFactory? coreDbContextFactory = null)
     {
         _connectionTracker = connectionTracker;
         _dbContextFactory = dbContextFactory;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _coreDbContextFactory = coreDbContextFactory;
         _logger = logger;
     }
 
@@ -97,6 +104,7 @@ internal sealed class PresenceService : IPresenceTracker
     {
         var now = UtcNow;
         _lastSeen[userId] = now;
+        await PersistLastSeenAsync(userId, now, force: true).ConfigureAwait(false);
 
         await ReadAndCacheDoNotDisturbAsync(userId).ConfigureAwait(false);
         var state = _doNotDisturb.TryGetValue(userId, out var dnd) && dnd
@@ -118,17 +126,18 @@ internal sealed class PresenceService : IPresenceTracker
     /// <param name="userId">The user's ID.</param>
     /// <param name="connectionId">The last connection ID.</param>
     /// <returns>Always <see cref="PresenceState.Offline"/> (DND is never shown while offline).</returns>
-    internal Task<PresenceState> UserDisconnectedAsync(Guid userId, string connectionId)
+    internal async Task<PresenceState> UserDisconnectedAsync(Guid userId, string connectionId)
     {
         var now = UtcNow;
         _lastSeen[userId] = now;
+        await PersistLastSeenAsync(userId, now, force: true).ConfigureAwait(false);
         SetTrackedState(userId, PresenceState.Offline, now);
 
         _logger.LogInformation(
             "User {UserId} is now offline (last connection: {ConnectionId})",
             userId, connectionId);
 
-        return Task.FromResult(PresenceState.Offline);
+        return PresenceState.Offline;
     }
 
     /// <summary>
@@ -177,6 +186,7 @@ internal sealed class PresenceService : IPresenceTracker
     {
         var now = UtcNow;
         _lastSeen[userId] = now;
+        await PersistLastSeenAsync(userId, now, force: false).ConfigureAwait(false);
 
         if (!_connectionTracker.IsOnline(userId))
         {
@@ -196,10 +206,11 @@ internal sealed class PresenceService : IPresenceTracker
     /// Updates the last-seen timestamp for a user without touching their derived state.
     /// </summary>
     /// <param name="userId">The user's ID.</param>
-    internal Task UpdateLastSeenAsync(Guid userId)
+    internal async Task UpdateLastSeenAsync(Guid userId)
     {
-        _lastSeen[userId] = UtcNow;
-        return Task.CompletedTask;
+        var now = UtcNow;
+        _lastSeen[userId] = now;
+        await PersistLastSeenAsync(userId, now, force: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -237,7 +248,7 @@ internal sealed class PresenceService : IPresenceTracker
     /// <param name="status">Presence status ("Online", "Away", "DoNotDisturb", "Offline").</param>
     /// <param name="statusMessage">Optional custom status message.</param>
     /// <returns>The updated presence state.</returns>
-    internal Task<PresenceDto> SetPresenceAsync(Guid userId, string status, string? statusMessage)
+    internal async Task<PresenceDto> SetPresenceAsync(Guid userId, string status, string? statusMessage)
     {
         if (string.IsNullOrWhiteSpace(status))
             throw new ArgumentException("Presence status is required.", nameof(status));
@@ -247,6 +258,7 @@ internal sealed class PresenceService : IPresenceTracker
 
         var now = UtcNow;
         _lastSeen[userId] = now;
+        await PersistLastSeenAsync(userId, now, force: true).ConfigureAwait(false);
 
         var presence = new PresenceDto
         {
@@ -257,7 +269,7 @@ internal sealed class PresenceService : IPresenceTracker
         };
 
         _presence[userId] = presence;
-        return Task.FromResult(presence);
+        return presence;
     }
 
     /// <summary>
@@ -308,10 +320,40 @@ internal sealed class PresenceService : IPresenceTracker
     }
 
     /// <inheritdoc />
-    public Task<DateTime?> GetLastSeenAsync(Guid userId)
+    public async Task<DateTime?> GetLastSeenAsync(Guid userId)
     {
-        DateTime? result = _lastSeen.TryGetValue(userId, out var lastSeen) ? lastSeen : null;
-        return Task.FromResult(result);
+        if (_lastSeen.TryGetValue(userId, out var lastSeen))
+        {
+            return lastSeen;
+        }
+
+        if (_coreDbContextFactory is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var db = _coreDbContextFactory.CreateDbContext();
+            var persisted = await db.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => u.LastSeenAt ?? u.LastLoginAt)
+                .FirstOrDefaultAsync()
+                .ConfigureAwait(false);
+
+            if (persisted is not null)
+            {
+                _lastSeen[userId] = persisted.Value;
+            }
+
+            return persisted;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to read persisted last-seen for user {UserId}", userId);
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -427,6 +469,42 @@ internal sealed class PresenceService : IPresenceTracker
     /// the existing cache (or <c>false</c>) if the DB read fails so presence never crashes on a
     /// transient DB issue.
     /// </summary>
+    private async Task PersistLastSeenAsync(Guid userId, DateTime seenAt, bool force)
+    {
+        if (_coreDbContextFactory is null)
+        {
+            return;
+        }
+
+        if (!force
+            && _lastSeenPersisted.TryGetValue(userId, out var lastPersisted)
+            && seenAt - lastPersisted < LastSeenPersistInterval)
+        {
+            return;
+        }
+
+        try
+        {
+            await using var db = _coreDbContextFactory.CreateDbContext();
+            var user = await db.Users
+                .AsTracking()
+                .FirstOrDefaultAsync(u => u.Id == userId)
+                .ConfigureAwait(false);
+            if (user is null)
+            {
+                return;
+            }
+
+            user.LastSeenAt = seenAt;
+            await db.SaveChangesAsync().ConfigureAwait(false);
+            _lastSeenPersisted[userId] = seenAt;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist last-seen for user {UserId}", userId);
+        }
+    }
+
     private async Task ReadAndCacheDoNotDisturbAsync(Guid userId)
     {
         if (_dbContextFactory is null)
