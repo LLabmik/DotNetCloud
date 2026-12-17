@@ -8216,6 +8216,7 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - `dotnet build tests/DotNetCloud.Modules.Email.Tests` — 0 errors.
 - `dotnet build src/Modules/Email/DotNetCloud.Modules.Email.Web` — 0 warnings / 0 errors.
 - `dotnet test tests/DotNetCloud.Modules.Email.Tests` — **119/119** (new `EmailControllerDeleteTests`, API-client delete path, `EmailState.DeleteThreadAsync`).
+- ✓ Email `1.2.4` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
 ## Module SDK Distribution & Dependency Security (2026-12-12)
 
