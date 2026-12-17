@@ -20,6 +20,7 @@ else
 
         <button type="button" class="btn btn-primary" @onclick='() => State.BeginCompose(thread, "Re: ")'>Reply</button>
         <button type="button" class="btn btn-secondary" @onclick='() => State.BeginCompose(thread, "Fwd: ")'>Forward</button>
+        <button type="button" class="btn btn-danger" disabled="@State.Busy" @onclick="() => State.DeleteThreadAsync(thread)">Delete</button>
     </div>
 
     @if (State.Messages.Count == 0)

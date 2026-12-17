@@ -202,6 +202,16 @@ page and thumbnails rendered normally.
 
 ---
 
+## Recent Work — Email module: delete to Trash, server-side removal reconciliation (2026-12-17, `fix/email-delete`)
+
+- ✓ **Delete button** — **Delete** next to Reply and Forward in the thread header.
+- ✓ **List trashcan** — red trashcan icon on the right of each thread card; clicking it deletes that conversation.
+- ✓ **Move to Trash** — `DELETE api/v1/email/threads/{threadId}` moves the thread's messages to the account's Trash folder on the provider (IMAP move to Trash; Gmail `messages.trash`) and re-points the local rows at the local Trash mailbox (soft-deletes when already in Trash or the account has no Trash folder). New `EmailRuleActionType.Delete`.
+- ✓ **Server-side deletions reconcile** — IMAP sync compares the folder's current UID set with the local rows (a message deleted, expunged or moved away by another client, or flagged `\Deleted`, leaves the local folder), even when no new mail arrived; Gmail sync lists the label's message ids and marks local rows missing from the label deleted. A message the UI moved is re-pointed at its new IMAP UID on the next sync instead of being duplicated.
+- ✓ **Tests** — Email **119** (new `EmailControllerDeleteTests` 3, API-client and `EmailState` delete cases).
+
+---
+
 ## Recent Work — Documentation truth pass (2026-12-01, `update/docs`)
 
 Every reference document plus the top-level project docs were compared against the current code and

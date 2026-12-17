@@ -118,6 +118,33 @@ public class EmailStateNavigationTests
         Assert.AreEqual(0, notifications.Count);
     }
 
+    [TestMethod]
+    public async Task DeleteThreadAsync_FromReadingView_DeletesThreadAndReturnsToTheFolder()
+    {
+        var inbox = CreateInbox();
+        var thread = CreateThread();
+        var handler = CreateRouter(Envelope(new[] { inbox }), Envelope(Array.Empty<EmailThreadDto>()));
+        var (state, _) = CreateState(handler);
+        Seed(state, inbox);
+        state.View = EmailView.Thread;
+        state.SelectedThread = thread;
+        state.Messages.Add(new MessageEntry(new EmailMessageDto { Id = Guid.CreateVersion7() }, null));
+
+        await state.DeleteThreadAsync(thread);
+
+        var deleteIndex = handler.Requests.FindIndex(
+            request => request.EndsWith($"/threads/{thread.Id}", StringComparison.Ordinal));
+        Assert.IsTrue(deleteIndex >= 0, "the thread must be deleted on the host");
+        Assert.AreEqual(HttpMethod.Delete, handler.Methods[deleteIndex]);
+        Assert.IsNull(state.SelectedThread);
+        Assert.AreEqual(0, state.Messages.Count);
+        Assert.AreEqual(EmailView.Mailbox, state.View, "deleting the open thread returns to the folder");
+        Assert.IsTrue(
+            handler.Requests[^1].EndsWith($"/mailboxes/{inbox.Id}/threads", StringComparison.Ordinal),
+            "the folder is re-read after the delete");
+        Assert.IsTrue(state.BannerIsSuccess);
+    }
+
     private static (EmailState State, List<int> Notifications) CreateState(StubHttpMessageHandler handler)
     {
         var api = new EmailApi(new ModuleApiClient(new HttpClient(handler) { BaseAddress = new Uri("http://module.local/") }));

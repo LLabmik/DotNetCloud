@@ -90,6 +90,8 @@ than one message).
 
 Click a thread to open it. Attachments can be downloaded, and messages with stored attachments can be saved to your Files library with the folder button.
 
+Use **Reply**, **Forward** and **Delete** in the thread header. Deleting moves the conversation's messages to the **Trash** folder, on your mail server as well. The red trashcan on the right of each message in the list deletes that message the same way.
+
 ---
 
 ## Rules

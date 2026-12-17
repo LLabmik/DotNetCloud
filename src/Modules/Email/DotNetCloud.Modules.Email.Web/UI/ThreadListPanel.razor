@@ -21,22 +21,31 @@ else
     <div class="thread-list">
         @foreach (var thread in SortedThreads)
         {
-            <button type="button"
-                    class="thread-card"
-                    @key="thread.Id"
-                    @onclick="() => State.OpenThreadAsync(thread)">
-                <span class="thread-subject">@(string.IsNullOrWhiteSpace(thread.Subject) ? "(No subject)" : thread.Subject)</span>
-                <span class="thread-meta">
-                    <span class="thread-participants">@EmailState.FormatParticipants(thread.ParticipantsJson)</span>
-                    @if (thread.MessageCount > 1)
-                    {
-                        <span class="thread-count"
-                              title="@thread.MessageCount messages"
-                              aria-label="@thread.MessageCount messages">@thread.MessageCount</span>
-                    }
-                    <LocalTimestamp Utc="thread.LastMessageAt" Kind="TimestampKind.Auto" />
-                </span>
-            </button>
+            <div class="thread-card" @key="thread.Id">
+                <button type="button"
+                        class="thread-card-main"
+                        @onclick="() => State.OpenThreadAsync(thread)">
+                    <span class="thread-subject">@(string.IsNullOrWhiteSpace(thread.Subject) ? "(No subject)" : thread.Subject)</span>
+                    <span class="thread-meta">
+                        <span class="thread-participants">@EmailState.FormatParticipants(thread.ParticipantsJson)</span>
+                        @if (thread.MessageCount > 1)
+                        {
+                            <span class="thread-count"
+                                  title="@thread.MessageCount messages"
+                                  aria-label="@thread.MessageCount messages">@thread.MessageCount</span>
+                        }
+                        <LocalTimestamp Utc="thread.LastMessageAt" Kind="TimestampKind.Auto" />
+                    </span>
+                </button>
+                <button type="button"
+                        class="icon-btn thread-delete"
+                        title="Delete"
+                        aria-label="Delete message"
+                        disabled="@State.Busy"
+                        @onclick="() => State.DeleteThreadAsync(thread)">
+                    <MaterialIcon Icon="delete" />
+                </button>
+            </div>
         }
     </div>
 }

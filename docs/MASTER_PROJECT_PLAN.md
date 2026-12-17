@@ -8199,6 +8199,24 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
+## Email Module — Delete to Trash and Server-Side Removal Reconciliation (2026-12-17, `fix/email-delete`)
+
+**Status:** completed ✅
+
+### Deliverables
+
+- ✓ **Delete in the thread header** — **Delete** next to Reply and Forward.
+- ✓ **Trashcan on each list card** — red trashcan icon on the right side of the thread list card; clicking it deletes the conversation.
+- ✓ **Move to Trash** — `DELETE api/v1/email/threads/{threadId}` moves the thread's messages to the account's Trash folder (IMAP move; Gmail `messages.trash`) and re-points the local rows at the local Trash mailbox, or soft-deletes a message already in Trash (or when the account has no Trash folder). `EmailRuleActionType.Delete` added to the provider action enum.
+- ✓ **Server-side deletion reconciliation** — IMAP sync now diffs the folder's UID set against local rows at the end of every sync (including syncs with no new mail), so a message deleted, expunged or moved by another client, or flagged `\Deleted`, leaves the local folder. Gmail sync lists the label's message ids and marks local rows no longer in the label deleted.
+- ✓ **Moved message re-pointing** — an IMAP sync that finds an already-moved row by `Message-ID` updates its UID rather than inserting a duplicate.
+
+### Verification
+
+- `dotnet build tests/DotNetCloud.Modules.Email.Tests` — 0 errors.
+- `dotnet build src/Modules/Email/DotNetCloud.Modules.Email.Web` — 0 warnings / 0 errors.
+- `dotnet test tests/DotNetCloud.Modules.Email.Tests` — **119/119** (new `EmailControllerDeleteTests`, API-client delete path, `EmailState.DeleteThreadAsync`).
+
 ## Module SDK Distribution & Dependency Security (2026-12-12)
 
 **Status:** completed ✅

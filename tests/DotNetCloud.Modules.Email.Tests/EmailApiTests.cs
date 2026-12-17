@@ -46,6 +46,18 @@ public class EmailApiTests
     }
 
     [TestMethod]
+    public async Task DeleteThreadAsync_UsesTheDeleteVerbOnTheThreadPath()
+    {
+        var handler = StubHttpMessageHandler.Json("""{ "success": true, "data": {} }""");
+        var threadId = Guid.NewGuid();
+
+        await CreateApi(handler).DeleteThreadAsync(threadId);
+
+        Assert.AreEqual(HttpMethod.Delete, handler.Methods[0]);
+        Assert.AreEqual($"/api/v1/email/threads/{threadId}", handler.Requests[0]);
+    }
+
+    [TestMethod]
     public async Task CreateRuleAsync_WritesEnumValuesAsIntegers()
     {
         var handler = StubHttpMessageHandler.Json("""{ "success": true, "data": {} }""");
