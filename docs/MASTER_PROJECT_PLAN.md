@@ -8199,6 +8199,28 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
+## Module Install Permissions — Hardened Unit Missing the Modules Path (2026-12-17, `fix/module-install-permissions`)
+
+**Status:** in-progress (host verification pending)
+
+### Deliverables
+
+- ✓ **Systemd unit repair** — `SystemdServiceHelper.ApplyHardening` repairs an already-hardened unit through
+  `EnsureRequiredReadWritePaths`, appending missing required `ReadWritePaths` entries (keeping operator
+  entries) and reloading systemd.
+- ✓ **Module directory ownership** — `dotnetcloud setup` creates `modules/.staging` and `modules/.previous` and
+  re-owns `/opt/dotnetcloud/modules` to the `dotnetcloud` service user when run as root.
+- ✓ **Actionable failure** — `INSTALL_SWAP_FAILED` tells the operator the service account must own the
+  modules directory and the unit must list it in `ReadWritePaths`.
+- ✓ **Tests** — `SystemdServiceHelperTests` 21/21; Core.Server packaging suite 163 passed / 1 skipped.
+
+### Verification
+
+- `dotnet test tests/DotNetCloud.CLI.Tests --filter SystemdServiceHelperTests` — 21/21.
+- `dotnet test tests/DotNetCloud.Core.Server.Tests --filter "FullyQualifiedName~Packaging"` — 163 passed / 1 skipped.
+- `dotnet build src/Core/DotNetCloud.Core.Server/DotNetCloud.Core.Server.csproj` — 0 warnings / 0 errors.
+- ☐ Live verification on the affected host: repair the unit and ownership, restart, retry the install.
+
 ## Email Module — Delete to Trash and Server-Side Removal Reconciliation (2026-12-17, `fix/email-delete`)
 
 **Status:** completed ✅

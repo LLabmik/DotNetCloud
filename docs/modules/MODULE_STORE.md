@@ -351,12 +351,15 @@ and refuses the old key from then on — including instances that pinned it. The
 - **`/opt/dotnetcloud/modules` must be writable by the service account.** The hardened systemd unit
   (`ProtectSystem=strict`) only permits the paths in `ReadWritePaths`; an install started from the
   admin UI stages under `modules/.staging` and fails with `Read-only file system` when the unit lists
-  only `server/logs`. `tools/install.sh` and `dotnetcloud setup` now include the modules directory;
-  an existing unit written before 2026-12-07 needs the path added by hand (`systemctl daemon-reload`
-  afterwards). `modules/.staging` and `modules/.previous` themselves must also be owned by the
-  service account — a root-run CLI install creates them `root:root`, after which an admin-UI install
-  fails with `Access to the path ... is denied` (`scripts/deploy.sh` and the installer now fix the
-  ownership on every run). CLI installs are unaffected either way because they run outside the unit.
+  only `server/logs`. `tools/install.sh` and `dotnetcloud setup` include the modules directory, and
+  `dotnetcloud setup` repairs an existing hardened unit by appending any missing
+  `ReadWritePaths` entries and reloading systemd. The `modules/` tree and the hidden
+  `modules/.staging` / `modules/.previous` working roots must also be owned by the service account
+  — a root-run CLI install or a manual tarball extraction can leave them `root:root`, after which
+  an admin-UI install fails with `Access to the path ... is denied` (`scripts/deploy.sh` and
+  `dotnetcloud setup` fix the ownership on every run; otherwise run
+  `sudo chown -R dotnetcloud:dotnetcloud /opt/dotnetcloud/modules`). CLI installs are unaffected
+  either way because they run outside the unit.
 - **PostgreSQL `CREATEROLE`.** Installing a package whose manifest declares `dataStore: "isolated"`
   provisions a per-module principal, which needs the app role to hold `CREATEROLE`:
   `ALTER ROLE "<app-role>" CREATEROLE;` as a superuser, then restart the server. Without it the

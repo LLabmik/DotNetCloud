@@ -202,6 +202,25 @@ page and thumbnails rendered normally.
 
 ---
 
+## Recent Work — Module install denied by the hardened unit's missing modules path (2026-12-17, `fix/module-install-permissions`)
+
+- ✓ **Symptom** — installing Email 1.2.4 from the admin store failed with
+  `INSTALL_SWAP_FAILED: Access to the path '/opt/dotnetcloud/server/modules/dotnetcloud.email' is denied.`
+- ✓ **Unit repair** — `SystemdServiceHelper.ApplyHardening` no longer early-returns on an already-hardened
+  unit: `EnsureRequiredReadWritePaths` appends any missing required `ReadWritePaths` entry (preserving
+  operator entries) and reloads systemd, so units written before the modules directory gain
+  `/opt/dotnetcloud/modules`.
+- ✓ **Ownership repair** — `dotnetcloud setup` creates the hidden `modules/.staging` and `modules/.previous`
+  roots and re-owns `/opt/dotnetcloud/modules` to `dotnetcloud:dotnetcloud` when run as root.
+- ✓ **Actionable failure** — `INSTALL_SWAP_FAILED` now names the service-account ownership and
+  `ReadWritePaths` requirement.
+- ✓ **Tests** — `SystemdServiceHelperTests` 21/21; Core.Server packaging suite 163 passed / 1 skipped;
+  Core.Server builds 0 warnings / 0 errors.
+- ☐ **Host verification** — pending on the affected host (add the unit path, re-own the modules tree,
+  restart, then retry the Email 1.2.4 install).
+
+---
+
 ## Recent Work — Email module: delete to Trash, server-side removal reconciliation (2026-12-17, `fix/email-delete`)
 
 - ✓ **Delete button** — **Delete** next to Reply and Forward in the thread header.
