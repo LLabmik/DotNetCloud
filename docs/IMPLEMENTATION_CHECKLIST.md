@@ -202,7 +202,7 @@ page and thumbnails rendered normally.
 
 ---
 
-## Recent Work — Module install denied by the hardened unit's missing modules path (2026-12-17, `fix/module-install-permissions`)
+## Recent Work — Module install denied by the hardened unit's missing modules path (2026-12-17, `fix/module-install-permissions`; follow-up `fix/store-module-install-ownership`)
 
 - ✓ **Symptom** — installing Email 1.2.4 from the admin store failed with
   `INSTALL_SWAP_FAILED: Access to the path '/opt/dotnetcloud/server/modules/dotnetcloud.email' is denied.`
@@ -216,8 +216,19 @@ page and thumbnails rendered normally.
   `ReadWritePaths` requirement.
 - ✓ **Tests** — `SystemdServiceHelperTests` 21/21; Core.Server packaging suite 163 passed / 1 skipped;
   Core.Server builds 0 warnings / 0 errors.
-- ☐ **Host verification** — pending on the affected host (add the unit path, re-own the modules tree,
-  restart, then retry the Email 1.2.4 install).
+- ✓ **Follow-up root cause** — the retry still failed with `INSTALL_SWAP_FAILED`: the store module
+  directories (`email`, `ai`, `bookmarks`, `photos`, `tracks`) were `root:root` from root-run CLI
+  installs, and Linux refuses to rename a directory the service account cannot write, so
+  `ModuleInstallLayout.ArchiveCurrent`'s `Directory.Move` failed with `EACCES`.
+- ✓ **CLI re-owns after root-run install/rollback** — `ModuleCommands` calls
+  `SystemdServiceHelper.EnsureModuleDirectoriesWritable(ResolveModulesDirectory())` (optional path
+  overload) when `Environment.IsPrivilegedProcess`.
+- ✓ **Deploy self-heal** — `deploy.sh` Phase 5 re-owns any child of the modules root not owned by the
+  service account.
+- ✓ **Actionable failure** — `INSTALL_SWAP_FAILED` appends the `chown -R` repair command.
+- ✓ **Host verification** — deployed (`--force --verify`): 5 module directories re-owned; Email 1.2.4
+  installed from the store, `.previous` slot owned by `dotnetcloud`, 15/15 modules healthy, Blazor
+  asset 200; CLI `SystemdServiceHelperTests` 23/23.
 
 ---
 

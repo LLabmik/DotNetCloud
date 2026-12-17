@@ -757,6 +757,11 @@ internal static class ModuleCommands
             $"Installed {result.ModuleId} {result.Version}"
             + (result.PreviousVersion is null ? string.Empty : $" (replacing {result.PreviousVersion})"));
 
+        // A root-run CLI install writes root-owned files. The server runs as the dotnetcloud
+        // service account and Linux refuses to rename a directory it cannot write, so the next
+        // admin-UI upgrade of this module would fail with INSTALL_SWAP_FAILED.
+        RepairModuleOwnershipForServiceAccount();
+
         if (result.StoreTrustTier is not null)
         {
             ConsoleOutput.WriteInfo(
@@ -1040,9 +1045,35 @@ internal static class ModuleCommands
 
         ConsoleOutput.WriteSuccess(
             $"Rolled {moduleId} back to {result.Version} (was {result.PreviousVersion}).");
+
+        // The restored generation may have been created by an earlier root-run CLI install.
+        RepairModuleOwnershipForServiceAccount();
+
         ConsoleOutput.WriteInfo(
             $"A running server restarts the module within {DescribeReconcileLatency()}.");
         return 0;
+    }
+
+    /// <summary>
+    /// Re-owns the modules tree to the dotnetcloud service account after a root-run CLI install or
+    /// rollback, so a later admin-UI install can rename (swap) the module directory. A non-root
+    /// caller is a no-op.
+    /// </summary>
+    private static void RepairModuleOwnershipForServiceAccount()
+    {
+        if (!Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var modulesDir = ResolveModulesDirectory();
+        if (!SystemdServiceHelper.EnsureModuleDirectoriesWritable(modulesDir))
+        {
+            ConsoleOutput.WriteWarning(
+                "Could not hand module directory ownership to the dotnetcloud service account. "
+                + $"Run 'sudo chown -R dotnetcloud:dotnetcloud \"{modulesDir}\"' before the next "
+                + "admin-UI module install or upgrade.");
+        }
     }
 
     private static ModuleManifestSnapshot? ReadManifestIfPresent(string manifestPath)

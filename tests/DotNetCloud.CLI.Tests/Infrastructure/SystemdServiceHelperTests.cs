@@ -295,4 +295,30 @@ public class SystemdServiceHelperTests
 
         Assert.AreEqual(custom, repaired, "Required paths with the '-' prefix count and custom entries stay");
     }
+
+    [TestMethod]
+    public void EnsureModuleDirectoriesWritable_MissingDirectory_ReturnsFalse()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "dnc-missing-" + Guid.NewGuid().ToString("N"));
+
+        Assert.IsFalse(SystemdServiceHelper.EnsureModuleDirectoriesWritable(missing));
+    }
+
+    [TestMethod]
+    public void EnsureModuleDirectoriesWritable_ExistingDirectory_CreatesWorkingRoots()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dnc-modules-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            SystemdServiceHelper.EnsureModuleDirectoriesWritable(root);
+
+            Assert.IsTrue(Directory.Exists(Path.Combine(root, ".staging")), ".staging must exist");
+            Assert.IsTrue(Directory.Exists(Path.Combine(root, ".previous")), ".previous must exist");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
