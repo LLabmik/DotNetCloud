@@ -225,4 +225,74 @@ public class SystemdServiceHelperTests
                 $"Line has trailing whitespace: '{line}'");
         }
     }
+
+    [TestMethod]
+    public void EnsureRequiredReadWritePaths_LegacyHardenedUnit_AddsModulesDirectory()
+    {
+        const string legacy = """
+            [Service]
+            NoNewPrivileges=true
+            ProtectSystem=strict
+            ProtectHome=true
+            ReadWritePaths=/var/lib/dotnetcloud /var/log/dotnetcloud /run/dotnetcloud /etc/dotnetcloud /opt/dotnetcloud/server/logs
+            PrivateTmp=true
+            """;
+
+        var repaired = SystemdServiceHelper.EnsureRequiredReadWritePaths(legacy);
+
+        Assert.IsTrue(
+            repaired.Contains("ReadWritePaths=/opt/dotnetcloud/modules", StringComparison.Ordinal),
+            "A legacy hardened unit must gain the modules directory");
+        Assert.IsTrue(
+            repaired.Contains(
+                "ReadWritePaths=/var/lib/dotnetcloud /var/log/dotnetcloud /run/dotnetcloud /etc/dotnetcloud /opt/dotnetcloud/server/logs",
+                StringComparison.Ordinal),
+            "The existing ReadWritePaths line must be preserved");
+        Assert.AreEqual(
+            repaired,
+            SystemdServiceHelper.EnsureRequiredReadWritePaths(repaired),
+            "Repairing an already-repaired unit must be a no-op");
+    }
+
+    [TestMethod]
+    public void EnsureRequiredReadWritePaths_NoReadWritePathsLine_AddsAllRequiredPaths()
+    {
+        const string legacy = """
+            [Service]
+            NoNewPrivileges=true
+            ProtectSystem=strict
+            """;
+
+        var repaired = SystemdServiceHelper.EnsureRequiredReadWritePaths(legacy);
+        var line = repaired.Split('\n').FirstOrDefault(l => l.StartsWith("ReadWritePaths=", StringComparison.Ordinal));
+
+        Assert.IsNotNull(line, "A ReadWritePaths line must be added");
+        foreach (var path in SystemdServiceHelper.RequiredReadWritePaths)
+        {
+            Assert.IsTrue(line.Contains(path, StringComparison.Ordinal), $"Missing {path}");
+        }
+    }
+
+    [TestMethod]
+    public void EnsureRequiredReadWritePaths_AlreadyWritable_ReturnsUnchanged()
+    {
+        var unit = SystemdServiceHelper.GenerateUnitFile(hardened: true);
+
+        Assert.AreEqual(unit, SystemdServiceHelper.EnsureRequiredReadWritePaths(unit));
+    }
+
+    [TestMethod]
+    public void EnsureRequiredReadWritePaths_OperatorPaths_ArePreserved()
+    {
+        const string custom = """
+            [Service]
+            NoNewPrivileges=true
+            ProtectSystem=strict
+            ReadWritePaths=/var/lib/dotnetcloud /var/log/dotnetcloud /run/dotnetcloud /etc/dotnetcloud /srv/dotnetcloud-backups -/opt/dotnetcloud/modules
+            """;
+
+        var repaired = SystemdServiceHelper.EnsureRequiredReadWritePaths(custom);
+
+        Assert.AreEqual(custom, repaired, "Required paths with the '-' prefix count and custom entries stay");
+    }
 }

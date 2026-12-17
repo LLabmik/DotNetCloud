@@ -21,6 +21,19 @@ internal static class SystemdServiceHelper
     private const string ServiceGroup = "dotnetcloud";
 
     /// <summary>
+    /// Directories the hardened unit must leave writable for the service account. The modules
+    /// directory is what admin-UI installs stage under and swap in.
+    /// </summary>
+    internal static readonly string[] RequiredReadWritePaths =
+    [
+        DataDir,
+        LogDir,
+        RunDir,
+        ConfigDir,
+        InstallDir + "/modules",
+    ];
+
+    /// <summary>
     /// Default TMDB API key for video metadata enrichment.
     /// </summary>
     /// <remarks>
@@ -68,8 +81,10 @@ internal static class SystemdServiceHelper
     }
 
     /// <summary>
-    /// Applies security hardening directives to the systemd service unit file
-    /// and reloads systemd. Call this after setup completes successfully.
+    /// Applies security hardening directives to the systemd service unit file, or repairs an
+    /// already-hardened unit whose <c>ReadWritePaths</c> is missing a directory the server now
+    /// needs (such as the modules directory), and reloads systemd. Call this after setup
+    /// completes successfully.
     /// </summary>
     /// <returns><c>true</c> if the service file was updated; <c>false</c> if not applicable.</returns>
     public static bool ApplyHardening()
@@ -85,20 +100,164 @@ internal static class SystemdServiceHelper
         }
 
         var contents = File.ReadAllText(ServicePath);
+        var updated = contents.Contains("NoNewPrivileges=true", StringComparison.Ordinal)
+            ? EnsureRequiredReadWritePaths(contents)
+            : GenerateUnitFile(hardened: true);
 
-        // Already hardened — nothing to do.
-        if (contents.Contains("NoNewPrivileges=true", StringComparison.Ordinal))
+        if (string.Equals(updated, contents, StringComparison.Ordinal))
         {
             return false;
         }
 
-        var hardenedUnit = GenerateUnitFile(hardened: true);
-        File.WriteAllText(ServicePath, hardenedUnit);
+        File.WriteAllText(ServicePath, updated);
 
         // Reload systemd so it picks up the updated unit.
         RunSystemctl("daemon-reload");
 
         return true;
+    }
+
+    /// <summary>
+    /// Ensures an already-hardened unit lists every required write path. Operator additions are
+    /// preserved; a missing path is added as its own <c>ReadWritePaths=</c> line. This upgrades
+    /// hardened units written before the modules directory existed.
+    /// </summary>
+    /// <param name="contents">The existing unit file text.</param>
+    /// <returns>The repaired unit text, or <paramref name="contents"/> when nothing is missing.</returns>
+    internal static string EnsureRequiredReadWritePaths(string contents)
+    {
+        var newline = contents.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var lines = contents.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        var lastReadWriteLine = -1;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if (!line.StartsWith("ReadWritePaths=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            lastReadWriteLine = i;
+            var value = line["ReadWritePaths=".Length..];
+            while (value.EndsWith('\\') && i + 1 < lines.Count)
+            {
+                value = value[..^1];
+                i++;
+                value += " " + lines[i];
+                lastReadWriteLine = i;
+            }
+
+            foreach (var token in value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var path = token.Trim('"');
+                if (path.StartsWith('-'))
+                {
+                    path = path[1..];
+                }
+
+                present.Add(path);
+            }
+        }
+
+        var missing = new List<string>();
+        foreach (var path in RequiredReadWritePaths)
+        {
+            if (!present.Contains(path))
+            {
+                missing.Add(path);
+            }
+        }
+
+        if (missing.Count == 0)
+        {
+            return contents;
+        }
+
+        var addition = "ReadWritePaths=" + string.Join(' ', missing);
+        if (lastReadWriteLine >= 0)
+        {
+            lines.Insert(lastReadWriteLine + 1, addition);
+        }
+        else
+        {
+            var anchor = lines.FindIndex(line => line.StartsWith("ProtectSystem=", StringComparison.Ordinal));
+            if (anchor < 0)
+            {
+                anchor = lines.FindIndex(line => line.Trim() == "[Service]");
+            }
+
+            lines.Insert(anchor >= 0 ? anchor + 1 : lines.Count, addition);
+        }
+
+        return string.Join(newline, lines);
+    }
+
+    /// <summary>
+    /// Ensures the modules directory and the installer's hidden working roots exist and belong to
+    /// the service account, so a module install from the admin UI can stage and swap under the
+    /// hardened unit. Uses <c>chown</c>; a non-root caller simply gets <see langword="false"/>.
+    /// </summary>
+    /// <returns><c>true</c> when the directory ownership was applied; <c>false</c> otherwise.</returns>
+    public static bool EnsureModuleDirectoriesWritable()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            return false;
+        }
+
+        var modulesDir = Path.Combine(InstallDir, "modules");
+        if (!Directory.Exists(modulesDir))
+        {
+            return false;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(modulesDir, ".staging"));
+            Directory.CreateDirectory(Path.Combine(modulesDir, ".previous"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: the chown below may still repair a directory that already existed.
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo("chown", $"-R {ServiceUser}:{ServiceGroup} \"{modulesDir}\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            if (!proc.WaitForExit(120_000))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Already exited.
+                }
+
+                return false;
+            }
+
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            // Best effort — setup still succeeds when it cannot change ownership.
+            return false;
+        }
     }
 
     /// <summary>

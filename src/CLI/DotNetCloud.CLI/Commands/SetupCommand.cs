@@ -772,10 +772,18 @@ internal static class SetupCommand
             return 1;
         }
 
-        // Harden the systemd service now that setup is complete.
+        // Harden the systemd service now that setup is complete, or repair a hardened unit whose
+        // ReadWritePaths predates the modules directory.
         if (SystemdServiceHelper.ApplyHardening())
         {
-            ConsoleOutput.WriteSuccess("Systemd service hardened (NoNewPrivileges, ProtectSystem, ProtectHome).");
+            ConsoleOutput.WriteSuccess("Systemd service unit updated (hardening and ReadWritePaths).");
+        }
+
+        // Admin-UI module installs stage and swap under the modules directory; the service account
+        // must own it and the hidden working roots (a root-run CLI install creates them root-owned).
+        if (SystemdServiceHelper.EnsureModuleDirectoriesWritable())
+        {
+            ConsoleOutput.WriteSuccess("Module install directories owned by the dotnetcloud service user.");
         }
 
         // Apply core migrations, sync the module registry, and create module schemas

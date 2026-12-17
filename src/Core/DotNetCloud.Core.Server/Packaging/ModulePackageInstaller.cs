@@ -522,7 +522,12 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             _logger.LogError(
                 ex, "Swapping the install directory for {ModuleId} failed", LogSanitizer.Sanitize(moduleId));
 
-            return Failure(review, "INSTALL_SWAP_FAILED", "Could not replace the module directory: " + ex.Message, []);
+            return Failure(
+                review,
+                "INSTALL_SWAP_FAILED",
+                "Could not replace the module directory: " + ex.Message
+                    + " The dotnetcloud service account must own the modules directory and the systemd unit must list it in ReadWritePaths.",
+                []);
         }
 
         // 4. Record the installation.
