@@ -526,7 +526,8 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
                 review,
                 "INSTALL_SWAP_FAILED",
                 "Could not replace the module directory: " + ex.Message
-                    + " The dotnetcloud service account must own the modules directory and the systemd unit must list it in ReadWritePaths.",
+                    + " The dotnetcloud service account must own the modules directory tree and the systemd unit must list it in ReadWritePaths."
+                    + $" Repair with: sudo chown -R dotnetcloud:dotnetcloud {layout.ModulesRoot} and reload the unit.",
                 []);
         }
 

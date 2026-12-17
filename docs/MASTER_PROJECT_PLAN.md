@@ -8199,9 +8199,9 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - ✓ Live click-through confirmed by the user on the dev instance (2026-12-01).
 - ✓ Email `1.2.3` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
-## Module Install Permissions — Hardened Unit Missing the Modules Path (2026-12-17, `fix/module-install-permissions`)
+## Module Install Permissions — Hardened Unit Missing the Modules Path (2026-12-17, `fix/module-install-permissions`; follow-up `fix/store-module-install-ownership`)
 
-**Status:** in-progress (host verification pending)
+**Status:** completed ✅
 
 ### Deliverables
 
@@ -8213,13 +8213,25 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - ✓ **Actionable failure** — `INSTALL_SWAP_FAILED` tells the operator the service account must own the
   modules directory and the unit must list it in `ReadWritePaths`.
 - ✓ **Tests** — `SystemdServiceHelperTests` 21/21; Core.Server packaging suite 163 passed / 1 skipped.
+- ✓ **Follow-up root cause** — the retry still failed with `INSTALL_SWAP_FAILED` because the store module
+  directories (`email`, `ai`, `bookmarks`, `photos`, `tracks`) were `root:root` from root-run CLI
+  installs; Linux requires write permission on a directory to rename it, so
+  `ModuleInstallLayout.ArchiveCurrent`'s `Directory.Move` failed with `EACCES`.
+- ✓ **CLI re-owns after root-run install/rollback** — `ModuleCommands` calls
+  `SystemdServiceHelper.EnsureModuleDirectoriesWritable(ResolveModulesDirectory())` when
+  `Environment.IsPrivilegedProcess` (optional modules-directory overload).
+- ✓ **Deploy self-heal** — `deploy.sh` Phase 5 re-owns any child of the modules root not owned by the
+  service account.
+- ✓ **Actionable failure** — `INSTALL_SWAP_FAILED` appends the `chown -R` repair command.
 
 ### Verification
 
-- `dotnet test tests/DotNetCloud.CLI.Tests --filter SystemdServiceHelperTests` — 21/21.
+- `dotnet test tests/DotNetCloud.CLI.Tests --filter SystemdServiceHelperTests` — 23/23.
 - `dotnet test tests/DotNetCloud.Core.Server.Tests --filter "FullyQualifiedName~Packaging"` — 163 passed / 1 skipped.
 - `dotnet build src/Core/DotNetCloud.Core.Server/DotNetCloud.Core.Server.csproj` — 0 warnings / 0 errors.
-- ☐ Live verification on the affected host: repair the unit and ownership, restart, retry the install.
+- ✓ Live verification on the affected host: `deploy.sh --force --verify` re-owned the 5 module
+  directories and deployed the CLI change; Email 1.2.4 installed from the store, `.previous` slot
+  owned by `dotnetcloud`, 15/15 modules healthy, Blazor asset 200.
 
 ## Email Module — Delete to Trash and Server-Side Removal Reconciliation (2026-12-17, `fix/email-delete`)
 

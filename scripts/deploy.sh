@@ -1253,6 +1253,17 @@ chown "$SERVICE_USER:$SERVICE_USER" "$CLI_INSTALL_ROOT" "$DEPLOY_DIR" "$MODULES_
 # "Access to the path .../.staging/<id> is denied".
 mkdir -p "$MODULES_DIR/.staging" "$MODULES_DIR/.previous" 2>/dev/null || true
 chown -R "$SERVICE_USER:$SERVICE_USER" "$MODULES_DIR/.staging" "$MODULES_DIR/.previous" 2>/dev/null || true
+# Store modules are installed by the CLI (often under sudo) rather than built here. A
+# root-owned module directory cannot be renamed by the service account, so the next
+# admin-UI upgrade fails with INSTALL_SWAP_FAILED ("Access to the path ... is denied").
+# Self-heal any child of the modules root that is not owned by the service account.
+while IFS= read -r -d '' owned_child; do
+    child_owner=$(stat -c '%U' "$owned_child" 2>/dev/null || true)
+    if [ -n "$child_owner" ] && [ "$child_owner" != "$SERVICE_USER" ]; then
+        chown -R "$SERVICE_USER:$SERVICE_USER" "$owned_child" 2>/dev/null || true
+        log "  Re-owned module directory: $(basename "$owned_child") (was $child_owner)"
+    fi
+done < <(find "$MODULES_DIR" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
 # Ensure the server log dir exists and is writable (Serilog writes logs/ relative
 # to the server working directory).
 mkdir -p "$DEPLOY_DIR/logs"

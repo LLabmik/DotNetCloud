@@ -199,15 +199,20 @@ internal static class SystemdServiceHelper
     /// the service account, so a module install from the admin UI can stage and swap under the
     /// hardened unit. Uses <c>chown</c>; a non-root caller simply gets <see langword="false"/>.
     /// </summary>
+    /// <param name="modulesDirectory">
+    /// Optional modules root to repair; defaults to <c>/opt/dotnetcloud/modules</c>.
+    /// </param>
     /// <returns><c>true</c> when the directory ownership was applied; <c>false</c> otherwise.</returns>
-    public static bool EnsureModuleDirectoriesWritable()
+    public static bool EnsureModuleDirectoriesWritable(string? modulesDirectory = null)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
             return false;
         }
 
-        var modulesDir = Path.Combine(InstallDir, "modules");
+        var modulesDir = string.IsNullOrWhiteSpace(modulesDirectory)
+            ? Path.Combine(InstallDir, "modules")
+            : Path.GetFullPath(modulesDirectory);
         if (!Directory.Exists(modulesDir))
         {
             return false;
