@@ -50,7 +50,7 @@
     <!-- 0.8.0 is a minor release: no breaking change to the module contract, but main carries the
          admin-enforced TOTP work, the store trust-chain hardening and the 0.7.6 module API, so the
          stamp has to move past the 0.7.x line. DotNetCloudSdkVersion moves with it. -->
-    <PatchVersion>2</PatchVersion>
+    <PatchVersion>1</PatchVersion>
     <PreReleaseVersion></PreReleaseVersion>
     <Version>$(MajorVersion).$(MinorVersion).$(PatchVersion)</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
