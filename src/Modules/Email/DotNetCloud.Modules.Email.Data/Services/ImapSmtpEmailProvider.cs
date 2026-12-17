@@ -149,43 +149,23 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         {
             // First sync: fetch all messages by index, then convert to UIDs
             // This is more reliable than SearchQuery.All on some IMAP servers
-            if (folder.Count == 0)
-            {
-                await folder.CloseAsync(cancellationToken: ct);
-                return result;
-            }
-
-            uids = new UniqueIdSet();
-
-            // Page the index fetch: asking for 0..-1 builds a summary object per message for the
-            // whole mailbox before anything is processed.
-            const int IndexPageSize = 500;
-            for (var start = 0; start < folder.Count; start += IndexPageSize)
-            {
-                var end = Math.Min(start + IndexPageSize - 1, folder.Count - 1);
-                var page = await folder.FetchAsync(start, end, MessageSummaryItems.UniqueId, ct);
-                foreach (var s in page)
-                    uids.Add(s.UniqueId);
-            }
+            uids = await FetchAllUidsAsync(folder, ct);
         }
 
         _logger.LogInformation("IMAP mailbox {Mailbox}: processing {Count} messages (lastUid={LastUid})",
             mailbox.ProviderId, uids.Count, lastUid);
 
-        if (uids.Count == 0)
-        {
-            result.SyncWatermark = JsonSerializer.Serialize(syncState);
-            await folder.CloseAsync(cancellationToken: ct);
-            return result;
-        }
-
-        // Fetch message summaries with headers needed for threading
-        var fetchSummaries = await folder.FetchAsync(uids,
-            MessageSummaryItems.UniqueId | MessageSummaryItems.Flags |
-            MessageSummaryItems.InternalDate | MessageSummaryItems.Envelope |
-            MessageSummaryItems.BodyStructure | MessageSummaryItems.GMailMessageId |
-            MessageSummaryItems.GMailThreadId | MessageSummaryItems.Headers,
-            ct);
+        // Fetch message summaries with headers needed for threading. An empty batch still has to
+        // fall through to the removal reconciliation below: a folder whose last message was
+        // deleted on the server has no new UIDs, and that is exactly when the local copy goes.
+        IList<IMessageSummary> fetchSummaries = uids.Count == 0
+            ? []
+            : await folder.FetchAsync(uids,
+                MessageSummaryItems.UniqueId | MessageSummaryItems.Flags |
+                MessageSummaryItems.InternalDate | MessageSummaryItems.Envelope |
+                MessageSummaryItems.BodyStructure | MessageSummaryItems.GMailMessageId |
+                MessageSummaryItems.GMailThreadId | MessageSummaryItems.Headers,
+                ct);
 
         foreach (var summary in fetchSummaries.OrderBy(m => m.UniqueId.Id))
         {
@@ -211,6 +191,23 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                     .FirstOrDefaultAsync(m => m.AccountId == account.Id
                         && m.MailboxId == mailbox.Id
                         && m.ProviderMessageId == summary.UniqueId.Id.ToString(), ct);
+
+                // A message moved to another folder (e.g. to Trash by the UI) keeps its RFC 2822
+                // Message-ID but is assigned a new UID there. Re-point the row the UI already moved
+                // instead of inserting a second copy of the same message.
+                if (existing is null)
+                {
+                    existing = await _db.EmailMessages
+                        .FirstOrDefaultAsync(m => m.AccountId == account.Id
+                            && m.MailboxId == mailbox.Id
+                            && m.MessageIdHeader == messageId, ct);
+
+                    if (existing is not null)
+                    {
+                        existing.ProviderMessageId = summary.UniqueId.Id.ToString();
+                        existing.UpdatedAt = DateTime.UtcNow;
+                    }
+                }
 
                 if (existing is not null)
                 {
@@ -366,25 +363,33 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         // Reconcile read state: messages read on another device must not stay "unread" forever.
         await ReconcileReadStateAsync(account, mailbox, folder, ct);
 
-        // Detect deleted messages
-        var deleted = await folder.SearchAsync(SearchQuery.Deleted, ct);
-        if (deleted.Count > 0)
-        {
-            var deletedUids = deleted.Select(u => u.Id.ToString()).ToHashSet();
-            var toMark = await _db.EmailMessages
-                .Where(m => m.AccountId == account.Id
-                    && m.MailboxId == mailbox.Id
-                    && !m.IsDeleted
-                    && deletedUids.Contains(m.ProviderMessageId))
-                .ToListAsync(ct);
+        // Reconcile removals: a message the server no longer has — deleted, expunged, or moved
+        // away by another client — and one flagged \Deleted must leave the local folder too.
+        // Searching only for \Deleted missed expunged messages entirely.
+        var presentIds = (await FetchAllUidsAsync(folder, ct))
+            .Select(u => u.Id.ToString())
+            .ToHashSet(StringComparer.Ordinal);
 
-            foreach (var msg in toMark)
-            {
-                msg.IsDeleted = true;
-                msg.UpdatedAt = DateTime.UtcNow;
-            }
-            result.DeletedMessages = toMark.Count;
+        foreach (var uid in await folder.SearchAsync(SearchQuery.Deleted, ct))
+            presentIds.Remove(uid.Id.ToString());
+
+        var localRows = await _db.EmailMessages
+            .Where(m => m.AccountId == account.Id
+                && m.MailboxId == mailbox.Id
+                && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        var removed = localRows
+            .Where(m => !presentIds.Contains(m.ProviderMessageId))
+            .ToList();
+
+        foreach (var msg in removed)
+        {
+            msg.IsDeleted = true;
+            msg.UpdatedAt = DateTime.UtcNow;
         }
+
+        result.DeletedMessages = removed.Count;
 
         await folder.CloseAsync(cancellationToken: ct);
         await _db.SaveChangesAsync(ct);
@@ -541,11 +546,69 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                         if (archive is not null)
                             await folder.MoveToAsync(uid, archive, ct);
                         break;
+                    case EmailRuleActionType.Delete:
+                        await MoveToTrashAsync(client, account, folder, uid, ct);
+                        break;
                 }
             }
         }
 
         await client.DisconnectAsync(true, ct);
+    }
+
+    /// <summary>
+    /// Moves a message to the account's Trash folder. A message already in Trash (or an account with
+    /// no Trash folder) is deleted outright.
+    /// </summary>
+    private async Task MoveToTrashAsync(
+        ImapClient client, EmailAccount account, IMailFolder folder, UniqueId uid, CancellationToken ct)
+    {
+        var trash = await FindTrashFolderAsync(client, account, ct);
+
+        if (trash is not null && !string.Equals(trash.FullName, folder.FullName, StringComparison.OrdinalIgnoreCase))
+        {
+            await folder.MoveToAsync(uid, trash, ct);
+            return;
+        }
+
+        await folder.AddFlagsAsync(uid, MessageFlags.Deleted, true, ct);
+        await folder.ExpungeAsync([uid], ct);
+    }
+
+    /// <summary>
+    /// Finds the Trash folder. The mailbox sync records which folder carries the Trash flag; the
+    /// server's SPECIAL-USE folder is the fallback when the mailboxes have never been synced.
+    /// </summary>
+    private async Task<IMailFolder?> FindTrashFolderAsync(
+        ImapClient client, EmailAccount account, CancellationToken ct)
+    {
+        var trashProviderId = await _db.EmailMailboxes
+            .AsNoTracking()
+            .Where(m => m.AccountId == account.Id && (m.SyncFlags & (int)MailboxFlags.Trash) != 0)
+            .Select(m => m.ProviderId)
+            .FirstOrDefaultAsync(ct);
+
+        if (!string.IsNullOrEmpty(trashProviderId))
+        {
+            try
+            {
+                return await client.GetFolderAsync(trashProviderId, ct);
+            }
+            catch (FolderNotFoundException)
+            {
+                // The folder was renamed or deleted since it was synced; try the server's Trash.
+            }
+        }
+
+        try
+        {
+            return client.GetFolder(SpecialFolder.Trash);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or FolderNotFoundException)
+        {
+            // The server exposes no special-use folders.
+            return null;
+        }
     }
 
     /// <summary>
@@ -905,6 +968,28 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
                 kvp => kvp.Key,
                 kvp => new MailboxSyncState { LastUid = kvp.Value });
         }
+    }
+
+    /// <summary>
+    /// Reads every UID currently in the folder by index range. This is what the first sync uses too,
+    /// because SearchQuery.All misbehaves on some IMAP servers.
+    /// </summary>
+    private static async Task<UniqueIdSet> FetchAllUidsAsync(IMailFolder folder, CancellationToken ct)
+    {
+        var uids = new UniqueIdSet();
+
+        // Page the index fetch: asking for 0..-1 builds a summary object per message for the
+        // whole mailbox before anything is processed.
+        const int IndexPageSize = 500;
+        for (var start = 0; start < folder.Count; start += IndexPageSize)
+        {
+            var end = Math.Min(start + IndexPageSize - 1, folder.Count - 1);
+            var page = await folder.FetchAsync(start, end, MessageSummaryItems.UniqueId, ct);
+            foreach (var summary in page)
+                uids.Add(summary.UniqueId);
+        }
+
+        return uids;
     }
 
     /// <summary>

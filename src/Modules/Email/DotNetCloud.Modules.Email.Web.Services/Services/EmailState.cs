@@ -223,6 +223,27 @@ public sealed class EmailState
         }).ConfigureAwait(false);
     }
 
+    /// <summary>Moves a thread's messages to the Trash folder.</summary>
+    /// <param name="thread">The thread to delete.</param>
+    /// <returns>A task that completes when the host moved the messages.</returns>
+    public async Task DeleteThreadAsync(EmailThreadDto thread)
+    {
+        await RunAsync(async () =>
+        {
+            await _api.DeleteThreadAsync(thread.Id).ConfigureAwait(false);
+
+            if (SelectedThread?.Id == thread.Id)
+            {
+                SelectedThread = null;
+                Messages.Clear();
+                View = EmailView.Mailbox;
+            }
+
+            SetBanner("Message moved to Trash.", isSuccess: true);
+            await LoadThreadsAsync().ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
     /// <summary>Opens the thread named by a widget deep link.</summary>
     /// <param name="threadId">The thread id.</param>
     /// <returns>A task that completes when the thread is open, or the banner explains why not.</returns>

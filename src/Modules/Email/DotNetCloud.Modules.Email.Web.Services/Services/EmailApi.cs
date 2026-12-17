@@ -137,6 +137,13 @@ public sealed class EmailApi
             $"{BasePath}/messages/{messageId}/body",
             cancellationToken: cancellationToken).ConfigureAwait(false))?.BodyHtml;
 
+    /// <summary>Moves a thread's messages to the Trash folder.</summary>
+    /// <param name="threadId">The thread id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the host accepted the move.</returns>
+    public Task DeleteThreadAsync(Guid threadId, CancellationToken cancellationToken = default) =>
+        _api.SendAsync(HttpMethod.Delete, $"{BasePath}/threads/{threadId}", cancellationToken: cancellationToken);
+
     /// <summary>Sends a message.</summary>
     /// <param name="accountId">The account to send from.</param>
     /// <param name="payload">The message body, as the host expects it.</param>

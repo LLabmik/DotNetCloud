@@ -475,21 +475,41 @@ h4 {
 
 .thread-card {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 4px;
   width: 100%;
-  padding: 10px 12px;
-  border: 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.thread-card:hover {
+  background: var(--surface-alt);
+}
+
+.thread-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.thread-card:hover {
-  background: var(--surface-alt);
+.thread-delete {
+  flex: 0 0 auto;
+  margin-right: 8px;
+  color: var(--danger);
+}
+
+.thread-delete:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .thread-subject {

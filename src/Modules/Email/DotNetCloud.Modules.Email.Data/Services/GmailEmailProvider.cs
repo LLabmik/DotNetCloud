@@ -129,7 +129,12 @@ public sealed class GmailEmailProvider : IEmailProvider
         var listResponse = await listRequest.ExecuteAsync(ct);
 
         if (listResponse.Messages is null || listResponse.Messages.Count == 0)
+        {
+            // No new mail, but messages may have been deleted on the server; reconcile below.
+            result.DeletedMessages = await RemoveMissingMessagesAsync(account, mailbox, service, ct);
+            await _db.SaveChangesAsync(ct);
             return result;
+        }
 
         // Fetch full message details for each message
         foreach (var msgRef in listResponse.Messages.OrderBy(m =>
@@ -271,6 +276,10 @@ public sealed class GmailEmailProvider : IEmailProvider
                     msgRef.Id, account.Id);
             }
         }
+
+        // Reconcile removals: messages deleted on the server (or moved to another label) are no
+        // longer listed under this label.
+        result.DeletedMessages = await RemoveMissingMessagesAsync(account, mailbox, service, ct);
 
         // Update sync watermark with current Unix timestamp
         syncState[mailbox.ProviderId] = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -417,6 +426,9 @@ public sealed class GmailEmailProvider : IEmailProvider
                         modifyReq.AddLabelIds = new List<string> { action.TargetValue };
                         modifyReq.RemoveLabelIds = new List<string> { "INBOX" };
                         break;
+                    case EmailRuleActionType.Delete:
+                        await service.Users.Messages.Trash("me", msgId).ExecuteAsync(ct);
+                        break;
                 }
 
                 if (modifyReq.AddLabelIds is { Count: > 0 } || modifyReq.RemoveLabelIds is { Count: > 0 })
@@ -426,6 +438,49 @@ public sealed class GmailEmailProvider : IEmailProvider
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Marks local messages that are no longer listed under the label as deleted. A message deleted
+    /// on the server (or moved to another label) disappears from this label's listing, and without
+    /// this the folder kept showing mail Gmail no longer has there.
+    /// </summary>
+    private async Task<int> RemoveMissingMessagesAsync(
+        EmailAccount account, EmailMailbox mailbox, GmailService service, CancellationToken ct)
+    {
+        var listedIds = new HashSet<string>(StringComparer.Ordinal);
+        string? pageToken = null;
+
+        do
+        {
+            var listRequest = service.Users.Messages.List("me");
+            listRequest.LabelIds = new[] { mailbox.ProviderId };
+            listRequest.MaxResults = 500;
+            listRequest.PageToken = pageToken;
+
+            var page = await listRequest.ExecuteAsync(ct);
+            foreach (var reference in page.Messages ?? [])
+                listedIds.Add(reference.Id);
+
+            pageToken = page.NextPageToken;
+        }
+        while (!string.IsNullOrEmpty(pageToken));
+
+        var localRows = await _db.EmailMessages
+            .Where(m => m.AccountId == account.Id
+                && m.MailboxId == mailbox.Id
+                && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        var removed = localRows.Where(m => !listedIds.Contains(m.ProviderMessageId)).ToList();
+
+        foreach (var message in removed)
+        {
+            message.IsDeleted = true;
+            message.UpdatedAt = DateTime.UtcNow;
+        }
+
+        return removed.Count;
     }
 
     /// <inheritdoc />

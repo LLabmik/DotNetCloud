@@ -651,6 +651,88 @@ public class EmailController : EmailControllerBase
         }
     }
 
+    /// <summary>Moves every message in a thread to the Trash folder.</summary>
+    [HttpDelete("threads/{threadId:guid}")]
+    public async Task<IActionResult> DeleteThread(Guid threadId)
+    {
+        try
+        {
+            var caller = GetAuthenticatedCaller();
+
+            var thread = await _db.EmailThreads
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == threadId);
+
+            if (thread is null)
+                return NotFound(ErrorEnvelope("thread_not_found", "Thread not found."));
+
+            var account = await _db.EmailAccounts
+                .FirstOrDefaultAsync(a => a.Id == thread.AccountId && a.OwnerId == caller.UserId && !a.IsDeleted);
+
+            if (account is null)
+                return NotFound(ErrorEnvelope(ErrorCodes.EmailAccountNotFound, "Email account not found."));
+
+            var messages = await _db.EmailMessages
+                .Where(m => m.ThreadId == threadId)
+                .ToListAsync(HttpContext.RequestAborted);
+
+            if (messages.Count == 0)
+                return NotFound(ErrorEnvelope("message_not_found", "Message not found."));
+
+            var mailboxes = await _db.EmailMailboxes
+                .AsNoTracking()
+                .Where(m => m.AccountId == account.Id)
+                .ToListAsync(HttpContext.RequestAborted);
+
+            var trash = mailboxes.FirstOrDefault(m => (m.SyncFlags & (int)MailboxFlags.Trash) != 0);
+
+            var provider = _providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
+            if (provider is not null)
+            {
+                var mailboxProviderIds = mailboxes.ToDictionary(m => m.Id, m => m.ProviderId);
+                var actions = messages
+                    .Where(m => m.MailboxId is { } mailboxId
+                        && mailboxProviderIds.ContainsKey(mailboxId)
+                        && !string.IsNullOrWhiteSpace(m.ProviderMessageId))
+                    .GroupBy(m => mailboxProviderIds[m.MailboxId!.Value])
+                    .Select(group => new EmailAction
+                    {
+                        ActionType = EmailRuleActionType.Delete,
+                        MessageProviderIds = [.. group.Select(m => m.ProviderMessageId)],
+                        MailboxProviderId = group.Key,
+                    })
+                    .ToList();
+
+                if (actions.Count > 0)
+                    await provider.ApplyActionsAsync(account, actions, HttpContext.RequestAborted);
+            }
+
+            foreach (var message in messages)
+            {
+                if (trash is not null && message.MailboxId != trash.Id)
+                {
+                    message.MailboxId = trash.Id;
+                }
+                else
+                {
+                    // Already in Trash (or the account has no Trash folder): the provider removed
+                    // the message outright, so the local row goes too.
+                    message.IsDeleted = true;
+                }
+
+                message.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _db.SaveChangesAsync(HttpContext.RequestAborted);
+
+            return NoContent();
+        }
+        catch (ValidationException ex)
+        {
+            return BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
+        }
+    }
+
     /// <summary>Uploads a temporary attachment for use in compose. Stores via IAttachmentStorage.</summary>
     [HttpPost("upload-attachment")]
     [RequestSizeLimit(26 * 1024 * 1024)] // 26 MB (slightly above 25 MB limit to allow header overhead)

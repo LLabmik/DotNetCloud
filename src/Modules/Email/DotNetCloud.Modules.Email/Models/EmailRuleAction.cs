@@ -54,5 +54,8 @@ public enum EmailRuleActionType
     Archive = 6,
 
     /// <summary>Forward to an email address.</summary>
-    ForwardTo = 7
+    ForwardTo = 7,
+
+    /// <summary>Move the message to the Trash folder.</summary>
+    Delete = 8
 }
