@@ -42,6 +42,10 @@ public class ApplicationUserConfiguration : IEntityTypeConfiguration<Application
         builder.Property(u => u.LastLoginAt)
             .IsRequired(false);
 
+        // LastSeenAt optional (persisted presence heartbeat)
+        builder.Property(u => u.LastSeenAt)
+            .IsRequired(false);
+
         // IsActive required with default value
         builder.Property(u => u.IsActive)
             .IsRequired()

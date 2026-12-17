@@ -38,6 +38,12 @@ public sealed class ChannelViewModel
     public string PresenceStatus { get; set; } = "Offline";
 
     /// <summary>
+    /// Last-seen timestamp (UTC) for the Direct Message peer, when known.
+    /// Null for non-DM channels or when the peer has never connected.
+    /// </summary>
+    public DateTime? PeerLastSeenAt { get; set; }
+
+    /// <summary>
     /// Whether the channel is pinned in the sidebar.
     /// </summary>
     public bool IsPinned { get; set; }

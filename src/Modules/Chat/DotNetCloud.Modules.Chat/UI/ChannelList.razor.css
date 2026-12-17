@@ -215,6 +215,15 @@
   line-height: 1;
 }
 
+/* --- Last Seen (Direct Message rows) --- */
+
+.channel-last-seen {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-text-secondary, #64748b);
+  white-space: nowrap;
+}
+
 /* --- Presence Dots --- */
 
 .presence-dot {

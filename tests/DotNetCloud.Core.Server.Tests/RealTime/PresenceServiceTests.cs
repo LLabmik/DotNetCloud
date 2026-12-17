@@ -1,5 +1,9 @@
+using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Identity;
+using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Server.RealTime;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotNetCloud.Core.Server.Tests.RealTime;
@@ -382,6 +386,102 @@ public class PresenceServiceTests
         var state = await _presenceService.RecomputeAsync(userId);
 
         Assert.AreEqual(PresenceState.Away, state);
+    }
+
+    [TestMethod]
+    public async Task UserConnected_PersistsLastSeenAtToCoreDatabase()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var userId = Guid.CreateVersion7();
+        var factory = new InMemoryCoreDbContextFactory(dbName);
+        await SeedUserAsync(factory, userId);
+        var presence = new PresenceService(
+            _tracker,
+            NullLogger<PresenceService>.Instance,
+            dbContextFactory: null,
+            timeProvider: _time,
+            coreDbContextFactory: factory);
+        var before = _time.GetUtcNow().UtcDateTime;
+
+        await presence.UserConnectedAsync(userId, "conn-1");
+
+        await using var db = factory.CreateDbContext();
+        var user = await db.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
+        Assert.IsNotNull(user.LastSeenAt);
+        Assert.IsTrue(user.LastSeenAt.Value >= before);
+    }
+
+    [TestMethod]
+    public async Task GetLastSeenAsync_NotInMemory_ReadsPersistedLastSeenAt()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var userId = Guid.CreateVersion7();
+        var persisted = new DateTime(2026, 12, 16, 10, 30, 0, DateTimeKind.Utc);
+        var factory = new InMemoryCoreDbContextFactory(dbName);
+        await SeedUserAsync(factory, userId, lastSeenAt: persisted);
+        var presence = new PresenceService(
+            _tracker,
+            NullLogger<PresenceService>.Instance,
+            dbContextFactory: null,
+            timeProvider: _time,
+            coreDbContextFactory: factory);
+
+        var lastSeen = await presence.GetLastSeenAsync(userId);
+
+        Assert.AreEqual(persisted, lastSeen);
+    }
+
+    [TestMethod]
+    public async Task GetLastSeenAsync_NoPersistedLastSeenAt_FallsBackToLastLoginAt()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var userId = Guid.CreateVersion7();
+        var lastLogin = new DateTime(2026, 12, 14, 8, 0, 0, DateTimeKind.Utc);
+        var factory = new InMemoryCoreDbContextFactory(dbName);
+        await SeedUserAsync(factory, userId, lastLoginAt: lastLogin);
+        var presence = new PresenceService(
+            _tracker,
+            NullLogger<PresenceService>.Instance,
+            dbContextFactory: null,
+            timeProvider: _time,
+            coreDbContextFactory: factory);
+
+        var lastSeen = await presence.GetLastSeenAsync(userId);
+
+        Assert.AreEqual(lastLogin, lastSeen);
+    }
+
+    private static async Task SeedUserAsync(
+        InMemoryCoreDbContextFactory factory,
+        Guid userId,
+        DateTime? lastSeenAt = null,
+        DateTime? lastLoginAt = null)
+    {
+        await using var db = factory.CreateDbContext();
+        db.Users.Add(new ApplicationUser
+        {
+            Id = userId,
+            DisplayName = "Test User",
+            UserName = "test-user",
+            NormalizedUserName = "TEST-USER",
+            LastSeenAt = lastSeenAt,
+            LastLoginAt = lastLoginAt,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private sealed class InMemoryCoreDbContextFactory(string databaseName) : IDbContextFactory
+    {
+        public DatabaseProvider Provider => DatabaseProvider.PostgreSQL;
+
+        public ITableNamingStrategy NamingStrategy { get; } = new PostgreSqlNamingStrategy();
+
+        public CoreDbContext CreateDbContext() => new(
+            new DbContextOptionsBuilder<CoreDbContext>()
+                .UseInMemoryDatabase(databaseName)
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                .Options,
+            NamingStrategy);
     }
 
     /// <summary>

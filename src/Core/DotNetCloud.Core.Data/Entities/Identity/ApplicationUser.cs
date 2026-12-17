@@ -44,6 +44,12 @@ public class ApplicationUser : IdentityUser<Guid>
     public DateTime? LastLoginAt { get; set; }
 
     /// <summary>
+    /// Gets or sets the last time the user was active (connected or reported activity).
+    /// Null if the user has never been seen. Persisted so last-seen survives restarts.
+    /// </summary>
+    public DateTime? LastSeenAt { get; set; }
+
+    /// <summary>
     /// Gets or sets whether the user account is active.
     /// Inactive users cannot log in.
     /// </summary>
