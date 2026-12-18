@@ -499,14 +499,15 @@ docker compose exec sqlserver powershell
 
 ```bash
 # View container metadata
-docker compose ps postgres
+docker compose ps db
 
-# View detailed container info
-docker inspect dotnetcloud-postgres
+# View detailed container info (shows the Mounts section too)
+docker inspect dotnetcloud-db
 
 # View volume information
 docker volume ls
-docker volume inspect dotnetcloud_postgres_data
+# Find the exact name (Compose prefixes it with the project/folder name unless name: is set)
+docker volume inspect <volume-name>
 ```
 
 ### Troubleshooting Container Issues
@@ -516,13 +517,13 @@ docker volume inspect dotnetcloud_postgres_data
 docker compose ps  # Look at STATUS column
 
 # View events (real-time)
-docker events --filter "container=dotnetcloud-postgres"
+docker events --filter "container=dotnetcloud-db"
 
 # View resource usage
-docker stats dotnetcloud-postgres
+docker stats dotnetcloud-db
 
 # Check container logs for errors
-docker compose logs postgres | grep -i error
+docker compose logs db | grep -i error
 ```
 
 ---
@@ -594,22 +595,39 @@ docker compose exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -
 # List volumes
 docker volume ls
 
-# Remove unused volumes
-docker volume prune
-
 # Remove specific volume (WARNING: destroys data)
-docker volume rm dotnetcloud_postgres_data
+docker volume rm <volume-name>
 ```
+
+> **Never run `docker volume prune` on a host with DotNetCloud data volumes** unless you have
+> verified nothing you need is unused. `docker compose down -v` and `docker system prune --volumes`
+> also delete data volumes.
 
 #### Data Not Persisting After Restart
 
-```bash
-# Ensure volumes are defined in docker-compose.yml
-# Check volume mount paths are correct
+A guide for the full DotNetCloud deployment (server + database) is in the
+[Docker Beginner Guide — How Docker Stores Data](../admin/server/DOCKER_BEGINNER_GUIDE.md#how-docker-stores-data-and-why-data-disappears).
+For the development database containers:
 
-# View volume mount in running container
-docker inspect dotnetcloud-postgres | grep -A 5 Mounts
+```bash
+# 1. Ensure each service has a volumes: entry pointing at the right container path
+#    PostgreSQL: /var/lib/postgresql/data   SQL Server: /var/opt/mssql
+# 2. Check the volume is actually attached to the running container
+docker inspect dotnetcloud-db
+#    Look at the "Mounts" section and check the Source volume name
+
+# 3. List volumes (Compose normally prefixes the folder name, e.g. dotnetcloud_postgres-data)
+docker volume ls
+
+# 4. Run Compose from the same folder as docker-compose.yml and keep volume names stable,
+#    or set an explicit name: on the volume so the folder name does not matter
 ```
+
+> **`docker compose restart` is not a persistence test.** It keeps the same container. Use
+> `docker compose down` (no `-v`) followed by `docker compose up -d` to prove data is in a volume.
+> Plain `docker compose down`, `docker compose stop`, `docker image prune` and `docker system prune`
+> (without `--volumes`) keep volumes; `docker compose down -v`, `docker volume rm`,
+> `docker volume prune` and `docker system prune --volumes` delete them.
 
 ### Performance Issues
 

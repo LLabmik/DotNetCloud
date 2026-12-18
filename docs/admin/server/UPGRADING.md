@@ -70,9 +70,12 @@ installer, `dotnetcloud` upgrades, or container image updates:
 | `/var/lib/dotnetcloud/default-user-content` | Administrator-managed new-account template |
 | `/etc/dotnetcloud`                          | Configuration and certificates             |
 
-In Docker, storage and the template live in the `dotnetcloud-data` named volume (mounted at
-`/app/data`); configuration lives wherever you mounted it. `docker compose down -v` is the only
-routine operation that deletes the data volume — use `docker compose down` (no `-v`) to keep data.
+In Docker, uploaded files, login/signing keys, certificates and the template live in the
+`dotnetcloud-data` named volume (mounted at `/app/data`), and the database lives in the
+`dotnetcloud-db` volume. Keep both mounts in the compose file and use `docker compose down` (no
+`-v`) to remove containers while keeping data. `docker compose down -v`, `docker volume rm`,
+`docker volume prune` and `docker system prune --volumes` delete the data volumes permanently —
+see the [Docker Beginner Guide](DOCKER_BEGINNER_GUIDE.md#how-docker-stores-data-and-why-data-disappears).
 
 If a release ships new starter files for new accounts, the upgrade deliberately does **not** apply
 them to the existing template. Copy them in explicitly when you want them:
@@ -259,18 +262,23 @@ Remove-Item -Path "C:\DotNetCloud\server.bak" -Recurse -Force
 
 ## Upgrade Docker
 
+> **Before upgrading:** take a backup as described in the [Docker Beginner Guide — Backing Up and Restoring](DOCKER_BEGINNER_GUIDE.md#backing-up-and-restoring).
+> Containers are recreated during an upgrade, so your data survives **only** because the volumes in
+> your compose file are mounted at `/app/data` and `/var/lib/postgresql/data`.
+
 ### Docker Compose
 
 ```bash
 # Pull the new image
 docker compose pull
 
-# Recreate the container (database migrations run automatically on startup)
+# Recreate the containers (database migrations run automatically on startup; volumes stay attached)
 docker compose up -d
 
 # Verify
+docker compose ps
 docker compose logs -f dotnetcloud --tail=50
-docker exec dotnetcloud dotnetcloud --version
+curl http://localhost:8080/health/live
 ```
 
 ### Single Container
@@ -280,11 +288,18 @@ docker pull dotnetcloud/server:latest
 docker stop dotnetcloud
 docker rm dotnetcloud
 docker run -d --name dotnetcloud \
-  -p 8080:5080 \
-  -v dotnetcloud-data:/data \
-  -e ConnectionStrings__DefaultConnection="Host=db;Database=dotnetcloud;Username=dotnetcloud;Password=changeme" \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v dotnetcloud-data:/app/data \
+  -v dotnetcloud-logs:/app/logs \
+  -e DOTNETCLOUD_DATA_DIR=/app/data \
+  -e Database__Provider=postgresql \
+  -e ConnectionStrings__DefaultConnection="Host=<db-host>;Port=5432;Database=dotnetcloud;Username=dotnetcloud;Password=<password>" \
   dotnetcloud/server:latest
 ```
+
+Keep the same `-v dotnetcloud-data:/app/data` mount, and keep your PostgreSQL database (and its
+volume) intact — removing the container is fine, removing the volumes is not.
 
 ---
 

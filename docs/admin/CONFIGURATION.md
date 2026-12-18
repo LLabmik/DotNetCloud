@@ -24,11 +24,11 @@ The `IFileStorageEngine` stores file chunks on the local file system. Configure 
 }
 ```
 
-| Platform | Default                             |
-| -------- | ----------------------------------- |
-| Linux    | `/var/lib/dotnetcloud/storage`      |
-| Windows  | `%ProgramData%\DotNetCloud\storage` |
-| Docker   | `/data/storage`                     |
+| Platform | Default                                                |
+| -------- | ------------------------------------------------------ |
+| Linux    | `/var/lib/dotnetcloud/storage`                         |
+| Windows  | `%ProgramData%\DotNetCloud\storage`                    |
+| Docker   | `/app/data/storage` (in the `dotnetcloud-data` volume) |
 
 `Files:StoragePath` is the input key. The server derives `Files:Storage:RootPath` from it, and storage
 consumers read that derived key.
@@ -69,13 +69,13 @@ there is no upload UI, and the service never deletes or rewrites anything in it.
 
 ### Template Location
 
-| Deployment                                     | Path                                                                |
-| ---------------------------------------------- | ------------------------------------------------------------------- |
-| Linux (systemd, `tools/install.sh`)            | `/var/lib/dotnetcloud/default-user-content`                         |
-| Docker Compose                                 | `/app/data/default-user-content` (in the `dotnetcloud-data` volume) |
-| Single container (`-v dotnetcloud-data:/data`) | `/data/default-user-content`                                        |
-| Windows service / IIS                          | `C:\ProgramData\DotNetCloud\default-user-content`                   |
-| Development (`dotnet run`)                     | `{ContentRoot}/default-user-content`                                |
+| Deployment                                         | Path                                                                |
+| -------------------------------------------------- | ------------------------------------------------------------------- |
+| Linux (systemd, `tools/install.sh`)                | `/var/lib/dotnetcloud/default-user-content`                         |
+| Docker Compose                                     | `/app/data/default-user-content` (in the `dotnetcloud-data` volume) |
+| Single container (`-v dotnetcloud-data:/app/data`) | `/app/data/default-user-content` (in the `dotnetcloud-data` volume) |
+| Windows service / IIS                              | `C:\ProgramData\DotNetCloud\default-user-content`                   |
+| Development (`dotnet run`)                         | `{ContentRoot}/default-user-content`                                |
 
 Resolution order in the Files module:
 
@@ -152,12 +152,12 @@ created while the Files module was down is caught up without intervention.
 Convergence adds what is missing. Removals are detected automatically but are **never applied by an
 automatic pass** — they wait for an administrator to confirm:
 
-| Situation                                           | Result                                                                                                                                                                                                                                                         |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| New template item the user never received           | Copied to the user                                                                                                                                                                                                                                             |
-| User deleted a template item                        | Soft-deleted into the user's trash and remembered; **not** recreated on restart, and never auto-restored. Automatic trash cleanup **skips starter content**, so it stays recoverable until the user restores or explicitly deletes it permanently.             |
-| Admin removes an item from the template             | Marked as **pending deletion** and shown on the admin page — automatic passes delete nothing. A confirmed run permanently deletes matching unmodified copies (user-modified copies are kept; folders only when they contain no user content).                  |
-| User modified a template item                       | Left untouched; its content is no longer quota-exempt                                                                                                                                                                                                          |
+| Situation                                           | Result                                                                                                                                                                                                                                                          |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| New template item the user never received           | Copied to the user                                                                                                                                                                                                                                              |
+| User deleted a template item                        | Soft-deleted into the user's trash and remembered; **not** recreated on restart, and never auto-restored. Automatic trash cleanup **skips starter content**, so it stays recoverable until the user restores or explicitly deletes it permanently.              |
+| Admin removes an item from the template             | Marked as **pending deletion** and shown on the admin page — automatic passes delete nothing. A confirmed run permanently deletes matching unmodified copies (user-modified copies are kept; folders only when they contain no user content).                   |
+| User modified a template item                       | Left untouched; its content is no longer quota-exempt                                                                                                                                                                                                           |
 | Admin edits a template file that users already have | Marked as a pending **update**. Automatic passes change nothing; a _publish updates_ run replaces unmodified copies **in place** (default content keeps no version history). User-modified copies are only replaced by an explicit _overwrite modified_ action. |
 
 To apply a change immediately, or to also replace copies users have modified, use:
