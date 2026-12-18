@@ -521,7 +521,7 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         _logger.LogInformation("SMTP Send: message sent, disconnecting...");
         await client.DisconnectAsync(true, ct);
 
-        _logger.LogInformation("Email sent via SMTP to {Recipients}", string.Join(", ", request.To.Select(t => t.Email)));
+        _logger.LogInformation("Message sent via SMTP");
     }
 
     /// <inheritdoc />
@@ -859,7 +859,16 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
     /// </summary>
     private static async Task<FileStream?> DecodeAttachmentAsync(MimeEntity attachment, CancellationToken ct)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"dnc-email-attachment-{Guid.CreateVersion7():N}.tmp");
+        var dataDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DATA_DIR");
+        if (string.IsNullOrWhiteSpace(dataDir))
+        {
+            throw new InvalidOperationException(
+                "Decoding an attachment requires DOTNETCLOUD_MODULE_DATA_DIR.");
+        }
+
+        var tempDirectory = Path.Combine(dataDir, "tmp");
+        Directory.CreateDirectory(tempDirectory);
+        var path = Path.Combine(tempDirectory, $"dnc-email-attachment-{Guid.CreateVersion7():N}.tmp");
         var stream = new FileStream(
             path,
             FileMode.CreateNew,

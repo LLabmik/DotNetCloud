@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Events;
+using DotNetCloud.Core.Events.Search;
 using DotNetCloud.Core.Modules;
 
 namespace DotNetCloud.Modules.Email;
@@ -16,13 +17,26 @@ public sealed class EmailModuleManifest : IModuleManifest
     public string Name => "Email";
 
     /// <inheritdoc />
-    public string Version => "1.1.0";
+    public string Version => "1.2.5";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]
     {
         nameof(Core.Capabilities.IAuditLogger),
-        nameof(Core.Capabilities.ISearchProvider)
+        nameof(Core.Capabilities.ISearchProvider),
+        nameof(Core.Capabilities.IFileDirectory),
+        nameof(Core.Capabilities.IFileWriter)
+    };
+
+    /// <summary>
+    /// The user consent scopes the module declares in manifest.json.
+    /// </summary>
+    public IReadOnlyCollection<string> UserConsentScopes => new[]
+    {
+        "mail:read",
+        "mail:write",
+        "files:read",
+        "files:write"
     };
 
     /// <inheritdoc />
@@ -33,7 +47,8 @@ public sealed class EmailModuleManifest : IModuleManifest
         nameof(EmailThreadCreatedEvent),
         nameof(EmailMessageReceivedEvent),
         nameof(EmailSentEvent),
-        nameof(EmailRuleTriggeredEvent)
+        nameof(EmailRuleTriggeredEvent),
+        nameof(SearchIndexRequestEvent)
     };
 
     /// <inheritdoc />

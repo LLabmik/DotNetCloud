@@ -48,13 +48,14 @@ public sealed class FileSystemAttachmentStorage : IAttachmentStorage
         }
         else
         {
-            // A sandboxed module gets its own data directory (DOTNETCLOUD_MODULE_DATA_DIR) and must
-            // not write into the core's (DOTNETCLOUD_DATA_DIR), which it no longer receives.
+            // A sandboxed module writes only inside its own data directory.
             var dataDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DATA_DIR");
             if (string.IsNullOrWhiteSpace(dataDir))
-                dataDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_DIR");
-            if (string.IsNullOrWhiteSpace(dataDir))
-                dataDir = "/var/lib/dotnetcloud";
+            {
+                throw new InvalidOperationException(
+                    "FileSystemAttachmentStorage requires Email:AttachmentStorage:BasePath or DOTNETCLOUD_MODULE_DATA_DIR.");
+            }
+
             _basePath = Path.Combine(dataDir, "email-attachments");
         }
         _maxAttachmentSize = opts.MaxAttachmentSize;

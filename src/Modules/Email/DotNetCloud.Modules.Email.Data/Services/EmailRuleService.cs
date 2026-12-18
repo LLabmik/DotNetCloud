@@ -92,7 +92,7 @@ public sealed class EmailRuleService : IEmailRuleService
 
         _db.EmailRules.Add(rule);
         await _db.SaveChangesAsync(ct);
-        _logger.LogInformation("Email rule created: {RuleId} '{Name}'", rule.Id, rule.Name);
+        _logger.LogInformation("Mail rule created: {RuleId}", rule.Id);
         return rule;
     }
 
@@ -140,7 +140,7 @@ public sealed class EmailRuleService : IEmailRuleService
 
         rule.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
-        _logger.LogInformation("Email rule updated: {RuleId}", id);
+        _logger.LogInformation("Mail rule updated: {RuleId}", id);
         return rule;
     }
 
@@ -153,7 +153,7 @@ public sealed class EmailRuleService : IEmailRuleService
 
         _db.EmailRules.Remove(rule);
         await _db.SaveChangesAsync(ct);
-        _logger.LogInformation("Email rule deleted: {RuleId}", id);
+        _logger.LogInformation("Mail rule deleted: {RuleId}", id);
     }
 
     /// <inheritdoc />

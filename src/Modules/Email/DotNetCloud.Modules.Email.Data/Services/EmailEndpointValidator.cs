@@ -14,10 +14,11 @@ namespace DotNetCloud.Modules.Email.Data.Services;
 internal static class EmailEndpointValidator
 {
     /// <summary>
-    /// Set this environment variable to <c>1</c> to allow private/loopback endpoints, which is
-    /// useful when the mail server runs on the same LAN as DotNetCloud.
+    /// Set this module configuration value to <c>1</c> to allow private/loopback endpoints, which
+    /// is useful when the mail server runs on the same LAN as DotNetCloud. The supervisor forwards
+    /// <c>Email__*</c> environment variables to the module.
     /// </summary>
-    internal const string AllowPrivateEndpointsVariable = "DOTNETCLOUD_EMAIL_ALLOW_PRIVATE_ENDPOINTS";
+    internal const string AllowPrivateEndpointsVariable = "Email__AllowPrivateEndpoints";
 
     /// <summary>
     /// Validates the IMAP and SMTP endpoints in <paramref name="credentials"/>.

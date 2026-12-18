@@ -121,7 +121,7 @@ public sealed class EmailAccountService : IEmailAccountService
             Description = "create-email-mailbox",
         }, ct);
 
-        _logger.LogInformation("Email mailbox created");
+        _logger.LogInformation("Mail mailbox created");
         return created;
     }
 
@@ -187,7 +187,7 @@ public sealed class EmailAccountService : IEmailAccountService
             Description = "create-email-account",
         }, ct);
 
-        _logger.LogInformation("Email account created");
+        _logger.LogInformation("Mail account created");
         return account;
     }
 
@@ -205,7 +205,7 @@ public sealed class EmailAccountService : IEmailAccountService
         account.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
-        _logger.LogInformation("Email account updated");
+        _logger.LogInformation("Mail account updated");
         return account;
     }
 
@@ -220,6 +220,6 @@ public sealed class EmailAccountService : IEmailAccountService
         account.DeletedAt = DateTime.UtcNow;
         account.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
-        _logger.LogInformation("Email account deleted");
+        _logger.LogInformation("Mail account deleted");
     }
 }

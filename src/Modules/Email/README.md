@@ -31,12 +31,23 @@ consent flow, which makes it the reference for anything that stores a user's pro
 | ----- | ----- |
 | `id` | `dotnetcloud.email` |
 | `dataStore` | `isolated` |
-| `capabilities` | `IAuditLogger`, `ISearchProvider` |
+| `capabilities` | `IAuditLogger`, `ISearchProvider`, `IFileDirectory`, `IFileWriter` |
 | `userConsentScopes` | `mail:read`, `mail:write`, `files:read`, `files:write` |
 | `ui` | iframe app with a sidebar entry and a Home-page widget |
 
-`IAuditLogger` and `ISearchProvider` are the only core capabilities the module needs; the consent
-scopes above cover what a user is asked to approve.
+`IAuditLogger` and `ISearchProvider` cover platform services; `IFileDirectory` and `IFileWriter` are
+the brokered file capabilities. The consent scopes above cover what a user is asked to approve.
+
+## Network endpoints
+
+The module connects to the user's own IMAP/SMTP servers (host and port configured per account) and,
+for Gmail accounts, to these Google hosts compiled into the module:
+
+| Host | Purpose |
+| --- | --- |
+| `https://accounts.google.com` | Gmail OAuth consent page |
+| `https://oauth2.googleapis.com` | Gmail OAuth token exchange and refresh |
+| `https://www.googleapis.com` | Gmail API message and profile calls |
 
 ## Project structure
 
@@ -57,7 +68,7 @@ dotnet build src/Modules/Email/DotNetCloud.Modules.Email.Host/DotNetCloud.Module
 
 # Package (signed with the publisher key). The packer lives in tools/ in this repository and
 # validates with the platform's own manifest loader and package format.
-./scripts/pack-module.ps1 -Module Email -SignKey ~/.keys/dotnetcloud-official-2026.key.json
+./scripts/pack-module.ps1 -Module Email -SignKey ~/.keys/store-2027.key.json
 # -> packages/dotnetcloud.email/<version>/dotnetcloud.email-<version>.dncpkg (+ .sig)
 ```
 

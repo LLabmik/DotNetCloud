@@ -28,7 +28,7 @@ public sealed class EmailModule : IModuleLifecycle
         ArgumentNullException.ThrowIfNull(context);
 
         _logger = context.Services.GetService<ILogger<EmailModule>>();
-        _logger?.LogInformation("Initializing Email module ({ModuleId})", context.ModuleId);
+        _logger?.LogInformation("Initializing mail module ({ModuleId})", context.ModuleId);
 
         _eventBus = context.Services.GetRequiredService<IEventBus>();
 
@@ -43,7 +43,7 @@ public sealed class EmailModule : IModuleLifecycle
         await _eventBus.SubscribeAsync(_eventMessageReceivedHandler, cancellationToken);
 
         _initialized = true;
-        _logger?.LogInformation("Email module initialized successfully");
+        _logger?.LogInformation("Mail module initialized successfully");
     }
 
     /// <inheritdoc />
@@ -53,7 +53,7 @@ public sealed class EmailModule : IModuleLifecycle
             throw new InvalidOperationException("Module must be initialized before starting.");
 
         _running = true;
-        _logger?.LogInformation("Email module started");
+        _logger?.LogInformation("Mail module started");
         return Task.CompletedTask;
     }
 
@@ -70,13 +70,13 @@ public sealed class EmailModule : IModuleLifecycle
                 await _eventBus.UnsubscribeAsync(_eventMessageReceivedHandler, cancellationToken);
         }
 
-        _logger?.LogInformation("Email module stopped");
+        _logger?.LogInformation("Mail module stopped");
     }
 
     /// <inheritdoc />
     public Task DisposeAsync()
     {
-        _logger?.LogInformation("Email module disposed");
+        _logger?.LogInformation("Mail module disposed");
         return Task.CompletedTask;
     }
 

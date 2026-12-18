@@ -175,7 +175,7 @@ public sealed class EmailSendService : IEmailSendService
 
         await _db.SaveChangesAsync(ct);
 
-        _logger.LogInformation("Email sent from account {AccountId} to {RecipientCount} recipient(s), messageId={MessageId}",
+        _logger.LogInformation("Mail sent from account {AccountId} to {RecipientCount} recipient(s), messageId={MessageId}",
             accountId, request.To.Count, sentMessage.Id);
 
         await _eventBus.PublishAsync(new EmailSentEvent

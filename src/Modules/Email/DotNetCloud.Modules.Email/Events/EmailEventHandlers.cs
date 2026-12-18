@@ -21,7 +21,7 @@ public sealed class EmailAccountAddedEventHandler : IEventHandler<EmailAccountAd
     /// <inheritdoc />
     public Task HandleAsync(EmailAccountAddedEvent @event, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Email account added: {AccountId} ({EmailAddress})", @event.AccountId, @event.EmailAddress);
+        _logger.LogInformation("Account added: {AccountId}", @event.AccountId);
         return Task.CompletedTask;
     }
 }
@@ -44,7 +44,7 @@ public sealed class EmailMessageReceivedEventHandler : IEventHandler<EmailMessag
     /// <inheritdoc />
     public Task HandleAsync(EmailMessageReceivedEvent @event, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Email message received: {MessageId} '{Subject}' from {From}", @event.MessageId, @event.Subject, @event.From);
+        _logger.LogInformation("Message received: {MessageId}", @event.MessageId);
         return Task.CompletedTask;
     }
 }

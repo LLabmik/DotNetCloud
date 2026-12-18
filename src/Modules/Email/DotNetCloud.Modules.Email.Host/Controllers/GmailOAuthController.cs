@@ -85,7 +85,7 @@ public class GmailOAuthController : EmailControllerBase
 
         if (!IsConfigured(out var clientId, out var redirectUri))
         {
-            _logger.LogError("Gmail OAuth is not configured (missing Email:Gmail:ClientId or a redirect URI)");
+            _logger.LogError("Gmail OAuth is not configured (missing the Gmail client id or a redirect URI)");
             return Redirect(ModuleUrl("gmail=error&reason=not_configured"));
         }
 
@@ -184,7 +184,7 @@ public class GmailOAuthController : EmailControllerBase
         if (!tokenResponse.IsSuccessStatusCode)
         {
             // Log only the status code, not the full error body (may contain sensitive OAuth details)
-            _logger.LogError("Gmail OAuth token exchange failed: HTTP {StatusCode}", (int)tokenResponse.StatusCode);
+            _logger.LogError("Gmail OAuth credential exchange failed: HTTP {StatusCode}", (int)tokenResponse.StatusCode);
             return Redirect(ModuleUrl("gmail=error&reason=google_rejected"));
         }
 

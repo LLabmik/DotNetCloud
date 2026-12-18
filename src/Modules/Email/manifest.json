@@ -27,7 +27,8 @@
       "EmailThreadCreatedEvent",
       "EmailMessageReceivedEvent",
       "EmailSentEvent",
-      "EmailRuleTriggeredEvent"
+      "EmailRuleTriggeredEvent",
+      "SearchIndexRequestEvent"
     ],
     "subscribes": []
   },

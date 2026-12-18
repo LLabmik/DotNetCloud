@@ -31,6 +31,6 @@ public static class EmailDbInitializer
         // replay the initial migration and die with 42P07 "already exists". The shared initializer
         // baselines that case — the same recovery the core uses for its own module schemas.
         await ModuleSchemaInitializer.InitializeAsync(db, "dotnetcloud.email", logger, ct);
-        logger?.LogInformation("Email database schema is up to date");
+        logger?.LogInformation("Mail database schema is up to date");
     }
 }

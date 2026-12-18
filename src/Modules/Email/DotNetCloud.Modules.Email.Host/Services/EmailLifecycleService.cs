@@ -53,7 +53,7 @@ public sealed class EmailLifecycleService : TrackedModuleLifecycleBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to initialize Email module");
+            _logger.LogError(ex, "Failed to initialize mail module");
             return new InitializeResponse { Success = false, ErrorMessage = ex.Message };
         }
     }
@@ -68,7 +68,7 @@ public sealed class EmailLifecycleService : TrackedModuleLifecycleBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to start Email module");
+            _logger.LogError(ex, "Failed to start mail module");
             return new StartResponse { Success = false, ErrorMessage = ex.Message };
         }
     }

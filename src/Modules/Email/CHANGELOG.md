@@ -13,6 +13,13 @@ All notable changes to the Email module are documented here.
   of sitting out the full 45-second startup delay, and runs the first cycle with `MinAgeSeconds = 0`,
   so enabled accounts sync immediately when the module starts or restarts. The module state is polled
   every second; the normal scan interval and minimum age apply afterwards.
+- **Sandbox-only configuration.** The host requires `DOTNETCLOUD_MODULE_DATA_DIR` and
+  `DOTNETCLOUD_MODULE_DB_CONNECTION_STRING` (with the engine named in `module.json`) and no longer
+  reads the core configuration/data directories. Attachment temp files are written under the
+  module's data directory. `Email__AllowPrivateEndpoints=1` allows LAN IMAP/SMTP endpoints.
+- **Store packaging.** Ships `THIRD-PARTY-NOTICES.md`, declares the Google endpoints in the README,
+  and aligns the runtime module manifest with `manifest.json`. Provider logs no longer include
+  recipient addresses, subjects or sender addresses.
 
 ## 1.2.4
 

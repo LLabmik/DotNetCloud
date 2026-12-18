@@ -293,8 +293,8 @@ internal static class ModulePackCommand
     }
 
     /// <summary>
-    /// Copies LICENSE/README.md/CHANGELOG.md/icon.png from the manifest's directory into the
-    /// staging root when they are present there.
+    /// Copies LICENSE/README.md/CHANGELOG.md/icon.png and any notice documents from the manifest's
+    /// directory into the staging root when they are present there.
     /// </summary>
     private static void CopyModuleDocuments(string manifestDirectory, string staging)
     {
@@ -304,6 +304,7 @@ internal static class ModulePackCommand
             ModulePackageFormat.ReadmeEntryName,
             ModulePackageFormat.ChangelogEntryName,
             ModulePackageFormat.IconEntryName,
+            .. ModulePackageFormat.NoticeEntryNames,
         ];
 
         foreach (var document in documents)
