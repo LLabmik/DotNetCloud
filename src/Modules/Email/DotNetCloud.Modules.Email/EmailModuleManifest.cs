@@ -17,7 +17,7 @@ public sealed class EmailModuleManifest : IModuleManifest
     public string Name => "Email";
 
     /// <inheritdoc />
-    public string Version => "1.2.5";
+    public string Version => "1.2.6";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]
@@ -33,8 +33,6 @@ public sealed class EmailModuleManifest : IModuleManifest
     /// </summary>
     public IReadOnlyCollection<string> UserConsentScopes => new[]
     {
-        "mail:read",
-        "mail:write",
         "files:read",
         "files:write"
     };

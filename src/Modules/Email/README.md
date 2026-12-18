@@ -32,7 +32,7 @@ consent flow, which makes it the reference for anything that stores a user's pro
 | `id` | `dotnetcloud.email` |
 | `dataStore` | `isolated` |
 | `capabilities` | `IAuditLogger`, `ISearchProvider`, `IFileDirectory`, `IFileWriter` |
-| `userConsentScopes` | `mail:read`, `mail:write`, `files:read`, `files:write` |
+| `userConsentScopes` | `files:read`, `files:write` |
 | `ui` | iframe app with a sidebar entry and a Home-page widget |
 
 `IAuditLogger` and `ISearchProvider` cover platform services; `IFileDirectory` and `IFileWriter` are

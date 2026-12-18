@@ -34,6 +34,9 @@ public class GmailOAuthController : EmailControllerBase
     /// <summary>DataProtection purpose for the signed OAuth state value.</summary>
     private const string StateProtectionPurpose = "DotNetCloud.Modules.Email.GmailOAuth.State";
 
+    /// <summary>Named HTTP client used for the Gmail OAuth token and profile calls.</summary>
+    public const string GmailOAuthClientName = "gmail-oauth";
+
     /// <summary>How long a started authorization flow may stay outstanding.</summary>
     private static readonly TimeSpan StateLifetime = TimeSpan.FromMinutes(10);
 
@@ -42,19 +45,22 @@ public class GmailOAuthController : EmailControllerBase
     private readonly IConfiguration _configuration;
     private readonly ILogger<GmailOAuthController> _logger;
     private readonly IDataProtector _stateProtector;
+    private readonly IHttpClientFactory _httpClientFactory;
 
     public GmailOAuthController(
         IEmailAccountService accountService,
         EmailCredentialEncryptionService encryption,
         IConfiguration configuration,
         ILogger<GmailOAuthController> logger,
-        IDataProtectionProvider dataProtectionProvider)
+        IDataProtectionProvider dataProtectionProvider,
+        IHttpClientFactory httpClientFactory)
     {
         _accountService = accountService;
         _encryption = encryption;
         _configuration = configuration;
         _logger = logger;
         _stateProtector = dataProtectionProvider.CreateProtector(StateProtectionPurpose);
+        _httpClientFactory = httpClientFactory;
     }
 
     /// <summary>
@@ -158,7 +164,7 @@ public class GmailOAuthController : EmailControllerBase
         }
 
         // Exchange authorization code for tokens
-        using var httpClient = new HttpClient();
+        var httpClient = _httpClientFactory.CreateClient(GmailOAuthClientName);
         var tokenParams = new Dictionary<string, string>
         {
             ["code"] = code,

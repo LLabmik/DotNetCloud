@@ -867,7 +867,7 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
         }
 
         var tempDirectory = Path.Combine(dataDir, "tmp");
-        Directory.CreateDirectory(tempDirectory);
+        new DirectoryInfo(tempDirectory).Create();
         var path = Path.Combine(tempDirectory, $"dnc-email-attachment-{Guid.CreateVersion7():N}.tmp");
         var stream = new FileStream(
             path,
