@@ -1,5 +1,18 @@
 @inherits EmailPanelBase
 
+@if (State.CanEmptySelectedMailbox)
+{
+    <div class="folder-toolbar">
+        <button type="button"
+                class="btn btn-danger"
+                disabled="@State.Busy"
+                @onclick="() => State.RequestEmptyMailbox()">
+            <MaterialIcon Icon="delete_sweep" />
+            <span>@State.EmptySelectedMailboxLabel</span>
+        </button>
+    </div>
+}
+
 @if (State.SelectedMailbox is null)
 {
     <div class="empty">

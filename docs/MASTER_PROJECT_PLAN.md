@@ -8252,6 +8252,21 @@ the rule and `StoreRequiredModuleTests` pins the list.
 - `dotnet test tests/DotNetCloud.Modules.Email.Tests` — **119/119** (new `EmailControllerDeleteTests`, API-client delete path, `EmailState.DeleteThreadAsync`).
 - ✓ Email `1.2.4` packed and signed with `store-2027` and published to modules.dotnetcloud.net; the live index hash, package hash and signature bytes verify.
 
+## Email Module — Empty Spam/Trash and Sync on Module Start (2026-12-17, `fix/email-module`)
+
+**Status:** completed ✅
+
+### Deliverables
+
+- ✓ **Empty Trash / Empty Spam** — `DELETE api/v1/email/accounts/{accountId}/mailboxes/{mailboxId}/messages` permanently deletes every message in the folder at the provider (IMAP `\Deleted` + expunge; Gmail `messages.delete`) before soft-deleting the local rows. Only Trash and Spam folders can be emptied (`mailbox_not_emptyable` otherwise).
+- ✓ **Folder toolbar button** — `ThreadListPanel` shows **Empty Trash** in Trash and **Empty Spam** in Spam, behind a dangerous confirmation dialog, and refreshes the folder afterwards.
+- ✓ **Sync on module start** — `EmailSyncScheduler` now waits until `IProcessSupervisor.IsModuleRunning("dotnetcloud.email")` (polling instead of always sitting out the 45 s startup delay) and runs the first cycle with `MinAgeSeconds = 0`, so existing accounts sync immediately when the module starts; a module restart triggers the same full cycle.
+
+### Verification
+
+- `dotnet test tests/DotNetCloud.Modules.Email.Tests` — 125/125 (new empty-folder controller, API and UI state tests).
+- `dotnet test tests/DotNetCloud.Core.Server.Tests --filter FullyQualifiedName~EmailSyncScheduler` — 10/10.
+
 ## Module SDK Distribution & Dependency Security (2026-12-12)
 
 **Status:** completed ✅

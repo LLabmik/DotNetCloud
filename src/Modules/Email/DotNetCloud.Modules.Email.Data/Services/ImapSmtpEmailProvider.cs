@@ -102,6 +102,27 @@ public sealed class ImapSmtpEmailProvider : IEmailProvider
     }
 
     /// <inheritdoc />
+    public async Task<int> EmptyMailboxAsync(
+        EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
+    {
+        using var client = await ConnectImapAsync(account, ct);
+
+        var folder = await client.GetFolderAsync(mailbox.ProviderId, ct);
+        await folder.OpenAsync(FolderAccess.ReadWrite, ct);
+
+        var uids = await FetchAllUidsAsync(folder, ct);
+        if (uids.Count > 0)
+        {
+            await folder.AddFlagsAsync(uids, MessageFlags.Deleted, true, ct);
+            await folder.ExpungeAsync(uids, ct);
+        }
+
+        await folder.CloseAsync(cancellationToken: ct);
+        await client.DisconnectAsync(true, ct);
+        return uids.Count;
+    }
+
+    /// <inheritdoc />
     public async Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
     {
         using var client = await ConnectImapAsync(account, ct);

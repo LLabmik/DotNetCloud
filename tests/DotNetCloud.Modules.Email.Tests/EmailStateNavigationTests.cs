@@ -145,6 +145,67 @@ public class EmailStateNavigationTests
         Assert.IsTrue(state.BannerIsSuccess);
     }
 
+    [TestMethod]
+    public void CanEmptySelectedMailbox_TrashAndSpamOnly_IsTrueForThoseFolders()
+    {
+        var handler = CreateRouter(Envelope(Array.Empty<EmailMailboxDto>()), Envelope(Array.Empty<EmailThreadDto>()));
+        var (state, _) = CreateState(handler);
+        Seed(state, CreateInbox());
+
+        Assert.IsFalse(state.CanEmptySelectedMailbox);
+
+        foreach (var (flags, expectedLabel) in new[]
+                 {
+                     (EmailState.TrashFlag, "Empty Trash"),
+                     (EmailState.SpamFlag, "Empty Spam"),
+                 })
+        {
+            state.Mailboxes.Clear();
+            state.Mailboxes.Add(new EmailMailboxDto
+            {
+                Id = Guid.CreateVersion7(),
+                AccountId = AccountId,
+                DisplayName = expectedLabel["Empty ".Length..],
+                SyncFlags = flags,
+            });
+            state.SelectedMailboxId = state.Mailboxes[0].Id;
+
+            Assert.IsTrue(state.CanEmptySelectedMailbox);
+            Assert.AreEqual(expectedLabel, state.EmptySelectedMailboxLabel);
+        }
+    }
+
+    [TestMethod]
+    public async Task RequestEmptyMailbox_Confirmed_DeletesTheFolderAndRefreshesIt()
+    {
+        var trash = CreateInbox();
+        trash = new EmailMailboxDto
+        {
+            Id = trash.Id,
+            AccountId = AccountId,
+            DisplayName = "Trash",
+            SyncFlags = EmailState.TrashFlag,
+        };
+        var handler = CreateRouter(Envelope(new[] { trash }), Envelope(Array.Empty<EmailThreadDto>()));
+        var (state, _) = CreateState(handler);
+        Seed(state, trash);
+        state.Threads.Add(CreateThread());
+
+        state.RequestEmptyMailbox();
+        Assert.IsNotNull(state.Confirm);
+        Assert.AreEqual("Empty Trash", state.Confirm!.ConfirmLabel);
+        Assert.IsTrue(state.Confirm.Danger);
+
+        await state.AcceptConfirmAsync();
+
+        var deleteIndex = handler.Requests.FindIndex(
+            request => request.EndsWith($"/mailboxes/{trash.Id}/messages", StringComparison.Ordinal));
+        Assert.IsTrue(deleteIndex >= 0, "the empty-folder endpoint must be called");
+        Assert.AreEqual(HttpMethod.Delete, handler.Methods[deleteIndex]);
+        Assert.AreEqual(0, state.Threads.Count, "the folder is re-read after emptying");
+        Assert.IsTrue(state.BannerIsSuccess);
+    }
+
     private static (EmailState State, List<int> Notifications) CreateState(StubHttpMessageHandler handler)
     {
         var api = new EmailApi(new ModuleApiClient(new HttpClient(handler) { BaseAddress = new Uri("http://module.local/") }));

@@ -32,6 +32,15 @@ public interface IEmailProvider
     /// <summary>Syncs messages from a mailbox into the local database.</summary>
     Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default);
 
+    /// <summary>
+    /// Permanently deletes every message in a mailbox on the provider.
+    /// </summary>
+    /// <param name="account">The account that owns the mailbox.</param>
+    /// <param name="mailbox">The mailbox whose messages are permanently deleted.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The number of messages removed from the mailbox.</returns>
+    Task<int> EmptyMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default);
+
     /// <summary>Sends an email.</summary>
     Task SendAsync(EmailAccount account, EmailSendRequest request, CancellationToken ct = default);
 
