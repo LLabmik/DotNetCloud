@@ -219,6 +219,11 @@
             </button>
             <button class="btn btn-outline" @onclick="ClearAsync" disabled="@_installing">Cancel</button>
         </div>
+
+        @if (_installing)
+        {
+            <LoadingIndicator Message="Installing the module..." />
+        }
     </div>
 }
 
