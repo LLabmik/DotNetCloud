@@ -52,7 +52,7 @@ if (string.IsNullOrWhiteSpace(moduleDataDir))
 }
 
 var dpKeysPath = Path.Combine(moduleDataDir, "data-protection-keys");
-Directory.CreateDirectory(dpKeysPath);
+new DirectoryInfo(dpKeysPath).Create();
 builder.Services.AddDataProtection()
     .SetApplicationName("DotNetCloud.Modules.Email")
     .PersistKeysToFileSystem(new DirectoryInfo(dpKeysPath));
@@ -110,6 +110,8 @@ builder.Services.AddSingleton<IEventBus, InProcessEventBus>();
 
 // Register all business-logic services
 builder.Services.AddEmailServices(builder.Configuration);
+builder.Services.AddHttpClient(GmailOAuthController.GmailOAuthClientName, client =>
+    client.Timeout = TimeSpan.FromSeconds(15));
 
 // Lets a core-initiated operation resolve the user the core signed an assertion for (account sync).
 builder.Services.AddModuleUserAssertionAccessor();

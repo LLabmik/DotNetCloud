@@ -2,6 +2,16 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.6
+
+- **Manifest.** Removed the unused `mail:read` and `mail:write` consent scopes: no declared core
+  capability requires them, so the manifest now declares only the `files:read`/`files:write`
+  scopes the brokered file capabilities use.
+- **Gmail OAuth.** The consent callback uses a named `IHttpClientFactory` client instead of a new
+  `HttpClient` per request.
+- **Attachment storage.** Directory and file operations use `DirectoryInfo`/`FileInfo` under the
+  module data directory.
+
 ## 1.2.5
 
 - **Empty Trash / Empty Spam.** A toolbar button in the Trash and Spam folders (behind a confirmation

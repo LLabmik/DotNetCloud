@@ -61,7 +61,7 @@ public sealed class FileSystemAttachmentStorage : IAttachmentStorage
         _maxAttachmentSize = opts.MaxAttachmentSize;
         _logger = logger;
 
-        Directory.CreateDirectory(_basePath);
+        new DirectoryInfo(_basePath).Create();
     }
 
     /// <inheritdoc />
@@ -84,7 +84,7 @@ public sealed class FileSystemAttachmentStorage : IAttachmentStorage
         var storagePath = TryGetStoragePath(hexHash)
             ?? throw new InvalidOperationException("Generated attachment key failed validation.");
         var dir = Path.GetDirectoryName(storagePath)!;
-        Directory.CreateDirectory(dir);
+        new DirectoryInfo(dir).Create();
 
         // Check if already exists (dedup by hash)
         if (File.Exists(storagePath))
@@ -133,7 +133,7 @@ public sealed class FileSystemAttachmentStorage : IAttachmentStorage
         if (path is null || !File.Exists(path))
             return Task.FromResult(false);
 
-        File.Delete(path);
+        new FileInfo(path).Delete();
         _logger.LogDebug("Deleted attachment storage file: {StorageKey}", storageKey);
         return Task.FromResult(true);
     }
@@ -162,9 +162,9 @@ public sealed class FileSystemAttachmentStorage : IAttachmentStorage
         {
             foreach (var dir4 in Directory.EnumerateDirectories(dir2))
             {
-                foreach (var file in Directory.EnumerateFiles(dir4))
+                foreach (var file in new DirectoryInfo(dir4).EnumerateFiles())
                 {
-                    yield return Path.GetFileName(file);
+                    yield return file.Name;
                 }
             }
         }
