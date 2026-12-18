@@ -6,20 +6,11 @@
 
 ## Available Badges
 
-### CI Pipeline
-
-The main CI workflow runs on every push to `main` and on pull requests.
-
-```markdown
-![CI](https://github.com/LLabmik/DotNetCloud/actions/workflows/ci.yml/badge.svg?branch=main)
-```
-
-**Preview:**
-![CI](https://github.com/LLabmik/DotNetCloud/actions/workflows/ci.yml/badge.svg?branch=main)
-
 ### Build & Test Pipeline
 
-Runs build, unit tests with coverage, and multi-database integration tests (PostgreSQL, SQL Server).
+The main CI workflow runs on pull requests to `main` (and manual dispatch). It runs the build,
+unit tests with coverage, multi-database integration tests (PostgreSQL, SQL Server), the browser
+extension checks, the module package fixture, and the optional-module build/test.
 
 ```markdown
 ![Build & Test](https://github.com/LLabmik/DotNetCloud/actions/workflows/build-test.yml/badge.svg?branch=main)
@@ -69,9 +60,6 @@ Add badges to the top of `README.md` inside the centered header block:
 
 ```markdown
 <p align="center">
-  <a href="https://github.com/LLabmik/DotNetCloud/actions/workflows/ci.yml">
-    <img src="https://github.com/LLabmik/DotNetCloud/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
-  </a>
   <a href="https://github.com/LLabmik/DotNetCloud/actions/workflows/build-test.yml">
     <img src="https://github.com/LLabmik/DotNetCloud/actions/workflows/build-test.yml/badge.svg?branch=main" alt="Build & Test" />
   </a>
@@ -87,8 +75,7 @@ Add badges to the top of `README.md` inside the centered header block:
 
 | Badge | Source | Updates On |
 |---|---|---|
-| CI | GitHub Actions `ci.yml` | Push to main, PR |
-| Build & Test | GitHub Actions `build-test.yml` | Push to main, PR |
+| Build & Test | GitHub Actions `build-test.yml` | PR to main, manual dispatch |
 | Release | GitHub Actions `release.yml` | Version tag push |
 | License | GitHub repo metadata | Repo settings change |
 | .NET version | Static (shields.io) | Manual update on .NET upgrade |

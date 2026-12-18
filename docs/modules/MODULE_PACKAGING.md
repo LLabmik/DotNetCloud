@@ -375,7 +375,7 @@ directory when present.
 
 ## 9. CI fixture
 
-`.github/workflows/ci.yml` (`module-package` job) packs the Example module, signs it with an
+`.github/workflows/build-test.yml` (`module-package` job) packs the Example module, signs it with an
 ephemeral key, verifies it, inspects it, and uploads the `.dncpkg`, its `.sig` and the local
 `index.json` as the `example-module-package` artifact. That artifact is the fixture the installer
 tests (B3) consume, and the job fails if determinism, archive safety or manifest validation regresses.
