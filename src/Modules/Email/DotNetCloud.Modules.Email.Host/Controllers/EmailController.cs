@@ -150,7 +150,7 @@ public class EmailController : EmailControllerBase
     public async Task<IActionResult> Send(Guid id, [FromBody] EmailSendRequest request)
     {
         _logger.LogInformation(
-            "Email send requested with {RecipientCount} recipient(s)",
+            "Mail send requested with {RecipientCount} recipient(s)",
             request.To?.Count ?? 0);
         try
         {

@@ -28,17 +28,8 @@ if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_
         Environment.SetEnvironmentVariable("DOTNETCLOUD_MODULE_TOKEN", moduleToken.Trim());
 }
 
-// Legacy shared config (DOTNETCLOUD_CONFIG_DIR) is only present when the supervisor still launches
-// this module in compatibility mode (ProcessSupervisor:AllowLegacyAccess). A sandboxed module gets
-// the non-secret topology in module.json instead.
-var configDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_CONFIG_DIR");
-if (!string.IsNullOrEmpty(configDir))
-{
-    var p = Path.Combine(configDir, "config.json");
-    if (File.Exists(p))
-        builder.Configuration.AddJsonFile(p, optional: true, reloadOnChange: false);
-}
-
+// A sandboxed module gets only the non-secret topology the supervisor writes to module.json;
+// there is no shared core configuration directory.
 var moduleConfigDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_CONFIG_DIR");
 if (!string.IsNullOrEmpty(moduleConfigDir))
 {
@@ -54,9 +45,13 @@ DotNetCloud.Core.Grpc.ModuleGrpcEndpointBinding.ConfigureModuleGrpcEndpoint(buil
 // core's key ring: sharing it would let the module mint core cookies, and the core's rotation would
 // silently break the module.
 var moduleDataDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DATA_DIR");
-var dpKeysPath = !string.IsNullOrWhiteSpace(moduleDataDir)
-    ? Path.Combine(moduleDataDir, "data-protection-keys")
-    : Path.Combine(builder.Environment.ContentRootPath, "data-protection-keys");
+if (string.IsNullOrWhiteSpace(moduleDataDir))
+{
+    throw new InvalidOperationException(
+        "The Email module requires DOTNETCLOUD_MODULE_DATA_DIR; launch it under the DotNetCloud supervisor.");
+}
+
+var dpKeysPath = Path.Combine(moduleDataDir, "data-protection-keys");
 Directory.CreateDirectory(dpKeysPath);
 builder.Services.AddDataProtection()
     .SetApplicationName("DotNetCloud.Modules.Email")
@@ -81,21 +76,17 @@ builder.Services.AddSingleton<EmailModule>();
 builder.Services.AddSingleton<IFileValidationService, FileValidationService>();
 
 // Register EF Core with SQL Server or PostgreSQL based on configuration. A sandboxed module is
-// handed a scoped connection string (its own principal, its own schema, search_path pinned); only a
-// legacy launch falls back to the shared config.json.
-var sandboxConnectionString = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DB_CONNECTION_STRING");
-var connectionString = !string.IsNullOrEmpty(sandboxConnectionString)
-    ? sandboxConnectionString
-    : builder.Configuration["connectionString"]
-        ?? builder.Configuration.GetConnectionString("DefaultConnection");
+// handed a scoped connection string (its own principal, its own schema, search_path pinned) and
+// the engine name in module.json.
+var connectionString = Environment.GetEnvironmentVariable("DOTNETCLOUD_MODULE_DB_CONNECTION_STRING");
 var dbProvider = builder.Configuration["databaseProvider"]
     ?? builder.Configuration["database:provider"];
 
 if (string.IsNullOrEmpty(connectionString) || string.IsNullOrEmpty(dbProvider))
 {
     throw new InvalidOperationException(
-        "The Email module requires a database connection string and provider. " +
-        "These are provided via config.json (DOTNETCLOUD_CONFIG_DIR) when launched by the core server.");
+        "The Email module requires DOTNETCLOUD_MODULE_DB_CONNECTION_STRING and a databaseProvider " +
+        "in module.json; launch it under the DotNetCloud supervisor.");
 }
 
 var provider = ResolveDatabaseProvider(dbProvider);
@@ -171,7 +162,7 @@ if (!string.IsNullOrEmpty(connectionString) && !string.IsNullOrEmpty(dbProvider)
         catch (Exception ex) when (attempt < maxAttempts)
         {
             initLogger.LogWarning(ex,
-                "Email database initialization attempt {Attempt}/{MaxAttempts} failed. Retrying in {Delay}s...",
+                "Mail database initialization attempt {Attempt}/{MaxAttempts} failed. Retrying in {Delay}s...",
                 attempt, maxAttempts, delay.TotalSeconds);
             await Task.Delay(delay);
             delay *= 2;
@@ -179,7 +170,7 @@ if (!string.IsNullOrEmpty(connectionString) && !string.IsNullOrEmpty(dbProvider)
         catch (Exception ex)
         {
             initLogger.LogError(ex,
-                "Email database initialization failed after {MaxAttempts} attempts. " +
+                "Mail database initialization failed after {MaxAttempts} attempts. " +
                 "Continuing in degraded mode; retries will resume when the database recovers.",
                 maxAttempts);
         }

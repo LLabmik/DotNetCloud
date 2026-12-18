@@ -174,7 +174,7 @@ public sealed class EmailUserErasureHandler : IModuleUserErasureHandler
         }
 
         _logger.LogInformation(
-            "Email erasure for request {RequestId} removed {Deleted} rows",
+            "Mail erasure for request {RequestId} removed {Deleted} rows",
             context.RequestId,
             deleted);
 

@@ -8266,6 +8266,7 @@ the rule and `StoreRequiredModuleTests` pins the list.
 
 - `dotnet test tests/DotNetCloud.Modules.Email.Tests` — 125/125 (new empty-folder controller, API and UI state tests).
 - `dotnet test tests/DotNetCloud.Core.Server.Tests --filter FullyQualifiedName~EmailSyncScheduler` — 10/10.
+- ✓ **Store release 1.2.5 preparation (automated flow)** — manifest/CHANGELOG bumped to `1.2.5`; module is sandbox-only (`DOTNETCLOUD_MODULE_*` only, no core config/data dirs, temp files under the module data dir), `Email__AllowPrivateEndpoints` replaces the old `DOTNETCLOUD_*` flag, provider logs no longer carry recipients/subjects/senders, `SearchIndexRequestEvent` is declared in `manifest.json`/`EmailModuleManifest`, the runtime manifest is aligned with `manifest.json` (`EmailModuleManifestTests`), the README declares the Google endpoints, and `THIRD-PARTY-NOTICES.md` ships in the package (CLI packer copies notice documents). Verification: Email tests 126/126, Core.Packaging 56/56, CLI pack tests 2/2.
 
 ## Module SDK Distribution & Dependency Security (2026-12-12)
 

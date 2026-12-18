@@ -32,6 +32,19 @@ public static class ModulePackageFormat
     /// <summary>Optional icon entry name.</summary>
     public const string IconEntryName = "icon.png";
 
+    /// <summary>
+    /// Optional notice document names copied into the package root when present beside the manifest.
+    /// </summary>
+    public static readonly string[] NoticeEntryNames =
+    [
+        "NOTICE",
+        "NOTICE.md",
+        "NOTICE.txt",
+        "THIRD-PARTY-NOTICES",
+        "THIRD-PARTY-NOTICES.md",
+        "THIRD-PARTY-NOTICES.txt",
+    ];
+
     /// <summary>Directory that holds the per-RID publish output.</summary>
     public const string FilesDirectoryName = "files";
 

@@ -118,7 +118,7 @@ public sealed class EmailSyncService : IEmailSyncService
             return;
         }
 
-        _logger.LogInformation("Starting an email account sync");
+        _logger.LogInformation("Starting a mail account sync");
 
         var status = new EmailSyncStatus
         {
@@ -194,7 +194,7 @@ public sealed class EmailSyncService : IEmailSyncService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Email account sync failed");
+            _logger.LogError(ex, "Mail account sync failed");
             status.CompletedAt = DateTime.UtcNow;
             status.Status = "Failed";
             // Never echo the provider exception to the caller: a failed connection to an internal

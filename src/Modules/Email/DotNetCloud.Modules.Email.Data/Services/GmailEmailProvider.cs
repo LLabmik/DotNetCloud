@@ -421,7 +421,7 @@ public sealed class GmailEmailProvider : IEmailProvider
         var sendReq = service.Users.Messages.Send(gmailMessage, "me");
         await sendReq.ExecuteAsync(ct);
 
-        _logger.LogInformation("Email sent via Gmail API to {Recipients}", string.Join(", ", request.To.Select(t => t.Email)));
+        _logger.LogInformation("Message sent via Gmail API");
     }
 
     /// <inheritdoc />
