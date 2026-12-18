@@ -634,14 +634,20 @@ services:
     container_name: dotnetcloud
     restart: unless-stopped
     ports:
-      - "8080:5080"
+      - "8080:8080"
     environment:
-      - ASPNETCORE_ENVIRONMENT=Production
-      - ConnectionStrings__DefaultConnection=Host=db;Database=dotnetcloud;Username=dotnetcloud;Password=changeme
-      - Files__StoragePath=/data/storage
-      - Serilog__FilePath=/data/logs/dotnetcloud-.log
+      ASPNETCORE_ENVIRONMENT: Production
+      DOTNETCLOUD_DATA_DIR: /app/data
+      Database__Provider: postgresql
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=dotnetcloud;Username=dotnetcloud;Password=CHANGE_ME_db_password"
+      Serilog__FilePath: /app/logs/dotnetcloud-.log
+      # First-start admin account. Remove these after your first login.
+      DotNetCloud__AdminUsername: admin
+      DotNetCloud__AdminEmail: admin@example.com
+      DotNetCloud__AdminPassword: "CHANGE_ME_Str0ng!Password"
     volumes:
-      - dotnetcloud-data:/data
+      - dotnetcloud-data:/app/data
+      - dotnetcloud-logs:/app/logs
     depends_on:
       db:
         condition: service_healthy
@@ -652,19 +658,23 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: dotnetcloud
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_PASSWORD: "CHANGE_ME_db_password"
       POSTGRES_DB: dotnetcloud
     volumes:
       - dotnetcloud-db:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dotnetcloud"]
+      test: ["CMD-SHELL", "pg_isready -U dotnetcloud -d dotnetcloud"]
       interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
   dotnetcloud-data:
+    name: dotnetcloud-data
   dotnetcloud-db:
+    name: dotnetcloud-db
+  dotnetcloud-logs:
+    name: dotnetcloud-logs
 ```
 
 Start:
@@ -673,11 +683,16 @@ Start:
 docker compose up -d
 ```
 
-Run initial setup:
+The volumes are where all persistent state lives: `dotnetcloud-data` holds uploaded files,
+login/signing keys, certificates and the default-user-content template, and `dotnetcloud-db`
+holds the PostgreSQL database. Never omit them, and never run `docker compose down -v` unless
+you intend to erase all data. See the [Docker Beginner Guide — How Docker Stores Data](DOCKER_BEGINNER_GUIDE.md#how-docker-stores-data-and-why-data-disappears)
+for the full explanation and a persistence test.
 
-```bash
-docker exec -it dotnetcloud dotnetcloud setup
-```
+First-run admin: the container has no interactive `dotnetcloud setup` step. On first start the
+server creates the admin account from `DotNetCloud__AdminUsername` / `DotNetCloud__AdminEmail` /
+`DotNetCloud__AdminPassword` while the database has no users. Remove those variables after the
+first successful login and run `docker compose up -d` to recreate the container (data is kept).
 
 ### Build from Source
 
@@ -701,10 +716,12 @@ sudo -u dotnetcloud dotnetcloud setup
 
 # Windows (PowerShell as Administrator)
 dotnetcloud setup
-
-# Docker
-docker exec -it dotnetcloud dotnetcloud setup
 ```
+
+> **Docker:** the server container does not include the CLI setup wizard. Provide
+> `DotNetCloud__AdminUsername`, `DotNetCloud__AdminEmail` and `DotNetCloud__AdminPassword` in the
+> compose file instead — the server seeds the first admin from them on first start. See the
+> [Docker Beginner Guide](DOCKER_BEGINNER_GUIDE.md#first-start-create-your-admin-account).
 
 ### The Wizard Steps
 

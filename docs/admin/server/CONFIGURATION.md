@@ -134,7 +134,7 @@ and SQL Server.
 | `MaxRequestBodySize`          | `52428800` (50 MB)    | Max request body size. Set to `0` for unlimited (recommended when using chunked uploads). |
 | `RequestHeaderTimeoutSeconds` | `30`                  | Timeout for receiving request headers                                                     |
 | `KeepAliveTimeoutSeconds`     | `120`                 | Keep-alive connection timeout                                                             |
-| `ListenAddresses`             | `[]` (all interfaces) | Empty binds every interface (`ListenAnyIP`). Set `["127.0.0.1"]` to restrict to loopback.   |
+| `ListenAddresses`             | `[]` (all interfaces) | Empty binds every interface (`ListenAnyIP`). Set `["127.0.0.1"]` to restrict to loopback. |
 
 ### Restricting to Loopback
 
@@ -227,10 +227,10 @@ Behavior:
 }
 ```
 
-| Setting                        | Default   | Description                        |
-| ------------------------------ | --------- | ---------------------------------- |
-| `AccessTokenLifetimeMinutes`   | `60`      | Access token validity in minutes   |
-| `RefreshTokenLifetimeDays`     | `7`       | Refresh token validity in days (`appsettings.json` ships `14`) |
+| Setting                      | Default | Description                                                    |
+| ---------------------------- | ------- | -------------------------------------------------------------- |
+| `AccessTokenLifetimeMinutes` | `60`    | Access token validity in minutes                               |
+| `RefreshTokenLifetimeDays`   | `7`     | Refresh token validity in days (`appsettings.json` ships `14`) |
 
 Token signing keys are managed by OpenIddict. In development, ephemeral keys are used. In production, keys are persisted in the database automatically.
 
@@ -389,15 +389,15 @@ Lock down CORS to your domain:
 }
 ```
 
-| Setting                          | Default         | Description                                        |
-| -------------------------------- | --------------- | -------------------------------------------------- |
-| `HubPath`                        | `/hubs/core`    | URL path for the SignalR hub                       |
-| `KeepAliveIntervalSeconds`       | `15`            | Server-side keep-alive ping interval               |
-| `ClientTimeoutSeconds`           | `300`           | Disconnect client after this period of silence     |
-| `MaximumReceiveMessageSize`      | `524288` (512 KB) | Max message size from clients                    |
-| `MaxConnections`                 | `0` (unlimited) | Max concurrent WebSocket connections               |
-| `EnableDetailedErrors`           | `false`         | Send detailed error messages to clients (dev only) |
-| `PresenceCleanupIntervalSeconds` | `60`            | How often to clean up stale presence entries       |
+| Setting                          | Default           | Description                                        |
+| -------------------------------- | ----------------- | -------------------------------------------------- |
+| `HubPath`                        | `/hubs/core`      | URL path for the SignalR hub                       |
+| `KeepAliveIntervalSeconds`       | `15`              | Server-side keep-alive ping interval               |
+| `ClientTimeoutSeconds`           | `300`             | Disconnect client after this period of silence     |
+| `MaximumReceiveMessageSize`      | `524288` (512 KB) | Max message size from clients                      |
+| `MaxConnections`                 | `0` (unlimited)   | Max concurrent WebSocket connections               |
+| `EnableDetailedErrors`           | `false`           | Send detailed error messages to clients (dev only) |
+| `PresenceCleanupIntervalSeconds` | `60`              | How often to clean up stale presence entries       |
 
 ---
 
@@ -577,10 +577,10 @@ request.
 
 `Security:AllowInsecureCookies` relaxes **both** cookies to `CookieSecurePolicy.SameAsRequest`:
 
-| Value               | Identity cookie | Antiforgery cookie | Intended use                                                                                                                                                 |
-| ------------------- | --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `false` (**default**) | `Always`        | `Always`           | Every deployment. Behind a reverse proxy TLS is terminated at the proxy, but the app still sees `https`, so the cookies stay `Secure`.                       |
-| `true`              | `SameAsRequest` | `SameAsRequest`    | Local development over plain `http://` only. `appsettings.Development.json` sets this so `dotnet run` on `http://localhost:5080` can sign in.                |
+| Value                 | Identity cookie | Antiforgery cookie | Intended use                                                                                                                                  |
+| --------------------- | --------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `false` (**default**) | `Always`        | `Always`           | Every deployment. Behind a reverse proxy TLS is terminated at the proxy, but the app still sees `https`, so the cookies stay `Secure`.        |
+| `true`                | `SameAsRequest` | `SameAsRequest`    | Local development over plain `http://` only. `appsettings.Development.json` sets this so `dotnet run` on `http://localhost:5080` can sign in. |
 
 > ⚠️ **Never enable this in a production deployment.** With it on, a cookie issued over HTTP is sent
 > without the `Secure` flag and can be captured on the wire. Application Insights/HTTP logging will not
@@ -758,8 +758,8 @@ Key settings for the Video module:
 }
 ```
 
-| Setting                       | Type   | Default                          | Description                                                                                                                                                                                                 |
-| ----------------------------- | ------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setting                       | Type   | Default         | Description                                                                                                                                        |
+| ----------------------------- | ------ | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Video:Enrichment:TmdbApiKey` | string | `""` (disabled) | TMDB API v3 key for movie metadata and poster art lookup. Enrichment is **off until a key is set**. Register at https://www.themoviedb.org/signup. |
 
 The Video module uses [TMDB](https://www.themoviedb.org/) (The Movie Database) to automatically fetch movie posters, descriptions, ratings, genres, and release dates. Enrichment runs in the background after library scans, but only when `Video:Enrichment:TmdbApiKey` is set. No default key ships with the installer.
@@ -770,23 +770,24 @@ The Video module uses [TMDB](https://www.themoviedb.org/) (The Movie Database) t
 
 Quick reference for the most common settings configured via environment variables:
 
-| Variable                               | Example                         | Description                                                      |
-| -------------------------------------- | ------------------------------- | ---------------------------------------------------------------- |
-| `ASPNETCORE_ENVIRONMENT`               | `Production`                    | Set to `Production` in production                                |
-| `ASPNETCORE_URLS`                      | `http://0.0.0.0:5080`           | Override listen URLs                                             |
-| `ConnectionStrings__DefaultConnection` | `Host=...`                      | Database connection string                                       |
-| `Kestrel__HttpPort`                    | `5080`                          | HTTP port                                                        |
-| `Kestrel__EnableHttps`                 | `false`                         | Disable HTTPS (when behind reverse proxy)                        |
-| `Files__StoragePath`                   | `/data/storage`                 | File storage directory                                           |
-| `Serilog__FilePath`                    | `/var/log/dotnetcloud/dnc-.log` | Log file path                                                    |
-| `Serilog__FileMinimumLevel`            | `Information`                   | File log level                                                   |
-| `Telemetry__EnablePrometheusExporter`  | `true`                          | Enable Prometheus metrics                                        |
-| `RateLimiting__Enabled`                | `true`                          | Enable rate limiting                                             |
-| `Security__AllowInsecureCookies`       | `false`                         | Allow `SameAsRequest` cookies for a plain-http dev instance. Never `true` in production. |
-| `Cors__AllowedOrigins__0`              | `https://cloud.example.com`     | First allowed CORS origin                                        |
-| `Files__Collabora__Enabled`            | `true`                          | Enable Collabora                                                 |
-| `Files__Collabora__ServerUrl`          | `https://collabora:9980`        | Collabora server URL                                             |
-| `Video__Enrichment__TmdbApiKey`        | `""` (disabled)                 | TMDB API key. Enrichment stays off until set.                    |
+| Variable                               | Example                         | Description                                                                                                                                                     |
+| -------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ASPNETCORE_ENVIRONMENT`               | `Production`                    | Set to `Production` in production                                                                                                                               |
+| `ASPNETCORE_URLS`                      | `http://0.0.0.0:5080`           | Override listen URLs                                                                                                                                            |
+| `ConnectionStrings__DefaultConnection` | `Host=...`                      | Database connection string                                                                                                                                      |
+| `Kestrel__HttpPort`                    | `5080`                          | HTTP port                                                                                                                                                       |
+| `Kestrel__EnableHttps`                 | `false`                         | Disable HTTPS (when behind reverse proxy)                                                                                                                       |
+| `DOTNETCLOUD_DATA_DIR`                 | `/app/data` (Docker)            | Persistent data directory: file storage, login/OIDC keys, certificates, default-user-content template. The Docker image sets `/app/data`; mount a volume there. |
+| `Files__StoragePath`                   | `/app/data/storage`             | File storage directory (defaults to `${DOTNETCLOUD_DATA_DIR}/storage`)                                                                                          |
+| `Serilog__FilePath`                    | `/var/log/dotnetcloud/dnc-.log` | Log file path                                                                                                                                                   |
+| `Serilog__FileMinimumLevel`            | `Information`                   | File log level                                                                                                                                                  |
+| `Telemetry__EnablePrometheusExporter`  | `true`                          | Enable Prometheus metrics                                                                                                                                       |
+| `RateLimiting__Enabled`                | `true`                          | Enable rate limiting                                                                                                                                            |
+| `Security__AllowInsecureCookies`       | `false`                         | Allow `SameAsRequest` cookies for a plain-http dev instance. Never `true` in production.                                                                        |
+| `Cors__AllowedOrigins__0`              | `https://cloud.example.com`     | First allowed CORS origin                                                                                                                                       |
+| `Files__Collabora__Enabled`            | `true`                          | Enable Collabora                                                                                                                                                |
+| `Files__Collabora__ServerUrl`          | `https://collabora:9980`        | Collabora server URL                                                                                                                                            |
+| `Video__Enrichment__TmdbApiKey`        | `""` (disabled)                 | TMDB API key. Enrichment stays off until set.                                                                                                                   |
 
 ---
 
