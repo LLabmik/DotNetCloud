@@ -2,6 +2,18 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.5
+
+- **Empty Trash / Empty Spam.** A toolbar button in the Trash and Spam folders (behind a confirmation
+  dialog) permanently deletes every message in the folder at the provider (IMAP flags `\Deleted` and
+  expunges; Gmail uses `messages.delete`) through
+  `DELETE /api/v1/email/accounts/{accountId}/mailboxes/{mailboxId}/messages`, then soft-deletes the
+  local rows. Other folders are refused with `mailbox_not_emptyable`.
+- **Sync on module start.** `EmailSyncScheduler` waits only until the Email module is running instead
+  of sitting out the full 45-second startup delay, and runs the first cycle with `MinAgeSeconds = 0`,
+  so enabled accounts sync immediately when the module starts or restarts. The module state is polled
+  every second; the normal scan interval and minimum age apply afterwards.
+
 ## 1.2.4
 
 - **Delete to Trash.** A **Delete** action in the thread header and a trashcan on each thread list card
