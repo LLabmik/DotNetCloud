@@ -55,7 +55,7 @@
                                     <button class="btn btn-outline"
                                             @onclick="() => ReviewStoreVersionAsync(warning.ModuleId, warning.AvailableVersion)"
                                             disabled="@(_inspecting || _installing)">
-                                        Review upgrade
+                                        Install upgrade
                                     </button>
                                 }
                             </td>
@@ -292,7 +292,7 @@
                                         <button class="btn btn-outline"
                                                 @onclick="() => ReviewStorePackageAsync(package)"
                                                 disabled="@(_inspecting || _installing || package.Yanked)">
-                                            Review
+                                            Install
                                         </button>
                                     }
                                     @if (entry.HasOtherVersions)
@@ -351,7 +351,7 @@
                                                             <button class="btn btn-outline"
                                                                     @onclick="() => ReviewStorePackageAsync(version)"
                                                                     disabled="@(_inspecting || _installing || version.Yanked)">
-                                                                Review
+                                                                Install
                                                             </button>
                                                         }
                                                     </td>
@@ -369,7 +369,7 @@
 
         <p class="text-muted">
             One row per module shows the latest version the store still publishes; use
-            <strong>Other versions</strong> to see the rest. Review fetches and verifies
+            <strong>Other versions</strong> to see the rest. Install fetches and verifies
             the package, then shows the same approval step as an upload. From a shell, use
             <code>dotnetcloud module install --from-store &lt;module-id&gt;</code>.
         </p>
