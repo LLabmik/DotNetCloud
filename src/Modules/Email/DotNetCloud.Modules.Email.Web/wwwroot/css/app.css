@@ -467,6 +467,12 @@ h4 {
   margin: 20px 0 8px;
 }
 
+.folder-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
 .thread-list {
   display: flex;
   flex-direction: column;

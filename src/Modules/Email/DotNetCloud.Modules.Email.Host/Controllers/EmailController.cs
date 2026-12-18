@@ -733,6 +733,57 @@ public class EmailController : EmailControllerBase
         }
     }
 
+    /// <summary>Permanently deletes every message in the Trash or Spam folder.</summary>
+    /// <remarks>
+    /// Only the Trash and Spam folders can be emptied: emptying a normal folder or Inbox must go
+    /// through moving messages to Trash first. The provider is asked to delete the messages before
+    /// the local rows are soft-deleted, so a failed server call leaves the folder intact locally too.
+    /// </remarks>
+    [HttpDelete("accounts/{id:guid}/mailboxes/{mailboxId:guid}/messages")]
+    public async Task<IActionResult> EmptyMailbox(Guid id, Guid mailboxId)
+    {
+        var caller = GetAuthenticatedCaller();
+
+        var account = await _db.EmailAccounts
+            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == caller.UserId && !a.IsDeleted);
+
+        if (account is null)
+            return NotFound(ErrorEnvelope(ErrorCodes.EmailAccountNotFound, "Email account not found."));
+
+        var mailbox = await _db.EmailMailboxes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(m => m.Id == mailboxId && m.AccountId == id);
+
+        if (mailbox is null)
+            return NotFound(ErrorEnvelope(ErrorCodes.EmailMailboxNotFound, "Email folder not found."));
+
+        const int emptyableFlags = (int)MailboxFlags.Trash | (int)MailboxFlags.Spam;
+        if ((mailbox.SyncFlags & emptyableFlags) == 0)
+        {
+            return BadRequest(ErrorEnvelope(
+                "mailbox_not_emptyable",
+                "Only the Trash and Spam folders can be emptied."));
+        }
+
+        var provider = _providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
+        if (provider is not null)
+            await provider.EmptyMailboxAsync(account, mailbox, HttpContext.RequestAborted);
+
+        var messages = await _db.EmailMessages
+            .Where(m => m.AccountId == id && m.MailboxId == mailboxId)
+            .ToListAsync(HttpContext.RequestAborted);
+
+        foreach (var message in messages)
+        {
+            message.IsDeleted = true;
+            message.UpdatedAt = DateTime.UtcNow;
+        }
+
+        await _db.SaveChangesAsync(HttpContext.RequestAborted);
+
+        return Ok(Envelope(new { deleted = messages.Count }));
+    }
+
     /// <summary>Uploads a temporary attachment for use in compose. Stores via IAttachmentStorage.</summary>
     [HttpPost("upload-attachment")]
     [RequestSizeLimit(26 * 1024 * 1024)] // 26 MB (slightly above 25 MB limit to allow header overhead)

@@ -105,6 +105,39 @@ public sealed class GmailEmailProvider : IEmailProvider
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Messages are deleted permanently through the Gmail API rather than moved to Trash: emptying
+    /// Spam or Trash must not leave copies behind in another folder.
+    /// </remarks>
+    public async Task<int> EmptyMailboxAsync(
+        EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
+    {
+        var service = await CreateGmailServiceAsync(account, ct);
+        var ids = new List<string>();
+        string? pageToken = null;
+
+        do
+        {
+            var listRequest = service.Users.Messages.List("me");
+            listRequest.LabelIds = new[] { mailbox.ProviderId };
+            listRequest.MaxResults = 500;
+            listRequest.PageToken = pageToken;
+
+            var page = await listRequest.ExecuteAsync(ct);
+            if (page.Messages is not null)
+                ids.AddRange(page.Messages.Select(m => m.Id));
+
+            pageToken = page.NextPageToken;
+        }
+        while (!string.IsNullOrEmpty(pageToken));
+
+        foreach (var id in ids)
+            await service.Users.Messages.Delete("me", id).ExecuteAsync(ct);
+
+        return ids.Count;
+    }
+
+    /// <inheritdoc />
     public async Task<EmailSyncResult> SyncMailboxAsync(EmailAccount account, EmailMailbox mailbox, CancellationToken ct = default)
     {
         var service = await CreateGmailServiceAsync(account, ct);

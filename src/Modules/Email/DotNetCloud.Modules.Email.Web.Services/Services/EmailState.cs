@@ -26,8 +26,14 @@ public sealed class EmailState
     /// <summary>The numeric mailbox flag for sent mail.</summary>
     public const int SentFlag = 2;
 
+    /// <summary>The numeric mailbox flag for the Trash folder.</summary>
+    public const int TrashFlag = 4;
+
     /// <summary>The numeric mailbox flag for drafts.</summary>
     public const int DraftsFlag = 8;
+
+    /// <summary>The numeric mailbox flag for the Spam/Junk folder.</summary>
+    public const int SpamFlag = 32;
 
     private readonly EmailApi _api;
     private readonly ModuleFrameBridge _bridge;
@@ -131,6 +137,16 @@ public sealed class EmailState
     /// <summary>Gets the selected mailbox.</summary>
     public EmailMailboxDto? SelectedMailbox =>
         Mailboxes.FirstOrDefault(mailbox => mailbox.Id == SelectedMailboxId);
+
+    /// <summary>Gets whether the selected folder can be emptied (Trash or Spam).</summary>
+    public bool CanEmptySelectedMailbox =>
+        SelectedMailbox is { } mailbox && (mailbox.SyncFlags & (TrashFlag | SpamFlag)) != 0;
+
+    /// <summary>Gets the label for the empty-folder action in the selected folder.</summary>
+    public string EmptySelectedMailboxLabel =>
+        SelectedMailbox is { } mailbox && (mailbox.SyncFlags & SpamFlag) != 0
+            ? "Empty Spam"
+            : "Empty Trash";
 
     /// <summary>Loads everything the UI needs on first render.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -242,6 +258,40 @@ public sealed class EmailState
             SetBanner("Message moved to Trash.", isSuccess: true);
             await LoadThreadsAsync().ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks for confirmation, then permanently deletes every message in the selected Trash or Spam folder.</summary>
+    public void RequestEmptyMailbox()
+    {
+        if (SelectedAccount is not { } account || SelectedMailbox is not { } mailbox)
+        {
+            return;
+        }
+
+        var isSpam = (mailbox.SyncFlags & SpamFlag) != 0;
+        var label = isSpam ? "Empty Spam" : "Empty Trash";
+        var folderName = string.IsNullOrWhiteSpace(mailbox.DisplayName)
+            ? (isSpam ? "Spam" : "Trash")
+            : mailbox.DisplayName;
+
+        Confirm = new ConfirmRequest(
+            label,
+            $"Permanently delete every message in {folderName}? This cannot be undone.",
+            label,
+            Danger: true,
+            async () =>
+            {
+                await RunAsync(async () =>
+                {
+                    await _api.EmptyMailboxAsync(account.Id, mailbox.Id).ConfigureAwait(false);
+                    SelectedThread = null;
+                    Messages.Clear();
+                    await LoadThreadsAsync().ConfigureAwait(false);
+                    SetBanner($"{folderName} emptied.", isSuccess: true);
+                }).ConfigureAwait(false);
+            });
+
+        NotifyChanged();
     }
 
     /// <summary>Opens the thread named by a widget deep link.</summary>

@@ -58,6 +58,19 @@ public class EmailApiTests
     }
 
     [TestMethod]
+    public async Task EmptyMailboxAsync_UsesTheDeleteVerbOnTheMailboxMessagesPath()
+    {
+        var handler = StubHttpMessageHandler.Json("""{ "success": true, "data": { "deleted": 3 } }""");
+        var accountId = Guid.NewGuid();
+        var mailboxId = Guid.NewGuid();
+
+        await CreateApi(handler).EmptyMailboxAsync(accountId, mailboxId);
+
+        Assert.AreEqual(HttpMethod.Delete, handler.Methods[0]);
+        Assert.AreEqual($"/api/v1/email/accounts/{accountId}/mailboxes/{mailboxId}/messages", handler.Requests[0]);
+    }
+
+    [TestMethod]
     public async Task CreateRuleAsync_WritesEnumValuesAsIntegers()
     {
         var handler = StubHttpMessageHandler.Json("""{ "success": true, "data": {} }""");

@@ -144,6 +144,17 @@ public sealed class EmailApi
     public Task DeleteThreadAsync(Guid threadId, CancellationToken cancellationToken = default) =>
         _api.SendAsync(HttpMethod.Delete, $"{BasePath}/threads/{threadId}", cancellationToken: cancellationToken);
 
+    /// <summary>Permanently deletes every message in a Trash or Spam folder.</summary>
+    /// <param name="accountId">The account id.</param>
+    /// <param name="mailboxId">The Trash or Spam mailbox id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the host emptied the folder.</returns>
+    public Task EmptyMailboxAsync(Guid accountId, Guid mailboxId, CancellationToken cancellationToken = default) =>
+        _api.SendAsync(
+            HttpMethod.Delete,
+            $"{BasePath}/accounts/{accountId}/mailboxes/{mailboxId}/messages",
+            cancellationToken: cancellationToken);
+
     /// <summary>Sends a message.</summary>
     /// <param name="accountId">The account to send from.</param>
     /// <param name="payload">The message body, as the host expects it.</param>

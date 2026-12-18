@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Grpc;
+using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Grpc.Clients;
 using DotNetCloud.Core.Server.Grpc.Interceptors;
 using DotNetCloud.Core.Server.Supervisor;
@@ -44,6 +45,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
     private readonly ICallerIdentityResolver _identityResolver;
     private readonly EmailSyncOptions _options;
     private readonly IBackgroundServiceTracker? _tracker;
+    private readonly IProcessSupervisor? _supervisor;
     private readonly ILogger<EmailSyncScheduler> _logger;
 
     /// <summary>
@@ -55,7 +57,8 @@ internal sealed class EmailSyncScheduler : BackgroundService
         ICallerIdentityResolver identityResolver,
         IOptions<EmailSyncOptions> options,
         ILogger<EmailSyncScheduler> logger,
-        IBackgroundServiceTracker? tracker = null)
+        IBackgroundServiceTracker? tracker = null,
+        IProcessSupervisor? supervisor = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         _endpointProvider = endpointProvider;
@@ -64,6 +67,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
         _options = options.Value;
         _logger = logger;
         _tracker = tracker;
+        _supervisor = supervisor;
     }
 
     /// <inheritdoc />
@@ -75,21 +79,45 @@ internal sealed class EmailSyncScheduler : BackgroundService
 
         try
         {
-            await Task.Delay(_options.StartupDelay, stoppingToken);
+            await WaitForModuleStartupAsync(stoppingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             return;
         }
 
-        using var timer = new PeriodicTimer(_options.ScanInterval);
+        // Check the module every second so a start or restart is noticed immediately; the sync
+        // cycle itself still runs at most once per ScanInterval unless the module just started.
+        using var stateTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        var wasRunning = false;
+        var nextCycleAt = DateTime.UtcNow;
 
         do
         {
+            // A module that is not running (starting, restarting or stopped) must not be called,
+            // and its start is the moment to sync every account instead of waiting for MinAge.
+            var isRunning = _supervisor?.IsModuleRunning(ModuleId) ?? true;
+            if (!isRunning)
+            {
+                wasRunning = false;
+                continue;
+            }
+
+            var moduleStarted = !wasRunning;
+            wasRunning = true;
+            var now = DateTime.UtcNow;
+
+            if (!moduleStarted && now < nextCycleAt)
+                continue;
+
+            nextCycleAt = now + _options.ScanInterval;
+
             try
             {
                 await _tracker.RunTrackedAsync(
-                    ServiceName, () => RunCycleAsync(stoppingToken)).ConfigureAwait(false);
+                    ServiceName,
+                    () => RunCycleAsync(stoppingToken, syncAllAccounts: moduleStarted))
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -100,16 +128,38 @@ internal sealed class EmailSyncScheduler : BackgroundService
                 _logger.LogError(ex, "EmailSyncScheduler cycle failed");
             }
         }
-        while (await WaitForNextTickAsync(timer, stoppingToken));
+        while (await WaitForNextTickAsync(stateTimer, stoppingToken));
 
         _logger.LogInformation("EmailSyncScheduler stopped");
+    }
+
+    /// <summary>
+    /// Waits for the Email module to be running, up to the configured startup delay. When the module
+    /// is already up the first sync starts immediately instead of sitting out the whole delay.
+    /// </summary>
+    private async Task WaitForModuleStartupAsync(CancellationToken stoppingToken)
+    {
+        if (_supervisor is null)
+        {
+            await Task.Delay(_options.StartupDelay, stoppingToken).ConfigureAwait(false);
+            return;
+        }
+
+        var deadline = DateTime.UtcNow + _options.StartupDelay;
+        while (!stoppingToken.IsCancellationRequested && DateTime.UtcNow < deadline)
+        {
+            if (_supervisor.IsModuleRunning(ModuleId))
+                return;
+
+            await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
     /// One scheduling cycle: list the accounts the module says are due, then invoke a sync for each
     /// with an assertion naming its owner.
     /// </summary>
-    internal async Task RunCycleAsync(CancellationToken cancellationToken)
+    internal async Task RunCycleAsync(CancellationToken cancellationToken, bool syncAllAccounts = false)
     {
         var client = new EmailProto.EmailService.EmailServiceClient(
             _endpointProvider.GetChannel(ModuleId));
@@ -120,7 +170,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
             candidates = await client.ListSyncCandidatesAsync(
                 new EmailProto.ListSyncCandidatesRequest
                 {
-                    MinAgeSeconds = (int)_options.MinAge.TotalSeconds
+                    MinAgeSeconds = syncAllAccounts ? 0 : (int)_options.MinAge.TotalSeconds
                 },
                 deadline: DateTime.UtcNow.AddSeconds(30),
                 cancellationToken: cancellationToken);

@@ -9524,3 +9524,9 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (Track D).
 - ✓ Deployment docs: PostgreSQL `CREATEROLE` + SQL Server containment + scoped DDL grants (`MODULE_STORE.md` §3), socket/pipe vs `Modules__Transport=Tcp` with Docker volume guidance (`MODULE_SECURITY.md` §9.4, `DEPLOYMENT_HARDENING.md` §9 rewritten), air-gapped `--file`/`--from-feed`/`--allow-unverified`, module-credential backup/restore (`MODULE_SECURITY.md` §11.5)
 - ✓ `docs/SECURITY_REVIEW_FINDINGS.md` M-5 (socket permissions undocumented) closed with a pointer to `MODULE_SECURITY.md` §9 and the residual same-OS-user limitation
 - ✓ A0 documentation inventory in the plan closed — all eight flagged files re-verified as accurate
+
+#### Email Module — Empty Spam/Trash and Sync on Module Start (2026-12-17)
+
+- ✓ **Empty Trash / Empty Spam** — `DELETE api/v1/email/accounts/{accountId}/mailboxes/{mailboxId}/messages` permanently deletes the folder at the provider (IMAP expunge, Gmail permanent delete) and soft-deletes its local rows; the folder toolbar shows the action only in Trash and Spam.
+- ✓ **Sync on module start** — `EmailSyncScheduler` waits for the Email module to be running instead of the fixed 45 s delay and runs its first cycle with `MinAgeSeconds = 0`, so every enabled account syncs immediately when the module starts (and after a module restart).
+- ✓ Tests: `DotNetCloud.Modules.Email.Tests` 125/125; `EmailSyncSchedulerTests` 10/10.

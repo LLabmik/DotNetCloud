@@ -84,6 +84,69 @@ public class EmailControllerDeleteTests
     }
 
     [TestMethod]
+    public async Task EmptyMailbox_Trash_DeletesProviderMessagesAndSoftDeletesLocalRows()
+    {
+        var fixture = await CreateFixtureAsync(inTrash: true);
+        await using var db = fixture.Db;
+        var provider = new Mock<IEmailProvider>();
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+        provider
+            .Setup(p => p.EmptyMailboxAsync(
+                It.IsAny<EmailAccount>(), It.IsAny<EmailMailbox>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var controller = CreateController(fixture.Db, provider.Object);
+
+        var result = await controller.EmptyMailbox(fixture.Account.Id, fixture.Trash.Id);
+
+        Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+        provider.Verify(
+            p => p.EmptyMailboxAsync(fixture.Account, It.Is<EmailMailbox>(m => m.Id == fixture.Trash.Id), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        var stored = await fixture.Db.EmailMessages
+            .IgnoreQueryFilters()
+            .SingleAsync(m => m.Id == fixture.Message.Id);
+        Assert.IsTrue(stored.IsDeleted, "emptying Trash removes its local rows too");
+    }
+
+    [TestMethod]
+    public async Task EmptyMailbox_Inbox_ReturnsBadRequestWithoutTouchingTheProvider()
+    {
+        var fixture = await CreateFixtureAsync();
+        await using var db = fixture.Db;
+        var provider = new Mock<IEmailProvider>(MockBehavior.Strict);
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+
+        var controller = CreateController(fixture.Db, provider.Object);
+
+        var result = await controller.EmptyMailbox(fixture.Account.Id, fixture.Inbox.Id);
+
+        Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
+        var stored = await fixture.Db.EmailMessages.SingleAsync(m => m.Id == fixture.Message.Id);
+        Assert.AreEqual(fixture.Inbox.Id, stored.MailboxId);
+        provider.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task EmptyMailbox_AnotherUsersAccount_ReturnsNotFoundWithoutTouchingTheProvider()
+    {
+        var fixture = await CreateFixtureAsync(ownerId: Guid.CreateVersion7(), inTrash: true);
+        await using var db = fixture.Db;
+        var provider = new Mock<IEmailProvider>(MockBehavior.Strict);
+        provider.SetupGet(p => p.ProviderType).Returns(EmailProviderType.ImapSmtp);
+
+        var controller = CreateController(fixture.Db, provider.Object);
+
+        var result = await controller.EmptyMailbox(fixture.Account.Id, fixture.Trash.Id);
+
+        Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
+        var stored = await fixture.Db.EmailMessages.SingleAsync(m => m.Id == fixture.Message.Id);
+        Assert.IsFalse(stored.IsDeleted);
+        provider.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
     public async Task DeleteThread_AnotherUsersThread_ReturnsNotFoundWithoutTouchingTheProvider()
     {
         var fixture = await CreateFixtureAsync(ownerId: Guid.CreateVersion7());
