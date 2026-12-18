@@ -14,7 +14,7 @@ applyTo:
 
 npm is allowed **only** for the browser extension at
 `src/Clients/DotNetCloud.Client.BrowserExtension/` (its `package.json`,
-`package-lock.json`, and the `npm ci` job in `.github/workflows/ci.yml`).
+`package-lock.json`, and the `npm ci` job in `.github/workflows/build-test.yml`).
 
 - ❌ Never add `package.json`, `package-lock.json`, `.npmrc`, `node_modules/`, or an npm build
   step to the server, modules, CLI, `tools/`, docs, or the repo root.
