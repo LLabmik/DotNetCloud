@@ -621,16 +621,9 @@ public sealed class DotNetCloudApiClient
     /// <summary>Lists the packages available from the configured module store source (admin only).</summary>
     public async Task<IReadOnlyList<ModuleStorePackageDto>> ListStorePackagesAsync(CancellationToken ct = default)
     {
-        try
-        {
-            var envelope = await _http.GetFromJsonAsync<ApiEnvelope<IReadOnlyList<ModuleStorePackageDto>>>(
-                "api/v1/core/admin/modules/store", ct);
-            return envelope?.Data ?? [];
-        }
-        catch
-        {
-            return [];
-        }
+        var envelope = await _http.GetFromJsonAsync<ApiEnvelope<IReadOnlyList<ModuleStorePackageDto>>>(
+            "api/v1/core/admin/modules/store", ct);
+        return envelope?.Data ?? [];
     }
 
     /// <summary>

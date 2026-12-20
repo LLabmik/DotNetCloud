@@ -719,19 +719,19 @@ public class Program
         // gRPC clients — Tracks and Email modules are process-isolated with full proto support
         builder.Services.AddScoped<DotNetCloud.Core.Services.ModuleApis.ITracksApiClient, DotNetCloud.Core.Server.Grpc.Clients.TracksGrpcApiClient>();
 
-        // Typed HttpClient for server prerendering of client components (NotificationBell, etc.).
-        // During static SSR, HttpClient from the .Client project has no BaseAddress.
-        // Uses HTTPS loopback with cert-validation bypass (cert is for cloud.dotnetcloud.net, not localhost).
-        // CookieForwardingHandler forwards the user's auth cookie so admin-protected
-        // endpoints (e.g. /api/v1/core/admin/health) don't return 401 on loopback calls.
+        // Loopback HttpClients for server-side Blazor components (NotificationBell, admin pages,
+        // Contacts/Calendar/Notes pages). During SSR, HttpClient from the .Client project has no
+        // BaseAddress, so these call the core's HTTPS loopback listener with cert-name-mismatch
+        // tolerance (the cert is for the public host, not localhost).
+        //
+        // These are registered scoped rather than with AddHttpClient<T>: IHttpClientFactory creates
+        // DelegatingHandlers in its own DI scope, so a CookieForwardingHandler built there received
+        // a fresh CookieCaptureStore (empty) rather than the Blazor circuit's. The loopback calls
+        // then went out without the auth cookie and every API call returned 401. Resolving the
+        // handler from the caller's scope keeps it on the circuit's CookieCaptureStore.
         var httpsPort = builder.Configuration!.GetValue<int>("httpsPort", 5443);
-        builder.Services.AddHttpClient<DotNetCloudApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloudApiClient>(sp =>
+            new DotNetCloudApiClient(CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Server-circuit SignalR listener for notification.created events. Scoped so it
         // shares the circuit's CookieCaptureStore and forwards the correct user's cookie.
@@ -740,31 +740,19 @@ public class Program
         // Contacts module HTTP client for the Blazor ContactsPage component.
         // The Contacts module is process-isolated, but the UI page renders in-process
         // and needs an HTTP client to call the module's REST API (proxied by Core.Server).
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Contacts.Services.IContactsApiClient, DotNetCloud.Modules.Contacts.Services.ContactsApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Contacts.Services.IContactsApiClient>(sp =>
+            new DotNetCloud.Modules.Contacts.Services.ContactsApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Calendar API client for the Blazor CalendarPage component.
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Calendar.Services.ICalendarApiClient, DotNetCloud.Modules.Calendar.Services.CalendarApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Calendar.Services.ICalendarApiClient>(sp =>
+            new DotNetCloud.Modules.Calendar.Services.CalendarApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Notes API client for the Blazor NotesPage component.
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Notes.Services.INotesApiClient, DotNetCloud.Modules.Notes.Services.NotesApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Notes.Services.INotesApiClient>(sp =>
+            new DotNetCloud.Modules.Notes.Services.NotesApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Add OpenAPI/Swagger with DotNetCloud configuration
         builder.Services.AddDotNetCloudOpenApi(builder.Configuration!);
@@ -1604,6 +1592,29 @@ public class Program
                     httpContext.Request.Host.Port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
         }
+    }
+
+    /// <summary>
+    /// Creates a loopback HttpClient that forwards the current scope's auth cookie to the core's
+    /// HTTPS listener. The <see cref="CookieForwardingHandler"/> is resolved from the caller's
+    /// scope on purpose: it must share the Blazor circuit's <see cref="CookieCaptureStore"/>,
+    /// which an <c>IHttpClientFactory</c>-built handler does not.
+    /// </summary>
+    /// <param name="services">The caller's service provider (the Blazor circuit scope).</param>
+    /// <param name="httpsPort">The core HTTPS listener port.</param>
+    /// <returns>A loopback HttpClient with certificate-name-mismatch tolerance.</returns>
+    private static HttpClient CreateLoopbackApiHttpClient(IServiceProvider services, int httpsPort)
+    {
+        var cookieHandler = services.GetRequiredService<CookieForwardingHandler>();
+        cookieHandler.InnerHandler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate,
+        };
+
+        return new HttpClient(cookieHandler)
+        {
+            BaseAddress = new Uri($"https://localhost:{httpsPort}"),
+        };
     }
 
     /// <summary>
