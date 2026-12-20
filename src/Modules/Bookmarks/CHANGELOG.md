@@ -2,6 +2,17 @@
 
 All notable changes to the Bookmarks module are documented here.
 
+## 1.2.3
+
+Fixes the Home-page widget card reporting "Unable to load bookmarks." while the module app worked.
+
+- **No credentialed fetch in the sandboxed widget.** `widget.js` called
+  `fetch(..., { credentials: "include" })`. The widget frame has an opaque origin and the core proxy
+  answers `Access-Control-Allow-Origin: null` without `Access-Control-Allow-Credentials`, so the
+  browser rejected the response before the widget could read its own API. The frame is
+  authenticated by the bridge's `dnc-frame-ticket` header; the fetch now relies on that like the
+  other module widgets.
+
 ## 1.2.2
 
 Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 60.9 MB to 42.5 MB.

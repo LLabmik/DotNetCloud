@@ -33,6 +33,10 @@ public class WidgetFrameAssetsTests
         "(?:src|href)\\s*=\\s*\"(?<ref>[^\"]+)\"",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex CredentialedFetch = new(
+        "\\bcredentials\\s*:\\s*['\"]include['\"]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>
     /// Every widget document that ships with a module must load the bridge from the path its module
     /// publishes, and must not reference anything outside its own framed directory.
@@ -108,6 +112,50 @@ public class WidgetFrameAssetsTests
             0,
             failures.Count,
             "Widget documents and their module web projects disagree about the bridge:"
+            + string.Concat(failures.Select(failure => $"{Environment.NewLine}  {failure}")));
+    }
+
+    /// <summary>
+    /// A widget runs in an opaque-origin sandbox, so a <c>credentials: "include"</c> fetch is
+    /// doomed: the module proxy answers CORS with <c>Access-Control-Allow-Origin: null</c> and
+    /// deliberately omits <c>Access-Control-Allow-Credentials</c>, so the browser rejects the
+    /// response before the widget can read its own API data. The widget falls back to its generic
+    /// "unable to load" text even though the module's own app works.
+    /// </summary>
+    [TestMethod]
+    public void EveryWidgetScript_UsesNoCredentialedFetch()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var moduleRoot = Path.Combine(repoRoot, "src", "Modules");
+        var scripts = Directory
+            .EnumerateFiles(moduleRoot, "*.js", SearchOption.AllDirectories)
+            .Where(path => Normalize(path).Contains("/wwwroot/widget/", StringComparison.Ordinal))
+            .Where(path => !Normalize(path).Contains("/bin/", StringComparison.Ordinal)
+                && !Normalize(path).Contains("/obj/", StringComparison.Ordinal))
+            .ToArray();
+
+        if (scripts.Length == 0)
+        {
+            return;
+        }
+
+        var failures = new List<string>();
+        foreach (var script in scripts)
+        {
+            var relative = Path.GetRelativePath(repoRoot, script).Replace('\\', '/');
+            var text = File.ReadAllText(script);
+            if (CredentialedFetch.IsMatch(text))
+            {
+                failures.Add(
+                    $"{relative}: widget frames have an opaque origin and the module proxy does not "
+                    + "send Access-Control-Allow-Credentials; remove credentials: \"include\" from fetch()");
+            }
+        }
+
+        Assert.AreEqual(
+            0,
+            failures.Count,
+            "Widget scripts must not use credentialed fetch:"
             + string.Concat(failures.Select(failure => $"{Environment.NewLine}  {failure}")));
     }
 

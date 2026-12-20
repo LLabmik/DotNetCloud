@@ -31,6 +31,7 @@ internal sealed class ModuleProcessHandle : IDisposable
     /// Number of consecutive failed health probes. Drives
     /// <see cref="ProcessSupervisorOptions.UnhealthyThreshold"/>: reaching it restarts the module
     /// instead of leaving it stuck in <see cref="ModuleProcessStatus.Degraded"/> forever.
+    /// A module that answers <c>Degraded</c> is alive and does not increment this counter.
     /// </summary>
     public int ConsecutiveHealthFailures { get; private set; }
 
@@ -148,6 +149,32 @@ internal sealed class ModuleProcessHandle : IDisposable
             if (Status == ModuleProcessStatus.Degraded)
             {
                 Status = ModuleProcessStatus.Running;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records a probe that reached the module but the module reported <c>Degraded</c>, for
+    /// example because an optional dependency such as Ollama is unreachable.
+    /// </summary>
+    /// <remarks>
+    /// The process is alive and serving; this is not a failed probe and must not count towards
+    /// <see cref="ProcessSupervisorOptions.UnhealthyThreshold"/>. Consecutive failures are cleared
+    /// and the status is kept <see cref="ModuleProcessStatus.Degraded"/> until a later Healthy
+    /// probe restores <see cref="ModuleProcessStatus.Running"/>.
+    /// </remarks>
+    /// <param name="reason">Optional reason recorded on the handle.</param>
+    public void RecordDegradedCheck(string? reason = null)
+    {
+        lock (_lock)
+        {
+            LastHealthCheckAt = DateTime.UtcNow;
+            ConsecutiveHealthFailures = 0;
+            Status = ModuleProcessStatus.Degraded;
+
+            if (reason is not null)
+            {
+                LastError = reason;
             }
         }
     }

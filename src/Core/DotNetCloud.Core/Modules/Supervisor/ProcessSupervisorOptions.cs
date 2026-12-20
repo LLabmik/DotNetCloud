@@ -75,7 +75,9 @@ public sealed class ProcessSupervisorOptions
     public TimeSpan HealthCheckTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Number of consecutive health check failures before marking a module as unhealthy.
+    /// Number of consecutive failed health probes (unreachable or reported <c>Unhealthy</c>)
+    /// before restarting a module. A module that reports <c>Degraded</c> is alive and never counts
+    /// toward this threshold.
     /// Default: 3.
     /// </summary>
     public int UnhealthyThreshold { get; set; } = 3;
