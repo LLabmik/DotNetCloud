@@ -8,6 +8,22 @@
 
 ---
 
+## Recent Fix — Admin module store page showed no packages while the store was reachable (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — server-side Blazor `DotNetCloudApiClient` was registered with `AddHttpClient<T>()`, so its
+  `CookieForwardingHandler` was built in `IHttpClientFactory`'s own DI scope with a fresh, empty
+  `CookieCaptureStore`. Admin pages run `InteractiveAuto(prerender: false)`; on the server circuit the loopback
+  call to `https://localhost:5443/api/v1/core/admin/modules/store` went out without the auth cookie → `401` →
+  `ListStorePackagesAsync` swallowed it into `[]` and the page blamed the store.
+- ✓ **Fix** — `DotNetCloudApiClient`, `IContactsApiClient`, `ICalendarApiClient` and `INotesApiClient` are now
+  registered scoped with a loopback `HttpClient` built by `CreateLoopbackApiHttpClient(sp, httpsPort)` using the
+  caller scope's `CookieForwardingHandler`, so the circuit's cookie is forwarded. `ListStorePackagesAsync` no
+  longer swallows errors; `Store.razor` shows the failure (`_catalogueError`) instead of the empty-store text.
+- ✓ **Tests** — `DotNetCloud.Core.Server` builds 0 warnings; `Core.Server.Tests` **2010 pass / 2 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, assembly hashes verified; the admin module store page lists the live catalogue.
+
+---
+
 ## Recent Fix — AI Assistant parked in terminal `Failed` after a transient Ollama outage (2026-12-20, `fix/ai-start-bookmarks-widget`)
 
 - ✓ **Root cause** — `AiHealthCheck` reports `Degraded` when Ollama is unreachable (the module and its

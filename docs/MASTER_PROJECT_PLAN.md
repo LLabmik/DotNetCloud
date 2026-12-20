@@ -12,6 +12,15 @@
 
 ---
 
+> **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **Admin module store page now lists the
+> published catalogue.** The live store, its signature (`store-2027`) and the server config were healthy;
+> server-side Blazor `DotNetCloudApiClient` (and the Contacts/Calendar/Notes loopback clients) used
+> `AddHttpClient<T>()`, whose `DelegatingHandler` is created in a separate DI scope and therefore never saw the
+> circuit's `CookieCaptureStore` — loopback calls got `401`, the API client swallowed it to `[]`, and the page
+> blamed the store. Registered the clients scoped with a loopback `HttpClient` built from the caller scope's
+> `CookieForwardingHandler`; `ListStorePackagesAsync` now surfaces errors and `Store.razor` displays them.
+> Build clean, `Core.Server.Tests` **2010 pass / 2 skip / 0 fail**; deployed and live-verified (`deploy.sh --force --verify` 10/10 targets).
+
 > **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **AI Assistant no longer gets
 > restarted into terminal `Failed` because Ollama was briefly unreachable; Bookmarks widget fix
 > shipped in 1.2.3.** `ProcessSupervisor` now maps gRPC health to `Healthy` / `Degraded` / `Unhealthy`:
