@@ -159,12 +159,19 @@ Unknown paths on `www` are answered with the site's own `404.html` (in `DotNetCl
 through the `httpErrors` block in `deploy/sites/www/web.config`:
 
 - `errorMode="Custom"`, `existingResponse="Replace"`
-- `404 -> /404.html`, `responseMode="ExecuteURL"`
+- `404 -> 404.html`, `responseMode="File"`
 
-`ExecuteURL` serves the page while keeping the HTTP **404** status, so search engines see a real
-404 rather than a soft 200. `404.html` uses root-relative (`/…`) links so it renders correctly
-from any missing path. If the page is absent from a release, IIS falls back to its default error
-page. The block needs the IIS "HTTP Errors" feature (part of a default IIS install).
+`File` serves the static file as-is and keeps the HTTP **404** status, so search engines see a
+real 404 rather than a soft 200. `ExecuteURL` must **not** be used here: it re-executes the URL
+through the static handler and answers `200` with the page body (measured on the host,
+2026-12-20). The relative path resolves from the release root, so it follows the `current`
+junction. `404.html` uses root-relative (`/…`) links so it renders correctly from any missing
+path. If the page is absent from a release, IIS falls back to its default error page. The block
+needs the IIS "HTTP Errors" feature (part of a default IIS install).
+
+Note: after a deploy swaps `current` to a release whose `web.config` changed, IIS did not pick
+up the new error-page settings until the app pool was recycled (observed once, 2026-12-20);
+`Restart-WebAppPool -Name 'DotNetCloud-Website'` (WebAdministration) applies it immediately.
 
 ### Cache policy
 
