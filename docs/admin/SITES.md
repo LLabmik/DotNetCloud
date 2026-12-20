@@ -153,6 +153,19 @@ The apex rule lives in the **www** `web.config`, which is why `dotnetcloud.net` 
 `www` must therefore share one physical path (both bindings on one site). If the apex is ever moved
 to its own site, that site needs the same `ApexToWww` rule.
 
+### Custom 404 page (`www`)
+
+Unknown paths on `www` are answered with the site's own `404.html` (in `DotNetCloud-WebSite`)
+through the `httpErrors` block in `deploy/sites/www/web.config`:
+
+- `errorMode="Custom"`, `existingResponse="Replace"`
+- `404 -> /404.html`, `responseMode="ExecuteURL"`
+
+`ExecuteURL` serves the page while keeping the HTTP **404** status, so search engines see a real
+404 rather than a soft 200. `404.html` uses root-relative (`/…`) links so it renders correctly
+from any missing path. If the page is absent from a release, IIS falls back to its default error
+page. The block needs the IIS "HTTP Errors" feature (part of a default IIS install).
+
 ### Cache policy
 
 | Path                  | Header                       | Why                                              |
