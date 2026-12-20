@@ -3,8 +3,50 @@
 > **Document Version:** 1.0  
 > **Purpose:** Comprehensive task breakdown for implementing the DotNetCloud architecture  
 > **Scope:** All phases from Foundation (Phase 0) through Auto-Updates (Phase 11)  
-> **Last Updated:** 2026-12-15
+> **Last Updated:** 2026-12-20
 > **Audience:** Development team, project managers, technical leads
+
+---
+
+## Recent Fix — AI Assistant parked in terminal `Failed` after a transient Ollama outage (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — `AiHealthCheck` reports `Degraded` when Ollama is unreachable (the module and its
+  database are healthy). `ProcessSupervisor.CheckModuleHealthAsync` treated any non-`Healthy` answer as
+  a failed probe, so it force-killed the AI host every 3 probes, exhausted the 5-restart budget, and
+  parked the module in terminal `Failed` even after Ollama recovered. Every 15s tick then logged
+  `process has exited unexpectedly` + `exceeded max restart attempts`, forever.
+- ✓ **Supervisor fix** — `ProbeHealthAsync` now returns the real tri-state health (`Healthy` /
+  `Degraded` / `Unhealthy`). `Degraded` records `RecordDegradedCheck` (clears failure count, keeps
+  status `Degraded`) and **never** restarts the process; only an unreachable host or `Unhealthy`
+  counts toward `UnhealthyThreshold`. Startup also accepts `Degraded` instead of waiting the full
+  60s `StartupTimeout`.
+- ✓ **Terminal `Failed` modules** are skipped by the health monitor and `CheckModuleHealthAsync`, so no
+  per-tick crash/log spam until an operator starts them.
+- ✓ **Tests** — `ProcessSupervisorHealthTests` (Degraded stays running across 4 probes; Unhealthy still
+  restarts at 3/3 and hands to its restart policy; Failed module is not re-probed) +
+  `ModuleProcessHandleTests.RecordDegradedCheck_ResetsFailuresAndLeavesStatusDegraded`.
+  `Core.Server.Tests` **2010 pass / 3 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, all assembly hashes
+  verified; after the restart `dotnetcloud.ai` is `Running` (PID 89142) and reports `Healthy` in
+  `/health/ready` (`modules-aggregate`), with no new restart/exit lines.
+
+---
+
+## Recent Fix — Bookmarks Home widget showed "Unable to load bookmarks." while the module app worked (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — the installed store package `dotnetcloud.bookmarks` 1.2.2 (built 2026-11-30)
+  still shipped `widget/widget.js` with `fetch(..., { credentials: "include" })`. The widget frame is
+  an opaque-origin sandbox and the module proxy deliberately answers `Access-Control-Allow-Origin:
+  null` without `Access-Control-Allow-Credentials`, so the browser rejected the response and the
+  widget fell back to its generic error text (no bookmark API request ever reached the module).
+- ✓ **Source** — `credentials: "include"` was already removed in commit `33355376` (2026-12-15), but
+  the store package version was never bumped. Bookmarks manifest/assembly version now **1.2.3**
+  (`src/Modules/Bookmarks/manifest.json`, `BookmarksModuleManifest.cs`) with a 1.2.3 CHANGELOG entry.
+- ✓ **Guards** — `Sdk.Tests.WidgetFrameAssetsTests.EveryWidgetScript_UsesNoCredentialedFetch` scans
+  every module widget script; `Bookmarks.Tests.BookmarksUiAssetsTests.WidgetScript_DoesNotUseCredentialedFetch`
+  stays module-local. `Sdk.Tests` **77/77**, `Bookmarks.Tests` **73/73**.
+- ☐ **Publish Bookmarks 1.2.3 and install from the store**, then verify the Home card renders
+  bookmarks (requires the module-store release flow — source change is on `fix/ai-start-bookmarks-widget`).
 
 ---
 

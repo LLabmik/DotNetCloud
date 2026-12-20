@@ -85,6 +85,23 @@ public class ModuleProcessHandleTests
     }
 
     [TestMethod]
+    public void RecordDegradedCheck_ResetsFailuresAndLeavesStatusDegraded()
+    {
+        using var handle = CreateHandle();
+        handle.RecordHealthFailure();
+        handle.RecordHealthFailure();
+        var before = DateTime.UtcNow;
+
+        handle.RecordDegradedCheck("Ollama instance is not reachable");
+
+        Assert.AreEqual(0, handle.ConsecutiveHealthFailures);
+        Assert.AreEqual(ModuleProcessStatus.Degraded, handle.Status);
+        Assert.AreEqual("Ollama instance is not reachable", handle.LastError);
+        Assert.IsNotNull(handle.LastHealthCheckAt);
+        Assert.IsTrue(handle.LastHealthCheckAt >= before);
+    }
+
+    [TestMethod]
     public void WhenCreatedThenTotalRestartsIsZero()
     {
         using var handle = CreateHandle();

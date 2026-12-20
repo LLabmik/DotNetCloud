@@ -12,6 +12,21 @@
 
 ---
 
+> **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **AI Assistant no longer gets
+> restarted into terminal `Failed` because Ollama was briefly unreachable; Bookmarks widget fix
+> shipped in 1.2.3.** `ProcessSupervisor` now maps gRPC health to `Healthy` / `Degraded` / `Unhealthy`:
+> `Degraded` (module alive, optional dependency down) clears failures and never counts toward
+> `UnhealthyThreshold` or restarts the process; only unreachable/`Unhealthy` probes do. Startup accepts
+> `Degraded` without waiting the full `StartupTimeout`, and terminal `Failed` modules are skipped by the
+> health monitor instead of logging every 15s. Tests: `ProcessSupervisorHealthTests` +
+> `ModuleProcessHandleTests` record degraded; `Core.Server.Tests` **2010 pass / 3 skip / 0 fail**. The
+> Bookmarks Home widget was still failing live because store package 1.2.2 (2026-11-30) shipped
+> `credentials: "include"` (opaque-origin CORS rejects it; source fix `33355376` was never republished);
+> bumped module to **1.2.3** asm/manifest/CHANGELOG and added widget credentialed-fetch guards
+> (`Sdk.Tests` 77/77, `Bookmarks.Tests` 73/73). Core fix deployed (`deploy.sh --force --verify`
+> 10/10, hashes verified) and `dotnetcloud.ai` is `Running`/`Healthy` live; Bookmarks 1.2.3
+> publish/install from the module store is still pending.
+
 > **Recent fix (2026-12-15, branch `fix/improve-whiteboard`):** **Phase E core drift findings D1–D8
 > resolved.** Added `GetNodeInfoAsync`/`GetFileInfo` metadata lookup across proto, capability catalog,
 > gRPC, REST (`GET /internal/moduleapi/v1/files/{nodeId}`), SDK clients and InMemory harness;
