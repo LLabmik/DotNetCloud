@@ -196,6 +196,29 @@ public class FileServiceTests
     }
 
     [TestMethod]
+    public async Task CreateFolderAsync_CrlfInName_DoesNotWriteLineBreakToLog()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var logger = new CapturingLogger<FileService>();
+        var service = CreateService(
+            db,
+            fileSystemOptions: new FileSystemOptions { EnforceWindowsFilenameCompatibility = false },
+            logger: logger);
+
+        await service.CreateFolderAsync(
+            new CreateFolderDto { Name = "F\r\nINFO forged" },
+            UserCaller(userId));
+
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("F INFO forged", StringComparison.Ordinal)),
+            "the sanitized folder name should still be logged");
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "the user-supplied folder name must not inject line breaks into the log");
+    }
+
+    [TestMethod]
     public async Task CreateFolderAsync_InSharedFolder_OwnerIsFolderOwner()
     {
         using var db = CreateContext();
