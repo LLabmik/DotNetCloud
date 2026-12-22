@@ -141,6 +141,15 @@ $browserAssemblies = @('DotNetCloud.Core', 'DotNetCloud.Modules.Sdk.Web', 'DotNe
 # Host dependencies that stay in the dependency group: the module API client is part of the contract
 # every host calls, so a host cannot work without them, and they are a few hundred kilobytes.
 $hostDependenciesInGroup = @('Grpc.Net.Client', 'Google.Protobuf')
+
+# Framework-provided assemblies are never declared as package dependencies. DotNetCloud.Core compiles
+# against the legacy Microsoft.AspNetCore.Http.Abstractions 2.3.x package (only for IFormFile in
+# FileValidationService) so the browser-safe payload needs no ASP.NET Core framework reference.
+# Flowing that dependency into the merged group makes every non-web module library restore 2.3.13
+# next to the 10.0.0.0 assembly that the Core.Grpc host payload references from
+# Microsoft.AspNetCore.App, which is the MSB3277 conflict in the optional modules. Server consumers
+# get the assembly from the framework; a browser consumer never calls FileValidationService.
+$frameworkProvidedDependencies = @('Microsoft.AspNetCore.Http.Abstractions')
 $packagingProps = Join-Path $repoRoot 'src/SDK/DotNetCloud.Modules.Sdk/packaging/DotNetCloud.Modules.Sdk.props'
 
 function Get-EntryBytes {
@@ -223,6 +232,7 @@ try {
             $id = $dependency.GetAttribute('id')
             # The member packages are folded into this one, so their inter-package edges disappear.
             if ($id.StartsWith('DotNetCloud.', [StringComparison]::Ordinal)) { continue }
+            if ($frameworkProvidedDependencies -contains $id) { continue }
 
             # Only the browser-safe members' dependencies belong in the merged group, plus the gRPC
             # client the module API contract is built on. NuGet groups are per target framework, so

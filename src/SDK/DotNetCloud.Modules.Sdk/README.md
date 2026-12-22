@@ -168,6 +168,12 @@ Third-party dependencies follow the same split, because a NuGet dependency group
 - The **browser-safe** ones (`Microsoft.AspNetCore.Components.*`, `Microsoft.JSInterop`, `Markdig`,
   `AngleSharp`, `HtmlSanitizer`, the `Microsoft.Extensions.*` abstractions) are ordinary NuGet
   dependencies of this package, so a browser build restores only what it can use.
+- `Microsoft.AspNetCore.Http.Abstractions` is deliberately **not** declared: `DotNetCloud.Core`
+  compiles against the legacy 2.3.x package only so the browser-safe payload needs no ASP.NET Core
+  framework reference, but 2.3.x conflicts with the ASP.NET Core 10 framework assembly that
+  `DotNetCloud.Core.Grpc` references. Hosts get it from `Microsoft.AspNetCore.App`; a plain library
+  that needs `IFormFile` adds `<FrameworkReference Include="Microsoft.AspNetCore.App" />` (or its
+  own package reference).
 - The **server-only** ones are not declared here: `Microsoft.EntityFrameworkCore` and its SQL Server
   and PostgreSQL providers, `Microsoft.AspNetCore.Identity.EntityFrameworkCore`,
   `OpenIddict.EntityFrameworkCore`, `BouncyCastle.Cryptography` and
