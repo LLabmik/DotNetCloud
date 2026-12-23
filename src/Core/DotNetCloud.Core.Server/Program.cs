@@ -965,6 +965,25 @@ public class Program
         }
     }
 
+    /// <summary>
+    /// Configures the Blazor Server endpoint options.
+    /// </summary>
+    /// <param name="options">The endpoint options to configure.</param>
+    internal static void ConfigureInteractiveServerEndpointOptions(
+        Microsoft.AspNetCore.Components.Server.ServerComponentsEndpointOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        // .NET 10 negotiates permessage-deflate for the Blazor SignalR WebSocket by default
+        // (WebSocketAcceptContext.DangerousEnableCompression). Reverse proxies that pass the
+        // negotiation through without handling compressed frames — notably IIS ARR — drop the
+        // connection with WebSocket status 1006 right after the SignalR init frame, so every
+        // InteractiveServer page stays as inert prerendered HTML (for example the MFA setup QR
+        // code is never rendered). Disable WebSocket compression so the circuit uses plain
+        // frames and works through such proxies.
+        options.DisableWebSocketCompression = true;
+    }
+
     internal static DatabaseProvider ResolveConfiguredDatabaseProvider(IConfiguration configuration)
     {
         // Prefer the CLI's flat config.json key (the user's explicit choice, written
@@ -1189,7 +1208,7 @@ public class Program
 
         // Map Blazor components (InteractiveAuto = Server + WebAssembly)
         app.MapRazorComponents<DotNetCloud.UI.Web.Components.App>()
-            .AddInteractiveServerRenderMode()
+            .AddInteractiveServerRenderMode(ConfigureInteractiveServerEndpointOptions)
             .AddInteractiveWebAssemblyRenderMode()
             .AddAdditionalAssemblies(
                 typeof(DotNetCloud.UI.Web.Client._Imports).Assembly,
