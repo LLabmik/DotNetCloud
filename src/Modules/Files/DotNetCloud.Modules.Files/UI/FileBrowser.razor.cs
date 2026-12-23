@@ -2990,37 +2990,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     private static string NormalizeExtension(string? extension) =>
         extension?.Trim().TrimStart('.').ToLowerInvariant() ?? string.Empty;
 
-    private static string GetMimeType(string extension)
-    {
-        return NormalizeExtension(extension) switch
-        {
-            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "docm" => "application/vnd.ms-word.document.macroEnabled.12",
-            "odt" => "application/vnd.oasis.opendocument.text",
-            "rtf" => "application/rtf",
-            "txt" or "log" or "ini" or "cfg" or "conf" or "env" => "text/plain",
-            "md" or "markdown" => "text/markdown",
-            "json" => "application/json",
-            "xml" => "application/xml",
-            "html" or "htm" => "text/html",
-            "css" => "text/css",
-            "js" => "text/javascript",
-            "ts" => "text/typescript",
-            "cs" => "text/x-csharp",
-            "py" => "text/x-python",
-            "sh" or "bash" => "text/x-shellscript",
-            "sql" => "text/x-sql",
-            "yaml" or "yml" => "text/yaml",
-            "toml" => "text/toml",
-            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
-            "ods" => "application/vnd.oasis.opendocument.spreadsheet",
-            "csv" => "text/csv",
-            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "odp" => "application/vnd.oasis.opendocument.presentation",
-            _ => "text/plain"
-        };
-    }
+    // Uses the shared guesser so every format the New Document list can offer (the whole
+    // Collabora discovery set) gets its real MIME type instead of falling back to text/plain.
+    private static string GetMimeType(string extension) =>
+        MimeTypeGuesser.FromExtension(extension) ?? "text/plain";
 
     private async Task<CallerContext> GetCallerContextAsync()
     {

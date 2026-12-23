@@ -192,6 +192,26 @@ public class ChunkedUploadServiceTests
     }
 
     [TestMethod]
+    public async Task InitiateUploadAsync_EmptyMimeType_GuessesFromFileName()
+    {
+        // A client that sends "" instead of null must still get the extension guess; storing ""
+        // leaves the node with a content type that breaks WOPI GetFile.
+        using var db = CreateContext();
+
+        var service = CreateService(db);
+        var result = await service.InitiateUploadAsync(new InitiateUploadDto
+        {
+            FileName = "Checkbook Register.ods",
+            TotalSize = 0,
+            MimeType = "",
+            ChunkHashes = []
+        }, UserCaller(Guid.CreateVersion7()));
+
+        var session = await db.UploadSessions.FirstAsync(s => s.Id == result.SessionId);
+        Assert.AreEqual("application/vnd.oasis.opendocument.spreadsheet", session.MimeType);
+    }
+
+    [TestMethod]
     public async Task InitiateUploadAsync_NonZeroSizeWithEmptyManifest_ThrowsValidationException()
     {
         // A declared size with no manifest is the attack the guard exists for: it would reserve
