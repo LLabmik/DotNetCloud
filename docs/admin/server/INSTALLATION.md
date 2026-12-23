@@ -784,10 +784,11 @@ curl -fsSL https://raw.githubusercontent.com/LLabmik/DotNetCloud/main/tools/inst
 ```
 
 It configures self-signed internal HTTPS on `5443` (HTTP `5080` stays available for `/root-ca.crt`
-and health checks), enables Demo Mode (restricted trial accounts), enables every optional module
-except Email and AI, and records the reverse proxy IP in `ReverseProxy:KnownProxies`. The external
-proxy should forward `https://<public-domain>` to `https://<internal-host>:5443` and trust the root CA
-from `http://<internal-host>:5080/root-ca.crt`.
+and health checks), enables Demo Mode (restricted trial accounts with a 10 MB quota), enables every
+optional module except Email and AI, installs built-in Collabora CODE automatically, and records the
+reverse proxy IP in `ReverseProxy:KnownProxies`. The external proxy should forward
+`https://<public-domain>` to `https://<internal-host>:5443` and trust the root CA from
+`http://<internal-host>:5080/root-ca.crt`.
 
 ---
 

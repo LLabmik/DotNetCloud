@@ -463,7 +463,7 @@ public class DbInitializer
                 Module = "dotnetcloud.core",
                 Key = "DemoModeEnabled",
                 Value = "false",
-                Description = "When true, self-registered accounts become trial accounts (750 MB, no email, auto-delete after 5 days)"
+                Description = "When true, self-registered accounts become trial accounts (10 MB, no email, auto-delete after 5 days)"
             },
             new SystemSetting
             {

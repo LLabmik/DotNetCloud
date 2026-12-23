@@ -652,7 +652,7 @@ When enabled, new self-registered accounts become **trial accounts** with the fo
 
 | Restriction          | Detail                                                      |
 | -------------------- | ----------------------------------------------------------- |
-| **Storage quota**    | 750 MB (786,432,000 bytes)                                  |
+| **Storage quota**    | 10 MB (10,485,760 bytes)                                    |
 | **Email sending**    | Blocked — demo users cannot send emails                     |
 | **Account lifetime** | 5 days from creation                                        |
 | **Auto-deletion**    | Expired accounts are permanently deleted with all data      |

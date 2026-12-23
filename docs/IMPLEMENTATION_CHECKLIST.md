@@ -3077,7 +3077,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 
 ## Demo Mode — Restricted Trial Accounts
 
-**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 750 MB storage, no email sending, and auto-deletion after 5 days.
+**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 10 MB storage, no email sending, and auto-deletion after 5 days.
 
 ### Phase 0: User Deletion Cascade Infrastructure
 
@@ -3101,7 +3101,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 ### Phase 2: Registration Gate
 
 - ✓ Modify `AuthService.RegisterAsync` to set `IsDemoUser` for self-registered users when demo mode is active
-- ✓ Set 750 MB quota for demo users via runtime `IQuotaService` resolution
+- ✓ Set 10 MB quota for demo users via runtime `IQuotaService` resolution
 - ✓ Update `Register.razor` to show demo mode notice and set `IsDemoUser`
 - ✓ Defense-in-depth mutual exclusion validation (Demo Mode + Closed System)
 
@@ -3128,7 +3128,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 
 ### Verification
 
-- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 750MB
+- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 10 MB
 - ☐ Integration test: demo user sends email → blocked with clear error
 - ☐ Integration test: expired demo account auto-deleted by cleanup service
 - ☐ Manual test: demo banner displays with correct days remaining

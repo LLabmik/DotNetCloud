@@ -7,7 +7,8 @@
 Install DotNetCloud for the first time on the Linux host `demo.internal.example` (`192.0.2.109`), with:
 
 - **Demo Mode enabled** (`DemoModeEnabled = true`) — self-registered users become restricted trial
-  accounts (750 MB quota, no email sending, auto-deleted after 5 days, demo banner).
+  accounts (10 MB quota, no email sending, auto-deleted after 5 days, demo banner).
+- **Document editing:** built-in Collabora CODE is installed and configured automatically.
 - **Public URL:** `https://demo.dotnetcloud.net`, served by an existing Windows IIS reverse proxy
   (`192.0.2.37`), which terminates TLS with a Let's Encrypt certificate managed by **Certify The Web**.
 - **Internal origin:** `https://demo.internal.example:5443` on DotNetCloud's self-signed certificate.
@@ -131,6 +132,7 @@ temporary bypass; this was **not** the selected option.
     | `LetsEncryptDomain` | value of `--public-domain` (public origin only) |
     | `TlsCertificatePath` | existing default self-signed path (`/etc/dotnetcloud/certs/...`) |
     | `ReverseProxy.KnownProxies` | `--trusted-proxy` values |
+    | `CollaboraMode` | `BuiltIn` (installer installs/configured Collabora CODE automatically) |
     | `EnabledModules` | required modules + `dotnetcloud.tracks`, `dotnetcloud.music`, `dotnetcloud.photos`, `dotnetcloud.video`, `dotnetcloud.bookmarks` (no email, no AI) |
   - Wizard keeps the interactive essentials: database setup (local PostgreSQL install path), admin
     email/password, organization name; skips TLS placement and module-selection prompts (preset).
@@ -259,8 +261,8 @@ Expected work summary:
 - ☐ `ufw` allows `192.0.2.0/24` to `5080`/`5443` only as intended.
 - ☐ reverse-proxy prompt completed; public `https://demo.dotnetcloud.net/health/live` returns 200 with a valid
       Let's Encrypt cert; `/health/ready` is ready.
-- ☐ Public pages load; registration creates a demo user (750 MB, demo banner, auto-delete schedule);
-      email and AI modules are disabled.
+- ☐ Public pages load; registration creates a demo user (10 MB, demo banner, auto-delete schedule);
+      email and AI modules are disabled; Collabora CODE is installed and configured automatically.
 - ☐ Forwarded headers work end-to-end: app logs/rate limiter see the real client IP via the proxy host;
       spoofed `X-Forwarded-*` from an untrusted source is ignored.
 - ☐ Auth/OIDC works over HTTPS public URL (issuer `https://demo.dotnetcloud.net`, Secure cookies).

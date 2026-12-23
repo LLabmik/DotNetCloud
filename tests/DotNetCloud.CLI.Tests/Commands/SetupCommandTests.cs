@@ -144,7 +144,7 @@ public class SetupCommandTests
         Assert.AreEqual("demo.example.com", config.LetsEncryptDomain);
         Assert.IsFalse(string.IsNullOrWhiteSpace(config.TlsCertificatePath));
         CollectionAssert.AreEqual(new[] { "192.0.2.10" }, config.ReverseProxy.KnownProxies);
-        Assert.AreEqual("None", config.CollaboraMode);
+        Assert.AreEqual("BuiltIn", config.CollaboraMode);
     }
 
     [TestMethod]

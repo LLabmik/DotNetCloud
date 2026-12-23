@@ -1487,9 +1487,16 @@ maybe_install_collabora() {
 
         local public_origin
         if public_origin=$(resolve_public_origin_from_config "$CONFIG_FILE"); then
-            ask_collabora_deployment "$public_origin"
-            public_origin="${COLLABORA_PUBLIC_ORIGIN:-$public_origin}"
-            local internal_host="${COLLABORA_INTERNAL_HOST:-}"
+            local internal_host=""
+            if [[ "$SETUP_MODE" == "demo" ]]; then
+                info "Demo mode: using configured public origin '${public_origin}' for Collabora."
+                COLLABORA_PUBLIC_ORIGIN="${public_origin}"
+                COLLABORA_INTERNAL_HOST=""
+            else
+                ask_collabora_deployment "$public_origin"
+                public_origin="${COLLABORA_PUBLIC_ORIGIN:-$public_origin}"
+                internal_host="${COLLABORA_INTERNAL_HOST:-}"
+            fi
             info "Configuring coolwsd WOPI allowlist for DotNetCloud origin: ${public_origin}"
             configure_collabora_wopi_alias_groups "$public_origin" "$internal_host"
         else

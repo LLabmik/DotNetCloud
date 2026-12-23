@@ -6316,13 +6316,13 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 **File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
 
-#### Step: demo-2.2 — Set 750 MB quota for demo users
+#### Step: demo-2.2 — Set 10 MB quota for demo users
 
 **Status:** completed
 **Deliverables:**
 
 - ✓ Runtime `IQuotaService` resolution via `IServiceProvider`
-- ✓ Sets `750 * 1024 * 1024` bytes quota
+- ✓ Sets `10 * 1024 * 1024` bytes quota
 - ✓ Best-effort — failures logged, registration not blocked
 
 **File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
@@ -6338,7 +6338,7 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 **File:** `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/Register.razor`
 
-**Notes:** Phase 2 complete. Self-registered users during demo mode are flagged and receive 750 MB quota.
+**Notes:** Phase 2 complete. Self-registered users during demo mode are flagged and receive 10 MB quota.
 
 ### Phase 3: Email Sending Block ✅
 
@@ -6474,7 +6474,7 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 ### Verification Status
 
-- ☐ Integration test: register demo user → verify `IsDemoUser=true`, quota 750MB
+- ☐ Integration test: register demo user → verify `IsDemoUser=true`, quota 10 MB
 - ☐ Integration test: demo user email blocked
 - ☐ Manual: demo banner displays correctly
 - ☐ Manual: admin mutual exclusion enforced

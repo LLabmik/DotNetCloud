@@ -691,9 +691,10 @@ internal static class SetupCommand
 
         if (demoMode)
         {
-            config.CollaboraMode = "None";
-            ConsoleOutput.WriteInfo("Collabora document editing is not installed by the demo preset.");
-            ConsoleOutput.WriteInfo("Enable it later with: sudo dotnetcloud collabora-install");
+            config.CollaboraMode = "BuiltIn";
+            ConsoleOutput.WriteSuccess("Collabora CODE will be installed automatically for in-browser document editing.");
+            ConsoleOutput.WriteInfo("The demo installer installs and configures built-in Collabora CODE automatically.");
+            ConsoleOutput.WriteInfo("If installation fails, retry with: sudo dotnetcloud collabora-install");
         }
         else if (config.EnabledModules.Contains("dotnetcloud.files"))
         {
@@ -1229,7 +1230,7 @@ internal static class SetupCommand
         config.SelfSignedTlsHost = internalHost.Trim();
         config.LetsEncryptDomain = publicDomain.Trim();
         config.TlsCertificatePath = GetDefaultSelfSignedCertificatePath(config, config.TlsCertificatePath);
-        config.CollaboraMode = "None";
+        config.CollaboraMode = "BuiltIn";
 
         config.ReverseProxy ??= new CliReverseProxyConfig();
         config.ReverseProxy.KnownProxies = (trustedProxies ?? [])
@@ -1328,7 +1329,7 @@ internal static class SetupCommand
                 Module = SystemSettingKeys.CoreModule,
                 Key = SystemSettingKeys.DemoModeEnabled,
                 Value = "true",
-                Description = "When true, self-registered accounts become trial accounts (750 MB, no email, auto-delete after 5 days)"
+                Description = "When true, self-registered accounts become trial accounts (10 MB, no email, auto-delete after 5 days)"
             });
         }
         else
@@ -1674,11 +1675,11 @@ internal static class SetupCommand
         Console.WriteLine($"       The reverse proxy must be on the trusted proxy list: {string.Join(", ", config.ReverseProxy.KnownProxies)}.");
         Console.WriteLine("       Trust the DotNetCloud root CA on the reverse proxy (download at http://<internal-host>:<http-port>/root-ca.crt).");
         Console.WriteLine($"    3. After the reverse proxy is ready, open https://{config.LetsEncryptDomain} and sign in with {config.AdminUsername}.");
-        Console.WriteLine("    4. Demo Mode is enabled: self-registered accounts are trial accounts with a 750 MB quota and 5-day lifetime.");
+        Console.WriteLine("    4. Demo Mode is enabled: self-registered accounts are trial accounts with a 10 MB quota and 5-day lifetime.");
         Console.WriteLine(serviceStarted
             ? "    5. The DotNetCloud service is already running."
             : "    5. The service did not confirm as healthy yet. Check: sudo systemctl status dotnetcloud");
-        Console.WriteLine("    6. Document editing (Collabora) is not installed by the demo preset; add it later with: sudo dotnetcloud collabora-install");
+        Console.WriteLine("    6. Document editing (Collabora CODE) is installed automatically by the demo installer.");
         Console.WriteLine();
     }
 
