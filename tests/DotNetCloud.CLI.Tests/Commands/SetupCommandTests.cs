@@ -1,5 +1,10 @@
 using DotNetCloud.CLI.Commands;
 using DotNetCloud.CLI.Infrastructure;
+using DotNetCloud.Core.Constants;
+using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Settings;
+using DotNetCloud.Core.Data.Naming;
+using Microsoft.EntityFrameworkCore;
 
 namespace DotNetCloud.CLI.Tests.Commands;
 
@@ -105,6 +110,123 @@ public class SetupCommandTests
 
         Assert.IsNotNull(option, "Expected --migrate-only option");
     }
+
+    [TestMethod]
+    public void Create_HasDemoOptions()
+    {
+        var command = SetupCommand.Create();
+
+        foreach (var name in new[] { "--demo", "--public-domain", "--internal-host", "--trusted-proxy" })
+        {
+            Assert.IsNotNull(
+                command.Options.FirstOrDefault(o => o.Name == name),
+                $"Expected {name} option");
+        }
+    }
+
+    [TestMethod]
+    public void ApplyDemoPreset_ConfiguresTlsReverseProxyAndModules()
+    {
+        var config = new CliConfig();
+
+        SetupCommand.ApplyDemoPreset(
+            config,
+            "demo.example.com",
+            "cloud.internal.example",
+            ["192.0.2.10"]);
+
+        Assert.IsTrue(config.EnableHttps);
+        Assert.AreEqual(5080, config.HttpPort);
+        Assert.AreEqual(5443, config.HttpsPort);
+        Assert.IsFalse(config.UseLetsEncrypt);
+        Assert.IsTrue(config.UseSelfSignedTls);
+        Assert.AreEqual("cloud.internal.example", config.SelfSignedTlsHost);
+        Assert.AreEqual("demo.example.com", config.LetsEncryptDomain);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(config.TlsCertificatePath));
+        CollectionAssert.AreEqual(new[] { "192.0.2.10" }, config.ReverseProxy.KnownProxies);
+        Assert.AreEqual("None", config.CollaboraMode);
+    }
+
+    [TestMethod]
+    public void ApplyDemoPreset_EnablesAllOptionalModulesExceptEmailAndAi()
+    {
+        var config = new CliConfig();
+
+        SetupCommand.ApplyDemoPreset(
+            config,
+            "demo.example.com",
+            "cloud.internal.example",
+            ["192.0.2.10"]);
+
+        foreach (var required in DotNetCloud.Core.Modules.RequiredModules.ModuleIds)
+        {
+            Assert.IsTrue(config.EnabledModules.Contains(required), $"Missing required module {required}");
+        }
+
+        Assert.IsTrue(config.EnabledModules.Contains("dotnetcloud.tracks"));
+        Assert.IsTrue(config.EnabledModules.Contains("dotnetcloud.music"));
+        Assert.IsTrue(config.EnabledModules.Contains("dotnetcloud.photos"));
+        Assert.IsTrue(config.EnabledModules.Contains("dotnetcloud.video"));
+        Assert.IsTrue(config.EnabledModules.Contains("dotnetcloud.bookmarks"));
+        Assert.IsFalse(config.EnabledModules.Contains("dotnetcloud.email"));
+        Assert.IsFalse(config.EnabledModules.Contains("dotnetcloud.ai"));
+    }
+
+    [TestMethod]
+    public void ApplyDemoPreset_IgnoresMalformedTrustedProxies()
+    {
+        var config = new CliConfig();
+
+        SetupCommand.ApplyDemoPreset(
+            config,
+            "demo.example.com",
+            "cloud.internal.example",
+            ["192.0.2.10", "not-an-ip", "192.0.2.10"]);
+
+        CollectionAssert.AreEqual(new[] { "192.0.2.10" }, config.ReverseProxy.KnownProxies);
+    }
+
+    [TestMethod]
+    public async Task TryEnableDemoModeAsync_WhenSettingMissing_AddsEnabledSetting()
+    {
+        await using var db = CreateInMemoryContext();
+
+        var error = await SetupCommand.TryEnableDemoModeAsync(db);
+
+        Assert.IsNull(error);
+        var setting = await db.SystemSettings.SingleAsync(s =>
+            s.Module == SystemSettingKeys.CoreModule &&
+            s.Key == SystemSettingKeys.DemoModeEnabled);
+        Assert.AreEqual("true", setting.Value);
+    }
+
+    [TestMethod]
+    public async Task TryEnableDemoModeAsync_WhenClosedSystemActive_ReturnsErrorAndDoesNotEnable()
+    {
+        await using var db = CreateInMemoryContext();
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Module = SystemSettingKeys.CoreModule,
+            Key = SystemSettingKeys.ClosedSystemEnabled,
+            Value = "true"
+        });
+        await db.SaveChangesAsync();
+
+        var error = await SetupCommand.TryEnableDemoModeAsync(db);
+
+        Assert.IsNotNull(error);
+        Assert.IsFalse(await db.SystemSettings.AnyAsync(s =>
+            s.Module == SystemSettingKeys.CoreModule &&
+            s.Key == SystemSettingKeys.DemoModeEnabled &&
+            s.Value == "true"));
+    }
+
+    private static CoreDbContext CreateInMemoryContext() =>
+        new(
+            new DbContextOptionsBuilder<CoreDbContext>()
+                .UseInMemoryDatabase($"SetupCommandTests_{Guid.NewGuid():N}")
+                .Options,
+            new PostgreSqlNamingStrategy());
 
     [TestMethod]
     public void HasExistingCertificate_NullPath_ReturnsFalse()

@@ -34,7 +34,11 @@ IS_UPGRADE=false
 HAS_PARTIAL_INSTALL=false
 INSTALLED_VERSION=""
 LATEST_VERSION=""
-SETUP_MODE=""     # "beginner" or "normal"; set by ask_setup_mode
+SETUP_MODE=""     # "beginner", "normal", or "demo"; set by parse_install_args or ask_setup_mode
+DEMO_PUBLIC_DOMAIN=""
+DEMO_INTERNAL_HOST=""
+DEMO_TRUSTED_PROXIES=""
+DEMO_ALLOW_CIDR=""
 
 # --- Colors ---
 RED='\033[0;31m'
@@ -1512,13 +1516,197 @@ maybe_install_collabora() {
     fi
 }
 
+# --- Usage / argument parsing ---
+usage() {
+    cat <<'EOF'
+DotNetCloud Linux Installer
+
+Usage: install.sh [options]
+
+Setup mode options:
+  --mode <beginner|normal|demo>  Select the setup mode
+  --demo                         Shorthand for --mode demo
+  --beginner                     Shorthand for --mode beginner
+  --public-domain <hostname>     Public hostname served by the reverse proxy (demo mode)
+  --internal-host <hostname>     Internal hostname for the self-signed certificate (demo mode)
+  --trusted-proxy <ip>           Reverse proxy IP allowed to supply forwarded headers
+                                 (repeatable or comma-separated; demo mode)
+  --allow-cidr <cidr>            Allow this CIDR to reach TCP 5080/5443 via ufw (demo mode)
+
+Demo mode configures self-signed internal HTTPS, a public reverse-proxy origin,
+Demo Mode (restricted trial accounts), and all optional modules except Email and AI.
+EOF
+}
+
+parse_install_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode)
+                [[ $# -ge 2 ]] || fatal "--mode requires a value (beginner, normal, or demo)."
+                case "$2" in
+                    beginner|normal|demo) SETUP_MODE="$2" ;;
+                    *) fatal "Unknown --mode value: $2 (expected beginner, normal, or demo)." ;;
+                esac
+                shift 2
+                ;;
+            --demo)
+                SETUP_MODE="demo"
+                shift
+                ;;
+            --beginner)
+                SETUP_MODE="beginner"
+                shift
+                ;;
+            --public-domain)
+                [[ $# -ge 2 ]] || fatal "--public-domain requires a hostname."
+                DEMO_PUBLIC_DOMAIN="$2"
+                shift 2
+                ;;
+            --internal-host)
+                [[ $# -ge 2 ]] || fatal "--internal-host requires a hostname."
+                DEMO_INTERNAL_HOST="$2"
+                shift 2
+                ;;
+            --trusted-proxy)
+                [[ $# -ge 2 ]] || fatal "--trusted-proxy requires an IP address."
+                if [[ -n "$DEMO_TRUSTED_PROXIES" ]]; then
+                    DEMO_TRUSTED_PROXIES+=","
+                fi
+                DEMO_TRUSTED_PROXIES+="$2"
+                shift 2
+                ;;
+            --allow-cidr)
+                [[ $# -ge 2 ]] || fatal "--allow-cidr requires a CIDR (for example 192.0.2.0/24)."
+                DEMO_ALLOW_CIDR="$2"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                fatal "Unknown installer option: $1 (use --help for usage)."
+                ;;
+        esac
+    done
+}
+
+# Reads a value from the terminal, returning the default when the user presses Enter.
+ask_value() {
+    local prompt="$1"
+    local default_value="$2"
+    local input=""
+
+    if [[ -n "$default_value" ]]; then
+        prompt="${prompt} [${default_value}]: "
+    else
+        prompt="${prompt}: "
+    fi
+
+    if [[ -t 0 ]]; then
+        read -r -p "$prompt" input || true
+    elif { exec 3</dev/tty; } 2>/dev/null; then
+        read -r -p "$prompt" input <&3 || true
+        exec 3<&-
+    else
+        return 1
+    fi
+
+    if [[ -z "$input" ]]; then
+        input="$default_value"
+    fi
+    printf '%s' "$input"
+}
+
+ensure_demo_settings() {
+    [[ "$SETUP_MODE" == "demo" ]] || return 0
+
+    if [[ -z "$DEMO_PUBLIC_DOMAIN" ]]; then
+        DEMO_PUBLIC_DOMAIN="$(ask_value "Public domain name for the reverse proxy (for example demo.example.com)" "" || true)"
+    fi
+    [[ -n "$DEMO_PUBLIC_DOMAIN" ]] || fatal "--demo requires --public-domain <hostname>."
+
+    if [[ -z "$DEMO_INTERNAL_HOST" ]]; then
+        local default_host
+        default_host="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
+        DEMO_INTERNAL_HOST="$(ask_value "Internal hostname for the self-signed certificate and proxy origin" "$default_host" || true)"
+    fi
+    [[ -n "$DEMO_INTERNAL_HOST" ]] || fatal "--demo requires --internal-host <hostname>."
+
+    if [[ -z "$DEMO_TRUSTED_PROXIES" ]]; then
+        DEMO_TRUSTED_PROXIES="$(ask_value "Reverse proxy IP address(es) allowed to send forwarded headers (comma-separated)" "" || true)"
+    fi
+    [[ -n "$DEMO_TRUSTED_PROXIES" ]] || fatal "--demo requires --trusted-proxy <ip>."
+
+    info "Demo mode: public https://${DEMO_PUBLIC_DOMAIN} -> internal https://${DEMO_INTERNAL_HOST}:5443"
+    info "Trusted reverse proxy: ${DEMO_TRUSTED_PROXIES}"
+    if [[ -n "$DEMO_ALLOW_CIDR" ]]; then
+        info "Firewall: allow ${DEMO_ALLOW_CIDR} to TCP 5080 and 5443."
+    fi
+}
+
+configure_demo_firewall() {
+    [[ "$SETUP_MODE" == "demo" ]] || return 0
+    [[ -n "$DEMO_ALLOW_CIDR" ]] || return 0
+
+    if command -v ufw >/dev/null 2>&1; then
+        if $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+            local port
+            for port in 5080 5443; do
+                $SUDO ufw allow from "$DEMO_ALLOW_CIDR" to any port "$port" proto tcp >/dev/null \
+                    || warn "Could not add ufw rule for TCP ${port}."
+            done
+            ok "ufw: allowed ${DEMO_ALLOW_CIDR} to TCP 5080 and 5443."
+            return 0
+        fi
+        warn "ufw is installed but not active; allow ${DEMO_ALLOW_CIDR} to TCP 5080/5443 manually:"
+    else
+        warn "ufw was not found; allow ${DEMO_ALLOW_CIDR} to TCP 5080/5443 in your firewall:"
+    fi
+
+    echo "  ufw allow from ${DEMO_ALLOW_CIDR} to any port 5080 proto tcp"
+    echo "  ufw allow from ${DEMO_ALLOW_CIDR} to any port 5443 proto tcp"
+}
+
+setup_retry_command() {
+    if [[ "$SETUP_MODE" == "normal" ]]; then
+        echo "sudo dotnetcloud setup"
+    elif [[ "$SETUP_MODE" == "demo" ]]; then
+        printf 'sudo dotnetcloud setup --demo --public-domain %q --internal-host %q --trusted-proxy %q' \
+            "$DEMO_PUBLIC_DOMAIN" "$DEMO_INTERNAL_HOST" "$DEMO_TRUSTED_PROXIES"
+    else
+        echo "sudo dotnetcloud setup --beginner"
+    fi
+}
+
+print_demo_summary() {
+    [[ "$SETUP_MODE" == "demo" ]] || return 0
+
+    echo ""
+    info "Demo install summary:"
+    echo "  Public URL:        https://${DEMO_PUBLIC_DOMAIN} (after the reverse proxy is configured)"
+    echo "  Internal origin:   https://${DEMO_INTERNAL_HOST}:5443"
+    echo "  Root CA download:  http://${DEMO_INTERNAL_HOST}:5080/root-ca.crt"
+    echo "  Trusted proxy:     ${DEMO_TRUSTED_PROXIES}"
+    echo "  Demo Mode:         enabled (self-registered accounts are trial accounts)"
+    echo "  Next step:         configure the reverse proxy to forward https://${DEMO_PUBLIC_DOMAIN}"
+    echo "                     to https://${DEMO_INTERNAL_HOST}:5443 and trust the DotNetCloud root CA."
+    echo ""
+}
+
 # --- Ask the user which setup mode to run ---
 # Prompts at the beginning of a fresh install. The wizard will run
-# with --beginner for beginner mode, or without for normal/advanced mode.
+# with --beginner for beginner mode, --demo for demo mode, or without for normal/advanced mode.
 ask_setup_mode() {
     # Only prompt for fresh installs, not upgrades
     if [[ "$IS_UPGRADE" == true ]]; then
         SETUP_MODE="beginner"
+        return
+    fi
+
+    # Command-line mode already selected
+    if [[ -n "$SETUP_MODE" ]]; then
+        info "Using setup mode selected on the command line: ${SETUP_MODE}."
         return
     fi
 
@@ -1535,6 +1723,8 @@ ask_setup_mode() {
     echo "     guides you through the essential settings with fewer questions."
     echo "  2. Normal  — Full interactive setup with all options. Best for production"
     echo "     servers, custom database configurations, Let's Encrypt TLS, etc."
+    echo "  3. Demo    — Public demo server behind an existing reverse proxy (self-signed"
+    echo "     internal TLS; enables Demo Mode and the demo module preset)."
     echo ""
 
     if [[ -t 0 ]]; then
@@ -1548,6 +1738,9 @@ ask_setup_mode() {
     if [[ "$mode_choice" == "2" ]]; then
         SETUP_MODE="normal"
         info "Normal/advanced mode selected. You will be guided through all setup options."
+    elif [[ "$mode_choice" == "3" ]]; then
+        SETUP_MODE="demo"
+        info "Demo mode selected. Configuring self-signed internal HTTPS, external reverse-proxy origin, and Demo Mode."
     else
         SETUP_MODE="beginner"
         info "Beginner mode selected. Using recommended defaults for a quick setup."
@@ -1557,6 +1750,8 @@ ask_setup_mode() {
 
 # --- Main ---
 main() {
+    parse_install_args "$@"
+
     echo ""
     echo -e "${BLUE}╔══════════════════════════════════════╗${NC}"
     echo -e "${BLUE}║     DotNetCloud Linux Installer      ║${NC}"
@@ -1570,6 +1765,7 @@ main() {
 
     # Ask setup mode for fresh installs
     ask_setup_mode
+    ensure_demo_settings
 
     if [[ "$IS_UPGRADE" == true ]]; then
         info "Upgrade mode: v${INSTALLED_VERSION} → v${LATEST_VERSION}"
@@ -1644,21 +1840,22 @@ main() {
         # gracefully. The '||' makes it a compound command that set -e ignores.
         SETUP_EXIT=0
         SETUP_SKIPPED_NONINTERACTIVE=false
+        local setup_args=()
+        if [[ "$SETUP_MODE" == "normal" ]]; then
+            setup_args=()
+        elif [[ "$SETUP_MODE" == "demo" ]]; then
+            setup_args=(--demo --public-domain "$DEMO_PUBLIC_DOMAIN" --internal-host "$DEMO_INTERNAL_HOST" --trusted-proxy "$DEMO_TRUSTED_PROXIES")
+        else
+            setup_args=(--beginner)
+        fi
+
         if [[ -t 0 ]]; then
             # stdin is already a terminal (script was downloaded then run)
-            if [[ "$SETUP_MODE" == "normal" ]]; then
-                $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup || SETUP_EXIT=$?
-            else
-                $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup --beginner || SETUP_EXIT=$?
-            fi
+            $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup "${setup_args[@]}" || SETUP_EXIT=$?
         else
             # stdin is a pipe (curl | bash) — try redirecting from the controlling terminal
             if { exec 3</dev/tty; } 2>/dev/null; then
-                if [[ "$SETUP_MODE" == "normal" ]]; then
-                    $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup <&3 || SETUP_EXIT=$?
-                else
-                    $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup --beginner <&3 || SETUP_EXIT=$?
-                fi
+                $SUDO /usr/bin/dotnet "${INSTALL_DIR}/dotnetcloud.dll" setup "${setup_args[@]}" <&3 || SETUP_EXIT=$?
                 exec 3<&-
             else
                 SETUP_EXIT=1
@@ -1667,10 +1864,13 @@ main() {
                 info "Skipping setup wizard in non-interactive environment."
                 if [[ "$SETUP_MODE" == "normal" ]]; then
                     info "Run the full setup wizard manually in an interactive shell:"
-                    echo "  sudo dotnetcloud setup"
+                    echo "  $(setup_retry_command)"
+                elif [[ "$SETUP_MODE" == "demo" ]]; then
+                    info "Run the demo setup wizard manually in an interactive shell:"
+                    echo "  $(setup_retry_command)"
                 else
                     info "Run the beginner-friendly setup wizard manually in an interactive shell:"
-                    echo "  sudo dotnetcloud setup --beginner"
+                    echo "  $(setup_retry_command)"
                 fi
             fi
         fi
@@ -1683,6 +1883,7 @@ main() {
 
         if [[ $SETUP_EXIT -eq 0 ]]; then
             echo ""
+            configure_demo_firewall
             maybe_install_collabora
             echo ""
 
@@ -1700,10 +1901,12 @@ main() {
                 info "Open your browser to access DotNetCloud."
                 echo ""
                 print_runtime_endpoint_summary
+                print_demo_summary
             elif systemctl is-active --quiet dotnetcloud.service 2>/dev/null; then
                 ok "DotNetCloud is running (health check not yet responding — may still be initializing)."
                 echo ""
                 print_runtime_endpoint_summary
+                print_demo_summary
             else
                 warn "Service may still be starting. Check with:"
                 echo "  sudo systemctl status dotnetcloud"
@@ -1716,30 +1919,18 @@ main() {
             if [[ "$SETUP_SKIPPED_NONINTERACTIVE" == true ]]; then
                 warn "Setup wizard was skipped because no interactive terminal is available."
                 info "Re-run setup from an interactive shell:"
-                if [[ "$SETUP_MODE" == "normal" ]]; then
-                    echo "  sudo dotnetcloud setup"
-                else
-                    echo "  sudo dotnetcloud setup --beginner"
-                fi
+                echo "  $(setup_retry_command)"
             else
                 warn "Setup did not complete (exit code: $SETUP_EXIT)."
                 info "You can re-run it at any time:"
-                if [[ "$SETUP_MODE" == "normal" ]]; then
-                    echo "  sudo dotnetcloud setup"
-                else
-                    echo "  sudo dotnetcloud setup --beginner"
-                fi
+                echo "  $(setup_retry_command)"
             fi
         fi
         echo ""
     fi
 
     info "If setup did not complete or the service is not running, run:"
-    if [[ "$SETUP_MODE" == "normal" ]]; then
-        echo "  sudo dotnetcloud setup"
-    else
-        echo "  sudo dotnetcloud setup --beginner"
-    fi
+    echo "  $(setup_retry_command)"
     echo ""
 
     info "Documentation: https://github.com/${REPO}"

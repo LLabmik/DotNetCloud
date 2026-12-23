@@ -238,6 +238,11 @@ internal sealed class CliConfig
     public string? SelfSignedTlsHost { get; set; }
 
     /// <summary>
+    /// Reverse-proxy trust configuration (trusted upstream IPs whose forwarded headers are honored).
+    /// </summary>
+    public CliReverseProxyConfig ReverseProxy { get; set; } = new();
+
+    /// <summary>
     /// The organization name created during setup.
     /// </summary>
     public string? OrganizationName { get; set; }
@@ -344,4 +349,16 @@ internal sealed class CliDatabaseConfig
     /// The configured database provider.
     /// </summary>
     public string Provider { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Reverse-proxy trust configuration persisted in <c>config.json</c> and consumed by
+/// the server's forwarded-headers middleware (<c>ReverseProxy:KnownProxies</c>).
+/// </summary>
+internal sealed class CliReverseProxyConfig
+{
+    /// <summary>
+    /// IP addresses of reverse proxies allowed to supply forwarded headers.
+    /// </summary>
+    public List<string> KnownProxies { get; set; } = [];
 }
