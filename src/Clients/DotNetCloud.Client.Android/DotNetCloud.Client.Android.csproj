@@ -23,7 +23,7 @@
 	<PropertyGroup>
 		<ApplicationTitle>DotNetCloud</ApplicationTitle>
 		<ApplicationId>net.dotnetcloud.client</ApplicationId>
-		<ApplicationDisplayVersion>0.8.2</ApplicationDisplayVersion>
+		<ApplicationDisplayVersion>0.8.3</ApplicationDisplayVersion>
 		<ApplicationVersion>29</ApplicationVersion>
 	</PropertyGroup>
 
