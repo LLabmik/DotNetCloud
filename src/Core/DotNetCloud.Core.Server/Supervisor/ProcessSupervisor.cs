@@ -11,10 +11,12 @@ using DotNetCloud.Core.Grpc.Lifecycle;
 using DotNetCloud.Core;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
+using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -46,6 +48,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly ModuleEndpointAllocator _endpoints;
     private readonly ModuleOutputTail _outputTail;
     private readonly DatabaseConnectivityState? _dbState;
+    private readonly IReadOnlySet<string>? _enabledModuleSelection;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
 
@@ -104,7 +107,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         Quotas.ModuleQuotaResolver quotas,
         ModuleEndpointAllocator endpoints,
         ModuleOutputTail? outputTail = null,
-        DatabaseConnectivityState? dbState = null)
+        DatabaseConnectivityState? dbState = null,
+        IConfiguration? configuration = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -125,6 +129,9 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         _quotas = quotas;
         _endpoints = endpoints;
         _dbState = dbState;
+        // Optional so the existing tests that build a supervisor by hand keep working. The host
+        // registers IConfiguration, so the setup wizard's enabledModules selection is available.
+        _enabledModuleSelection = ModuleSelectionConfiguration.FromConfiguration(configuration);
     }
 
     // ---- IProcessSupervisor ----
@@ -2006,7 +2013,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             // CoreDbContext is NoTracking by default, and a detached read silently dropped every
             // update (version, trust tier, data-store mode) on SaveChanges.
             var (added, updated) = await ModuleRegistryReconciler.ReconcileAsync(
-                dbContext, entries, cancellationToken);
+                dbContext, entries, cancellationToken, _enabledModuleSelection);
 
             if (added > 0 || updated > 0)
             {

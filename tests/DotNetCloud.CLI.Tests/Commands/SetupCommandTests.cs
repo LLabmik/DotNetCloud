@@ -2,8 +2,10 @@ using DotNetCloud.CLI.Commands;
 using DotNetCloud.CLI.Infrastructure;
 using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Entities.Settings;
 using DotNetCloud.Core.Data.Naming;
+using DotNetCloud.Core.Modules;
 using Microsoft.EntityFrameworkCore;
 
 namespace DotNetCloud.CLI.Tests.Commands;
@@ -350,4 +352,77 @@ public class SetupCommandTests
 
         Assert.IsFalse(result, "Verification must fail when no connection string is configured.");
     }
+
+    [TestMethod]
+    public async Task ApplyModuleSelectionToRegistryAsync_UnselectedOptionalModule_IsDisabled()
+    {
+        var dbName = $"SetupCommandTests_{Guid.NewGuid():N}";
+
+        await using (var seed = CreateNoTrackingContext(dbName))
+        {
+            seed.InstalledModules.AddRange(
+                new InstalledModule
+                {
+                    ModuleId = "dotnetcloud.ai",
+                    Version = "1.0.0",
+                    Status = ModuleInstallStatus.Enabled,
+                    InstalledAt = DateTime.UtcNow,
+                },
+                new InstalledModule
+                {
+                    ModuleId = "dotnetcloud.files",
+                    Version = "1.0.0",
+                    Status = ModuleInstallStatus.Enabled,
+                    InstalledAt = DateTime.UtcNow,
+                    IsRequired = true,
+                });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var sync = CreateNoTrackingContext(dbName))
+        {
+            var changes = await SetupCommand.ApplyModuleSelectionToRegistryAsync(
+                sync,
+                ["dotnetcloud.files"]);
+
+            Assert.AreEqual(1, changes, "Only the unselected optional module should change.");
+        }
+
+        await using var verify = CreateNoTrackingContext(dbName);
+        var ai = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.ai");
+        var files = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.files");
+
+        Assert.AreEqual(ModuleInstallStatus.Disabled, ai.Status);
+        Assert.AreEqual(ModuleInstallStatus.Enabled, files.Status);
+    }
+
+    [TestMethod]
+    public async Task ApplyModuleSelectionToRegistryAsync_SelectedModuleMissing_IsAddedEnabled()
+    {
+        var dbName = $"SetupCommandTests_{Guid.NewGuid():N}";
+
+        await using (var sync = CreateNoTrackingContext(dbName))
+        {
+            var changes = await SetupCommand.ApplyModuleSelectionToRegistryAsync(
+                sync,
+                ["dotnetcloud.tracks"]);
+
+            Assert.AreEqual(1, changes);
+        }
+
+        await using var verify = CreateNoTrackingContext(dbName);
+        var row = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.tracks");
+
+        Assert.AreEqual(ModuleInstallStatus.Enabled, row.Status);
+    }
+
+    private static CoreDbContext CreateNoTrackingContext(string dbName) =>
+        new(
+            new DbContextOptionsBuilder<CoreDbContext>()
+                .UseInMemoryDatabase(dbName)
+                // Mirror production: CoreDbContext defaults to NoTracking, which silently dropped
+                // the status updates before the sync used AsTracking().
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                .Options,
+            new PostgreSqlNamingStrategy());
 }

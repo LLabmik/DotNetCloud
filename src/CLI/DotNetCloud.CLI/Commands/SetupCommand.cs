@@ -1342,6 +1342,78 @@ internal static class SetupCommand
         return null;
     }
 
+    /// <summary>
+    /// Applies the operator's module selection to the <c>InstalledModules</c> registry: selected
+    /// modules are added or enabled, unselected optional modules are disabled.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="CoreDbContext"/> is configured with <c>NoTracking</c> by default, so the rows must be
+    /// loaded with <c>AsTracking()</c> — a detached read silently drops every status change on
+    /// <c>SaveChanges</c>, which left unselected optional modules (for example the demo preset's Email
+    /// and AI modules) enabled in the registry.
+    /// </remarks>
+    /// <param name="db">The core database context.</param>
+    /// <param name="enabledModules">The configured module ids.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of registry rows added or changed.</returns>
+    internal static async Task<int> ApplyModuleSelectionToRegistryAsync(
+        CoreDbContext db,
+        IEnumerable<string> enabledModules,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(enabledModules);
+
+        var selectedModules = enabledModules
+            .Where(moduleId => !string.IsNullOrWhiteSpace(moduleId))
+            .Select(moduleId => moduleId.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var installedModules = await db.InstalledModules
+            .AsTracking()
+            .ToListAsync(cancellationToken);
+        var installedById = installedModules.ToDictionary(m => m.ModuleId, StringComparer.OrdinalIgnoreCase);
+        var changes = 0;
+
+        foreach (var moduleId in selectedModules)
+        {
+            if (!installedById.TryGetValue(moduleId, out var installed))
+            {
+                db.InstalledModules.Add(new DotNetCloud.Core.Data.Entities.Modules.InstalledModule
+                {
+                    ModuleId = moduleId,
+                    Version = "1.0.0",
+                    Status = ModuleInstallStatus.Enabled,
+                    InstalledAt = DateTime.UtcNow,
+                    IsRequired = RequiredModules.IsRequired(moduleId),
+                });
+                changes++;
+                continue;
+            }
+
+            if (!string.Equals(installed.Status, ModuleInstallStatus.Enabled, StringComparison.OrdinalIgnoreCase))
+            {
+                installed.Status = ModuleInstallStatus.Enabled;
+                changes++;
+            }
+        }
+
+        foreach (var installed in installedModules)
+        {
+            if (!selectedModules.Contains(installed.ModuleId) &&
+                string.Equals(installed.Status, ModuleInstallStatus.Enabled, StringComparison.OrdinalIgnoreCase) &&
+                !RequiredModules.IsRequired(installed.ModuleId))
+            {
+                installed.Status = ModuleInstallStatus.Disabled;
+                changes++;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return changes;
+    }
+
     private static async Task SyncEnabledModulesToDatabaseAsync(CliConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.ConnectionString))
@@ -1364,48 +1436,9 @@ internal static class SetupCommand
             }
 
             using var scope = provider.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<DotNetCloud.Core.Data.Context.CoreDbContext>();
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-            var selectedModules = config.EnabledModules
-                .Where(moduleId => !string.IsNullOrWhiteSpace(moduleId))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var installedModules = await db.InstalledModules.ToListAsync();
-            var installedById = installedModules.ToDictionary(m => m.ModuleId, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var moduleId in selectedModules)
-            {
-                if (!installedById.TryGetValue(moduleId, out var installed))
-                {
-                    db.InstalledModules.Add(new DotNetCloud.Core.Data.Entities.Modules.InstalledModule
-                    {
-                        ModuleId = moduleId,
-                        Version = "1.0.0",
-                        Status = "Enabled",
-                        InstalledAt = DateTime.UtcNow,
-                        IsRequired = DotNetCloud.Core.Modules.RequiredModules.IsRequired(moduleId),
-                    });
-                    continue;
-                }
-
-                if (!string.Equals(installed.Status, "Enabled", StringComparison.OrdinalIgnoreCase))
-                {
-                    installed.Status = "Enabled";
-                }
-            }
-
-            foreach (var installed in installedModules)
-            {
-                if (!selectedModules.Contains(installed.ModuleId) &&
-                    string.Equals(installed.Status, "Enabled", StringComparison.OrdinalIgnoreCase) &&
-                    !DotNetCloud.Core.Modules.RequiredModules.IsRequired(installed.ModuleId))
-                {
-                    installed.Status = "Disabled";
-                }
-            }
-
-            await db.SaveChangesAsync();
+            await ApplyModuleSelectionToRegistryAsync(db, config.EnabledModules);
 
             ConsoleOutput.WriteSuccess("Module selections synced to module registry.");
         }
