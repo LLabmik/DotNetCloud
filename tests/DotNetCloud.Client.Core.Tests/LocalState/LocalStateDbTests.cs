@@ -684,4 +684,69 @@ public class LocalStateDbTests
                 File.Delete(legacyDbPath);
         }
     }
+
+    // ── Write-access checks (SQLITE_READONLY) ──────────────────────────────
+
+    [TestMethod]
+    public async Task Initialize_StateDbNotWritable_ThrowsActionableNotWritableError()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // On Windows the Read-only attribute is cleared automatically instead.
+            Assert.Inconclusive("See Initialize_StateDbMarkedReadOnly_ClearsAttributeAndSucceeds.");
+            return;
+        }
+
+        SqliteConnection.ClearAllPools();
+        var files = new[] { _dbPath, _dbPath + "-wal", _dbPath + "-shm" }
+            .Where(File.Exists)
+            .ToList();
+        var originalModes = files.ToDictionary(f => f, File.GetUnixFileMode);
+
+        foreach (var file in files)
+            File.SetUnixFileMode(file, UnixFileMode.UserRead);
+
+        try
+        {
+            var ex = await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(
+                () => _db.InitializeAsync(_dbPath));
+
+            // Must name the database and say it is not writable — the bare SQLite error 8 only
+            // surfaced mid-sync as the generic DbUpdateException message.
+            StringAssert.Contains(ex.Message, "not writable");
+            StringAssert.Contains(ex.Message, _dbPath);
+        }
+        finally
+        {
+            foreach (var (file, mode) in originalModes)
+            {
+                if (File.Exists(file))
+                    File.SetUnixFileMode(file, mode);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task Initialize_StateDbMarkedReadOnly_ClearsReadOnlyAttributeAndSucceeds()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Inconclusive("The Read-only file attribute is Windows-specific.");
+
+        SqliteConnection.ClearAllPools();
+        File.SetAttributes(_dbPath, File.GetAttributes(_dbPath) | FileAttributes.ReadOnly);
+
+        try
+        {
+            await _db.InitializeAsync(_dbPath);
+
+            Assert.AreEqual(0, (int)(File.GetAttributes(_dbPath) & FileAttributes.ReadOnly));
+
+            // And writes now succeed.
+            await _db.UpdateCheckpointAsync(_dbPath, DateTime.UtcNow);
+        }
+        finally
+        {
+            File.SetAttributes(_dbPath, File.GetAttributes(_dbPath) & ~FileAttributes.ReadOnly);
+        }
+    }
 }

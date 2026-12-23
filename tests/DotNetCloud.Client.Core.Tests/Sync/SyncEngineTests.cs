@@ -6,6 +6,8 @@ using DotNetCloud.Client.Core.Platform;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.Transfer;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
@@ -294,6 +296,178 @@ public class SyncEngineTests
             It.IsAny<string>(),
             It.Is<LocalFileRecord>(r => r.NodeId == nodeId && r.ContentHash == "server-manifest-hash"),
             It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_RemoteFolderRename_MovesLocalFolderAndUpdatesChildRecordsByNodeId()
+    {
+        // Arrange: local folder "old" with one child file, tracked with real row Ids.
+        var oldFolderPath = Path.Combine(_tempDir, "old");
+        var newFolderPath = Path.Combine(_tempDir, "new");
+        Directory.CreateDirectory(oldFolderPath);
+        var oldChildPath = Path.Combine(oldFolderPath, "child.txt");
+        var newChildPath = Path.Combine(newFolderPath, "child.txt");
+        File.WriteAllText(oldChildPath, "child content");
+
+        var folderNodeId = Guid.CreateVersion7();
+        var childNodeId = Guid.CreateVersion7();
+
+        var folderRecord = new LocalFileRecord
+        {
+            Id = 7,
+            LocalPath = oldFolderPath,
+            NodeId = folderNodeId,
+            SyncStateTag = "Directory",
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = Directory.GetLastWriteTimeUtc(oldFolderPath),
+        };
+        var childRecord = new LocalFileRecord
+        {
+            Id = 8,
+            LocalPath = oldChildPath,
+            NodeId = childNodeId,
+            ContentHash = "child-hash",
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = File.GetLastWriteTimeUtc(oldChildPath),
+        };
+
+        _apiMock
+            .Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = folderNodeId,
+                        Name = "new",
+                        NodeType = "Folder",
+                        Children =
+                        [
+                            new SyncTreeNodeResponse
+                            {
+                                NodeId = childNodeId,
+                                Name = "child.txt",
+                                NodeType = "File",
+                                Size = 13,
+                                ContentHash = "child-hash",
+                            },
+                        ],
+                    },
+                ],
+            });
+
+        _apiMock
+            .Setup(a => a.GetChangesSinceAsync(It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = folderNodeId,
+                        ParentId = Guid.Empty,
+                        Name = "new",
+                        NodeType = "Folder",
+                        UpdatedAt = DateTime.UtcNow,
+                    },
+                ],
+                NextCursor = null,
+                HasMore = false,
+            });
+
+        _stateDbMock
+            .Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([folderRecord, childRecord]);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), folderNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(folderRecord);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), childNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(childRecord);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: folder moved locally; both records updated by NodeId rather than
+        // re-inserted with their existing primary key (which raises a UNIQUE violation).
+        Assert.IsFalse(Directory.Exists(oldFolderPath));
+        Assert.IsTrue(File.Exists(newChildPath));
+
+        _stateDbMock.Verify(db => db.UpdateFileRecordPathAsync(
+            _context.StateDatabasePath,
+            childNodeId,
+            newChildPath,
+            "child-hash",
+            It.IsAny<DateTime>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        _stateDbMock.Verify(db => db.UpdateFileRecordPathAsync(
+            _context.StateDatabasePath,
+            folderNodeId,
+            newFolderPath,
+            It.IsAny<string?>(),
+            It.IsAny<DateTime>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        _stateDbMock.Verify(db => db.UpsertFileRecordsBatchAsync(
+            It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<LocalFileRecord>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_StateDbSaveFails_ErrorIncludesInnerExceptionCause()
+    {
+        // EF Core reports every failed SaveChanges with the generic wrapper message; the
+        // actual constraint violation lives in the inner exception and must reach the UI.
+        var dbUpdate = new DbUpdateException(
+            "An error occurred while saving the entity changes. See the inner exception for details.",
+            new SqliteException("SQLite Error 19: 'UNIQUE constraint failed: FileRecords.LocalPath'.", 19));
+
+        _stateDbMock
+            .Setup(db => db.UpdateCheckpointAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(dbUpdate);
+
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+
+        var status = await _engine.GetStatusAsync(_context);
+        Assert.AreEqual(SyncState.Error, status.State);
+        Assert.IsNotNull(status.LastError);
+        StringAssert.Contains(status.LastError, "UNIQUE constraint failed: FileRecords.LocalPath");
+
+        await _engine.StopAsync();
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_ReadOnlyStateDb_ReportsActionableNotWritableMessage()
+    {
+        // SQLite error 8 (attempt to write a readonly database) must be reported as an actionable
+        // message naming the state database, not EF Core's generic wrapper text.
+        var readOnlyDb = new DbUpdateException(
+            "An error occurred while saving the entity changes. See the inner exception for details.",
+            new SqliteException("SQLite Error 8: 'attempt to write a readonly database'.", 8));
+
+        _stateDbMock
+            .Setup(db => db.UpdateCheckpointAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(readOnlyDb);
+
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+
+        var status = await _engine.GetStatusAsync(_context);
+        Assert.AreEqual(SyncState.Error, status.State);
+        Assert.IsNotNull(status.LastError);
+        StringAssert.Contains(status.LastError, "not writable");
+        StringAssert.Contains(status.LastError, _context.StateDatabasePath);
+
+        await _engine.StopAsync();
     }
 
     [TestMethod]
