@@ -266,6 +266,16 @@ Check:
 curl -fsS http://localhost:5080/health/live
 ```
 
+### Pages Load But Buttons And Forms Do Nothing (Blazor Not Interactive)
+
+Interactive Blazor pages (Chat, Files, admin pages, the MFA setup QR code) need the WebSocket
+to `/_blazor`. If the browser console shows `WebSocket closed with status code: 1006` and
+`Failed to start the circuit`, the proxy is breaking the WebSocket — the page you see is only
+the prerendered HTML. Make sure WebSocket forwarding is enabled and that the proxy passes
+WebSocket frames through unchanged. DotNetCloud disables `permessage-deflate` compression for
+Blazor WebSockets so proxies that mishandle compressed frames (such as IIS ARR) work without
+extra configuration.
+
 ### Apache Config Errors
 
 ```bash

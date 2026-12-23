@@ -1,6 +1,6 @@
 # Demo server install behind an external IIS reverse proxy — plan
 
-> **Status:** Phase 1 implemented; `v0.8.3` released and installed on the demo host (Phase 2 done — host-filtering gap found and fixed on branch `fix/demo-allowed-hosts`, needs the next patch release + upgrade); Phase 3 (IIS reverse proxy) pending · **Created:** 2026-12-22
+> **Status:** Phase 1 implemented; `v0.8.3` released and installed on the demo host, upgraded to `v0.8.4` (host filtering fix verified); Blazor interactivity through the proxy found broken (WebSocket `permessage-deflate` via IIS ARR) — fixed on branch `fix/blazor-websocket-compression`, needs the next patch release + upgrade; Phase 3 (IIS reverse proxy) pending · **Created:** 2026-12-22
 
 ## 1. Goal
 
@@ -261,8 +261,11 @@ Expected work summary:
 - ✓ `DemoModeEnabled=true`, `ClosedSystemEnabled=false`; admin account is **not** a demo user.
 - ☐ `ufw` allows `192.0.2.0/24` to `5080`/`5443` only as intended (demo host had ufw inactive — installer
       warned; enable ufw and re-run to add the rules).
-- ☐ Host filtering (`AllowedHosts`) accepts the internal hostname and public domain — fixed on
-      `fix/demo-allowed-hosts`; pending next patch release + upgrade.
+- ✓ Host filtering (`AllowedHosts`) accepts the internal hostname and public domain — fixed on
+      `fix/demo-allowed-hosts`, released in `v0.8.4`, verified after upgrade.
+- ☐ Blazor interactive circuit works through the proxy (`wss://demo.dotnetcloud.net/_blazor` stays
+      connected; MFA setup QR code renders) — fixed on `fix/blazor-websocket-compression`; pending
+      next patch release + upgrade.
 - ☐ reverse-proxy prompt completed; public `https://demo.dotnetcloud.net/health/live` returns 200 with a valid
       Let's Encrypt cert; `/health/ready` is ready.
 - ☐ Public pages load; registration creates a demo user (10 MB, demo banner, auto-delete schedule);
@@ -297,6 +300,13 @@ Expected work summary:
   (`AllowedHostsConfiguration`); until that build is installed the demo host uses a temporary systemd
   drop-in (`dotnetcloud.service.d/10-allowed-hosts-temp.conf`) that sets `AllowedHosts` — remove it
   after upgrading.
+- **Blazor circuit through IIS/ARR (WebSocket compression):** .NET 10 negotiates
+  `permessage-deflate` for the Blazor SignalR WebSocket by default. IIS/ARR forwards the negotiation
+  but drops compressed frames, so the browser's `/_blazor` WebSocket closes with status 1006 right
+  after the SignalR handshake and every InteractiveServer page stays as inert prerendered HTML (the
+  MFA setup page shows an empty white box instead of the QR code). The server now sets
+  `ServerComponentsEndpointOptions.DisableWebSocketCompression = true` so the circuit uses plain
+  frames (verified: the same handshake works through the proxy without the extension).
 - **Private topology:** do not copy internal hostnames/IPs into public docs or commit messages.
 
 ---
