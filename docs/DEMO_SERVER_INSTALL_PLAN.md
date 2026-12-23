@@ -1,6 +1,6 @@
 # Demo server install behind an external IIS reverse proxy — plan
 
-> **Status:** Phase 1 implemented (code, installer, docs; build + targeted tests pass); Phase 2–4 pending release/install/reverse proxy · **Created:** 2026-12-22
+> **Status:** Phase 1 implemented; `v0.8.3` released and installed on the demo host (Phase 2 done — host-filtering gap found and fixed on branch `fix/demo-allowed-hosts`, needs the next patch release + upgrade); Phase 3 (IIS reverse proxy) pending · **Created:** 2026-12-22
 
 ## 1. Goal
 
@@ -210,7 +210,8 @@ temporary bypass; this was **not** the selected option.
    - `sudo systemctl status dotnetcloud` — active.
    - `curl -k https://demo.internal.example:5443/health/live` → `200`;
      `curl -k https://demo.internal.example:5443/health/ready` → ready.
-   - `curl -fsS http://192.0.2.109:5080/root-ca.crt` → PEM root CA.
+   - `curl -fsS http://demo.internal.example:5080/root-ca.crt` → PEM root CA (use the internal
+     hostname, not the raw IP — host filtering rejects unlisted `Host` values with 400).
    - `/etc/dotnetcloud/config.json` contains:
      - `"enableHttps": true`, `"httpsPort": 5443`, `"httpPort": 5080`
      - `"useSelfSignedTls": true`, `"selfSignedTlsHost": "demo.internal.example"`
@@ -230,7 +231,7 @@ Expected work summary:
 
 1. Verify DNS `demo.dotnetcloud.net` resolves to the proxy host and that `demo.internal.example` resolves to
    `192.0.2.109` on the proxy host (fallback: hosts entry).
-2. Download `http://192.0.2.109:5080/root-ca.crt` on the proxy host and trust it in
+2. Download `http://demo.internal.example:5080/root-ca.crt` on the proxy host and trust it in
    `LocalMachine\Root` (`certutil -addstore -f Root ...`), then verify
    `Invoke-WebRequest https://demo.internal.example:5443/health/live`.
 3. Add `demo.dotnetcloud.net` to **Certify The Web** (HTTP-01, existing Certify mechanism — do **not**
@@ -252,13 +253,16 @@ Expected work summary:
 ## 8. Phase 4 — Acceptance checklist
 
 - ✓ Server/CLI changes implemented; build clean; targeted tests pass; `bash -n tools/install.sh` clean.
-- ☐ New release published containing the changes.
+- ✓ New release published containing the changes (`v0.8.3`).
 - ✓ DNS `demo.dotnetcloud.net` A record points at the proxy host's public IP.
-- ☐ `install.sh --mode demo ...` completes on the demo host and service is healthy locally (`5443` HTTPS).
-- ☐ `/etc/dotnetcloud/config.json` matches the expected preset (ports, self-signed host, public origin,
+- ✓ `install.sh --mode demo ...` completes on the demo host and service is healthy locally (`5443` HTTPS).
+- ✓ `/etc/dotnetcloud/config.json` matches the expected preset (ports, self-signed host, public origin,
       trusted proxy, module list).
-- ☐ `DemoModeEnabled=true`, `ClosedSystemEnabled=false`; admin account is **not** a demo user.
-- ☐ `ufw` allows `192.0.2.0/24` to `5080`/`5443` only as intended.
+- ✓ `DemoModeEnabled=true`, `ClosedSystemEnabled=false`; admin account is **not** a demo user.
+- ☐ `ufw` allows `192.0.2.0/24` to `5080`/`5443` only as intended (demo host had ufw inactive — installer
+      warned; enable ufw and re-run to add the rules).
+- ☐ Host filtering (`AllowedHosts`) accepts the internal hostname and public domain — fixed on
+      `fix/demo-allowed-hosts`; pending next patch release + upgrade.
 - ☐ reverse-proxy prompt completed; public `https://demo.dotnetcloud.net/health/live` returns 200 with a valid
       Let's Encrypt cert; `/health/ready` is ready.
 - ☐ Public pages load; registration creates a demo user (10 MB, demo banner, auto-delete schedule);
@@ -286,6 +290,13 @@ Expected work summary:
   bucket.
 - **Demo cleanup:** `DemoAccountCleanupService` deletes demo accounts after 5 days; ensure backups and
   disk monitoring are in place. Email and AI modules are intentionally disabled.
+- **Host filtering (`AllowedHosts`):** the shipped list is `localhost;*.dotnetcloud.net;*.local`. The demo
+  preset's internal hostname and any custom public domain are not in it, so host filtering returns
+  `400 Bad Request - Invalid Hostname` for them (and for raw-IP URLs). The server now merges
+  `letsEncryptDomain` and `selfSignedTlsHost` from `config.json` into `AllowedHosts` at startup
+  (`AllowedHostsConfiguration`); until that build is installed the demo host uses a temporary systemd
+  drop-in (`dotnetcloud.service.d/10-allowed-hosts-temp.conf`) that sets `AllowedHosts` — remove it
+  after upgrading.
 - **Private topology:** do not copy internal hostnames/IPs into public docs or commit messages.
 
 ---
@@ -310,7 +321,7 @@ Expected request path:
 Prerequisites / facts:
 - DNS: demo.dotnetcloud.net points to this proxy host's public IP.
 - demo.internal.example resolves to 192.0.2.109 (internal DNS; verify on the proxy host).
-- The DotNetCloud root CA is downloadable at http://192.0.2.109:5080/root-ca.crt (plain HTTP).
+- The DotNetCloud root CA is downloadable at http://demo.internal.example:5080/root-ca.crt (plain HTTP).
   The origin cert has DNS SAN demo.internal.example; do NOT proxy to the raw IP.
 - IIS must already have URL Rewrite and ARR; Certify The Web service must be running. Do NOT install
   win-acme or certbot alongside Certify.
@@ -325,7 +336,7 @@ Steps (elevated PowerShell):
      (ApplicationRequestRouting); confirm the WebSocket Protocol feature is enabled.
 2. Import the DotNetCloud root CA into the machine trust store:
    - Create C:\inetpub\certs if missing.
-   - Invoke-WebRequest http://192.0.2.109:5080/root-ca.crt -OutFile C:\inetpub\certs\dotnetcloud-demo-root-ca.crt
+   - Invoke-WebRequest http://demo.internal.example:5080/root-ca.crt -OutFile C:\inetpub\certs\dotnetcloud-demo-root-ca.crt
    - certutil -addstore -f Root C:\inetpub\certs\dotnetcloud-demo-root-ca.crt
    - Verify the origin is trusted and healthy:
      Invoke-WebRequest https://demo.internal.example:5443/health/live -UseBasicParsing
