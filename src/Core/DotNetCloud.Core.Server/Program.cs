@@ -85,6 +85,20 @@ public class Program
             }
         }
 
+        // Host filtering reads AllowedHosts from configuration. The shipped
+        // appsettings.json list is a generic default (localhost;*.dotnetcloud.net;*.local),
+        // so add the hostnames this instance is configured to serve — the public domain
+        // behind the reverse proxy (letsEncryptDomain) and the internal self-signed host
+        // (selfSignedTlsHost). Without them, reverse-proxy and LAN requests are rejected
+        // with HTTP 400 "Bad Request - Invalid Hostname".
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = AllowedHostsConfiguration.Merge(
+                builder.Configuration["AllowedHosts"],
+                builder.Configuration["letsEncryptDomain"],
+                builder.Configuration["selfSignedTlsHost"])
+        });
+
         ConfigureServices(builder);
 
         var app = builder.Build();

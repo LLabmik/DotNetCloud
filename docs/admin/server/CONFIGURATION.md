@@ -156,6 +156,14 @@ variables such as `ReverseProxy__KnownProxies__0` in `/etc/dotnetcloud/env`):
 - `X-Forwarded-Host` is intentionally not trusted; configure the proxy to preserve the public
   `Host` header instead.
 
+**Host filtering (`AllowedHosts`).** The shipped `appsettings.json` list is
+`localhost;*.dotnetcloud.net;*.local`. At startup the server also adds the configured public domain
+(`letsEncryptDomain`) and internal self-signed host (`selfSignedTlsHost`) from `config.json`, so
+proxied requests that preserve the public `Host` header and internal-hostname health checks are
+accepted. Add any other hostnames to `AllowedHosts` in `appsettings.json` or via the `AllowedHosts`
+environment variable. Requests with an unlisted `Host` — including raw-IP URLs unless the IP is
+listed — are rejected with `400 Bad Request - Invalid Hostname`.
+
 ### Restricting to Loopback
 
 By default, Kestrel listens on **all interfaces** (`ListenAnyIP`). To restrict it to loopback (for
