@@ -1344,13 +1344,23 @@ internal static class SetupCommand
 
     /// <summary>
     /// Applies the operator's module selection to the <c>InstalledModules</c> registry: selected
-    /// modules are added or enabled, unselected optional modules are disabled.
+    /// modules are added or enabled. Unselected modules are left untouched.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The selection is additive on purpose: it records what the operator asked to enable, never
+    /// what they asked to disable. An administrator can enable or disable an optional module from
+    /// the admin UI (or <c>dotnetcloud module start|stop</c>), and that decision must survive the
+    /// selection sync that <c>dotnetcloud migrate</c> / the deploy script runs — otherwise every
+    /// deploy silently disables modules enabled after setup. Modules not in the selection start out
+    /// <see cref="ModuleInstallStatus.Disabled"/> only when they are first discovered
+    /// (<c>ModuleRegistryReconciler</c>), never by flipping an existing row back.
+    /// </para>
+    /// <para>
     /// <see cref="CoreDbContext"/> is configured with <c>NoTracking</c> by default, so the rows must be
     /// loaded with <c>AsTracking()</c> — a detached read silently drops every status change on
-    /// <c>SaveChanges</c>, which left unselected optional modules (for example the demo preset's Email
-    /// and AI modules) enabled in the registry.
+    /// <c>SaveChanges</c>.
+    /// </para>
     /// </remarks>
     /// <param name="db">The core database context.</param>
     /// <param name="enabledModules">The configured module ids.</param>
@@ -1395,17 +1405,6 @@ internal static class SetupCommand
             if (!string.Equals(installed.Status, ModuleInstallStatus.Enabled, StringComparison.OrdinalIgnoreCase))
             {
                 installed.Status = ModuleInstallStatus.Enabled;
-                changes++;
-            }
-        }
-
-        foreach (var installed in installedModules)
-        {
-            if (!selectedModules.Contains(installed.ModuleId) &&
-                string.Equals(installed.Status, ModuleInstallStatus.Enabled, StringComparison.OrdinalIgnoreCase) &&
-                !RequiredModules.IsRequired(installed.ModuleId))
-            {
-                installed.Status = ModuleInstallStatus.Disabled;
                 changes++;
             }
         }
