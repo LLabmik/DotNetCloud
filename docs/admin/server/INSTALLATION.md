@@ -285,7 +285,8 @@ sudo journalctl -u dotnetcloud -f
 sudo -u dotnetcloud dotnetcloud setup
 ```
 
-`setup` is interactive and accepts only `--beginner` and `--migrate-only`; it writes
+`setup` is interactive and accepts `--beginner`, `--demo` (with `--public-domain`,
+`--internal-host` and `--trusted-proxy`), and `--migrate-only`; it writes
 `/etc/dotnetcloud/config.json`.
 
 The wizard will prompt for:
@@ -762,9 +763,31 @@ dotnetcloud setup
 
 ### Non-Interactive Mode
 
-`dotnetcloud setup` is interactive. It accepts only `--beginner` and `--migrate-only`; there are no
-flags for provider, connection string, admin account or modules. For automation, pre-seed
-`/etc/dotnetcloud/config.json` before starting the service.
+`dotnetcloud setup` is interactive. It accepts `--beginner`, `--demo` (with `--public-domain`,
+`--internal-host` and repeated or comma-separated `--trusted-proxy` values), and `--migrate-only`;
+there are no flags for provider, connection string, admin account or arbitrary module selection.
+For other automation, pre-seed `/etc/dotnetcloud/config.json` before starting the service.
+
+### Demo Mode Behind an External Reverse Proxy
+
+The one-line installer has a demo case for a public demo server whose TLS is terminated by an existing
+reverse proxy on another host:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LLabmik/DotNetCloud/main/tools/install.sh \
+  | sudo bash -s -- \
+    --mode demo \
+    --public-domain demo.example.com \
+    --internal-host cloud.internal.example.com \
+    --trusted-proxy 192.0.2.10 \
+    --allow-cidr 192.0.2.0/24
+```
+
+It configures self-signed internal HTTPS on `5443` (HTTP `5080` stays available for `/root-ca.crt`
+and health checks), enables Demo Mode (restricted trial accounts), enables every optional module
+except Email and AI, and records the reverse proxy IP in `ReverseProxy:KnownProxies`. The external
+proxy should forward `https://<public-domain>` to `https://<internal-host>:5443` and trust the root CA
+from `http://<internal-host>:5080/root-ca.crt`.
 
 ---
 

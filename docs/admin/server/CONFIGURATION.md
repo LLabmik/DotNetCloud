@@ -136,6 +136,26 @@ and SQL Server.
 | `KeepAliveTimeoutSeconds`     | `120`                 | Keep-alive connection timeout                                                             |
 | `ListenAddresses`             | `[]` (all interfaces) | Empty binds every interface (`ListenAnyIP`). Set `["127.0.0.1"]` to restrict to loopback. |
 
+### Reverse Proxy Trust (Forwarded Headers)
+
+DotNetCloud honors `X-Forwarded-For` and `X-Forwarded-Proto` only from trusted proxy addresses.
+ASP.NET Core trusts loopback (`127.0.0.1`, `::1`) by default. When the reverse proxy runs on another
+host, list its IP address(es) in `ReverseProxy:KnownProxies` (in the config file, or as environment
+variables such as `ReverseProxy__KnownProxies__0` in `/etc/dotnetcloud/env`):
+
+```json
+{
+  "reverseProxy": {
+    "knownProxies": ["192.0.2.10"]
+  }
+}
+```
+
+- Entries must be valid IP addresses; blank or malformed entries are ignored.
+- Headers from an address that is not listed are ignored (the real client IP and scheme are kept).
+- `X-Forwarded-Host` is intentionally not trusted; configure the proxy to preserve the public
+  `Host` header instead.
+
 ### Restricting to Loopback
 
 By default, Kestrel listens on **all interfaces** (`ListenAnyIP`). To restrict it to loopback (for

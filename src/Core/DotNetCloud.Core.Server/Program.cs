@@ -897,7 +897,12 @@ public class Program
         // Configure forwarded headers for reverse proxy support.
         // SECURITY: Only trust forwarded headers from known proxies to prevent IP spoofing.
         // By default, ASP.NET Core only trusts loopback (127.0.0.1, ::1).
-        // Add your reverse proxy IPs to KnownProxies in production.
+        // Reverse proxies on another host must be listed in ReverseProxy:KnownProxies
+        // (for example in /etc/dotnetcloud/config.json or ReverseProxy__KnownProxies__0).
+        var configuredKnownProxies = builder.Configuration
+            .GetSection("ReverseProxy:KnownProxies")
+            .Get<string[]>() ?? [];
+
         builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
         {
             options.ForwardedHeaders =
@@ -909,7 +914,41 @@ public class Program
 
             // Limit the number of proxy hops to prevent header injection chains.
             options.ForwardLimit = 2;
+
+            ApplyConfiguredKnownProxies(options, configuredKnownProxies);
         });
+    }
+
+    /// <summary>
+    /// Adds valid IP addresses from <c>ReverseProxy:KnownProxies</c> to the forwarded-headers
+    /// trust list. Malformed or blank entries are ignored so a bad config value cannot stop startup.
+    /// </summary>
+    /// <param name="options">The forwarded-headers options to update.</param>
+    /// <param name="configuredProxies">The configured proxy values.</param>
+    internal static void ApplyConfiguredKnownProxies(
+        Microsoft.AspNetCore.Builder.ForwardedHeadersOptions options,
+        IEnumerable<string?>? configuredProxies)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (configuredProxies is null)
+        {
+            return;
+        }
+
+        foreach (var entry in configuredProxies)
+        {
+            var candidate = entry?.Trim();
+            if (string.IsNullOrEmpty(candidate)
+                || !System.Net.IPAddress.TryParse(candidate, out var address))
+            {
+                continue;
+            }
+
+            if (!options.KnownProxies.Contains(address))
+            {
+                options.KnownProxies.Add(address);
+            }
+        }
     }
 
     internal static DatabaseProvider ResolveConfiguredDatabaseProvider(IConfiguration configuration)
