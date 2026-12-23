@@ -354,8 +354,10 @@ public class SetupCommandTests
     }
 
     [TestMethod]
-    public async Task ApplyModuleSelectionToRegistryAsync_UnselectedOptionalModule_IsDisabled()
+    public async Task ApplyModuleSelectionToRegistryAsync_UnselectedOptionalModule_KeepsItsStatus()
     {
+        // The selection is additive: an optional module the admin enabled after setup must not be
+        // disabled again by the next `dotnetcloud migrate` (deploy) selection sync.
         var dbName = $"SetupCommandTests_{Guid.NewGuid():N}";
 
         await using (var seed = CreateNoTrackingContext(dbName))
@@ -385,15 +387,80 @@ public class SetupCommandTests
                 sync,
                 ["dotnetcloud.files"]);
 
-            Assert.AreEqual(1, changes, "Only the unselected optional module should change.");
+            Assert.AreEqual(0, changes, "Nothing should change when the selected modules are already enabled.");
         }
 
         await using var verify = CreateNoTrackingContext(dbName);
         var ai = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.ai");
         var files = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.files");
 
-        Assert.AreEqual(ModuleInstallStatus.Disabled, ai.Status);
+        Assert.AreEqual(ModuleInstallStatus.Enabled, ai.Status,
+            "An unselected module enabled by the operator must stay enabled.");
         Assert.AreEqual(ModuleInstallStatus.Enabled, files.Status);
+    }
+
+    [TestMethod]
+    public async Task ApplyModuleSelectionToRegistryAsync_UnselectedDisabledModule_StaysDisabled()
+    {
+        var dbName = $"SetupCommandTests_{Guid.NewGuid():N}";
+
+        await using (var seed = CreateNoTrackingContext(dbName))
+        {
+            seed.InstalledModules.Add(new InstalledModule
+            {
+                ModuleId = "dotnetcloud.email",
+                Version = "1.0.0",
+                Status = ModuleInstallStatus.Disabled,
+                InstalledAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var sync = CreateNoTrackingContext(dbName))
+        {
+            var changes = await SetupCommand.ApplyModuleSelectionToRegistryAsync(
+                sync,
+                ["dotnetcloud.files"]);
+
+            Assert.AreEqual(1, changes, "Only the missing selected module should be added.");
+        }
+
+        await using var verify = CreateNoTrackingContext(dbName);
+        var email = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.email");
+
+        Assert.AreEqual(ModuleInstallStatus.Disabled, email.Status);
+    }
+
+    [TestMethod]
+    public async Task ApplyModuleSelectionToRegistryAsync_SelectedDisabledModule_IsEnabled()
+    {
+        var dbName = $"SetupCommandTests_{Guid.NewGuid():N}";
+
+        await using (var seed = CreateNoTrackingContext(dbName))
+        {
+            seed.InstalledModules.Add(new InstalledModule
+            {
+                ModuleId = "dotnetcloud.music",
+                Version = "1.0.0",
+                Status = ModuleInstallStatus.Disabled,
+                InstalledAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var sync = CreateNoTrackingContext(dbName))
+        {
+            var changes = await SetupCommand.ApplyModuleSelectionToRegistryAsync(
+                sync,
+                ["dotnetcloud.music"]);
+
+            Assert.AreEqual(1, changes);
+        }
+
+        await using var verify = CreateNoTrackingContext(dbName);
+        var music = await verify.InstalledModules.SingleAsync(m => m.ModuleId == "dotnetcloud.music");
+
+        Assert.AreEqual(ModuleInstallStatus.Enabled, music.Status);
     }
 
     [TestMethod]
