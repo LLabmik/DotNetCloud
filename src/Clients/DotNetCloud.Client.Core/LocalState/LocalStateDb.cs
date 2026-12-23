@@ -27,6 +27,14 @@ public sealed class LocalStateDb : ILocalStateDb
     /// <inheritdoc/>
     public async Task InitializeAsync(string dbPath, CancellationToken cancellationToken = default)
     {
+        // Verify write access up front. A state.db restored from a backup/copy keeps the Windows
+        // Read-only attribute, and a folder whose permissions deny the current user fails the same
+        // way: SQLite opens the file for reading and every later write dies with SQLITE_READONLY
+        // (error 8) — surfaced much later as "An error occurred while saving the entity changes".
+        // Failing here (outside the corruption handling below) keeps the healthy database intact
+        // and reports the real cause at startup.
+        EnsureStateDbWritable(dbPath);
+
         var isCorrupt = false;
 
         try
@@ -741,6 +749,101 @@ public sealed class LocalStateDb : ILocalStateDb
     }
 
     // ── Private helpers ─────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Clears the Windows Read-only attribute from the state database files when present and
+    /// verifies the current process can open the database read-write and create files next to it
+    /// (SQLite must create its journal/WAL files in the same folder).
+    /// </summary>
+    /// <param name="dbPath">Path of the per-context SQLite state database.</param>
+    /// <exception cref="UnauthorizedAccessException">The database or its folder is not writable.</exception>
+    private void EnsureStateDbWritable(string dbPath)
+    {
+        var fullPath = Path.GetFullPath(dbPath);
+        var directory = Path.GetDirectoryName(fullPath);
+
+        try
+        {
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw BuildNotWritable(dbPath, ex);
+        }
+
+        foreach (var file in new[] { fullPath, fullPath + "-wal", fullPath + "-shm" })
+        {
+            if (!File.Exists(file))
+                continue;
+
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                        _logger.LogWarning(
+                            "Cleared the Read-only attribute from local state DB file {Path}.", file);
+                    }
+                }
+
+                // Confirm this process can write an existing database file. Shared access mirrors
+                // how SQLite opens its own files, so an idle pooled connection does not block us.
+                using var stream = new FileStream(
+                    file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw BuildNotWritable(dbPath, ex);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(directory))
+        {
+            var probePath = Path.Combine(directory, $".state-write-probe-{Guid.CreateVersion7():N}");
+            try
+            {
+                using (var probe = File.Create(probePath))
+                    probe.WriteByte(0x1);
+                File.Delete(probePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try
+                {
+                    if (File.Exists(probePath))
+                        File.Delete(probePath);
+                }
+                catch
+                {
+                    // Best-effort cleanup.
+                }
+
+                throw BuildNotWritable(dbPath, ex);
+            }
+        }
+    }
+
+    private static UnauthorizedAccessException BuildNotWritable(string dbPath, Exception inner)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return new UnauthorizedAccessException(
+                $"The local sync state database '{dbPath}' is not writable. Clear the Read-only " +
+                "attribute on the file and its folder, or repair the folder permissions " +
+                "(elevated PowerShell: icacls \"<sync data folder>\" /grant \"Users:(OI)(CI)F\" /T) " +
+                "if it was created by an elevated run, then restart SyncTray.",
+                inner);
+        }
+
+        return new UnauthorizedAccessException(
+            $"The local sync state database '{dbPath}' is not writable. Ensure the current user " +
+            "owns the sync data directory and has write permission on it, then restart SyncTray.",
+            inner);
+    }
 
     private static string BuildConnectionString(string dbPath) =>
         $"Data Source={dbPath}";

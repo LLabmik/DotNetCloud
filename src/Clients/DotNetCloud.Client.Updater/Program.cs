@@ -103,8 +103,8 @@ try
     CopyDirectory(fullSource, fullTarget);
     Log("Copy complete.");
 
-    Log($"Launching {fullExe}.");
-    Process.Start(new ProcessStartInfo(fullExe) { UseShellExecute = true });
+    Log($"Launching {fullExe} as the signed-in user.");
+    LaunchAsSignedInUser(fullExe);
     Log("Launch initiated.");
     return 0;
 }
@@ -112,6 +112,28 @@ catch (Exception ex)
 {
     Log($"Updater failed: {ex}");
     return 2;
+}
+
+// This helper runs elevated (app.manifest). A direct Process.Start would pass the Administrator
+// token to the tray app, so every file it creates in the state root
+// (C:\ProgramData\DotNetCloud\Sync) would be owned by Administrators and later unwritable by the
+// normal user — SQLite then fails with "attempt to write a readonly database". Handing the launch
+// to the shell runs explorer.exe unelevated as the signed-in user, so the tray app starts with
+// the normal user token and owns its state files. Falls back to a direct launch if the shell
+// hand-off cannot be started.
+void LaunchAsSignedInUser(string exePath)
+{
+    try
+    {
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{exePath}\"") { UseShellExecute = false });
+        return;
+    }
+    catch (Exception ex)
+    {
+        Log($"Shell launch failed ({ex.Message}); launching directly.");
+    }
+
+    Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
 }
 
 static Dictionary<string, string> ParseArgs(IEnumerable<string> args)

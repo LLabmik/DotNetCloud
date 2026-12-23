@@ -35,6 +35,25 @@
 3. Try **"Sync now"** from the context menu
 4. If authentication failed, remove and re-add the account
 
+### "An error occurred while saving the entity changes" / "attempt to write a readonly database"
+
+**Cause:** SyncTray cannot write its per-context SQLite state database (`state.db`). The generic
+message comes from EF Core's inner exception — check the SyncTray log for the real cause
+(`SQLite Error 8: 'attempt to write a readonly database'`).
+
+On Windows the usual cause is the state folder under `C:\ProgramData\DotNetCloud\Sync` having
+been created or modified by an elevated run (Administrator/updater). The files are readable by
+the normal user but not writable. SyncTray now detects this at startup and re-homes the state to
+the per-user location (`%LOCALAPPDATA%\DotNetCloud\Sync`) automatically.
+
+**Fix (existing installs):** from an elevated PowerShell:
+
+```powershell
+icacls "C:\ProgramData\DotNetCloud\Sync" /grant "<your-user>:(OI)(CI)F" /T
+```
+
+Then restart SyncTray. Do not just clear the Read-only attribute — that is usually not the problem.
+
 ### Files Not Syncing
 
 **Cause:** Sync may be paused, or the file is in an excluded folder.

@@ -439,7 +439,10 @@ public sealed class SyncEngine : ISyncEngine
             else
             {
                 _logger.LogError(ex, "Sync error for context {ContextId}.", context.Id);
-                _lastError = ex.Message;
+                // Include the inner-exception chain: EF Core reports every failed SaveChanges as
+                // the generic "An error occurred while saving the entity changes..." wrapper,
+                // which hides the real cause (UNIQUE constraint, database is locked, disk I/O).
+                _lastError = SyncExceptionFormatter.DescribeSyncFailure(ex, context.StateDatabasePath);
                 SetState(SyncState.Error, context);
             }
         }
@@ -1317,6 +1320,15 @@ public sealed class SyncEngine : ISyncEngine
                     }
 
                     var dirPath = Path.Combine(context.LocalFolderPath, relPath);
+
+                    // A renamed/moved folder's change entry carries the new name while the local
+                    // copy still has the old name. Creating the destination directory here would
+                    // make the rename below fail ("directory already exists") on Windows, leaving
+                    // an empty folder at the new name and the original folder unrenamed.
+                    // Let TryHandleRemoteRenameAsync move the existing directory instead.
+                    if (await IsPendingLocalRenameAsync(context, change.NodeId, dirPath, cancellationToken))
+                        continue;
+
                     try
                     {
                         Directory.CreateDirectory(dirPath);
@@ -1931,6 +1943,20 @@ public sealed class SyncEngine : ISyncEngine
             if (!metadataChanged)
                 return false;
 
+            if (!string.Equals(existing.LocalPath, localPath, pathComparison))
+            {
+                // Rename the row by NodeId first. UpsertFileRecordAsync looks records up by
+                // LocalPath, so a record whose path was already changed would miss the row and
+                // INSERT a duplicate primary key ("UNIQUE constraint failed: FileRecords.Id").
+                await _stateDb.UpdateFileRecordPathAsync(
+                    context.StateDatabasePath,
+                    existing.NodeId,
+                    localPath,
+                    existing.ContentHash,
+                    existing.LocalModifiedAt,
+                    cancellationToken);
+            }
+
             existing.LocalPath = localPath;
             existing.FileSize = serverNode.Size;
             if (existing.HydrationState == HydrationState.CloudOnly)
@@ -2101,6 +2127,32 @@ public sealed class SyncEngine : ISyncEngine
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> when a tracked record for <paramref name="nodeId"/> still
+    /// points at a different existing local directory than <paramref name="targetPath"/> — i.e.
+    /// the server renamed or moved this folder and the local directory is about to be moved by
+    /// <see cref="TryHandleRemoteRenameAsync"/>.
+    /// </summary>
+    private async Task<bool> IsPendingLocalRenameAsync(
+        SyncContext context,
+        Guid nodeId,
+        string targetPath,
+        CancellationToken cancellationToken)
+    {
+        var record = await _stateDb.GetFileRecordByNodeIdAsync(
+            context.StateDatabasePath, nodeId, cancellationToken);
+        if (record is null)
+            return false;
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(record.LocalPath, targetPath, comparison))
+            return false;
+
+        return Directory.Exists(record.LocalPath);
+    }
+
+    /// <summary>
     /// Detects and applies remote renames/moves by comparing the server tree path
     /// against the local record's tracked path for the given NodeId.
     /// </summary>
@@ -2163,15 +2215,36 @@ public sealed class SyncEngine : ISyncEngine
                     comparison))
                 .ToList();
 
-            if (childRecords.Count > 0)
+            foreach (var child in childRecords)
             {
-                foreach (var child in childRecords)
+                if (child.NodeId == Guid.Empty)
+                    continue;
+
+                var newChildPath = Path.Combine(expectedLocalPath,
+                    Path.GetRelativePath(localRecord.LocalPath, child.LocalPath));
+
+                // A stale record can already sit at the target path (for example after an earlier
+                // delete+create cycle). Remove it so the rename cannot collide with the
+                // FileRecords.LocalPath UNIQUE index.
+                var existingAtTarget = await _stateDb.GetFileRecordAsync(
+                    context.StateDatabasePath, newChildPath, cancellationToken);
+                if (existingAtTarget is not null && existingAtTarget.NodeId != child.NodeId)
                 {
-                    child.LocalPath = Path.Combine(expectedLocalPath,
-                        Path.GetRelativePath(localRecord.LocalPath, child.LocalPath));
+                    await _stateDb.RemoveFileRecordAsync(
+                        context.StateDatabasePath, newChildPath, cancellationToken);
                 }
-                await _stateDb.UpsertFileRecordsBatchAsync(
-                    context.StateDatabasePath, childRecords, cancellationToken);
+
+                // Update by NodeId. Passing a record whose LocalPath was already changed to
+                // UpsertFileRecordsBatchAsync would miss the existing row (it looks up by the new
+                // path) and INSERT a second row carrying the original primary key —
+                // "UNIQUE constraint failed: FileRecords.Id".
+                await _stateDb.UpdateFileRecordPathAsync(
+                    context.StateDatabasePath,
+                    child.NodeId,
+                    newChildPath,
+                    child.ContentHash,
+                    child.LocalModifiedAt,
+                    cancellationToken);
             }
         }
         else
@@ -2246,6 +2319,21 @@ public sealed class SyncEngine : ISyncEngine
         var staleHydratedContent = existing.HydrationState == HydrationState.Hydrated
             && !isSelfOriginated
             && !string.Equals(existing.ContentHash, change.ContentHash, StringComparison.OrdinalIgnoreCase);
+
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!string.Equals(existing.LocalPath, localPath, pathComparison))
+        {
+            // Update by NodeId before the metadata upsert — see UpsertVirtualPlaceholderAsync.
+            await _stateDb.UpdateFileRecordPathAsync(
+                context.StateDatabasePath,
+                existing.NodeId,
+                localPath,
+                existing.ContentHash,
+                existing.LocalModifiedAt,
+                cancellationToken);
+        }
 
         existing.LocalPath = localPath;
         existing.FileSize = change.Size;
