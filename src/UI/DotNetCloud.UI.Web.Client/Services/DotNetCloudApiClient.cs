@@ -1819,6 +1819,109 @@ public sealed class DotNetCloudApiClient
     }
 
     // -----------------------------------------------------------------------
+    // -------------------------------------------------------------------------
+    // Admin CLI (dncc)
+    // -------------------------------------------------------------------------
+
+    /// <summary>Gets the Admin CLI catalog and feature availability.</summary>
+    public async Task<AdminCliApiResult<AdminCliCatalogDto>> GetAdminCliCatalogAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("api/v1/core/admin/cli/catalog", ct);
+        return await ReadAdminCliResponseAsync<AdminCliCatalogDto>(response, ct);
+    }
+
+    /// <summary>Gets Admin CLI feature availability.</summary>
+    public async Task<AdminCliApiResult<AdminCliAvailabilityDto>> GetAdminCliAvailabilityAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("api/v1/core/admin/cli/availability", ct);
+        return await ReadAdminCliResponseAsync<AdminCliAvailabilityDto>(response, ct);
+    }
+
+    /// <summary>Requests a one-time confirmation token for a destructive command.</summary>
+    public async Task<AdminCliApiResult<AdminCliConfirmResponseDto>> RequestAdminCliConfirmAsync(string command, CancellationToken ct = default)
+    {
+        var response = await _http.PostAsJsonAsync(
+            "api/v1/core/admin/cli/confirm", new { command }, JsonOptions, ct);
+        return await ReadAdminCliResponseAsync<AdminCliConfirmResponseDto>(response, ct);
+    }
+
+    /// <summary>Gets the current admin's recent command history.</summary>
+    public async Task<AdminCliApiResult<List<AdminCliHistoryEntryDto>>> GetAdminCliHistoryAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("api/v1/core/admin/cli/history", ct);
+        return await ReadAdminCliResponseAsync<List<AdminCliHistoryEntryDto>>(response, ct);
+    }
+
+    /// <summary>Clears the current admin's command history.</summary>
+    public async Task<AdminCliApiResult<object>> ClearAdminCliHistoryAsync(CancellationToken ct = default)
+    {
+        var response = await _http.DeleteAsync("api/v1/core/admin/cli/history", ct);
+        return await ReadAdminCliResponseAsync<object>(response, ct);
+    }
+
+    /// <summary>Starts an Admin CLI command.</summary>
+    public async Task<AdminCliApiResult<AdminCliSessionSummaryDto>> StartAdminCliSessionAsync(
+        string command, string? confirmToken, CancellationToken ct = default)
+    {
+        var response = await _http.PostAsJsonAsync(
+            "api/v1/core/admin/cli/sessions", new { command, confirmToken }, JsonOptions, ct);
+        return await ReadAdminCliResponseAsync<AdminCliSessionSummaryDto>(response, ct);
+    }
+
+    /// <summary>Gets the current admin's running or finished-awaiting-dismissal session.</summary>
+    public async Task<AdminCliApiResult<AdminCliSessionSummaryDto?>> GetCurrentAdminCliSessionAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("api/v1/core/admin/cli/sessions/current", ct);
+        return await ReadAdminCliResponseAsync<AdminCliSessionSummaryDto?>(response, ct);
+    }
+
+    /// <summary>Sends a line of input to a running Admin CLI session.</summary>
+    public async Task<AdminCliApiResult<object>> SendAdminCliInputAsync(Guid sessionId, string text, CancellationToken ct = default)
+    {
+        var response = await _http.PostAsJsonAsync(
+            $"api/v1/core/admin/cli/sessions/{sessionId}/input", new { text }, JsonOptions, ct);
+        return await ReadAdminCliResponseAsync<object>(response, ct);
+    }
+
+    /// <summary>Requests cancellation of an Admin CLI session.</summary>
+    public async Task<AdminCliApiResult<object>> CancelAdminCliSessionAsync(Guid sessionId, CancellationToken ct = default)
+    {
+        var response = await _http.PostAsync(
+            $"api/v1/core/admin/cli/sessions/{sessionId}/cancel", null, ct);
+        return await ReadAdminCliResponseAsync<object>(response, ct);
+    }
+
+    /// <summary>Dismisses a finished Admin CLI session (or cancels and dismisses a running one).</summary>
+    public async Task<AdminCliApiResult<object>> CloseAdminCliSessionAsync(Guid sessionId, CancellationToken ct = default)
+    {
+        var response = await _http.PostAsync(
+            $"api/v1/core/admin/cli/sessions/{sessionId}/close", null, ct);
+        return await ReadAdminCliResponseAsync<object>(response, ct);
+    }
+
+    private static async Task<AdminCliApiResult<T>> ReadAdminCliResponseAsync<T>(
+        HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<T>>(JsonOptions, ct);
+            if (response.IsSuccessStatusCode && envelope is not null && envelope.Success)
+            {
+                return AdminCliApiResult<T>.Ok(envelope.Data);
+            }
+
+            return AdminCliApiResult<T>.Fail(
+                envelope?.Error?.Code,
+                envelope?.Error?.Message ?? $"Request failed ({(int)response.StatusCode}).");
+        }
+        catch
+        {
+            return AdminCliApiResult<T>.Fail(
+                null,
+                response.IsSuccessStatusCode ? null : $"Request failed ({(int)response.StatusCode}).");
+        }
+    }
+
     // Response envelope
     // -----------------------------------------------------------------------
 

@@ -97,4 +97,34 @@ public class SudoHelperTests
         Assert.IsTrue(Path.IsPathRooted(entryAssembly));
         Assert.IsTrue(entryAssembly.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
     }
+
+    [TestMethod]
+    public void IsNoSudoRequested_EnvSetToOne_ReturnsTrue()
+    {
+        var previous = Environment.GetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable, "1");
+            Assert.IsTrue(SudoHelper.IsNoSudoRequested());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable, previous);
+        }
+    }
+
+    [TestMethod]
+    public void IsNoSudoRequested_EnvUnset_ReturnsFalse()
+    {
+        var previous = Environment.GetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable, null);
+            Assert.IsFalse(SudoHelper.IsNoSudoRequested());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(SudoHelper.NoSudoEnvironmentVariable, previous);
+        }
+    }
 }

@@ -11,6 +11,7 @@ using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Search;
 using DotNetCloud.Core.Security;
+using DotNetCloud.Core.Server.AdminCli;
 using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.Extensions;
 using DotNetCloud.Core.Server.Grpc.Services;
@@ -520,6 +521,17 @@ public class Program
         // (e.g. a warning about an upcoming server reboot).
         builder.Services.AddScoped<DotNetCloud.Core.Services.IAdminBroadcastService, AdminBroadcastService>();
 
+        // Admin CLI web console (dncc): spawns the dotnetcloud CLI binary with an allowlist,
+        // streaming output via SSE; processes are owned by a singleton session manager.
+        var adminCliOptions = new AdminCliOptions();
+        builder.Configuration.GetSection(AdminCliOptions.SectionName).Bind(adminCliOptions);
+        builder.Services.AddSingleton(adminCliOptions);
+        builder.Services.AddSingleton<AdminCliConfirmationService>();
+        builder.Services.AddSingleton<AdminCliOutputLog>();
+        builder.Services.AddSingleton<AdminCliSessionManager>();
+        builder.Services.AddScoped<AdminCliHistoryService>();
+        builder.Services.AddHostedService<AdminCliHostedService>();
+
         // Notification fan-out channels
         builder.Services.AddScoped<INotificationChannel, RealtimeNotificationChannel>();
         builder.Services.AddScoped<INotificationChannel, PushNotificationChannel>();
@@ -747,6 +759,7 @@ public class Program
         var httpsPort = builder.Configuration!.GetValue<int>("httpsPort", 5443);
         builder.Services.AddScoped<DotNetCloudApiClient>(sp =>
             new DotNetCloudApiClient(CreateLoopbackApiHttpClient(sp, httpsPort)));
+        builder.Services.AddScoped<DotNetCloud.UI.Web.Client.Services.AdminCliStreamClient>();
 
         // Server-circuit SignalR listener for notification.created events. Scoped so it
         // shares the circuit's CookieCaptureStore and forwards the correct user's cookie.

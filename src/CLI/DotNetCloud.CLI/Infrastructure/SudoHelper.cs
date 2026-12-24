@@ -33,6 +33,22 @@ internal static class SudoHelper
     }
 
     /// <summary>
+    /// Environment variable set by the admin web console when spawning the CLI.
+    /// </summary>
+    internal const string NoSudoEnvironmentVariable = "DOTNETCLOUD_NO_SUDO";
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the caller forbids sudo re-execution
+    /// (<c>DOTNETCLOUD_NO_SUDO=1</c>, set by the admin CLI web console).
+    /// </summary>
+    public static bool IsNoSudoRequested()
+    {
+        var value = Environment.GetEnvironmentVariable(NoSudoEnvironmentVariable);
+        return string.Equals(value, "1", StringComparison.Ordinal)
+            || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// If not running as root on Linux, re-launches the current command under <c>sudo</c>,
     /// waits for it to finish, and returns the exit code. Returns <c>null</c> if already root,
     /// on a non-Linux platform, or running under systemd (caller should proceed normally).
@@ -40,6 +56,13 @@ internal static class SudoHelper
     public static int? ReExecWithSudo(string[] args)
     {
         if (IsRunningAsRoot())
+        {
+            return null;
+        }
+
+        // The admin CLI web console runs the process with an allow-listed environment and no TTY:
+        // sudo would hang waiting for a password. Run unprivileged instead.
+        if (IsNoSudoRequested())
         {
             return null;
         }

@@ -36,6 +36,7 @@ public static class AdminNavCatalog
         new("Chat", "/admin/chat", Icon: "chat", Title: "Chat Settings"),
         new("Collabora", "/admin/collabora", Icon: "edit_note", Title: "Collabora Settings"),
         new("Data Erasure", "/admin/erasure", Icon: "delete_sweep"),
+        new("dncc", "/admin/cli", Icon: "terminal", Title: "DotNetCloud Console Command"),
         new("File Settings", "/admin/files", Icon: "history"),
         new("Groups", "/admin/groups", Emoji: "\U0001F9E9"),
         new("Health", "/admin/health", Emoji: "\U0001F49A"),

@@ -136,4 +136,28 @@ public class ConsoleOutputTests
         Assert.IsTrue(result.Contains("Started"));
         Assert.IsTrue(result.Contains("●"));
     }
+
+    [TestMethod]
+    public void AnsiCode_Green_ReturnsSgr92()
+    {
+        Assert.AreEqual("92", ConsoleOutput.AnsiCode(ConsoleColor.Green));
+    }
+
+    [TestMethod]
+    public void AnsiCode_DarkGray_ReturnsSgr90()
+    {
+        Assert.AreEqual("90", ConsoleOutput.AnsiCode(ConsoleColor.DarkGray));
+    }
+
+    [TestMethod]
+    public void ReadRedirectedPassword_TrimsInput()
+    {
+        Assert.AreEqual("secret", ConsoleOutput.ReadRedirectedPassword(() => "  secret  "));
+    }
+
+    [TestMethod]
+    public void ReadRedirectedPassword_NullLine_ReturnsEmpty()
+    {
+        Assert.AreEqual(string.Empty, ConsoleOutput.ReadRedirectedPassword(() => null));
+    }
 }

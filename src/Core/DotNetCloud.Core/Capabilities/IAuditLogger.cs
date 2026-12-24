@@ -206,5 +206,10 @@ public enum AuditAction
     /// An administrator created, changed or deleted a module setting in the module settings plane.
     /// Secret values are never recorded in the audit description.
     /// </summary>
-    ModuleSettingChanged
+    ModuleSettingChanged,
+
+    /// <summary>
+    /// An administrator ran (or attempted to run) a command through the Admin CLI web console.
+    /// </summary>
+    AdminCliCommand
 }
