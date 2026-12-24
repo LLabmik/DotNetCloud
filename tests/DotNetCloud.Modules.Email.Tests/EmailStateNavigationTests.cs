@@ -327,6 +327,217 @@ public class EmailStateNavigationTests
         Assert.AreEqual(0, sound.Plays, "the user's own sent items are not incoming mail");
     }
 
+    [TestMethod]
+    public async Task SyncAccountAsync_NewMailFetchedBySync_PlaysSound()
+    {
+        var inbox = CreateInbox();
+        var existing = CreateThread();
+        var arriving = CreateThread();
+        var synced = false;
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Post && path.EndsWith("/sync", StringComparison.Ordinal))
+            {
+                synced = true;
+                return JsonResponse(Envelope(new { syncing = true }));
+            }
+
+            var json = path.EndsWith("/mailboxes", StringComparison.Ordinal)
+                ? Envelope(new[] { inbox })
+                : path.Contains("/threads", StringComparison.Ordinal)
+                    ? Envelope(synced ? new[] { existing, arriving } : new[] { existing })
+                    : """{"success":true,"data":{}}""";
+
+            return JsonResponse(json);
+        });
+
+        var sound = new RecordingSoundPlayer();
+        var (state, _) = CreateState(handler, sound);
+        Seed(state, inbox);
+        state.View = EmailView.Mailbox;
+
+        await state.RefreshVisibleFolderAsync();
+        Assert.AreEqual(0, sound.Plays, "the first look at the folder sets the baseline");
+
+        await state.SyncAccountAsync();
+
+        Assert.AreEqual(1, sound.Plays, "mail brought in by a manual sync must chime too");
+        Assert.AreEqual(2, state.Threads.Count);
+    }
+
+    [TestMethod]
+    public async Task AutoRefreshLoop_StaleAccount_SyncsAndPlaysSoundForNewMail()
+    {
+        var inbox = CreateInbox();
+        var existing = CreateThread();
+        var arriving = CreateThread();
+        var synced = false;
+        var oldSync = DateTime.UtcNow.AddHours(-2);
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Post && path.EndsWith("/sync", StringComparison.Ordinal))
+            {
+                synced = true;
+                return JsonResponse(Envelope(new { syncing = true }));
+            }
+
+            if (path.EndsWith("/mailboxes", StringComparison.Ordinal))
+            {
+                var mailbox = inbox with { LastSyncedAt = synced ? DateTime.UtcNow : oldSync };
+                return JsonResponse(Envelope(new[] { mailbox }));
+            }
+
+            if (path.Contains("/threads", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(
+                    synced ? new[] { existing, arriving } : new[] { existing }));
+            }
+
+            return JsonResponse("""{"success":true,"data":{}}""");
+        });
+
+        var sound = new RecordingSoundPlayer();
+        var (state, _) = CreateState(handler, sound);
+        Seed(state, inbox);
+        state.View = EmailView.Mailbox;
+        state.AutoRefreshInterval = TimeSpan.FromMilliseconds(25);
+        state.SyncIfStaleAfter = TimeSpan.FromMilliseconds(1);
+
+        state.StartAutoRefresh();
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (sound.Plays == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+        }
+        finally
+        {
+            state.StopAutoRefresh();
+        }
+
+        Assert.AreEqual(1, sound.Plays, "a stale account must be synced by the poll and chime");
+        Assert.IsTrue(handler.Methods.Contains(HttpMethod.Post), "the poll must start a sync");
+    }
+
+    [TestMethod]
+    public void AutoRefreshInterval_Default_IsFiveSeconds()
+    {
+        var handler = CreateRouter(
+            Envelope(Array.Empty<EmailMailboxDto>()),
+            Envelope(Array.Empty<EmailThreadDto>()));
+        var (state, _) = CreateState(handler);
+
+        Assert.AreEqual(
+            TimeSpan.FromSeconds(5),
+            state.AutoRefreshInterval,
+            "IDLE-synced mail must appear within seconds without pressing Sync now");
+    }
+
+    [TestMethod]
+    public async Task AutoRefreshLoop_IdleWatchedAccount_DoesNotTriggerPollSync()
+    {
+        var inbox = CreateInbox() with { LastSyncedAt = DateTime.UtcNow.AddHours(-2) };
+        var existing = CreateThread();
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/mailboxes", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(new[] { inbox }));
+            }
+
+            if (path.Contains("/threads", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(new[] { existing }));
+            }
+
+            return JsonResponse("""{"success":true,"data":{}}""");
+        });
+
+        var sound = new RecordingSoundPlayer();
+        var (state, _) = CreateState(handler, sound);
+        Seed(state, inbox);
+        state.Accounts[0] = state.Accounts[0] with { IsIdleWatched = true };
+        state.View = EmailView.Mailbox;
+        state.AutoRefreshInterval = TimeSpan.FromMilliseconds(25);
+        state.SyncIfStaleAfter = TimeSpan.FromMilliseconds(1);
+
+        state.StartAutoRefresh();
+        try
+        {
+            await Task.Delay(200);
+        }
+        finally
+        {
+            state.StopAutoRefresh();
+        }
+
+        Assert.IsFalse(
+            handler.Methods.Contains(HttpMethod.Post),
+            "an account pushed over IMAP IDLE must not be poll-synced by the UI");
+        Assert.AreEqual(0, sound.Plays);
+    }
+
+    [TestMethod]
+    public async Task InitializeAsync_LoadsModuleVersionForHelpPage()
+    {
+        var inbox = CreateInbox() with { LastSyncedAt = DateTime.UtcNow };
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/info", StringComparison.Ordinal))
+            {
+                return JsonResponse(
+                    """{"module":"dotnetcloud.email","version":"1.2.9","status":"running"}""");
+            }
+
+            if (path.EndsWith("/accounts", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(new[]
+                {
+                    new EmailAccountDto { Id = AccountId, DisplayName = "Work", EmailAddress = "work@example.com" },
+                }));
+            }
+
+            if (path.EndsWith("/mailboxes", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(new[] { inbox }));
+            }
+
+            if (path.Contains("/threads", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(Array.Empty<EmailThreadDto>()));
+            }
+
+            if (path.EndsWith("/rules", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(Array.Empty<object>()));
+            }
+
+            if (path.Contains("gmail/oauth/status", StringComparison.Ordinal))
+            {
+                return JsonResponse(Envelope(new { configured = false }));
+            }
+
+            return JsonResponse("""{"success":true,"data":{}}""");
+        });
+
+        var (state, _) = CreateState(handler);
+        await state.InitializeAsync();
+
+        Assert.AreEqual("1.2.9", state.ModuleVersion);
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
     private sealed class RecordingSoundPlayer : IEmailSoundPlayer
     {
         public int Plays { get; private set; }

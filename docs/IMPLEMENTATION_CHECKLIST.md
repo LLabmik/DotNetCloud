@@ -311,6 +311,41 @@ page and thumbnails rendered normally.
 - ✓ **Store release 1.2.7** — packed and signed with `store-2027` (sha256 `b802aaed…`), catalogue
   rebuilt (`index.json` `bf9cdbcb…`), pushed and uploaded; live index, package, signature and
   `store.json` hashes verified; installed on the instance (`1.2.4 → 1.2.7`).
+- ✓ **Follow-up 1.2.8 (`fix/email-sync2`)** — a message still waited for the 5-minute core cycle
+  until the user pressed **Sync now**, and that manual reload reset the chime baseline. The 30 s
+  poll now starts a background sync when the account's newest mailbox sync is older than
+  `SyncIfStaleAfter` (default 2 min → 1 min), `LoadThreadsAsync` chimes when a reload brings new
+  mail, and the Help page shows the module version (`api/info` now reads the manifest instead of
+  the hard-coded `1.1.0`). Email tests **133**. Packed/signed (sha256 `563c0aee…`), published
+  (index `5c8e5e45…`, `all-hashes-ok`), installed (`1.2.7 → 1.2.8`); module healthy.
+- ✓ **IMAP IDLE, Email 1.2.9 (`fix/email-sync2`)** — `ImapIdleWatcher` keeps one IDLE connection per
+  IMAP account (MailKit `IdleAsync`, re-issued every 9 min, 5 s → 5 min reconnect backoff), watches
+  the INBOX count and pushes `NewMailSignal` over a new `WatchNewMail` gRPC stream. The core
+  validates the owner, mints an assertion and runs `TriggerSync` (shared `SyncAccountForUserAsync`);
+  IDLE-watched accounts are excluded from the poller (`ListSyncCandidatesAsync`: pending flag or
+  15-minute safety pass only) and the UI skips its poll-sync (`EmailAccount.IsIdleWatched`); servers
+  without IDLE stay on polling. Email tests **141**; `Core.Server` proxy/scheduler **97**. Packed/
+  signed (sha256 `f0cb8066…`), published (index `f5c3263c…`, `all-hashes-ok`), installed
+  (`1.2.8 → 1.2.9`); core deployed; live: `IMAP IDLE listener started` for the account and the
+  60-second poll returned no candidate (no `TriggerSync`).
+- ✓ **60-second poll cadence (runtime config)** — `Email:Sync.ScanIntervalSeconds = 60`,
+  `MinAgeSeconds = 30` in `/etc/dotnetcloud/config.json` for servers without IDLE (cycles ~60 s
+  apart verified).
+- ✓ **5-second UI refresh, Email 1.2.10 (`fix/email-sync2`)** — the IDLE sync reached the module
+  in seconds, but the open frame re-read its folder only every 30 s, so a new message waited for
+  the next tick (or **Sync now**). `EmailState.AutoRefreshInterval` lowered 30 s → 5 s (a local
+  database read; IMAP is not polled). Email tests **142**. Packed/signed (sha256 `367ec8a7…`),
+  published (index `5f8d35e5…`, `all-hashes-ok`), installed (`1.2.9 → 1.2.10`); live: the new
+  message appeared in the list on the next 5 s poll with no click.
+- ✓ **Chime without a prior click, Email 1.2.11 (`fix/email-sync2`)** — the chime is invoked, but
+  the module UI runs in a sandboxed iframe with an opaque origin, which gets no autoplay
+  permission: Chrome rejected `play()` with `NotAllowedError` unless the user had already clicked
+  inside the frame (which is why the chime worked after **Sync now** but not on the automatic
+  poll). `ModuleAppHost` now delegates `allow="autoplay"` to the iframe, and `email-sound.js`
+  unlocks the shared audio element (muted) on the first `pointerdown`/`keydown` for browsers that
+  ignore the delegation (Safari). Email tests **143**, `Core.Server` `ModuleAppHost` **11**.
+  Packed/signed (sha256 `1058edcf…`), published (index `2bd6ebda…`, `all-hashes-ok`), installed
+  (`1.2.10 → 1.2.11`); core deployed (`--force --verify` 10/10).
 
 ---
 

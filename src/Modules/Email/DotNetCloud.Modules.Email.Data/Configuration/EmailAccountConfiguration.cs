@@ -13,6 +13,8 @@ public sealed class EmailAccountConfiguration : IEntityTypeConfiguration<EmailAc
     public void Configure(EntityTypeBuilder<EmailAccount> builder)
     {
         builder.HasKey(a => a.Id);
+        // Runtime state for the API response; an IDLE listener's status is not stored.
+        builder.Ignore(a => a.IsIdleWatched);
         builder.Property(a => a.DisplayName).IsRequired().HasMaxLength(200);
         builder.Property(a => a.EmailAddress).IsRequired().HasMaxLength(320);
         builder.Property(a => a.SyncStateJson).HasColumnType("jsonb");

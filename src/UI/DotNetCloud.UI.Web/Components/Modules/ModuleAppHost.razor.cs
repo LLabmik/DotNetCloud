@@ -27,7 +27,9 @@ namespace DotNetCloud.UI.Web.Components.Modules;
 /// <c>&lt;dialog&gt;.showModal()</c>; it does <b>not</b> grant any access to the core origin, the
 /// clipboard, geolocation or storage. <c>allow-downloads</c> lets a module UI save a user-requested
 /// export (for example a board JSON/PNG file); the opaque-origin boundary and credential handling
-/// are unchanged.</para>
+/// are unchanged. <c>allow="autoplay"</c> delegates the shell's autoplay permission to the frame:
+/// an opaque-origin frame gets none by default, so a notification sound (the Email chime) could
+/// only play inside a click handler until the delegation was added.</para>
 /// <para>
 /// Module UIs keep their state server-side behind the proxied <c>/apps/{moduleId}/**</c> path; the
 /// frame holds no credentials. Authentication reaches the module backend as the core-signed
