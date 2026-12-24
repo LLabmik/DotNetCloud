@@ -283,6 +283,24 @@ public sealed class MarkdownTextFormatterTests
     }
 
     [TestMethod]
+    public void ToggleLinePrefix_CaretOnEmptyText_InsertsThePrefix()
+    {
+        var result = MarkdownTextFormatter.ToggleLinePrefix(string.Empty, new MarkdownTextRange(0, 0), "- ");
+
+        Assert.AreEqual("- ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(2, 2), result.Selection);
+    }
+
+    [TestMethod]
+    public void ToggleLinePrefix_CaretOnEmptyLine_InsertsTheTaskPrefix()
+    {
+        var result = MarkdownTextFormatter.ToggleLinePrefix("intro\n", new MarkdownTextRange(6, 6), "- [ ] ");
+
+        Assert.AreEqual("intro\n- [ ] ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(12, 12), result.Selection);
+    }
+
+    [TestMethod]
     public void ToggleLinePrefix_SelectionEndsOnLineBreak_DoesNotTouchTheNextLine()
     {
         var result = MarkdownTextFormatter.ToggleLinePrefix("apple\nbanana", new MarkdownTextRange(0, 6), "- ");
@@ -354,6 +372,24 @@ public sealed class MarkdownTextFormatterTests
         var result = MarkdownTextFormatter.NumberLines("apple\n\nbanana", new MarkdownTextRange(0, 14));
 
         Assert.AreEqual("1. apple\n\n2. banana", result.Value);
+    }
+
+    [TestMethod]
+    public void NumberLines_CaretOnEmptyText_InsertsTheFirstNumber()
+    {
+        var result = MarkdownTextFormatter.NumberLines(string.Empty, new MarkdownTextRange(0, 0));
+
+        Assert.AreEqual("1. ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(3, 3), result.Selection);
+    }
+
+    [TestMethod]
+    public void NumberLines_CaretOnEmptyLine_InsertsTheFirstNumber()
+    {
+        var result = MarkdownTextFormatter.NumberLines("intro\n", new MarkdownTextRange(6, 6));
+
+        Assert.AreEqual("intro\n1. ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(9, 9), result.Selection);
     }
 
     // ─── SetHeading ────────────────────────────────────────────────────

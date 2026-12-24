@@ -8482,8 +8482,9 @@ email addresses in logs) were not changed.
 **Status:** completed ✅
 
 - ✓ `MarkdownTextFormatter.InsertNewLine` continues an active bullet, ordered, ordered-task, or task list on the next line (incrementing ordered numbers and writing a new unchecked task marker), preserves indentation, and removes the marker when Enter is pressed on an empty list item.
+- ✓ `ToggleLinePrefix` and `NumberLines` insert `- `, `1. `, or `- [ ] ` when the caret is on a zero-length line, so the Unordered list, Ordered list, and Task toolbar buttons work in an empty note or on a blank line.
 - ✓ Enter is intercepted by `markdown-editor.js` and handled by the component’s pure formatter so the continuation stays unit-tested; Enter calls are chained so rapid presses do not read stale text, and Shift/Enter modifiers keep browser defaults.
 - ✓ `MarkdownTextFormatter.SetTaskChecked` uses the Markdig task-list AST to toggle the clicked checkbox’s `[ ]`/`[x]` marker without disturbing other text or code fences.
 - ✓ `MarkdownEditor` gains `AllowTaskToggle`; the JS enhancement makes rendered task checkboxes clickable only when a viewer opts in, invokes `ContentChanged` with the updated Markdown, and disables/removes handlers again when the flag turns off. Read-only previews keep checkboxes disabled, and unchanged notes skip unnecessary interop calls.
 - ✓ Notes detail viewer enables task toggling for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot` (no history snapshot per click), and the edit form’s split preview toggles the draft.
-- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 351/351, `DotNetCloud.Modules.Notes.Tests` 167/167 (including `UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory` and ordered-task continuation cases); `DotNetCloud.UI.Web` and Notes module build clean.
+- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167 (including `UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory`, ordered-task continuation cases, and empty-line toolbar insertion cases); `DotNetCloud.UI.Web` and Notes module build clean.

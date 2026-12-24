@@ -352,6 +352,11 @@ public static class MarkdownTextFormatter
             return new MarkdownEditorEdit(value, range);
         }
 
+        if (TryInsertOnEmptyLine(value, range, prefix, out var emptyLineEdit))
+        {
+            return emptyLineEdit;
+        }
+
         var (block, lines) = SelectLines(value, range);
         var remove = lines.All(line => line.StartsWith(prefix, StringComparison.Ordinal));
 
@@ -380,6 +385,11 @@ public static class MarkdownTextFormatter
     {
         value ??= string.Empty;
         var range = selection.Clamp(value.Length);
+        if (TryInsertOnEmptyLine(value, range, "1. ", out var emptyLineEdit))
+        {
+            return emptyLineEdit;
+        }
+
         var (block, lines) = SelectLines(value, range);
 
         var remove = lines.All(line => line.Length == 0 || OrderedListPattern.IsMatch(line));
@@ -639,6 +649,40 @@ public static class MarkdownTextFormatter
         var caretEnd = range.IsCollapsed ? caret : range.End;
 
         return new MarkdownEditorEdit(newValue, new MarkdownTextRange(caret, caretEnd));
+    }
+
+    /// <summary>
+    /// Inserts <paramref name="insert"/> when the caret is on a zero-length line, so clicking a
+    /// list or task button in an empty editor (or on a blank line) adds its syntax.
+    /// </summary>
+    private static bool TryInsertOnEmptyLine(
+        string value,
+        MarkdownTextRange range,
+        string insert,
+        out MarkdownEditorEdit edit)
+    {
+        edit = default;
+        if (!range.IsCollapsed)
+        {
+            return false;
+        }
+
+        var lineStart = range.Start == 0 ? 0 : value.LastIndexOf('\n', range.Start - 1) + 1;
+        var lineEnd = value.IndexOf('\n', range.Start);
+        if (lineEnd < 0)
+        {
+            lineEnd = value.Length;
+        }
+
+        if (lineStart != lineEnd)
+        {
+            return false;
+        }
+
+        var newValue = string.Concat(value.AsSpan(0, range.Start), insert, value.AsSpan(range.Start));
+        var caret = range.Start + insert.Length;
+        edit = new MarkdownEditorEdit(newValue, new MarkdownTextRange(caret, caret));
+        return true;
     }
 
     /// <summary>

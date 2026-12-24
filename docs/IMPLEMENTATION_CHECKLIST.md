@@ -9596,7 +9596,8 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (Track D).
 #### Notes Module — List Continuation & Clickable Viewer Tasks (2026-12-23)
 
 - ✓ **Markdown editor Enter continuation** — pressing Enter on a bullet, ordered, ordered-task, or task-list line inserts the next list marker (`- `, `* `, `+ `, incremented `N. ` / `N. [ ] `, or unchecked `- [ ] `) and preserves indentation; pressing Enter on an empty list item removes its marker instead. JS chains Enter edits so rapid key presses do not read stale text.
+- ✓ **Toolbar list buttons on empty lines** — clicking Unordered list, Ordered list, or Task while the caret is on an empty editor line (including a new/blank note) inserts `- `, `1. `, or `- [ ] ` and places the caret after it.
 - ✓ **Markdown viewer task toggling** — preview-only `MarkdownEditor` instances can opt in with `AllowTaskToggle`; clicking a rendered task checkbox toggles the matching Markdown task (`[ ]`/`[x]`) and invokes `ContentChanged`. Read-only previews keep checkboxes disabled, and the JS helper disables them again when the flag turns off.
 - ✓ **Notes page wiring** — the note detail viewer toggles tasks for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot`, and refreshes the note list; the edit form’s split preview also toggles tasks in the draft.
 - ✓ **Shared editor scope** — continuation and viewer enhancements live in `DotNetCloud.UI.Shared` (`MarkdownTextFormatter`, `MarkdownEditor`, `markdown-editor.js`), so every consumer can use them.
-- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 351/351, `DotNetCloud.Modules.Notes.Tests` 167/167; `DotNetCloud.Modules.Notes` and `DotNetCloud.UI.Web` build clean.
+- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167; `DotNetCloud.Modules.Notes` and `DotNetCloud.UI.Web` build clean.
