@@ -207,6 +207,44 @@
   padding: 8px;
 }
 
+.calendar-holiday-section {
+  padding: 0 4px 8px;
+}
+
+.calendar-holiday-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-holiday-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.calendar-holiday-toggle:hover {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.calendar-holiday-toggle input {
+  margin: 0;
+  cursor: pointer;
+}
+
+.calendar-holiday-toggle span:last-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .calendar-actions {
   display: flex;
   flex-direction: column;

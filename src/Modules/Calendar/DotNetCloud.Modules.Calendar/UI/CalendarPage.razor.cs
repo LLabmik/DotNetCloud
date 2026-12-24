@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.DTOs;
+using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Calendar.Models;
 using DotNetCloud.Modules.Calendar.Services;
 using DotNetCloud.UI.Shared.Components.DataDisplay;
@@ -50,6 +51,16 @@ public partial class CalendarPage : ComponentBase
     private bool _contactSearchVisible;
     private int _contactSearchActiveIndex = -1;
     private CancellationTokenSource? _contactSearchCts;
+
+    // ── US holidays overlay state ──
+    private const string HolidaySettingsModule = "calendar";
+    private const string FederalHolidaysSettingKey = "us-federal-holidays";
+    private const string NationalObservancesSettingKey = "us-national-observances";
+    private bool _showUsFederalHolidays;
+    private bool _showUsNationalObservances;
+    private readonly HashSet<Guid> _holidayEventIds = [];
+    private int _calendarsReloadVersion;
+    private int _eventsReloadVersion;
 
     // ── Modal state ──
     private bool _showEventModal;
@@ -218,6 +229,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         await ResolveCurrentUserAsync();
+        await LoadHolidaySettingsAsync();
         await LoadOrganizationsAsync();
         await ReloadCalendarsAsync();
         await TryOpenEventFromQueryAsync();
@@ -342,23 +354,24 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private async Task ReloadCalendarsAsync()
     {
-        _calendars.Clear();
+        var version = ++_calendarsReloadVersion;
         var allCalendars = await ApiClient.ListCalendarsAsync();
 
-        // Filter by selected org (null = user-owned, specific GUID = org-owned)
-        if (_selectedOrgId is null)
+        // A newer reload started while we were waiting; drop this stale response.
+        if (version != _calendarsReloadVersion)
         {
-            // Show user-owned + shared calendars (org calendars excluded)
-            _calendars.AddRange(allCalendars.Where(c => c.OrganizationId is null));
-        }
-        else
-        {
-            // Show only calendars for the selected org
-            _calendars.AddRange(allCalendars.Where(c => c.OrganizationId == _selectedOrgId.Value));
+            return;
         }
 
+        // Filter by selected org (null = user-owned, specific GUID = org-owned)
+        var calendars = _selectedOrgId is null
+            // Show user-owned + shared calendars (org calendars excluded)
+            ? allCalendars.Where(c => c.OrganizationId is null).ToList()
+            // Show only calendars for the selected org
+            : allCalendars.Where(c => c.OrganizationId == _selectedOrgId.Value).ToList();
+
         // Auto-create a default "Personal" calendar on first access (user-owned only)
-        if (_calendars.Count == 0 && _selectedOrgId is null)
+        if (calendars.Count == 0 && _selectedOrgId is null)
         {
             var created = await ApiClient.CreateCalendarAsync(new CreateCalendarDto
             {
@@ -367,12 +380,19 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
                 Description = "Default personal calendar"
             });
 
+            if (version != _calendarsReloadVersion)
+            {
+                return;
+            }
+
             if (created is not null)
             {
-                _calendars.Add(created);
+                calendars.Add(created);
             }
         }
 
+        _calendars.Clear();
+        _calendars.AddRange(calendars);
         _selectedCalendar ??= _calendars.FirstOrDefault();
         if (_selectedCalendar is not null)
         {
@@ -382,15 +402,125 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private async Task ReloadEventsAsync()
     {
-        if (_selectedCalendar is null)
+        var version = ++_eventsReloadVersion;
+
+        var loaded = new List<CalendarEventDto>();
+        if (_selectedCalendar is not null)
         {
-            _events.Clear();
+            var (startUtc, endUtc) = GetRange();
+            loaded.AddRange(await ApiClient.ListEventsAsync(_selectedCalendar.Id, startUtc, endUtc));
+        }
+
+        // A newer reload started while we were waiting; drop this stale response.
+        if (version != _eventsReloadVersion)
+        {
             return;
         }
 
-        var (startUtc, endUtc) = GetRange();
         _events.Clear();
-        _events.AddRange(await ApiClient.ListEventsAsync(_selectedCalendar.Id, startUtc, endUtc));
+        _holidayEventIds.Clear();
+        _events.AddRange(loaded);
+        AppendHolidayEvents();
+    }
+
+    private async Task LoadHolidaySettingsAsync()
+    {
+        if (!_currentUserId.HasValue)
+        {
+            return;
+        }
+
+        try
+        {
+            var federal = await UserSettingsService.GetSettingAsync(
+                _currentUserId.Value, HolidaySettingsModule, FederalHolidaysSettingKey);
+            var observances = await UserSettingsService.GetSettingAsync(
+                _currentUserId.Value, HolidaySettingsModule, NationalObservancesSettingKey);
+            _showUsFederalHolidays = federal?.Value == "true";
+            _showUsNationalObservances = observances?.Value == "true";
+        }
+        catch
+        {
+            // Non-critical: default to holidays hidden.
+        }
+    }
+
+    private async Task OnHolidaySettingsChangedAsync()
+    {
+        if (_currentUserId.HasValue)
+        {
+            try
+            {
+                await UserSettingsService.UpsertSettingAsync(
+                    _currentUserId.Value, HolidaySettingsModule, FederalHolidaysSettingKey,
+                    new UpsertUserSettingDto
+                    {
+                        Value = _showUsFederalHolidays ? "true" : "false",
+                        Description = "Show US federal holidays on the calendar"
+                    });
+                await UserSettingsService.UpsertSettingAsync(
+                    _currentUserId.Value, HolidaySettingsModule, NationalObservancesSettingKey,
+                    new UpsertUserSettingDto
+                    {
+                        Value = _showUsNationalObservances ? "true" : "false",
+                        Description = "Show US national observances on the calendar"
+                    });
+            }
+            catch
+            {
+                // Non-critical: keep the in-memory toggle for this session.
+            }
+        }
+
+        await ReloadEventsAsync();
+    }
+
+    private void AppendHolidayEvents()
+    {
+        if (!_showUsFederalHolidays && !_showUsNationalObservances)
+        {
+            return;
+        }
+
+        var (from, to) = GetHolidayLocalDateRange();
+        var timestampUtc = DateTime.UtcNow;
+        foreach (var occurrence in UsHolidayCatalog.GetOccurrences(
+                     _showUsFederalHolidays,
+                     _showUsNationalObservances,
+                     DateOnly.FromDateTime(from),
+                     DateOnly.FromDateTime(to)))
+        {
+            var startUtc = TimeProvider.ToUtc(occurrence.Date.ToDateTime(TimeOnly.MinValue));
+            var dto = UsHolidayCatalog.CreateEvent(
+                occurrence,
+                _selectedCalendar?.Id ?? Guid.Empty,
+                _currentUserId ?? Guid.Empty,
+                startUtc,
+                timestampUtc);
+            _holidayEventIds.Add(dto.Id);
+            _events.Add(dto);
+        }
+    }
+
+    private (DateTime from, DateTime to) GetHolidayLocalDateRange()
+    {
+        switch (_activeView)
+        {
+            case "month":
+            {
+                var days = GetMonthGridDays();
+                return (days[0], days[^1]);
+            }
+            case "week":
+            {
+                var days = GetWeekDays();
+                return (days[0], days[^1]);
+            }
+            case "day":
+                return (_anchorDate.Date, _anchorDate.Date);
+            default:
+                return (_anchorDate.Date, _anchorDate.Date.AddDays(30));
+        }
     }
 
     private (DateTime startUtc, DateTime endUtc) GetRange()
@@ -542,8 +672,26 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private void BeginEditEvent(CalendarEventDto dto)
     {
+        // Built-in US holidays are a read-only overlay, not user events.
+        if (_holidayEventIds.Contains(dto.Id))
+        {
+            return;
+        }
+
         _eventEditor = EventEditorModel.From(dto, TimeProvider);
         _showEventModal = true;
+    }
+
+    private void DayDetailEventClicked(CalendarEventDto dto)
+    {
+        if (_holidayEventIds.Contains(dto.Id))
+        {
+            // Keep the day list open for read-only holidays.
+            return;
+        }
+
+        CloseDayModal();
+        BeginEditEvent(dto);
     }
 
     private async Task SaveEventAsync()
