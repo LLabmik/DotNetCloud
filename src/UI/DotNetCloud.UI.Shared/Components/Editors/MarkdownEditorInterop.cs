@@ -16,11 +16,23 @@ public static class MarkdownEditorInterop
     /// <summary>Method writing formatted text back and restoring the selection.</summary>
     public const string WriteStateMethod = "writeState";
 
+    /// <summary>Method wiring the textarea's Enter key to the editor's list continuation.</summary>
+    public const string AttachEnterHandlerMethod = "attachEnterHandler";
+
+    /// <summary>Method toggling whether rendered task-list checkboxes are clickable in the preview.</summary>
+    public const string SetTaskCheckboxesInteractiveMethod = "setTaskCheckboxesInteractive";
+
     /// <summary>Fully qualified identifier of <see cref="ReadStateMethod"/>.</summary>
     public const string ReadState = $"{JsObject}.{ReadStateMethod}";
 
     /// <summary>Fully qualified identifier of <see cref="WriteStateMethod"/>.</summary>
     public const string WriteState = $"{JsObject}.{WriteStateMethod}";
+
+    /// <summary>Fully qualified identifier of <see cref="AttachEnterHandlerMethod"/>.</summary>
+    public const string AttachEnterHandler = $"{JsObject}.{AttachEnterHandlerMethod}";
+
+    /// <summary>Fully qualified identifier of <see cref="SetTaskCheckboxesInteractiveMethod"/>.</summary>
+    public const string SetTaskCheckboxesInteractive = $"{JsObject}.{SetTaskCheckboxesInteractiveMethod}";
 }
 
 /// <summary>

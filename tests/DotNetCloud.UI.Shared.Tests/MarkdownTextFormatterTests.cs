@@ -435,6 +435,264 @@ public sealed class MarkdownTextFormatterTests
         Assert.AreEqual(new MarkdownTextRange(3, 3), result.Selection);
     }
 
+    // ─── InsertNewLine (list / task-list continuation) ─────────────────
+
+    [TestMethod]
+    public void InsertNewLine_UnorderedListLine_ContinuesTheBullet()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- apple", new MarkdownTextRange(7, 7));
+
+        Assert.AreEqual("- apple\n- ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(10, 10), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_AsteriskAndPlusBullets_PreserveTheMarker()
+    {
+        var asterisk = MarkdownTextFormatter.InsertNewLine("* apple", new MarkdownTextRange(7, 7));
+        var plus = MarkdownTextFormatter.InsertNewLine("+ apple", new MarkdownTextRange(7, 7));
+
+        Assert.AreEqual("* apple\n* ", asterisk.Value);
+        Assert.AreEqual("+ apple\n+ ", plus.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_NestedListItem_PreservesIndentation()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("  - apple", new MarkdownTextRange(9, 9));
+
+        Assert.AreEqual("  - apple\n  - ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedListLine_IncrementsTheNumber()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("1. apple", new MarkdownTextRange(8, 8));
+
+        Assert.AreEqual("1. apple\n2. ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(12, 12), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedListLineAtNine_ContinuesAtTen()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("9. apple", new MarkdownTextRange(8, 8));
+
+        Assert.AreEqual("9. apple\n10. ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedListWithParenthesis_PreservesDelimiter()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("3) apple", new MarkdownTextRange(8, 8));
+
+        Assert.AreEqual("3) apple\n4) ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_UncheckedTaskLine_ContinuesAsUncheckedTask()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- [ ] todo", new MarkdownTextRange(10, 10));
+
+        Assert.AreEqual("- [ ] todo\n- [ ] ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(17, 17), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_CheckedTaskLine_ContinuesAsUncheckedTask()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- [x] done", new MarkdownTextRange(10, 10));
+
+        Assert.AreEqual("- [x] done\n- [ ] ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_NestedTaskLine_PreservesIndentation()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("  - [x] lost", new MarkdownTextRange(12, 12));
+
+        Assert.AreEqual("  - [x] lost\n  - [ ] ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedTaskLine_ContinuesAsNextUncheckedTask()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("1. [ ] first", new MarkdownTextRange(12, 12));
+
+        Assert.AreEqual("1. [ ] first\n2. [ ] ", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(20, 20), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedCheckedTaskLine_ContinuesAsUncheckedTask()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("1. [x] done", new MarkdownTextRange(11, 11));
+
+        Assert.AreEqual("1. [x] done\n2. [ ] ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_OrderedTaskWithParenthesis_PreservesDelimiter()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("3) [ ] task", new MarkdownTextRange(11, 11));
+
+        Assert.AreEqual("3) [ ] task\n4) [ ] ", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_EmptyOrderedTaskLine_RemovesTheTaskMarker()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("1. [ ] ", new MarkdownTextRange(7, 7));
+
+        Assert.AreEqual(string.Empty, result.Value);
+        Assert.AreEqual(new MarkdownTextRange(0, 0), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_EmptyListLine_RemovesTheMarkerInsteadOfContinuing()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- apple\n- ", new MarkdownTextRange(10, 10));
+
+        Assert.AreEqual("- apple\n", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(8, 8), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_EmptyTaskLine_RemovesTheTaskMarker()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- [ ] ", new MarkdownTextRange(6, 6));
+
+        Assert.AreEqual(string.Empty, result.Value);
+        Assert.AreEqual(new MarkdownTextRange(0, 0), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_PlainLine_InsertsPlainNewLine()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("hello", new MarkdownTextRange(5, 5));
+
+        Assert.AreEqual("hello\n", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(6, 6), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_TextHighlighted_ReplacesSelectionWithNewLine()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("hello world", new MarkdownTextRange(5, 11));
+
+        Assert.AreEqual("hello\n", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(6, 6), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_CaretInMiddleOfListItem_SplitsItemWithContinuation()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- helloworld", new MarkdownTextRange(7, 7));
+
+        Assert.AreEqual("- hello\n- world", result.Value);
+        Assert.AreEqual(new MarkdownTextRange(10, 10), result.Selection);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_CaretBeforeListMarker_InsertsPlainNewLine()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("- item", new MarkdownTextRange(0, 0));
+
+        Assert.AreEqual("\n- item", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_BulletWithoutSpace_DoesNotContinue()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("-item", new MarkdownTextRange(5, 5));
+
+        Assert.AreEqual("-item\n", result.Value);
+    }
+
+    [TestMethod]
+    public void InsertNewLine_ListLineAfterPlainLine_ContinuesTheCurrentLine()
+    {
+        var result = MarkdownTextFormatter.InsertNewLine("intro\n- item", new MarkdownTextRange(12, 12));
+
+        Assert.AreEqual("intro\n- item\n- ", result.Value);
+    }
+
+    // ─── SetTaskChecked (viewer task checkbox clicks) ──────────────────
+
+    [TestMethod]
+    public void SetTaskChecked_UncheckedTask_MarksItChecked()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [ ] Todo", 0, true);
+
+        Assert.AreEqual("- [x] Todo", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_CheckedTask_MarksItUnchecked()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [x] Done", 0, false);
+
+        Assert.AreEqual("- [ ] Done", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_SecondTask_TogglesOnlyThatTask()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [ ] A\n- [x] B\n- [ ] C", 1, false);
+
+        Assert.AreEqual("- [ ] A\n- [ ] B\n- [ ] C", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_TaskInsideBlockquote_TogglesIt()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("> - [ ] Quoted", 0, true);
+
+        Assert.AreEqual("> - [x] Quoted", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_TaskSyntaxInsideCodeFence_IsNotCounted()
+    {
+        var markdown = "```\n- [ ] not a task\n```\n- [ ] real";
+
+        var result = MarkdownTextFormatter.SetTaskChecked(markdown, 0, true);
+
+        Assert.AreEqual("```\n- [ ] not a task\n```\n- [x] real", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_UppercaseX_UnchecksIt()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [X] Done", 0, false);
+
+        Assert.AreEqual("- [ ] Done", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_OrderedTaskList_TogglesIt()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("1. [ ] first", 0, true);
+
+        Assert.AreEqual("1. [x] first", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_IndexOutOfRange_ReturnsOriginalText()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [ ] Todo", 4, true);
+
+        Assert.AreEqual("- [ ] Todo", result);
+    }
+
+    [TestMethod]
+    public void SetTaskChecked_StateAlreadyMatches_ReturnsOriginalText()
+    {
+        var result = MarkdownTextFormatter.SetTaskChecked("- [x] Done", 0, true);
+
+        Assert.AreEqual("- [x] Done", result);
+    }
+
     // ─── Range clamping ────────────────────────────────────────────────
 
     [TestMethod]

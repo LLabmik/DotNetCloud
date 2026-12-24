@@ -1,4 +1,8 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
+using Markdig;
+using Markdig.Extensions.TaskLists;
+using Markdig.Syntax;
 
 namespace DotNetCloud.UI.Shared.Components.Editors;
 
@@ -54,6 +58,32 @@ public static class MarkdownTextFormatter
 
     /// <summary>Matches the marker the list action writes, so numbering can be re-applied or removed.</summary>
     private static readonly Regex OrderedListPattern = new(@"^[ \t]*\d+\.[ \t]+", RegexOptions.Compiled);
+
+    /// <summary>Matches a Markdown task-list item at the start of a line.</summary>
+    private static readonly Regex TaskListLinePattern = new(
+        @"^(?<indent>[ \t]*)(?<bullet>[-*+])(?<gap>[ \t]+)\[(?<mark>[ xX])\](?:(?<tail>[ \t]+)|(?=$|\r))",
+        RegexOptions.Compiled);
+
+    /// <summary>Matches a Markdown ordered task-list item at the start of a line.</summary>
+    private static readonly Regex OrderedTaskListLinePattern = new(
+        @"^(?<indent>[ \t]*)(?<number>\d+)(?<delimiter>[.)])(?<spaces>[ \t]+)\[(?<mark>[ xX])\](?:(?<tail>[ \t]+)|(?=$|\r))",
+        RegexOptions.Compiled);
+
+    /// <summary>Matches a Markdown ordered-list item at the start of a line.</summary>
+    private static readonly Regex OrderedListLinePattern = new(
+        @"^(?<indent>[ \t]*)(?<number>\d+)(?<delimiter>[.)])(?<spaces>[ \t]+)",
+        RegexOptions.Compiled);
+
+    /// <summary>Matches a Markdown unordered-list item at the start of a line.</summary>
+    private static readonly Regex UnorderedListLinePattern = new(
+        @"^(?<indent>[ \t]*)(?<bullet>[-*+])(?<spaces>[ \t]+)",
+        RegexOptions.Compiled);
+
+    /// <summary>Pipeline used to locate task-list markers exactly as the renderer sees them.</summary>
+    private static readonly MarkdownPipeline TaskListPipeline = new MarkdownPipelineBuilder()
+        .UseAdvancedExtensions()
+        .UseTaskLists()
+        .Build();
 
     /// <summary>
     /// Wraps the highlighted text with <paramref name="prefix"/>/<paramref name="suffix"/>, or
@@ -417,6 +447,175 @@ public static class MarkdownTextFormatter
         }
 
         return ReplaceBlock(value, block, string.Join('\n', updated));
+    }
+
+    /// <summary>
+    /// Inserts a newline at the caret and continues an active Markdown list, task list or ordered
+    /// list on the new line. Pressing Enter on an empty list item removes its marker instead.
+    /// </summary>
+    /// <param name="value">The current text.</param>
+    /// <param name="selection">The current selection.</param>
+    /// <returns>The new text and the caret position on the new line.</returns>
+    public static MarkdownEditorEdit InsertNewLine(string value, MarkdownTextRange selection)
+    {
+        value ??= string.Empty;
+        var range = selection.Clamp(value.Length);
+
+        if (!range.IsCollapsed)
+        {
+            var replaced = string.Concat(value.AsSpan(0, range.Start), "\n", value.AsSpan(range.End));
+            return new MarkdownEditorEdit(replaced, new MarkdownTextRange(range.Start + 1, range.Start + 1));
+        }
+
+        var caret = range.Start;
+        var lineStart = caret == 0 ? 0 : value.LastIndexOf('\n', caret - 1) + 1;
+        var lineEnd = value.IndexOf('\n', caret);
+        if (lineEnd < 0)
+        {
+            lineEnd = value.Length;
+        }
+
+        var line = value[lineStart..lineEnd];
+        if (line.EndsWith('\r'))
+        {
+            line = line[..^1];
+        }
+
+        if (TryGetListContinuation(line, out var markerLength, out var continuation)
+            && caret - lineStart >= markerLength)
+        {
+            if (string.IsNullOrWhiteSpace(line[markerLength..]))
+            {
+                var withoutLine = string.Concat(value.AsSpan(0, lineStart), value.AsSpan(lineEnd));
+                return new MarkdownEditorEdit(withoutLine, new MarkdownTextRange(lineStart, lineStart));
+            }
+
+            var inserted = "\n" + continuation;
+            var newValue = string.Concat(value.AsSpan(0, caret), inserted, value.AsSpan(caret));
+            var newCaret = caret + inserted.Length;
+            return new MarkdownEditorEdit(newValue, new MarkdownTextRange(newCaret, newCaret));
+        }
+
+        var plain = string.Concat(value.AsSpan(0, caret), "\n", value.AsSpan(caret));
+        return new MarkdownEditorEdit(plain, new MarkdownTextRange(caret + 1, caret + 1));
+    }
+
+    /// <summary>
+    /// Sets the checked state of the task-list item at <paramref name="taskIndex"/> (in document
+    /// order, matching the rendered checkboxes) and returns the updated Markdown.
+    /// </summary>
+    /// <param name="value">The Markdown text.</param>
+    /// <param name="taskIndex">Zero-based task-list item index in document order.</param>
+    /// <param name="isChecked">The new checked state.</param>
+    /// <returns>The updated Markdown, or the original text when the index or state does not change.</returns>
+    public static string SetTaskChecked(string value, int taskIndex, bool isChecked)
+    {
+        value ??= string.Empty;
+        if (value.Length == 0 || taskIndex < 0)
+        {
+            return value;
+        }
+
+        var document = Markdown.Parse(value, TaskListPipeline);
+        var currentIndex = 0;
+        foreach (var task in document.Descendants<TaskList>())
+        {
+            if (currentIndex++ != taskIndex)
+            {
+                continue;
+            }
+
+            if (task.Checked == isChecked)
+            {
+                return value;
+            }
+
+            var span = task.Span;
+            var marker = span.Start + 1;
+            if (span.Start < 0
+                || span.End >= value.Length
+                || marker >= value.Length
+                || span.End - span.Start < 2
+                || value[span.Start] != '['
+                || value[span.End] != ']')
+            {
+                return value;
+            }
+
+            var chars = value.ToCharArray();
+            chars[marker] = isChecked ? 'x' : ' ';
+            return new string(chars);
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Returns the prefix to repeat on the next line when <paramref name="line"/> is a list or
+    /// task-list item, together with the length of the marker it matched.
+    /// </summary>
+    private static bool TryGetListContinuation(string line, out int markerLength, out string continuation)
+    {
+        markerLength = 0;
+        continuation = string.Empty;
+
+        var task = TaskListLinePattern.Match(line);
+        if (task.Success)
+        {
+            markerLength = task.Length;
+            var tail = task.Groups["tail"].Success ? task.Groups["tail"].Value : " ";
+            continuation = string.Concat(
+                task.Groups["indent"].Value,
+                task.Groups["bullet"].Value,
+                task.Groups["gap"].Value,
+                "[ ]",
+                tail);
+            return true;
+        }
+
+        var orderedTask = OrderedTaskListLinePattern.Match(line);
+        if (orderedTask.Success
+            && int.TryParse(orderedTask.Groups["number"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var taskNumber)
+            && taskNumber < int.MaxValue)
+        {
+            markerLength = orderedTask.Length;
+            var tail = orderedTask.Groups["tail"].Success ? orderedTask.Groups["tail"].Value : " ";
+            continuation = string.Concat(
+                orderedTask.Groups["indent"].Value,
+                (taskNumber + 1).ToString(CultureInfo.InvariantCulture),
+                orderedTask.Groups["delimiter"].Value,
+                orderedTask.Groups["spaces"].Value,
+                "[ ]",
+                tail);
+            return true;
+        }
+
+        var ordered = OrderedListLinePattern.Match(line);
+        if (ordered.Success
+            && int.TryParse(ordered.Groups["number"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            && number < int.MaxValue)
+        {
+            markerLength = ordered.Length;
+            continuation = string.Concat(
+                ordered.Groups["indent"].Value,
+                (number + 1).ToString(CultureInfo.InvariantCulture),
+                ordered.Groups["delimiter"].Value,
+                ordered.Groups["spaces"].Value);
+            return true;
+        }
+
+        var unordered = UnorderedListLinePattern.Match(line);
+        if (unordered.Success)
+        {
+            markerLength = unordered.Length;
+            continuation = string.Concat(
+                unordered.Groups["indent"].Value,
+                unordered.Groups["bullet"].Value,
+                unordered.Groups["spaces"].Value);
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
