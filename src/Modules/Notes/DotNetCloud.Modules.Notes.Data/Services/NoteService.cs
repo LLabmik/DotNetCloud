@@ -218,15 +218,19 @@ public sealed class NoteService : INoteService
                 $"Version conflict: expected {dto.ExpectedVersion.Value}, actual {note.Version}.");
         }
 
-        // Save a version snapshot before updating
-        _db.NoteVersions.Add(new NoteVersion
+        // Save a version snapshot before updating, unless this is a lightweight update
+        // such as a task-list checkbox toggle.
+        if (!dto.SkipVersionSnapshot)
         {
-            NoteId = note.Id,
-            VersionNumber = note.Version,
-            Title = note.Title,
-            Content = note.Content,
-            EditedByUserId = caller.UserId
-        });
+            _db.NoteVersions.Add(new NoteVersion
+            {
+                NoteId = note.Id,
+                VersionNumber = note.Version,
+                Title = note.Title,
+                Content = note.Content,
+                EditedByUserId = caller.UserId
+            });
+        }
 
         // Apply partial updates.
         // Folder moves: an explicit folder wins; otherwise ClearFolder unfiles the note.

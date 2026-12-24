@@ -48,10 +48,26 @@ public sealed class MarkdownEditorInteropTests
         Assert.AreNotEqual(ReadStateIdentifier(), WriteStateIdentifier());
     }
 
+    [TestMethod]
+    public void AttachEnterHandler_IsTheEnterHandlerMethodOfTheGlobalHelper()
+    {
+        Assert.AreEqual("dotnetcloudMarkdownEditor.attachEnterHandler", AttachEnterHandlerIdentifier());
+    }
+
+    [TestMethod]
+    public void SetTaskCheckboxesInteractive_IsTheTaskCheckboxMethodOfTheGlobalHelper()
+    {
+        Assert.AreEqual("dotnetcloudMarkdownEditor.setTaskCheckboxesInteractive", SetTaskCheckboxesInteractiveIdentifier());
+    }
+
     // Read through a call so the assertions are not compile-time constants the analyzers can fold.
     private static string ReadStateIdentifier() => MarkdownEditorInterop.ReadState;
 
     private static string WriteStateIdentifier() => MarkdownEditorInterop.WriteState;
+
+    private static string AttachEnterHandlerIdentifier() => MarkdownEditorInterop.AttachEnterHandler;
+
+    private static string SetTaskCheckboxesInteractiveIdentifier() => MarkdownEditorInterop.SetTaskCheckboxesInteractive;
 
     [TestMethod]
     public void MethodNames_AreDistinctAndNonEmpty()
@@ -93,5 +109,17 @@ public sealed class MarkdownEditorInteropTests
 
         var attribute = property.GetCustomAttribute<Microsoft.AspNetCore.Components.ParameterAttribute>();
         Assert.IsNotNull(attribute, "FillHeight must stay a [Parameter] so pages can set it.");
+    }
+
+    [TestMethod]
+    public void MarkdownEditor_ExposesAllowTaskToggleParameter()
+    {
+        var property = typeof(MarkdownEditor).GetProperty("AllowTaskToggle", BindingFlags.Public | BindingFlags.Instance);
+
+        Assert.IsNotNull(property, "MarkdownEditor no longer exposes the AllowTaskToggle parameter.");
+        Assert.AreEqual(typeof(bool), property!.PropertyType);
+
+        var attribute = property.GetCustomAttribute<Microsoft.AspNetCore.Components.ParameterAttribute>();
+        Assert.IsNotNull(attribute, "AllowTaskToggle must stay a [Parameter] so viewers can opt in.");
     }
 }

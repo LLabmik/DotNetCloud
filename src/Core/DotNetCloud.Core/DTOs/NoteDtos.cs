@@ -335,6 +335,12 @@ public sealed record UpdateNoteDto
     /// Expected version for optimistic concurrency. Null skips the check.
     /// </summary>
     public int? ExpectedVersion { get; init; }
+
+    /// <summary>
+    /// When true, the update does not add a version-history snapshot. Intended for lightweight,
+    /// high-frequency content updates such as task-list checkbox toggles.
+    /// </summary>
+    public bool SkipVersionSnapshot { get; init; }
 }
 
 /// <summary>
