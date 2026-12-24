@@ -9,6 +9,7 @@
 @using DotNetCloud.UI.Shared.Components.Dialogs
 @using DotNetCloud.UI.Shared.Services
 @inject ICalendarApiClient ApiClient
+@inject DotNetCloud.Core.Services.IUserSettingsService UserSettingsService
 @inject IOrganizationDirectory OrgDirectory
 @inject IUserDirectory UserDirectory
 @inject ITeamDirectory TeamDirectory
@@ -87,6 +88,27 @@
                 </button>
             }
         </div>
+
+        @if (!_sidebarCollapsed)
+        {
+            <div class="calendar-holiday-section">
+                <div class="calendar-list-heading">Holidays</div>
+                <div class="calendar-holiday-list">
+                    <label class="calendar-holiday-toggle" title="Show US federal holidays">
+                        <input type="checkbox" @bind="_showUsFederalHolidays"
+                               @bind:after="OnHolidaySettingsChangedAsync" />
+                        <span class="calendar-dot" style="background:@UsHolidayCatalog.FederalHolidayColor"></span>
+                        <span>US Federal Holidays</span>
+                    </label>
+                    <label class="calendar-holiday-toggle" title="Show US national observances">
+                        <input type="checkbox" @bind="_showUsNationalObservances"
+                               @bind:after="OnHolidaySettingsChangedAsync" />
+                        <span class="calendar-dot" style="background:@UsHolidayCatalog.NationalObservanceColor"></span>
+                        <span>National Observances</span>
+                    </label>
+                </div>
+            </div>
+        }
 
         @if (!_sidebarCollapsed && _calendars.Count == 0 && _selectedOrgId.HasValue)
         {
@@ -616,7 +638,7 @@
                                 @foreach (var evt in _dayModalEvents.OrderBy(e => e.IsAllDay ? 0 : 1).ThenBy(e => e.StartUtc))
                                 {
                                     <div class="calendar-day-detail-event" style="border-left-color: @(GetEventColor(evt))"
-                                         @onclick="() => { CloseDayModal(); BeginEditEvent(evt); }">
+                                         @onclick="() => DayDetailEventClicked(evt)">
                                         <div class="calendar-day-detail-time">
                                             @if (evt.IsAllDay)
                                             {
