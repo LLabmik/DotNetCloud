@@ -100,6 +100,17 @@ public class EmailUiAssetsTests
     }
 
     [TestMethod]
+    public void SoundScript_UnlocksTheSharedAudioElementOnFirstInteraction()
+    {
+        var script = ReadUiFile("js/email-sound.js");
+
+        StringAssert.Contains(script, "pointerdown", "the sound must unlock on the first pointer gesture inside the frame");
+        StringAssert.Contains(script, "keydown", "keyboard interaction counts as a gesture too");
+        StringAssert.Contains(script, "sounds/email_received.mp3", "the chime asset stays a relative path under the module prefix");
+        StringAssert.Contains(script, "playNewMail", "the Blazor side calls dotnetcloudEmailSound.playNewMail");
+    }
+
+    [TestMethod]
     public void WidgetPage_ExistsAtThePathTheManifestDeclares()
     {
         var manifest = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "manifest.json"));

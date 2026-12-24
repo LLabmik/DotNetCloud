@@ -25,6 +25,7 @@ public class EmailController : EmailControllerBase
     private readonly IEnumerable<IEmailProvider> _providers;
     private readonly EmailDbContext _db;
     private readonly ILogger<EmailController> _logger;
+    private readonly IIdleWatchRegistry? _idleWatcher;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="EmailController"/> class.
@@ -38,7 +39,8 @@ public class EmailController : EmailControllerBase
         IFileValidationService fileValidation,
         IEnumerable<IEmailProvider> providers,
         EmailDbContext db,
-        ILogger<EmailController> logger)
+        ILogger<EmailController> logger,
+        IIdleWatchRegistry? idleWatcher = null)
     {
         _accountService = accountService;
         _ruleService = ruleService;
@@ -49,6 +51,7 @@ public class EmailController : EmailControllerBase
         _providers = providers;
         _db = db;
         _logger = logger;
+        _idleWatcher = idleWatcher;
     }
 
     // ── Accounts ───────────────────────────────────────────
@@ -61,7 +64,8 @@ public class EmailController : EmailControllerBase
         {
             var caller = GetAuthenticatedCaller();
             var accounts = await _accountService.ListAsync(caller);
-            return Ok(Envelope(accounts));
+            var response = accounts.Select(WithIdleState).ToList();
+            return Ok(Envelope(response));
         }
         catch (ValidationException ex)
         {
@@ -79,13 +83,35 @@ public class EmailController : EmailControllerBase
             var account = await _accountService.GetAsync(id, caller);
             if (account is null)
                 return NotFound(ErrorEnvelope(ErrorCodes.EmailAccountNotFound, "Email account not found."));
-            return Ok(Envelope(account));
+            return Ok(Envelope(WithIdleState(account)));
         }
         catch (ValidationException ex)
         {
             return BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
         }
     }
+
+    /// <summary>
+    /// Copies the account with its live IDLE-watch state. The flag is runtime state (which server
+    /// is being pushed over IDLE right now), not a stored column, so it is filled in per response.
+    /// </summary>
+    private EmailAccount WithIdleState(EmailAccount account) => new()
+    {
+        Id = account.Id,
+        OwnerId = account.OwnerId,
+        ProviderType = account.ProviderType,
+        DisplayName = account.DisplayName,
+        EmailAddress = account.EmailAddress,
+        EncryptedCredentialBlob = account.EncryptedCredentialBlob,
+        SyncStateJson = account.SyncStateJson,
+        IsEnabled = account.IsEnabled,
+        IsDeleted = account.IsDeleted,
+        DeletedAt = account.DeletedAt,
+        CreatedAt = account.CreatedAt,
+        UpdatedAt = account.UpdatedAt,
+        IsIdleWatched = _idleWatcher?.IsWatching(account.Id) ?? false,
+        Mailboxes = account.Mailboxes,
+    };
 
     /// <summary>Creates a new email account.</summary>
     [HttpPost("accounts")]

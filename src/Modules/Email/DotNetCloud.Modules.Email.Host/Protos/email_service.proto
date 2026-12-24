@@ -33,6 +33,9 @@ service EmailService {
   // Reports the accounts the core should ask this module to sync now. The module owns which
   // accounts exist and what "due" means; the core owns who the sync runs as.
   rpc ListSyncCandidates (ListSyncCandidatesRequest) returns (ListSyncCandidatesResponse);
+  // Watches for new mail the module noticed over an IMAP IDLE connection. The notification is a
+  // hint only: the core still vouches for the owner and invokes TriggerSync itself.
+  rpc WatchNewMail (WatchNewMailRequest) returns (stream NewMailNotification);
 
   // Rules
   rpc ListRules (ListRulesRequest) returns (ListRulesResponse);
@@ -277,6 +280,16 @@ message SyncCandidate {
   string user_id = 2;
   // UTC timestamp of the last successful sync, or empty when the account has never synced.
   string last_synced_at = 3;
+}
+
+message WatchNewMailRequest {
+}
+
+// One account whose IMAP server announced a new message while the module was in IDLE.
+message NewMailNotification {
+  string account_id = 1;
+  string user_id = 2;
+  string mailbox = 3;
 }
 
 // --- Rule Messages ---

@@ -25,6 +25,23 @@
 > `Core.Server.Tests` proxy/scheduler **97**. Email **1.2.7** packed/signed with `store-2027`,
 > published to modules.dotnetcloud.net (live index/package/signature hashes verified) and installed
 > (`1.2.4 → 1.2.7`); core deployed (`--force --verify` 10/10) and live startup sync verified.
+> **Follow-up 1.2.8 (`fix/email-sync2`):** the UI's 30 s poll now starts a background sync when
+> the open account's newest mailbox sync is older than `SyncIfStaleAfter` (default 1 min), so new
+> mail arrives without pressing **Sync now**; a thread reload that brings new mail chimes too
+> (manual sync, poll-driven sync, reopening a folder); the Help page shows the module version
+> (`api/info` reads the manifest). Email **133** tests; 1.2.8 published and installed.
+> **IMAP IDLE, Email 1.2.9:** `ImapIdleWatcher` keeps an IDLE connection per IMAP account, watches
+> INBOX and pushes new-mail hints over the `WatchNewMail` gRPC stream; the core vouches for the
+> owner and runs the sync. IDLE-watched accounts are no longer polled (15-minute safety pass and a
+> pending-notification fallback only), the UI's poll-sync skips them, and servers without IDLE keep
+> polling (60 s cadence configured on the instance). Email **141** tests; 1.2.9 published and
+> installed; live IDLE listener confirmed.
+> **Email 1.2.10:** the open frame re-reads the local folder every 5 s instead of 30 s, so an
+> IDLE-synced message appears without pressing **Sync now**. Email **142** tests; 1.2.10
+> published and installed. **Email 1.2.11:** the new-mail chime now plays with no prior click in
+> the frame — `ModuleAppHost` delegates `allow="autoplay"` to the sandboxed iframe and
+> `email-sound.js` unlocks the audio element muted on the first pointer/key gesture. Email
+> **143** tests; 1.2.11 published and installed, core deployed.
 
 > **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **Admin module store page now lists the
 > published catalogue.** The live store, its signature (`store-2027`) and the server config were healthy;

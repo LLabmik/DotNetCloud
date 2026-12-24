@@ -92,64 +92,169 @@ internal sealed class EmailSyncScheduler : BackgroundService
             return;
         }
 
-        // Check the module every second so a start or restart is noticed immediately; the sync
-        // cycle itself still runs at most once per ScanInterval unless the module just started.
-        using var stateTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        var wasRunning = false;
-        var syncAllPending = true;
-        var nextAttemptAt = DateTime.UtcNow;
+        // The module pushes new mail it noticed over IMAP IDLE; the poll loop below stays for
+        // servers without IDLE (and as a slow safety pass for watched accounts).
+        var watchTask = WatchNewMailAsync(stoppingToken);
 
-        do
+        try
         {
-            // A module that is not running (starting, restarting or stopped) must not be called,
-            // and its start is the moment to sync every account instead of waiting for MinAge.
-            var isRunning = _supervisor?.IsModuleRunning(ModuleId) ?? true;
-            if (!isRunning)
+            // Check the module every second so a start or restart is noticed immediately; the
+            // sync cycle itself still runs at most once per ScanInterval unless the module just
+            // started.
+            using var stateTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            var wasRunning = false;
+            var syncAllPending = true;
+            var nextAttemptAt = DateTime.UtcNow;
+
+            do
             {
-                wasRunning = false;
-                syncAllPending = true;
-                continue;
+                // A module that is not running (starting, restarting or stopped) must not be called,
+                // and its start is the moment to sync every account instead of waiting for MinAge.
+                var isRunning = _supervisor?.IsModuleRunning(ModuleId) ?? true;
+                if (!isRunning)
+                {
+                    wasRunning = false;
+                    syncAllPending = true;
+                    continue;
+                }
+
+                if (!wasRunning)
+                {
+                    wasRunning = true;
+                    syncAllPending = true;
+                    nextAttemptAt = DateTime.UtcNow;
+                }
+
+                if (DateTime.UtcNow < nextAttemptAt)
+                    continue;
+
+                var moduleReached = false;
+                var cycleFailed = false;
+                try
+                {
+                    await _tracker.RunTrackedAsync(
+                        ServiceName,
+                        async () =>
+                        {
+                            moduleReached = await RunCycleAsync(stoppingToken, syncAllAccounts: syncAllPending)
+                                .ConfigureAwait(false);
+                        }).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "EmailSyncScheduler cycle failed");
+                    cycleFailed = true;
+                }
+
+                (syncAllPending, nextAttemptAt) = NextSchedule(
+                    syncAllPending, moduleReached, cycleFailed, DateTime.UtcNow,
+                    _options.ScanInterval, RetryDelay);
             }
-
-            if (!wasRunning)
-            {
-                wasRunning = true;
-                syncAllPending = true;
-                nextAttemptAt = DateTime.UtcNow;
-            }
-
-            if (DateTime.UtcNow < nextAttemptAt)
-                continue;
-
-            var moduleReached = false;
-            var cycleFailed = false;
+            while (await WaitForNextTickAsync(stateTimer, stoppingToken));
+        }
+        finally
+        {
             try
             {
-                await _tracker.RunTrackedAsync(
-                    ServiceName,
-                    async () =>
+                await watchTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopping.
+            }
+        }
+
+        _logger.LogInformation("EmailSyncScheduler stopped");
+    }
+
+    /// <summary>
+    /// Consumes the Email module's IDLE new-mail stream: verifies the owner, mints an assertion and
+    /// invokes the sync immediately instead of waiting for the next poll.
+    /// </summary>
+    /// <remarks>
+    /// The stream is a hint, never an authorisation: the module names the account and owner, and this
+    /// class still refuses users the core cannot vouch for. A broken stream (module restart) is
+    /// reconnected after a short delay; while it is down the poll loop's pending-notification
+    /// fallback still picks the account up.
+    /// </remarks>
+    private async Task WatchNewMailAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            if (_supervisor is not null && !_supervisor.IsModuleRunning(ModuleId))
+            {
+                if (!await DelayOrStoppedAsync(TimeSpan.FromSeconds(1), stoppingToken).ConfigureAwait(false))
+                    return;
+                continue;
+            }
+
+            try
+            {
+                var client = new EmailProto.EmailService.EmailServiceClient(
+                    _endpointProvider.GetChannel(ModuleId));
+                using var call = client.WatchNewMail(
+                    new EmailProto.WatchNewMailRequest(),
+                    cancellationToken: stoppingToken);
+
+                await foreach (var notification in call.ResponseStream
+                    .ReadAllAsync(stoppingToken)
+                    .ConfigureAwait(false))
+                {
+                    if (!Guid.TryParse(notification.AccountId, out var accountId)
+                        || !Guid.TryParse(notification.UserId, out var userId)
+                        || accountId == Guid.Empty
+                        || userId == Guid.Empty)
                     {
-                        moduleReached = await RunCycleAsync(stoppingToken, syncAllAccounts: syncAllPending)
-                            .ConfigureAwait(false);
-                    }).ConfigureAwait(false);
+                        _logger.LogWarning(
+                            "EmailSyncScheduler skipped an IDLE notification whose ids could not be parsed");
+                        continue;
+                    }
+
+                    var outcome = await SyncAccountForUserAsync(client, accountId, userId, stoppingToken)
+                        .ConfigureAwait(false);
+                    if (outcome == SyncOutcome.Synced)
+                    {
+                        _logger.LogInformation(
+                            "EmailSyncScheduler synced an account on an IMAP IDLE notification");
+                    }
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                break;
+                return;
+            }
+            catch (RpcException ex)
+            {
+                // A module that is starting or restarting closes the stream; reconnect shortly.
+                _logger.LogDebug(
+                    "EmailSyncScheduler IDLE watch ended ({Status}): {Detail}",
+                    ex.StatusCode, ex.Status.Detail);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "EmailSyncScheduler cycle failed");
-                cycleFailed = true;
+                _logger.LogWarning(ex, "EmailSyncScheduler IDLE watch failed; retrying");
             }
 
-            (syncAllPending, nextAttemptAt) = NextSchedule(
-                syncAllPending, moduleReached, cycleFailed, DateTime.UtcNow,
-                _options.ScanInterval, RetryDelay);
+            if (!await DelayOrStoppedAsync(TimeSpan.FromSeconds(2), stoppingToken).ConfigureAwait(false))
+                return;
         }
-        while (await WaitForNextTickAsync(stateTimer, stoppingToken));
+    }
 
-        _logger.LogInformation("EmailSyncScheduler stopped");
+    private static async Task<bool> DelayOrStoppedAsync(TimeSpan delay, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -272,50 +377,18 @@ internal sealed class EmailSyncScheduler : BackgroundService
                 continue;
             }
 
-            // Only vouch for accounts that exist and are active. Minting an assertion for an
-            // unknown or disabled user would let stale module data keep acting on their behalf.
-            if (!await CanActForUserAsync(userId, cancellationToken))
+            switch (await SyncAccountForUserAsync(client, accountId, userId, cancellationToken)
+                .ConfigureAwait(false))
             {
-                _logger.LogInformation(
-                    "EmailSyncScheduler skipped a due account: user {UserId} is unknown or inactive",
-                    userId);
-                skipped++;
-                continue;
-            }
-
-            try
-            {
-                var assertion = _assertionKeyRing.Mint(userId, ModuleId, operation: "email.sync");
-
-                var response = await client.TriggerSyncAsync(
-                    new EmailProto.TriggerSyncRequest
-                    {
-                        AccountId = accountId.ToString(),
-                        UserId = userId.ToString()
-                    },
-                    new CallOptions(
-                        headers: new Metadata { { ModuleIdentityMetadata.UserAssertionHeader, assertion } },
-                        deadline: DateTime.UtcNow.Add(_options.SyncCallTimeout),
-                        cancellationToken: cancellationToken));
-
-                if (response.Success)
-                {
+                case SyncOutcome.Synced:
                     synced++;
-                }
-                else
-                {
+                    break;
+                case SyncOutcome.Skipped:
+                    skipped++;
+                    break;
+                default:
                     failed++;
-                    _logger.LogWarning(
-                        "Email sync was not accepted: {Error}",
-                        response.ErrorMessage);
-                }
-            }
-            catch (RpcException ex)
-            {
-                failed++;
-                _logger.LogWarning(
-                    "Email sync failed ({Status}): {Detail}",
-                    ex.StatusCode, ex.Status.Detail);
+                    break;
             }
         }
 
@@ -323,6 +396,65 @@ internal sealed class EmailSyncScheduler : BackgroundService
             "EmailSyncScheduler cycle complete: {Synced} synced, {Skipped} skipped, {Failed} failed",
             synced, skipped, failed);
         return true;
+    }
+
+    private enum SyncOutcome
+    {
+        Synced,
+        Skipped,
+        Failed,
+    }
+
+    /// <summary>
+    /// Vouches for <paramref name="userId"/>, mints the assertion and invokes the sync for one
+    /// account. Shared by the polling cycle and the IDLE stream.
+    /// </summary>
+    private async Task<SyncOutcome> SyncAccountForUserAsync(
+        EmailProto.EmailService.EmailServiceClient client,
+        Guid accountId,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        // Only vouch for accounts that exist and are active. Minting an assertion for an
+        // unknown or disabled user would let stale module data keep acting on their behalf.
+        if (!await CanActForUserAsync(userId, cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogInformation(
+                "EmailSyncScheduler skipped a due account: user {UserId} is unknown or inactive",
+                userId);
+            return SyncOutcome.Skipped;
+        }
+
+        try
+        {
+            var assertion = _assertionKeyRing.Mint(userId, ModuleId, operation: "email.sync");
+
+            var response = await client.TriggerSyncAsync(
+                new EmailProto.TriggerSyncRequest
+                {
+                    AccountId = accountId.ToString(),
+                    UserId = userId.ToString()
+                },
+                new CallOptions(
+                    headers: new Metadata { { ModuleIdentityMetadata.UserAssertionHeader, assertion } },
+                    deadline: DateTime.UtcNow.Add(_options.SyncCallTimeout),
+                    cancellationToken: cancellationToken));
+
+            if (response.Success)
+            {
+                return SyncOutcome.Synced;
+            }
+
+            _logger.LogWarning("Email sync was not accepted: {Error}", response.ErrorMessage);
+            return SyncOutcome.Failed;
+        }
+        catch (RpcException ex)
+        {
+            _logger.LogWarning(
+                "Email sync failed ({Status}): {Detail}",
+                ex.StatusCode, ex.Status.Detail);
+            return SyncOutcome.Failed;
+        }
     }
 
     /// <summary>

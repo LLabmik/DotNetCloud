@@ -1,6 +1,8 @@
+using System.Threading.Channels;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.Email.Data;
+using DotNetCloud.Modules.Email.Data.Services;
 using DotNetCloud.Modules.Email.Host.Protos;
 using DotNetCloud.Modules.Email.Models;
 using DotNetCloud.Modules.Email.Services;
@@ -22,6 +24,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
     private readonly IModuleUserAssertionAccessor _userAssertionAccessor;
     private readonly EmailDbContext _db;
     private readonly ILogger<EmailGrpcService> _logger;
+    private readonly ImapIdleWatcher? _idleWatcher;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="EmailGrpcService"/> class.
@@ -34,7 +37,8 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         IAttachmentStorage attachmentStorage,
         IModuleUserAssertionAccessor userAssertionAccessor,
         EmailDbContext db,
-        ILogger<EmailGrpcService> logger)
+        ILogger<EmailGrpcService> logger,
+        ImapIdleWatcher? idleWatcher = null)
     {
         _accountService = accountService;
         _sendService = sendService;
@@ -44,6 +48,7 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
         _userAssertionAccessor = userAssertionAccessor;
         _db = db;
         _logger = logger;
+        _idleWatcher = idleWatcher;
     }
 
     private static CallerContext SystemCaller => CallerContext.CreateSystemContext();
@@ -418,6 +423,56 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
     }
 
     // ─── Sync ───────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Streams new-mail hints the module noticed over an IMAP IDLE connection.
+    /// </summary>
+    /// <remarks>
+    /// A notification is not a sync: it names the account and its owner, and the core still vouches
+    /// for that user (signed assertion) before it invokes <see cref="TriggerSync"/>. A watch ends
+    /// when the core cancels it (module stop, core restart), and the core reconnects.
+    /// </remarks>
+    public override async Task WatchNewMail(
+        WatchNewMailRequest request,
+        IServerStreamWriter<NewMailNotification> responseStream,
+        ServerCallContext context)
+    {
+        if (_idleWatcher is null)
+        {
+            throw new RpcException(new Status(StatusCode.Unimplemented, "IDLE watch is not available."));
+        }
+
+        var channel = Channel.CreateUnbounded<NewMailNotification>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+        });
+
+        void OnNewMail(NewMailSignal signal) => channel.Writer.TryWrite(new NewMailNotification
+        {
+            AccountId = signal.AccountId.ToString(),
+            UserId = signal.UserId.ToString(),
+            Mailbox = signal.Mailbox,
+        });
+
+        _idleWatcher.NewMailDetected += OnNewMail;
+        try
+        {
+            await foreach (var notification in channel.Reader.ReadAllAsync(context.CancellationToken)
+                .ConfigureAwait(false))
+            {
+                await responseStream.WriteAsync(notification).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            // The core closed the watch: reconnect happens on its side.
+        }
+        finally
+        {
+            _idleWatcher.NewMailDetected -= OnNewMail;
+            channel.Writer.TryComplete();
+        }
+    }
 
     /// <summary>
     /// Syncs one account for the user the core signed an assertion for.

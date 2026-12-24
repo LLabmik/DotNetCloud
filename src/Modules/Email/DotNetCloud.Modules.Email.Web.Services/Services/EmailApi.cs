@@ -290,6 +290,19 @@ public sealed class EmailApi
                 : 0;
     }
 
+    /// <summary>Gets the running module's version from the host's info endpoint.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The module version, or <see langword="null"/> when the host did not report it.</returns>
+    public async Task<string?> GetModuleVersionAsync(CancellationToken cancellationToken = default)
+    {
+        var info = await _api.SendAsync<EmailModuleInfoDto>(
+            HttpMethod.Get,
+            "api/info",
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return string.IsNullOrWhiteSpace(info?.Version) ? null : info.Version;
+    }
+
     /// <summary>Gets whether an administrator configured Gmail OAuth.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns><see langword="true"/> when the Gmail connect flow is available.</returns>
