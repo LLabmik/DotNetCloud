@@ -40,6 +40,12 @@ internal sealed class EmailSyncScheduler : BackgroundService
 
     private const string ServiceName = "Email Account Sync";
 
+    /// <summary>
+    /// How long to wait before asking the module for candidates again after it could not be
+    /// reached. Also the scheduling unit pinned by the loop's tests.
+    /// </summary>
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
+
     private readonly ModuleEndpointProvider _endpointProvider;
     private readonly ModuleAssertionKeyRing _assertionKeyRing;
     private readonly ICallerIdentityResolver _identityResolver;
@@ -90,7 +96,8 @@ internal sealed class EmailSyncScheduler : BackgroundService
         // cycle itself still runs at most once per ScanInterval unless the module just started.
         using var stateTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         var wasRunning = false;
-        var nextCycleAt = DateTime.UtcNow;
+        var syncAllPending = true;
+        var nextAttemptAt = DateTime.UtcNow;
 
         do
         {
@@ -100,24 +107,31 @@ internal sealed class EmailSyncScheduler : BackgroundService
             if (!isRunning)
             {
                 wasRunning = false;
+                syncAllPending = true;
                 continue;
             }
 
-            var moduleStarted = !wasRunning;
-            wasRunning = true;
-            var now = DateTime.UtcNow;
+            if (!wasRunning)
+            {
+                wasRunning = true;
+                syncAllPending = true;
+                nextAttemptAt = DateTime.UtcNow;
+            }
 
-            if (!moduleStarted && now < nextCycleAt)
+            if (DateTime.UtcNow < nextAttemptAt)
                 continue;
 
-            nextCycleAt = now + _options.ScanInterval;
-
+            var moduleReached = false;
+            var cycleFailed = false;
             try
             {
                 await _tracker.RunTrackedAsync(
                     ServiceName,
-                    () => RunCycleAsync(stoppingToken, syncAllAccounts: moduleStarted))
-                    .ConfigureAwait(false);
+                    async () =>
+                    {
+                        moduleReached = await RunCycleAsync(stoppingToken, syncAllAccounts: syncAllPending)
+                            .ConfigureAwait(false);
+                    }).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -126,7 +140,12 @@ internal sealed class EmailSyncScheduler : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "EmailSyncScheduler cycle failed");
+                cycleFailed = true;
             }
+
+            (syncAllPending, nextAttemptAt) = NextSchedule(
+                syncAllPending, moduleReached, cycleFailed, DateTime.UtcNow,
+                _options.ScanInterval, RetryDelay);
         }
         while (await WaitForNextTickAsync(stateTimer, stoppingToken));
 
@@ -156,10 +175,53 @@ internal sealed class EmailSyncScheduler : BackgroundService
     }
 
     /// <summary>
+    /// Decides when the next cycle runs and whether it still owes the startup sync-all.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A module that did not answer the candidate request yet (its process is spawned but the gRPC
+    /// endpoint is not listening) has not been synced, so the sync-all stays pending and the
+    /// scheduler retries shortly instead of waiting out a full scan interval. Only a cycle the
+    /// module actually answered clears the pending sync-all.
+    /// </para>
+    /// <para>
+    /// An unexpected failure is a bug, not a booting module: it keeps the sync-all pending but
+    /// backs off to the scan interval so the error cannot flood the log.
+    /// </para>
+    /// </remarks>
+    /// <param name="syncAllPending">Whether the pending cycle must sync every account.</param>
+    /// <param name="moduleReached">Whether the module answered the candidate request.</param>
+    /// <param name="cycleFailed">Whether the cycle threw an unexpected exception.</param>
+    /// <param name="now">The current UTC time.</param>
+    /// <param name="scanInterval">The configured scan interval.</param>
+    /// <param name="retryDelay">The delay before retrying an unreachable module.</param>
+    /// <returns>The updated pending flag and the next attempt time.</returns>
+    internal static (bool SyncAllPending, DateTime NextAttemptAt) NextSchedule(
+        bool syncAllPending,
+        bool moduleReached,
+        bool cycleFailed,
+        DateTime now,
+        TimeSpan scanInterval,
+        TimeSpan retryDelay)
+    {
+        if (moduleReached)
+            return (false, now + scanInterval);
+
+        if (cycleFailed)
+            return (syncAllPending, now + scanInterval);
+
+        return (syncAllPending, now + retryDelay);
+    }
+
+    /// <summary>
     /// One scheduling cycle: list the accounts the module says are due, then invoke a sync for each
     /// with an assertion naming its owner.
     /// </summary>
-    internal async Task RunCycleAsync(CancellationToken cancellationToken, bool syncAllAccounts = false)
+    /// <returns>
+    /// <see langword="true"/> when the module answered the candidate request; <see langword="false"/>
+    /// when it could not be reached (its process may only just have been spawned).
+    /// </returns>
+    internal async Task<bool> RunCycleAsync(CancellationToken cancellationToken, bool syncAllAccounts = false)
     {
         var client = new EmailProto.EmailService.EmailServiceClient(
             _endpointProvider.GetChannel(ModuleId));
@@ -181,18 +243,18 @@ internal sealed class EmailSyncScheduler : BackgroundService
             _logger.LogDebug(
                 "EmailSyncScheduler could not list sync candidates ({Status}): {Detail}",
                 ex.StatusCode, ex.Status.Detail);
-            return;
+            return false;
         }
 
         if (!candidates.Success)
         {
             _logger.LogWarning(
                 "Email module refused to list sync candidates: {Error}", candidates.ErrorMessage);
-            return;
+            return true;
         }
 
         if (candidates.Candidates.Count == 0)
-            return;
+            return true;
 
         var synced = 0;
         var skipped = 0;
@@ -260,6 +322,7 @@ internal sealed class EmailSyncScheduler : BackgroundService
         _logger.LogInformation(
             "EmailSyncScheduler cycle complete: {Synced} synced, {Skipped} skipped, {Failed} failed",
             synced, skipped, failed);
+        return true;
     }
 
     /// <summary>

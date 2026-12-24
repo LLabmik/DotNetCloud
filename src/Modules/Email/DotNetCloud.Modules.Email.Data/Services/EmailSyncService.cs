@@ -92,8 +92,7 @@ public sealed class EmailSyncService : IEmailSyncService
             return false;
         }
 
-        await SyncAccountInternalAsync(account, db, providers, ct);
-        return true;
+        return await SyncAccountInternalAsync(account, db, providers, ct);
     }
 
     /// <inheritdoc />
@@ -105,7 +104,14 @@ public sealed class EmailSyncService : IEmailSyncService
         }
     }
 
-    private async Task SyncAccountInternalAsync(EmailAccount account, EmailDbContext db,
+    /// <summary>
+    /// Runs the sync for one account and reports whether it completed.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when every mailbox synced; <see langword="false"/> when no provider is
+    /// registered or the sync failed (the failure is recorded on the status and never echoed back).
+    /// </returns>
+    private async Task<bool> SyncAccountInternalAsync(EmailAccount account, EmailDbContext db,
         IEnumerable<IEmailProvider> providers, CancellationToken ct)
     {
         var provider = providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
@@ -115,7 +121,7 @@ public sealed class EmailSyncService : IEmailSyncService
             _logger.LogWarning(
                 "No provider is registered for the account provider type {ProviderType}",
                 account.ProviderType);
-            return;
+            return false;
         }
 
         _logger.LogInformation("Starting a mail account sync");
@@ -200,11 +206,19 @@ public sealed class EmailSyncService : IEmailSyncService
             // Never echo the provider exception to the caller: a failed connection to an internal
             // host would otherwise be usable as a port scanner.
             status.ErrorMessage = "Mailbox sync failed. Check the server logs for details.";
+            RecordStatus(account.Id, status);
+            return false;
         }
 
+        RecordStatus(account.Id, status);
+        return true;
+    }
+
+    private void RecordStatus(Guid accountId, EmailSyncStatus status)
+    {
         lock (_statuses)
         {
-            _statuses[account.Id] = status;
+            _statuses[accountId] = status;
         }
     }
 }

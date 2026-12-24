@@ -2,6 +2,17 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.7
+
+- **New-mail chime.** The Email UI plays `sounds/email_received.mp3` when a new message arrives:
+  a new thread or a higher message count in an incoming folder during the 30-second poll, and the
+  inbox is polled while another folder, an open thread or the compose view is on screen. Opening a
+  folder only sets the baseline, and Sent/Drafts/Trash/Spam/Archive never chime.
+- **Sync failures reported.** `SyncAccountAsync` returns `false` when the provider is missing or the
+  sync throws, so the core's scheduler counts the account as failed instead of synced. `TriggerSync`
+  replies with a generic error and `POST /api/v1/email/accounts/{id}/sync` returns `502
+  EMAIL_SYNC_FAILED` for a failed sync (404 stays reserved for a missing account).
+
 ## 1.2.6
 
 - **Manifest.** Removed the unused `mail:read` and `mail:write` consent scopes: no declared core

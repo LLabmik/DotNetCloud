@@ -12,6 +12,20 @@
 
 ---
 
+> **Recent fix (2026-12-24, branch `fix/email-sync`):** **Email syncs immediately when the module
+> starts again; Email 1.2.7 adds a new-mail chime.** `EmailSyncScheduler` counted a newly spawned
+> module process as ready, called `ListSyncCandidates` before the module's gRPC endpoint listened,
+> swallowed the Debug-level failure and waited a full 5-minute scan interval. Cycles now report
+> whether the module answered and the startup sync-all stays pending until it does (retry every
+> 2 s). `EmailSyncService.SyncAccountAsync` returns `false` on a missing provider or thrown sync
+> (`TriggerSync` generic error, REST `502 EMAIL_SYNC_FAILED`). The Email UI plays
+> `sounds/email_received.mp3` for new mail (new thread or higher message count in an incoming folder,
+> inbox polled from other views); `ModuleAppProxy.AnonymousAssetExtensions` gained the audio
+> extensions so `Audio` (which cannot send the frame ticket header) is not 401'd. Email **130** tests,
+> `Core.Server.Tests` proxy/scheduler **97**. Email **1.2.7** packed/signed with `store-2027`,
+> published to modules.dotnetcloud.net (live index/package/signature hashes verified) and installed
+> (`1.2.4 → 1.2.7`); core deployed (`--force --verify` 10/10) and live startup sync verified.
+
 > **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **Admin module store page now lists the
 > published catalogue.** The live store, its signature (`store-2027`) and the server config were healthy;
 > server-side Blazor `DotNetCloudApiClient` (and the Contacts/Calendar/Notes loopback clients) used
