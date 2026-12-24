@@ -253,13 +253,37 @@ public class EmailSyncServiceTests
         var (service, services) = CreateService(dbName, provider.Object);
         await using (services)
         {
-            Assert.IsTrue(await service.SyncAccountAsync(account.Id, ownerId));
+            Assert.IsFalse(
+                await service.SyncAccountAsync(account.Id, ownerId),
+                "a failed sync must be reported so the core does not count it as synced");
+
+            var status = await service.GetSyncStatusAsync(account.Id);
+            Assert.IsNotNull(status);
+            Assert.AreEqual("Failed", status.Status);
+            Assert.IsFalse(
+                status.ErrorMessage?.Contains("IMAP", StringComparison.Ordinal) == true,
+                "the provider exception must not be echoed back");
         }
 
         await using var db = new EmailDbContext(
             new DbContextOptionsBuilder<EmailDbContext>().UseInMemoryDatabase(dbName).Options);
         var mailbox = await db.EmailMailboxes.SingleAsync();
         Assert.IsNull(mailbox.LastSyncedAt, "a failed sync must not look fresh");
+    }
+
+    [TestMethod]
+    public async Task SyncAccountAsync_NoRegisteredProvider_ReturnsFalse()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var ownerId = Guid.CreateVersion7();
+        var account = CreateAccount(ownerId);
+        await SeedAsync(dbName, account);
+
+        var (service, services) = CreateService(dbName, Mock.Of<IEmailProvider>());
+        await using (services)
+        {
+            Assert.IsFalse(await service.SyncAccountAsync(account.Id, ownerId));
+        }
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

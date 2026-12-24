@@ -473,7 +473,9 @@ public sealed class EmailGrpcService : EmailService.EmailServiceBase
             : new TriggerSyncResponse
             {
                 Success = false,
-                ErrorMessage = "Account not found for the asserted user."
+                // `false` covers both a missing account and a failed mailbox sync, and the
+                // provider exception is never echoed back: keep the reply generic.
+                ErrorMessage = "Account not found for the asserted user or the mailbox sync failed."
             };
     }
 

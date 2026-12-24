@@ -17,7 +17,7 @@ public sealed class EmailModuleManifest : IModuleManifest
     public string Name => "Email";
 
     /// <inheritdoc />
-    public string Version => "1.2.6";
+    public string Version => "1.2.7";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]

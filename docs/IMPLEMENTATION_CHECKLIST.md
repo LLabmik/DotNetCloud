@@ -290,6 +290,30 @@ page and thumbnails rendered normally.
 
 ---
 
+## Recent Work — Email startup sync race, new-mail chime, Email 1.2.7 (2026-12-24, `fix/email-sync`)
+
+- ✓ **Startup sync no longer lost** — `EmailSyncScheduler` treated a just-spawned module process as
+  ready, so `ListSyncCandidates` hit a gRPC endpoint that was not listening yet, the Debug-level
+  failure was swallowed and `nextCycleAt` jumped a full 5 minutes. The cycle now reports whether the
+  module answered; the sync-all stays pending and retries every 2 s until it does. Live: module
+  started `15:17:59`, `ListSyncCandidates` `15:18:03`, cycle complete `15:18:09`.
+- ✓ **Sync failures propagate** — `EmailSyncService.SyncAccountAsync` returns `false` for a missing
+  provider or a thrown sync (was always `true`), `TriggerSync` replies generically and REST
+  `POST /accounts/{id}/sync` returns `502 EMAIL_SYNC_FAILED`.
+- ✓ **New-mail chime** — `sounds/email_received.mp3` + `js/email-sound.js` in the Email UI,
+  `IEmailSoundPlayer`/`JsEmailSoundPlayer`, and `EmailState` detection of new threads or higher
+  message counts in incoming folders (inbox polled from other views; baseline on folder open; no
+  chime for Sent/Drafts/Trash/Spam/Archive).
+- ✓ **Frame proxy audio assets** — `.mp3/.wav/.ogg/.m4a` added to
+  `ModuleAppProxy.AnonymousAssetExtensions`; `Audio` cannot attach the frame ticket header, so the
+  mp3 was 401ing while the JS loaded. Live: `sounds/email_received.mp3` 200 `audio/mpeg` 33,062 bytes.
+- ✓ **Tests** — Email **130**, `Core.Server.Tests` proxy + scheduler **97**.
+- ✓ **Store release 1.2.7** — packed and signed with `store-2027` (sha256 `b802aaed…`), catalogue
+  rebuilt (`index.json` `bf9cdbcb…`), pushed and uploaded; live index, package, signature and
+  `store.json` hashes verified; installed on the instance (`1.2.4 → 1.2.7`).
+
+---
+
 ## Recent Work — Email module: delete to Trash, server-side removal reconciliation (2026-12-17, `fix/email-delete`)
 
 - ✓ **Delete button** — **Delete** next to Reply and Forward in the thread header.

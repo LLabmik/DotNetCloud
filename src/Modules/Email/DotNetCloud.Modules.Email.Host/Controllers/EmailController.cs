@@ -182,6 +182,14 @@ public class EmailController : EmailControllerBase
 
             if (!await _syncService.SyncAccountAsync(id, caller.UserId))
             {
+                var status = await _syncService.GetSyncStatusAsync(id);
+                if (status is { Status: "Failed" })
+                {
+                    return StatusCode(502, ErrorEnvelope(
+                        ErrorCodes.EmailSyncFailed,
+                        status.ErrorMessage ?? "Mailbox sync failed."));
+                }
+
                 return NotFound(ErrorEnvelope(
                     ErrorCodes.EmailAccountNotFound, "Email account not found."));
             }
