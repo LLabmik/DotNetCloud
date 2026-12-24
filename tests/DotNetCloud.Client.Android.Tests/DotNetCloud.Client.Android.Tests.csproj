@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <UseMaui>true</UseMaui>
+    <!-- No UseMaui here: this test project targets plain net10.0 and takes the MAUI
+         types from the Microsoft.Maui.Controls package. Setting UseMaui=true demands the
+         MAUI workload (maui-tizen on Linux) and fails restore with NETSDK1147. -->
     <ImplicitUsings>enable</ImplicitUsings>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
