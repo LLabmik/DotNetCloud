@@ -22,8 +22,8 @@ public sealed class AdminCliStreamClient : IAsyncDisposable
         _js = js ?? throw new ArgumentNullException(nameof(js));
     }
 
-    /// <summary>Raised for each <c>data:</c> JSON event payload.</summary>
-    public event Action<string>? Received;
+    /// <summary>Raised with a batch of <c>data:</c> JSON event payloads.</summary>
+    public event Action<IReadOnlyList<string>>? ReceivedBatch;
 
     /// <summary>Raised when the stream request fails with an HTTP status (0 = network/abort).</summary>
     public event Action<int>? Failed;
@@ -46,15 +46,21 @@ public sealed class AdminCliStreamClient : IAsyncDisposable
         {
             await _js.InvokeVoidAsync("dncAdminCliStream.stop");
         }
-        catch (JSDisconnectedException)
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException)
         {
-            // Circuit gone while navigating away.
+            // Circuit gone while navigating away, or component disposed during static SSR.
         }
     }
 
-    /// <summary>Called by the JS pump for each event payload.</summary>
+    /// <summary>Called by the JS pump with a batch of event payloads.</summary>
     [JSInvokable]
-    public void OnStreamEvent(string payload) => Received?.Invoke(payload);
+    public void OnStreamBatch(string[] payloads)
+    {
+        if (payloads.Length > 0)
+        {
+            ReceivedBatch?.Invoke(payloads);
+        }
+    }
 
     /// <summary>Called by the JS pump when the request fails.</summary>
     [JSInvokable]

@@ -20,9 +20,9 @@ public sealed class AdminCliConfirmationServiceTests
     public void TryConsume_WrongUser_IsRejected()
     {
         var service = new AdminCliConfirmationService();
-        var token = service.Issue(Guid.NewGuid(), "data-store destroy dotnetcloud.files");
+        var token = service.Issue(Guid.NewGuid(), "datastore destroy dotnetcloud.files");
 
-        Assert.IsFalse(service.TryConsume(Guid.NewGuid(), "data-store destroy dotnetcloud.files", token));
+        Assert.IsFalse(service.TryConsume(Guid.NewGuid(), "datastore destroy dotnetcloud.files", token));
     }
 
     [TestMethod]

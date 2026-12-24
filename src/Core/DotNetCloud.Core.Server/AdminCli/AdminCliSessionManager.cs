@@ -190,26 +190,13 @@ public sealed class AdminCliSessionManager
         return await session.WaitForChangeAsync(timeout, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Registers a new active SSE reader, superseding any previous reader.</summary>
+    /// <summary>Registers an independent SSE reader (multiple tabs/pages may follow the same session).</summary>
     public CancellationTokenSource RegisterReader(Guid sessionId, CancellationToken requestAborted)
-    {
-        var session = Find(sessionId);
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
-        if (session is not null)
-        {
-            session.SwapReader(cts);
-        }
-
-        return cts;
-    }
+        => CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
 
     /// <summary>Unregisters an SSE reader token source.</summary>
     public void UnregisterReader(Guid sessionId, CancellationTokenSource cts)
-    {
-        var session = Find(sessionId);
-        session?.ReleaseReader(cts);
-        cts.Dispose();
-    }
+        => cts.Dispose();
 
     /// <summary>Sends a line of input to a running session.</summary>
     public async Task<(bool Success, string? Error)> SendInputAsync(Guid userId, Guid sessionId, string? text, CancellationToken cancellationToken = default)
@@ -446,7 +433,6 @@ public sealed class AdminCliSessionManager
         private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
         private readonly object _stateGate = new();
 
-        private CancellationTokenSource? _activeReader;
         private CancellationTokenSource? _pendingPromptTimer;
         private readonly StringBuilder _pendingLine = new();
         private int _ringBytes;
@@ -605,36 +591,6 @@ public sealed class AdminCliSessionManager
             catch (ObjectDisposedException)
             {
                 return false;
-            }
-        }
-
-        public void SwapReader(CancellationTokenSource readerCts)
-        {
-            CancellationTokenSource? previous;
-            lock (_stateGate)
-            {
-                previous = _activeReader;
-                _activeReader = readerCts;
-            }
-
-            try
-            {
-                previous?.Cancel();
-            }
-            catch
-            {
-                // Ignore.
-            }
-        }
-
-        public void ReleaseReader(CancellationTokenSource readerCts)
-        {
-            lock (_stateGate)
-            {
-                if (ReferenceEquals(_activeReader, readerCts))
-                {
-                    _activeReader = null;
-                }
             }
         }
 

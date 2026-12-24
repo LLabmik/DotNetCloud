@@ -3,14 +3,18 @@
 @attribute [Authorize(Policy = "RequireAdmin")]
 @implements IAsyncDisposable
 
-<PageTitle>dncc — DotNetCloud Console Command</PageTitle>
+<PageTitle>DotNetCloud Command Console</PageTitle>
 
 <div class="page-header cli-header">
     <div>
-        <h1>dncc</h1>
-        <p class="cli-subtitle">DotNetCloud Console Command</p>
+        <h1>DotNetCloud Command Console</h1>
     </div>
     <div class="cli-header-actions">
+        <button class="btn btn-outline" @onclick="ToggleBrowser"
+                aria-expanded="@(!_browserCollapsed)" aria-controls="cli-browser">
+            <MaterialIcon Icon="@(_browserCollapsed ? "chevron_right" : "chevron_left")" Size="MaterialIconSize.Sm" />
+            @(_browserCollapsed ? "Show commands" : "Hide commands")
+        </button>
         <span class="cli-state cli-state-@_state">@StateLabel</span>
         <button class="btn btn-outline" @onclick="RefreshCatalogAsync" disabled="@_loading">Refresh</button>
     </div>
@@ -40,36 +44,46 @@ else if (_catalog is not null && !_catalog.Available)
 }
 else if (_catalog is not null)
 {
-    <div class="cli-layout">
-        <aside class="cli-browser">
-            <input class="cli-search" type="search" placeholder="Search commands..."
-                   aria-label="Search commands" @bind="_search" @bind:event="oninput" />
-            <div class="cli-command-list">
-                @foreach (var group in FilteredCommands)
-                {
-                    <div class="cli-group">
-                        <h3>@group.Key</h3>
-                        @foreach (var cmd in group)
-                        {
-                            <button type="button" class="cli-command @RiskClass(cmd.Risk)"
-                                    title="@cmd.Description" @onclick="() => FillCommand(cmd)">
-                                <span class="cli-command-head">
-                                    <span class="cli-command-path">@cmd.Path</span>
-                                    <span class="cli-risk @RiskClass(cmd.Risk)">@cmd.Risk</span>
-                                </span>
-                                <span class="cli-command-desc">@cmd.Description</span>
-                            </button>
-                        }
-                    </div>
-                }
-                @if (!FilteredCommands.Any())
-                {
-                    <p class="cli-no-results">No commands match “@_search”.</p>
-                }
-            </div>
-        </aside>
+    <div class="cli-layout @(_browserCollapsed ? "cli-layout-collapsed" : string.Empty)">
+        @if (!_browserCollapsed)
+        {
+            <aside id="cli-browser" class="cli-browser">
+                <input class="cli-search" type="search" placeholder="Search commands..."
+                       aria-label="Search commands" @bind="_search" @bind:event="oninput" />
+                <div class="cli-command-list">
+                    @foreach (var group in FilteredCommands)
+                    {
+                        <div class="cli-group">
+                            <h3>@group.Key</h3>
+                            @foreach (var cmd in group)
+                            {
+                                <button type="button" class="cli-command @RiskClass(cmd.Risk)"
+                                        title="@cmd.Description" @onclick="() => FillCommandAsync(cmd)">
+                                    <span class="cli-command-head">
+                                        <span class="cli-command-path">@cmd.Path</span>
+                                        <span class="cli-risk @RiskClass(cmd.Risk)">@cmd.Risk</span>
+                                    </span>
+                                    <span class="cli-command-desc">@cmd.Description</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                    @if (!FilteredCommands.Any())
+                    {
+                        <p class="cli-no-results">No commands match “@_search”.</p>
+                    }
+                </div>
+            </aside>
+        }
 
         <section class="cli-main">
+            @if (!string.IsNullOrWhiteSpace(LastCommandText))
+            {
+                <div class="cli-last-command-bar" title="@LastCommandText">
+                    <span class="cli-last-command-label">Last command</span>
+                    <code class="cli-last-command">@LastCommandText</code>
+                </div>
+            }
             <div class="cli-terminal" @ref="_terminalElement">
                 <pre class="cli-output">@foreach (var seg in _output)
                 {<span class="@seg.Css">@seg.Text</span>}</pre>
@@ -78,10 +92,11 @@ else if (_catalog is not null)
             <div class="cli-input-row">
                 <span class="cli-prompt">dncc &gt;</span>
                 <input class="cli-input" type="@(_maskInput ? "password" : "text")"
+                       @ref="_commandInput"
                        autocomplete="off" spellcheck="false"
                        aria-label="Command or input"
                        placeholder="@InputPlaceholder"
-                       @bind="_input" @bind:event="oninput"
+                       @oninput="OnInputChanged"
                        @onkeydown="OnInputKeyDown" />
                 <button class="btn btn-primary" @onclick="SubmitAsync" disabled="@_sending">
                     @(IsRunning ? "Send" : "Run")
@@ -89,12 +104,6 @@ else if (_catalog is not null)
                 @if (IsRunning)
                 {
                     <button class="btn btn-outline" @onclick="CancelAsync">Cancel</button>
-                }
-                @if (_session is not null)
-                {
-                    <button class="btn btn-outline" @onclick="CloseSessionAsync">
-                        @(IsRunning ? "End Session" : "Dismiss")
-                    </button>
                 }
             </div>
 
@@ -113,7 +122,7 @@ else if (_catalog is not null)
                         {
                             <li>
                                 <button type="button" class="cli-history-item" title="Re-fill this command"
-                                        @onclick="() => ReuseHistory(entry)">
+                                        @onclick="() => ReuseHistoryAsync(entry)">
                                     <span class="cli-history-command">@entry.CommandLine</span>
                                     <span class="cli-history-meta">@entry.Status@(entry.ExitCode.HasValue ? $" · exit {entry.ExitCode}" : "")</span>
                                 </button>

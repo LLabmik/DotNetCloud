@@ -94,7 +94,7 @@ public sealed class ResponseEnvelopeMiddleware
     /// <param name="context">The HTTP context.</param>
     public async Task InvokeAsync(HttpContext context)
     {
-        if (!ShouldEnvelope(context.Request.Path))
+        if (!ShouldEnvelope(context.Request.Path) || WantsEventStream(context))
         {
             await _next(context);
             return;
@@ -174,6 +174,10 @@ public sealed class ResponseEnvelopeMiddleware
         context.Response.ContentLength = null; // Recalculate content length
         await context.Response.WriteAsync(envelopedResponse);
     }
+
+    private static bool WantsEventStream(HttpContext context)
+        => context.Request.Headers.Accept.ToString()
+            .Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
 
     private bool ShouldEnvelope(PathString path)
     {

@@ -1,6 +1,7 @@
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Auth.Authorization;
 using DotNetCloud.Core.Capabilities;
+using System.Text;
 using DotNetCloud.Core.Server.AdminCli;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -249,10 +250,16 @@ public sealed class AdminCliController : ApiControllerBase
             while (!ct.IsCancellationRequested)
             {
                 var events = _sessions.GetEventsAfter(sessionId, cursor);
-                foreach (var ev in events)
+                if (events.Count > 0)
                 {
-                    await WriteEventAsync(ev.Json, ct).ConfigureAwait(false);
-                    cursor = ev.Seq;
+                    var batch = new StringBuilder();
+                    foreach (var ev in events)
+                    {
+                        batch.Append("data: ").Append(ev.Json).Append("\n\n");
+                        cursor = ev.Seq;
+                    }
+
+                    await WriteSseAsync(batch.ToString(), ct).ConfigureAwait(false);
                 }
 
                 var summary = _sessions.GetOwnedSession(userId, sessionId);
@@ -388,11 +395,6 @@ public sealed class AdminCliController : ApiControllerBase
         {
             _logger.LogWarning(ex, "Failed to write Admin CLI rejection audit entry.");
         }
-    }
-
-    private async Task WriteEventAsync(string json, CancellationToken ct)
-    {
-        await WriteSseAsync($"data: {json}\n\n", ct).ConfigureAwait(false);
     }
 
     private async Task WriteSseAsync(string payload, CancellationToken ct)

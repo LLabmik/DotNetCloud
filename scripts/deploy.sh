@@ -1264,10 +1264,10 @@ while IFS= read -r -d '' owned_child; do
         log "  Re-owned module directory: $(basename "$owned_child") (was $child_owner)"
     fi
 done < <(find "$MODULES_DIR" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
-# Ensure the server log dir exists and is writable (Serilog writes logs/ relative
-# to the server working directory).
-mkdir -p "$DEPLOY_DIR/logs"
-chown "$SERVICE_USER:$SERVICE_USER" "$DEPLOY_DIR/logs" 2>/dev/null || true
+# Ensure the log directories exist and are writable by the service account.
+# Serilog writes into DOTNETCLOUD_LOG_DIR (/var/log/dotnetcloud on systemd installs).
+mkdir -p "$DEPLOY_DIR/logs" /var/log/dotnetcloud
+chown "$SERVICE_USER:$SERVICE_USER" "$DEPLOY_DIR/logs" /var/log/dotnetcloud 2>/dev/null || true
 # Revert repo build artifacts back to the original user
 ORIGINAL_USER="${SUDO_USER:-$(who am i | awk '{print $1}')}"
 if [ -n "$ORIGINAL_USER" ] && [ "$ORIGINAL_USER" != "root" ]; then

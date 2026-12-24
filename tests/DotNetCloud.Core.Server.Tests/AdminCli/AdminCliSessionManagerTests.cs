@@ -230,4 +230,41 @@ public sealed class AdminCliSessionManagerTests
             File.Delete(script);
         }
     }
+
+    [TestMethod]
+    public async Task RegisterReader_TwoReaders_AreIndependent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("POSIX shell script fixture is Unix-specific.");
+            return;
+        }
+
+        var script = CreateScript("sleep 5\n");
+        var options = new AdminCliOptions();
+        var (manager, _, provider, dir) = CreateManager(script, options);
+        try
+        {
+            var userId = Guid.NewGuid();
+            var parsed = new AdminCliCommandPolicy(options, AppContext.BaseDirectory).Parse("module list");
+            var start = await manager.StartAsync(userId, ["admin"], parsed, null);
+            Assert.IsTrue(start.Success, start.ErrorMessage);
+
+            var sessionId = start.Session!.SessionId;
+            using var first = manager.RegisterReader(sessionId, CancellationToken.None);
+            using var second = manager.RegisterReader(sessionId, CancellationToken.None);
+
+            first.Cancel();
+
+            Assert.IsFalse(second.Token.IsCancellationRequested,
+                "Cancelling one SSE reader must not cancel another reader (e.g. a second browser tab).");
+        }
+        finally
+        {
+            await manager.ShutdownAsync();
+            provider.Dispose();
+            Directory.Delete(dir, recursive: true);
+            File.Delete(script);
+        }
+    }
 }

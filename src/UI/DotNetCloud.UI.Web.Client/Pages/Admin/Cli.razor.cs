@@ -11,7 +11,7 @@ using static Microsoft.AspNetCore.Components.Web.RenderMode;
 
 namespace DotNetCloud.UI.Web.Client.Pages.Admin;
 
-/// <summary>Code-behind for the <see cref="Cli"/> component (dncc — DotNetCloud Console Command).</summary>
+/// <summary>Code-behind for the <see cref="Cli"/> component (dncc — DotNetCloud Command Console).</summary>
 public partial class Cli : ComponentBase, IAsyncDisposable
 {
     private const int MaxConsoleChars = 200_000;
@@ -33,9 +33,15 @@ public partial class Cli : ComponentBase, IAsyncDisposable
     private AdminCliSessionSummaryDto? _session;
     private DncConfirmDialog? _confirmDialog;
     private ElementReference _terminalElement;
+    private ElementReference _commandInput;
 
     private string _input = string.Empty;
     private string _search = string.Empty;
+    private readonly List<string> _pendingStreamPayloads = [];
+    private string _historyDraft = string.Empty;
+    private int _historyIndex = -1;
+    private bool _streamFlushScheduled;
+    private bool _browserCollapsed;
     private string _state = "idle";
     private bool _loading = true;
     private bool _sending;
@@ -46,6 +52,10 @@ public partial class Cli : ComponentBase, IAsyncDisposable
     private long _lastSeq;
 
     private bool IsRunning => _session is not null && _state is not "exited" && _state is not "idle";
+
+    private string? LastCommandText => _session?.CommandLine ?? _history.FirstOrDefault()?.CommandLine;
+
+    private void ToggleBrowser() => _browserCollapsed = !_browserCollapsed;
 
     private string StateLabel => _state switch
     {
@@ -87,7 +97,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
     protected override async Task OnInitializedAsync()
     {
-        Stream.Received += OnStreamPayload;
+        Stream.ReceivedBatch += OnStreamBatch;
         Stream.Failed += OnStreamFailed;
         Stream.Completed += OnStreamCompleted;
 
@@ -154,6 +164,9 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             if (result.Success && result.Data is not null)
             {
                 _history = result.Data;
+                _historyIndex = -1;
+                _historyDraft = string.Empty;
+                StateHasChanged();
             }
         }
         catch
@@ -189,16 +202,72 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void OnInputKeyDown(KeyboardEventArgs args)
+    private void OnInputChanged(ChangeEventArgs args)
     {
-        if (args.Key == "Enter")
+        _input = args.Value?.ToString() ?? string.Empty;
+    }
+
+    private async Task SetInputAsync(string value)
+    {
+        _input = value;
+        try
         {
-            _ = SubmitAsync();
+            await JS.InvokeVoidAsync("dncAdminCliStream.setInputValue", _commandInput, value);
         }
-        else if (args.Key == "ArrowUp" && !IsRunning && _history.Count > 0)
+        catch
         {
-            ReuseHistory(_history[0]);
+            // JS interop unavailable (disposed).
         }
+    }
+
+    private async Task OnInputKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !args.Repeat)
+        {
+            await SubmitAsync();
+        }
+        else if (!IsRunning && !args.Repeat && args.Key == "ArrowUp")
+        {
+            await CycleHistoryAsync(older: true);
+        }
+        else if (!IsRunning && !args.Repeat && args.Key == "ArrowDown")
+        {
+            await CycleHistoryAsync(older: false);
+        }
+    }
+
+    private async Task CycleHistoryAsync(bool older)
+    {
+        if (_history.Count == 0)
+        {
+            return;
+        }
+
+        if (older)
+        {
+            if (_historyIndex < 0)
+            {
+                _historyDraft = _input;
+                _historyIndex = 0;
+            }
+            else if (_historyIndex < _history.Count - 1)
+            {
+                _historyIndex++;
+            }
+        }
+        else
+        {
+            if (_historyIndex < 0)
+            {
+                return;
+            }
+
+            _historyIndex--;
+        }
+
+        await SetInputAsync(_historyIndex < 0
+            ? _historyDraft
+            : _history[_historyIndex].CommandLine);
     }
 
     private async Task SubmitAsync()
@@ -215,10 +284,12 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
 
         var command = _input.Trim();
+        _historyIndex = -1;
+        _historyDraft = string.Empty;
         if (command.Length == 0)
         {
             AppendSegment(CommandListText(), "cli-help");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -226,7 +297,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (command.Equals("help", StringComparison.OrdinalIgnoreCase))
         {
             AppendSegment(CommandListText(), "cli-help");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -234,7 +305,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (command.StartsWith("help ", StringComparison.OrdinalIgnoreCase))
         {
             ShowHelp(command[5..].Trim());
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -248,7 +319,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (helpFlagIndex > 0)
         {
             ShowHelp(command[..helpFlagIndex].Trim());
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -299,7 +370,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             _session = result.Data;
             _state = result.Data.State;
             _lastSeq = 0;
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             _maskInput = false;
             _partialLine.Clear();
             ClearOutputInternal();
@@ -340,7 +411,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
             var echo = _maskInput ? new string('•', text.Length) : text;
             AppendSegment($"> {echo}\n", "cli-input-echo");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             _maskInput = false;
             _state = "running";
             await ScrollToBottomAsync();
@@ -384,38 +455,6 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private async Task CloseSessionAsync()
-    {
-        if (_session is null)
-        {
-            return;
-        }
-
-        var sessionId = _session.SessionId;
-        var wasRunning = IsRunning;
-        await Stream.StopAsync();
-        try
-        {
-            var result = await Api.CloseAdminCliSessionAsync(sessionId, _cts.Token);
-            if (!result.Success)
-            {
-                Toast.ShowError(result.ErrorMessage ?? "Session could not be closed.");
-                return;
-            }
-        }
-        catch
-        {
-            Toast.ShowError("Session could not be closed.");
-        }
-
-        _session = null;
-        _state = "idle";
-        _lastSeq = 0;
-        _maskInput = false;
-        AppendSegment(wasRunning ? "[session ended]\n" : "[session dismissed]\n", "cli-system");
-        await LoadHistoryAsync();
-    }
-
     private void ClearConsole()
     {
         ClearOutputInternal();
@@ -431,6 +470,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             if (result.Success)
             {
                 _history = [];
+                _historyIndex = -1;
+                _historyDraft = string.Empty;
             }
             else
             {
@@ -443,16 +484,18 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void ReuseHistory(AdminCliHistoryEntryDto entry)
+    private async Task ReuseHistoryAsync(AdminCliHistoryEntryDto entry)
     {
-        _input = entry.CommandLine;
+        _historyIndex = -1;
+        _historyDraft = string.Empty;
+        await SetInputAsync(entry.CommandLine);
     }
 
-    private void FillCommand(AdminCliCommandDto command)
+    private async Task FillCommandAsync(AdminCliCommandDto command)
     {
-        _input = command.Arguments.Any(a => a.Required)
+        await SetInputAsync(command.Arguments.Any(a => a.Required)
             ? command.Path + " "
-            : command.Path;
+            : command.Path);
     }
 
     private async Task<bool> StartStreamAsync(Guid sessionId, long afterSeq)
@@ -472,9 +515,49 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void OnStreamPayload(string payload)
+    private void OnStreamBatch(IReadOnlyList<string> payloads)
     {
-        _ = InvokeAsync(() => HandleStreamPayload(payload));
+        lock (_pendingStreamPayloads)
+        {
+            _pendingStreamPayloads.AddRange(payloads);
+            if (_streamFlushScheduled)
+            {
+                return;
+            }
+
+            _streamFlushScheduled = true;
+        }
+
+        _ = InvokeAsync(FlushStreamPayloadsAsync);
+    }
+
+    private async Task FlushStreamPayloadsAsync()
+    {
+        while (true)
+        {
+            List<string> batch;
+            lock (_pendingStreamPayloads)
+            {
+                if (_disposed || _pendingStreamPayloads.Count == 0)
+                {
+                    _pendingStreamPayloads.Clear();
+                    _streamFlushScheduled = false;
+                    return;
+                }
+
+                batch = [.. _pendingStreamPayloads];
+                _pendingStreamPayloads.Clear();
+            }
+
+            foreach (var payload in batch)
+            {
+                HandleStreamPayload(payload);
+            }
+
+            StateHasChanged();
+            _ = ScrollToBottomAsync();
+            await Task.Delay(50);
+        }
     }
 
     private void HandleStreamPayload(string payload)
@@ -538,9 +621,6 @@ public partial class Cli : ComponentBase, IAsyncDisposable
                 _ = LoadHistoryAsync();
                 break;
         }
-
-        StateHasChanged();
-        _ = ScrollToBottomAsync();
     }
 
     private void OnStreamFailed(int status)
@@ -908,7 +988,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
 
         _disposed = true;
-        Stream.Received -= OnStreamPayload;
+        Stream.ReceivedBatch -= OnStreamBatch;
         Stream.Failed -= OnStreamFailed;
         Stream.Completed -= OnStreamCompleted;
         _cts.Cancel();
