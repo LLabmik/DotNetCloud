@@ -45,10 +45,63 @@
         var reader = response.body.getReader();
         var decoder = new TextDecoder();
         var buffer = '';
+        var pending = [];
+        var flushTimer = null;
+        var lastFlush = 0;
+        var maxBatchChars = 8000;
 
-        function pump() {
-          return reader.read().then(function (result) {
+        function sendBatch(batch) {
+          try {
+            var promise = dotNetRef.invokeMethodAsync('OnStreamBatch', batch);
+            if (promise && typeof promise.catch === 'function') {
+              promise.catch(function () { /* circuit gone */ });
+            }
+          } catch (e) {
+            // Circuit gone.
+          }
+        }
+
+        function flush() {
+          if (flushTimer !== null) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+
+          lastFlush = Date.now();
+
+          while (pending.length > 0) {
+            var batch = [];
+            var size = 0;
+            while (pending.length > 0) {
+              var next = pending.shift();
+              batch.push(next);
+              size += next.length;
+              if (size >= maxBatchChars) {
+                break;
+              }
+            }
+
+            sendBatch(batch);
+          }
+        }
+
+        function maybeFlush() {
+          if (pending.length === 0) {
+            return;
+          }
+
+          if (Date.now() - lastFlush >= 50) {
+            flush();
+          } else if (flushTimer === null) {
+            flushTimer = setTimeout(flush, 50);
+          }
+        }
+
+        async function pump() {
+          while (true) {
+            var result = await reader.read();
             if (result.done) {
+              flush();
               return;
             }
 
@@ -68,12 +121,12 @@
               });
 
               if (dataLines.length > 0) {
-                dotNetRef.invokeMethodAsync('OnStreamEvent', dataLines.join('\n'));
+                pending.push(dataLines.join('\n'));
               }
             }
 
-            return pump();
-          });
+            maybeFlush();
+          }
         }
 
         return pump();

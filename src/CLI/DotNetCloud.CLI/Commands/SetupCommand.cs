@@ -883,6 +883,7 @@ internal static class SetupCommand
             Directory.CreateDirectory(config.DataDirectory);
             Directory.CreateDirectory(config.LogDirectory);
             Directory.CreateDirectory(config.BackupDirectory);
+            SystemdServiceHelper.FixDirectoryOwnership(config.LogDirectory);
         }
         catch (UnauthorizedAccessException)
         {

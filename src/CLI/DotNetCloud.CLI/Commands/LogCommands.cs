@@ -112,11 +112,8 @@ internal static class LogCommands
     {
         try
         {
-            var lines = File.ReadLines(filePath).ToList();
-            var filtered = FilterByLevel(lines, level);
-            var toShow = filtered.TakeLast(lineCount);
-
-            foreach (var line in toShow)
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            foreach (var line in ReadTailLines(stream, level, lineCount))
             {
                 WriteColoredLogLine(line);
             }
@@ -127,6 +124,67 @@ internal static class LogCommands
         {
             ConsoleOutput.WriteError($"Failed to read log file: {ex.Message}");
             return 1;
+        }
+    }
+
+    /// <summary>
+    /// Reads the last <paramref name="tail"/> matching lines from the end of a log stream
+    /// without scanning from the start (the live server log grows continuously).
+    /// </summary>
+    internal static List<string> ReadTailLines(Stream stream, string? level, int tail)
+    {
+        var newestFirst = new List<string>();
+        if (tail <= 0 || !stream.CanSeek || stream.Length == 0)
+        {
+            return newestFirst;
+        }
+
+        var chunk = new byte[8192];
+        var pending = new List<byte>();
+        long position = stream.Length;
+
+        while (position > 0 && newestFirst.Count < tail)
+        {
+            var readSize = (int)Math.Min(chunk.Length, position);
+            position -= readSize;
+            stream.Seek(position, SeekOrigin.Begin);
+            var total = stream.Read(chunk, 0, readSize);
+
+            for (var i = total - 1; i >= 0 && newestFirst.Count < tail; i--)
+            {
+                if (chunk[i] == (byte)'\n')
+                {
+                    AddPendingLine();
+                }
+                else
+                {
+                    pending.Add(chunk[i]);
+                }
+            }
+        }
+
+        if (newestFirst.Count < tail)
+        {
+            AddPendingLine();
+        }
+
+        newestFirst.Reverse();
+        return newestFirst;
+
+        void AddPendingLine()
+        {
+            if (pending.Count == 0)
+            {
+                return;
+            }
+
+            pending.Reverse();
+            var line = System.Text.Encoding.UTF8.GetString(pending.ToArray()).TrimEnd('\r');
+            pending.Clear();
+            if (MatchesLevel(line, level))
+            {
+                newestFirst.Add(line);
+            }
         }
     }
 
@@ -145,34 +203,16 @@ internal static class LogCommands
             };
 
             await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var reader = new StreamReader(stream);
 
-            // Print the last <tail> matching lines before streaming new ones.
-            if (tail > 0)
+            // Print the last <tail> matching lines from the end, then follow only new lines.
+            foreach (var existing in ReadTailLines(stream, level, tail))
             {
-                var buffer = new Queue<string>(tail);
-                while (await reader.ReadLineAsync(cts.Token) is { } existing)
-                {
-                    if (!MatchesLevel(existing, level))
-                    {
-                        continue;
-                    }
-
-                    if (buffer.Count == tail)
-                    {
-                        buffer.Dequeue();
-                    }
-
-                    buffer.Enqueue(existing);
-                }
-
-                foreach (var line in buffer)
-                {
-                    WriteColoredLogLine(line);
-                }
-
-                Console.Out.Flush();
+                WriteColoredLogLine(existing);
             }
+
+            Console.Out.Flush();
+            stream.Seek(0, SeekOrigin.End);
+            using var reader = new StreamReader(stream);
 
             while (!cts.Token.IsCancellationRequested)
             {

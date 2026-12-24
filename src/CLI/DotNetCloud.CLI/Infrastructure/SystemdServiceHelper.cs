@@ -81,6 +81,36 @@ internal static class SystemdServiceHelper
     }
 
     /// <summary>
+    /// Changes ownership of a directory tree to the dotnetcloud service user so the server
+    /// process can write logs there (e.g., the log directory created by sudo setup).
+    /// </summary>
+    /// <param name="directoryPath">Absolute path to the directory.</param>
+    public static void FixDirectoryOwnership(string directoryPath)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return;
+
+        if (!Directory.Exists(directoryPath))
+            return;
+
+        try
+        {
+            var psi = new ProcessStartInfo("chown", $"-R {ServiceUser}:{ServiceGroup} \"{directoryPath}\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(5000);
+        }
+        catch
+        {
+            // Best effort — server will still start.
+        }
+    }
+
+    /// <summary>
     /// Applies security hardening directives to the systemd service unit file, or repairs an
     /// already-hardened unit whose <c>ReadWritePaths</c> is missing a directory the server now
     /// needs (such as the modules directory), and reloads systemd. Call this after setup

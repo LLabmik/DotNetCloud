@@ -173,7 +173,6 @@ public static class SerilogConfigurationExtensions
             fileSizeLimitBytes: options.FileSizeLimitBytes,
             rollOnFileSizeLimit: true,
             outputTemplate: OutputTemplate,
-            shared: true,
             flushToDiskInterval: TimeSpan.FromSeconds(1));
 
         // Audit log sink — captures file and sync operations
@@ -191,7 +190,6 @@ public static class SerilogConfigurationExtensions
                     fileSizeLimitBytes: options.FileSizeLimitBytes,
                     rollOnFileSizeLimit: true,
                     outputTemplate: OutputTemplate,
-                    shared: true,
                     flushToDiskInterval: TimeSpan.FromSeconds(1)));
         }
     }

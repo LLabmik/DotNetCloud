@@ -11,7 +11,7 @@ using static Microsoft.AspNetCore.Components.Web.RenderMode;
 
 namespace DotNetCloud.UI.Web.Client.Pages.Admin;
 
-/// <summary>Code-behind for the <see cref="Cli"/> component (dncc — DotNetCloud Console Command).</summary>
+/// <summary>Code-behind for the <see cref="Cli"/> component (dncc — DotNetCloud Command Console).</summary>
 public partial class Cli : ComponentBase, IAsyncDisposable
 {
     private const int MaxConsoleChars = 200_000;
@@ -37,8 +37,11 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
     private string _input = string.Empty;
     private string _search = string.Empty;
+    private readonly List<string> _pendingStreamPayloads = [];
     private string _historyDraft = string.Empty;
     private int _historyIndex = -1;
+    private bool _streamFlushScheduled;
+    private bool _browserCollapsed;
     private string _state = "idle";
     private bool _loading = true;
     private bool _sending;
@@ -49,6 +52,10 @@ public partial class Cli : ComponentBase, IAsyncDisposable
     private long _lastSeq;
 
     private bool IsRunning => _session is not null && _state is not "exited" && _state is not "idle";
+
+    private string? LastCommandText => _session?.CommandLine ?? _history.FirstOrDefault()?.CommandLine;
+
+    private void ToggleBrowser() => _browserCollapsed = !_browserCollapsed;
 
     private string StateLabel => _state switch
     {
@@ -90,7 +97,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
     protected override async Task OnInitializedAsync()
     {
-        Stream.Received += OnStreamPayload;
+        Stream.ReceivedBatch += OnStreamBatch;
         Stream.Failed += OnStreamFailed;
         Stream.Completed += OnStreamCompleted;
 
@@ -508,9 +515,49 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void OnStreamPayload(string payload)
+    private void OnStreamBatch(IReadOnlyList<string> payloads)
     {
-        _ = InvokeAsync(() => HandleStreamPayload(payload));
+        lock (_pendingStreamPayloads)
+        {
+            _pendingStreamPayloads.AddRange(payloads);
+            if (_streamFlushScheduled)
+            {
+                return;
+            }
+
+            _streamFlushScheduled = true;
+        }
+
+        _ = InvokeAsync(FlushStreamPayloadsAsync);
+    }
+
+    private async Task FlushStreamPayloadsAsync()
+    {
+        while (true)
+        {
+            List<string> batch;
+            lock (_pendingStreamPayloads)
+            {
+                if (_disposed || _pendingStreamPayloads.Count == 0)
+                {
+                    _pendingStreamPayloads.Clear();
+                    _streamFlushScheduled = false;
+                    return;
+                }
+
+                batch = [.. _pendingStreamPayloads];
+                _pendingStreamPayloads.Clear();
+            }
+
+            foreach (var payload in batch)
+            {
+                HandleStreamPayload(payload);
+            }
+
+            StateHasChanged();
+            _ = ScrollToBottomAsync();
+            await Task.Delay(50);
+        }
     }
 
     private void HandleStreamPayload(string payload)
@@ -574,9 +621,6 @@ public partial class Cli : ComponentBase, IAsyncDisposable
                 _ = LoadHistoryAsync();
                 break;
         }
-
-        StateHasChanged();
-        _ = ScrollToBottomAsync();
     }
 
     private void OnStreamFailed(int status)
@@ -944,7 +988,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
 
         _disposed = true;
-        Stream.Received -= OnStreamPayload;
+        Stream.ReceivedBatch -= OnStreamBatch;
         Stream.Failed -= OnStreamFailed;
         Stream.Completed -= OnStreamCompleted;
         _cts.Cancel();
