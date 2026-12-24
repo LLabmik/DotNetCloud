@@ -104,9 +104,16 @@
     }
   }
 
+  function setInputValue(element, value) {
+    if (element) {
+      element.value = value == null ? '' : String(value);
+    }
+  }
+
   window.dncAdminCliStream = {
     start: start,
     stop: stop,
     scrollToBottom: scrollToBottom,
+    setInputValue: setInputValue,
   };
 })();

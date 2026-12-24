@@ -13,6 +13,8 @@ public sealed class AdminCliHistoryServiceTests
     {
         var options = new DbContextOptionsBuilder<CoreDbContext>()
             .UseInMemoryDatabase(name)
+            // Mirror production CoreDbContext registration, which uses global NoTracking.
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
             .Options;
         return new CoreDbContext(options, new PostgreSqlNamingStrategy());
     }

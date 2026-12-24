@@ -33,6 +33,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
     private AdminCliSessionSummaryDto? _session;
     private DncConfirmDialog? _confirmDialog;
     private ElementReference _terminalElement;
+    private ElementReference _commandInput;
 
     private string _input = string.Empty;
     private string _search = string.Empty;
@@ -154,6 +155,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             if (result.Success && result.Data is not null)
             {
                 _history = result.Data;
+                StateHasChanged();
             }
         }
         catch
@@ -189,6 +191,24 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
+    private void OnInputChanged(ChangeEventArgs args)
+    {
+        _input = args.Value?.ToString() ?? string.Empty;
+    }
+
+    private async Task SetInputAsync(string value)
+    {
+        _input = value;
+        try
+        {
+            await JS.InvokeVoidAsync("dncAdminCliStream.setInputValue", _commandInput, value);
+        }
+        catch
+        {
+            // JS interop unavailable (disposed).
+        }
+    }
+
     private void OnInputKeyDown(KeyboardEventArgs args)
     {
         if (args.Key == "Enter")
@@ -197,7 +217,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
         else if (args.Key == "ArrowUp" && !IsRunning && _history.Count > 0)
         {
-            ReuseHistory(_history[0]);
+            _ = ReuseHistoryAsync(_history[0]);
         }
     }
 
@@ -218,7 +238,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (command.Length == 0)
         {
             AppendSegment(CommandListText(), "cli-help");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -226,7 +246,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (command.Equals("help", StringComparison.OrdinalIgnoreCase))
         {
             AppendSegment(CommandListText(), "cli-help");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -234,7 +254,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (command.StartsWith("help ", StringComparison.OrdinalIgnoreCase))
         {
             ShowHelp(command[5..].Trim());
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -248,7 +268,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         if (helpFlagIndex > 0)
         {
             ShowHelp(command[..helpFlagIndex].Trim());
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             await ScrollToBottomAsync();
             return;
         }
@@ -299,7 +319,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             _session = result.Data;
             _state = result.Data.State;
             _lastSeq = 0;
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             _maskInput = false;
             _partialLine.Clear();
             ClearOutputInternal();
@@ -340,7 +360,7 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
             var echo = _maskInput ? new string('•', text.Length) : text;
             AppendSegment($"> {echo}\n", "cli-input-echo");
-            _input = string.Empty;
+            await SetInputAsync(string.Empty);
             _maskInput = false;
             _state = "running";
             await ScrollToBottomAsync();
@@ -443,16 +463,16 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void ReuseHistory(AdminCliHistoryEntryDto entry)
+    private async Task ReuseHistoryAsync(AdminCliHistoryEntryDto entry)
     {
-        _input = entry.CommandLine;
+        await SetInputAsync(entry.CommandLine);
     }
 
-    private void FillCommand(AdminCliCommandDto command)
+    private async Task FillCommandAsync(AdminCliCommandDto command)
     {
-        _input = command.Arguments.Any(a => a.Required)
+        await SetInputAsync(command.Arguments.Any(a => a.Required)
             ? command.Path + " "
-            : command.Path;
+            : command.Path);
     }
 
     private async Task<bool> StartStreamAsync(Guid sessionId, long afterSeq)

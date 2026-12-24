@@ -29,6 +29,16 @@ public sealed class AdminCliCommandPolicyTests
     }
 
     [TestMethod]
+    public void Parse_DatastoreStatus_IsAcceptedWithRealCliCommandName()
+    {
+        var result = CreatePolicy().Parse("datastore status");
+
+        Assert.IsTrue(result.Success, result.Error);
+        Assert.AreEqual("datastore status", result.DisplayCommand);
+        Assert.IsFalse(CreatePolicy().Parse("data-store status").Success);
+    }
+
+    [TestMethod]
     public void Parse_UnknownCommand_IsRejected()
     {
         var result = CreatePolicy().Parse("definitely-not-a-command");

@@ -46,9 +46,9 @@ public sealed class AdminCliStreamClient : IAsyncDisposable
         {
             await _js.InvokeVoidAsync("dncAdminCliStream.stop");
         }
-        catch (JSDisconnectedException)
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException)
         {
-            // Circuit gone while navigating away.
+            // Circuit gone while navigating away, or component disposed during static SSR.
         }
     }
 

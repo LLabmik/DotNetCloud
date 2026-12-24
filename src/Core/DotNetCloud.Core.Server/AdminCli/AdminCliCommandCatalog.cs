@@ -231,22 +231,22 @@ public static class AdminCliCommandCatalog
                 Interactive: true),
 
             new AdminCliCommandDefinition(
-                ["data-store", "status"], "Maintenance", "Show provisioned module data stores and their credentials state.",
-                "data-store status", AdminCliCommandRisk.ReadOnly, NoOptions, []),
+                ["datastore", "status"], "Maintenance", "Show provisioned module data stores and their credentials state.",
+                "datastore status", AdminCliCommandRisk.ReadOnly, NoOptions, []),
 
             new AdminCliCommandDefinition(
-                ["data-store", "provision"], "Maintenance", "Provision the schema and database principal for an isolated module.",
-                "data-store provision <module>", AdminCliCommandRisk.Mutating, NoOptions,
+                ["datastore", "provision"], "Maintenance", "Provision the schema and database principal for an isolated module.",
+                "datastore provision <module>", AdminCliCommandRisk.Mutating, NoOptions,
                 [Arg("module", "Module ID.", required: true)], Interactive: true),
 
             new AdminCliCommandDefinition(
-                ["data-store", "rotate"], "Maintenance", "Rotate the module principal's password and re-encrypt the connection string.",
-                "data-store rotate <module>", AdminCliCommandRisk.Mutating, NoOptions,
+                ["datastore", "rotate"], "Maintenance", "Rotate the module principal's password and re-encrypt the connection string.",
+                "datastore rotate <module>", AdminCliCommandRisk.Mutating, NoOptions,
                 [Arg("module", "Module ID.", required: true)], Interactive: true),
 
             new AdminCliCommandDefinition(
-                ["data-store", "destroy"], "Maintenance", "Drop the module schema and principal (irreversible).",
-                "data-store destroy <module> [--yes]", AdminCliCommandRisk.Destructive,
+                ["datastore", "destroy"], "Maintenance", "Drop the module schema and principal (irreversible).",
+                "datastore destroy <module> [--yes]", AdminCliCommandRisk.Destructive,
                 [Opt("--yes", "Skip the interactive confirmation.")],
                 [Arg("module", "Module ID.", required: true)], Interactive: true),
 

@@ -52,7 +52,7 @@ else if (_catalog is not null)
                         @foreach (var cmd in group)
                         {
                             <button type="button" class="cli-command @RiskClass(cmd.Risk)"
-                                    title="@cmd.Description" @onclick="() => FillCommand(cmd)">
+                                    title="@cmd.Description" @onclick="() => FillCommandAsync(cmd)">
                                 <span class="cli-command-head">
                                     <span class="cli-command-path">@cmd.Path</span>
                                     <span class="cli-risk @RiskClass(cmd.Risk)">@cmd.Risk</span>
@@ -78,10 +78,11 @@ else if (_catalog is not null)
             <div class="cli-input-row">
                 <span class="cli-prompt">dncc &gt;</span>
                 <input class="cli-input" type="@(_maskInput ? "password" : "text")"
+                       @ref="_commandInput"
                        autocomplete="off" spellcheck="false"
                        aria-label="Command or input"
                        placeholder="@InputPlaceholder"
-                       @bind="_input" @bind:event="oninput"
+                       @oninput="OnInputChanged"
                        @onkeydown="OnInputKeyDown" />
                 <button class="btn btn-primary" @onclick="SubmitAsync" disabled="@_sending">
                     @(IsRunning ? "Send" : "Run")
@@ -113,7 +114,7 @@ else if (_catalog is not null)
                         {
                             <li>
                                 <button type="button" class="cli-history-item" title="Re-fill this command"
-                                        @onclick="() => ReuseHistory(entry)">
+                                        @onclick="() => ReuseHistoryAsync(entry)">
                                     <span class="cli-history-command">@entry.CommandLine</span>
                                     <span class="cli-history-meta">@entry.Status@(entry.ExitCode.HasValue ? $" · exit {entry.ExitCode}" : "")</span>
                                 </button>

@@ -50,7 +50,8 @@ public sealed class AdminCliHistoryService
     {
         try
         {
-            var entry = await _db.AdminCliHistoryEntries.FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
+            // CoreDbContext is configured with global NoTracking; tracking is required for the update to persist.
+            var entry = await _db.AdminCliHistoryEntries.AsTracking().FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
             if (entry is null)
             {
                 return;
@@ -94,6 +95,7 @@ public sealed class AdminCliHistoryService
         try
         {
             var rows = await _db.AdminCliHistoryEntries
+                .AsTracking()
                 .Where(e => e.UserId == userId)
                 .ToListAsync(cancellationToken);
             if (rows.Count > 0)
@@ -119,6 +121,7 @@ public sealed class AdminCliHistoryService
         try
         {
             var all = await _db.AdminCliHistoryEntries
+                .AsTracking()
                 .Where(e => e.UserId == userId)
                 .OrderByDescending(e => e.StartedAtUtc)
                 .ToListAsync(cancellationToken);
@@ -144,6 +147,7 @@ public sealed class AdminCliHistoryService
         {
             var now = DateTime.UtcNow;
             var running = await _db.AdminCliHistoryEntries
+                .AsTracking()
                 .Where(e => e.Status == "Running" && e.FinishedAtUtc == null)
                 .ToListAsync(cancellationToken);
             if (running.Count == 0)
