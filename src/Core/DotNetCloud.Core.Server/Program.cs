@@ -45,6 +45,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Options;
 using System.Net.Http;
 using System.Net.Security;
 using System.Reflection;
@@ -812,7 +813,8 @@ public class Program
                 sp.GetRequiredService<Supervisor.GrpcChannelManager>(),
                 sp.GetRequiredService<DatabaseConnectivityState>(),
                 sp.GetRequiredService<IServiceScopeFactory>(),
-                sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>()));
+                sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>(),
+                sp.GetRequiredService<IOptions<ProcessSupervisorOptions>>().Value));
 
         // The supervisor resolves this optionally and the development log endpoint resolves it too:
         // one ring, so what `module log` prints is what the supervisor buffered.
