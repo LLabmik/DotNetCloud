@@ -91,12 +91,6 @@ else if (_catalog is not null)
                 {
                     <button class="btn btn-outline" @onclick="CancelAsync">Cancel</button>
                 }
-                @if (_session is not null)
-                {
-                    <button class="btn btn-outline" @onclick="CloseSessionAsync">
-                        @(IsRunning ? "End Session" : "Dismiss")
-                    </button>
-                }
             </div>
 
             <div class="cli-actions-row">

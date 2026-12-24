@@ -209,15 +209,15 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void OnInputKeyDown(KeyboardEventArgs args)
+    private async Task OnInputKeyDown(KeyboardEventArgs args)
     {
-        if (args.Key == "Enter")
+        if (args.Key == "Enter" && !args.Repeat)
         {
-            _ = SubmitAsync();
+            await SubmitAsync();
         }
         else if (args.Key == "ArrowUp" && !IsRunning && _history.Count > 0)
         {
-            _ = ReuseHistoryAsync(_history[0]);
+            await ReuseHistoryAsync(_history[0]);
         }
     }
 
@@ -402,38 +402,6 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         {
             Toast.ShowError("Cancel failed.");
         }
-    }
-
-    private async Task CloseSessionAsync()
-    {
-        if (_session is null)
-        {
-            return;
-        }
-
-        var sessionId = _session.SessionId;
-        var wasRunning = IsRunning;
-        await Stream.StopAsync();
-        try
-        {
-            var result = await Api.CloseAdminCliSessionAsync(sessionId, _cts.Token);
-            if (!result.Success)
-            {
-                Toast.ShowError(result.ErrorMessage ?? "Session could not be closed.");
-                return;
-            }
-        }
-        catch
-        {
-            Toast.ShowError("Session could not be closed.");
-        }
-
-        _session = null;
-        _state = "idle";
-        _lastSeq = 0;
-        _maskInput = false;
-        AppendSegment(wasRunning ? "[session ended]\n" : "[session dismissed]\n", "cli-system");
-        await LoadHistoryAsync();
     }
 
     private void ClearConsole()
