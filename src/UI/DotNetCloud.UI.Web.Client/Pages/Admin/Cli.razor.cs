@@ -37,6 +37,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
     private string _input = string.Empty;
     private string _search = string.Empty;
+    private string _historyDraft = string.Empty;
+    private int _historyIndex = -1;
     private string _state = "idle";
     private bool _loading = true;
     private bool _sending;
@@ -155,6 +157,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             if (result.Success && result.Data is not null)
             {
                 _history = result.Data;
+                _historyIndex = -1;
+                _historyDraft = string.Empty;
                 StateHasChanged();
             }
         }
@@ -215,10 +219,48 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         {
             await SubmitAsync();
         }
-        else if (args.Key == "ArrowUp" && !IsRunning && _history.Count > 0)
+        else if (!IsRunning && !args.Repeat && args.Key == "ArrowUp")
         {
-            await ReuseHistoryAsync(_history[0]);
+            await CycleHistoryAsync(older: true);
         }
+        else if (!IsRunning && !args.Repeat && args.Key == "ArrowDown")
+        {
+            await CycleHistoryAsync(older: false);
+        }
+    }
+
+    private async Task CycleHistoryAsync(bool older)
+    {
+        if (_history.Count == 0)
+        {
+            return;
+        }
+
+        if (older)
+        {
+            if (_historyIndex < 0)
+            {
+                _historyDraft = _input;
+                _historyIndex = 0;
+            }
+            else if (_historyIndex < _history.Count - 1)
+            {
+                _historyIndex++;
+            }
+        }
+        else
+        {
+            if (_historyIndex < 0)
+            {
+                return;
+            }
+
+            _historyIndex--;
+        }
+
+        await SetInputAsync(_historyIndex < 0
+            ? _historyDraft
+            : _history[_historyIndex].CommandLine);
     }
 
     private async Task SubmitAsync()
@@ -235,6 +277,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
         }
 
         var command = _input.Trim();
+        _historyIndex = -1;
+        _historyDraft = string.Empty;
         if (command.Length == 0)
         {
             AppendSegment(CommandListText(), "cli-help");
@@ -419,6 +463,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
             if (result.Success)
             {
                 _history = [];
+                _historyIndex = -1;
+                _historyDraft = string.Empty;
             }
             else
             {
@@ -433,6 +479,8 @@ public partial class Cli : ComponentBase, IAsyncDisposable
 
     private async Task ReuseHistoryAsync(AdminCliHistoryEntryDto entry)
     {
+        _historyIndex = -1;
+        _historyDraft = string.Empty;
         await SetInputAsync(entry.CommandLine);
     }
 

@@ -90,9 +90,11 @@ internal static class LogCommands
             return 0;
         }
 
-        // Use the most recent log file
+        // Prefer the server's own log files over auxiliary logs (e.g. deploy-migrate.log).
         var logFile = logFiles
-            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .OrderByDescending(f => f.Name.StartsWith("dotnetcloud", StringComparison.OrdinalIgnoreCase)
+                || f.Name.StartsWith("log-", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(f => f.LastWriteTimeUtc)
             .First();
 
         ConsoleOutput.WriteInfo($"Reading: {logFile.Name}");
@@ -100,7 +102,7 @@ internal static class LogCommands
 
         if (follow)
         {
-            return await FollowLogFileAsync(logFile.FullName, level);
+            return await FollowLogFileAsync(logFile.FullName, level, tail);
         }
 
         return TailLogFile(logFile.FullName, level, tail);
@@ -128,7 +130,7 @@ internal static class LogCommands
         }
     }
 
-    private static async Task<int> FollowLogFileAsync(string filePath, string? level)
+    private static async Task<int> FollowLogFileAsync(string filePath, string? level, int tail)
     {
         ConsoleOutput.WriteInfo("Following log output. Press Ctrl+C to stop.");
         Console.WriteLine();
@@ -143,9 +145,34 @@ internal static class LogCommands
             };
 
             await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            stream.Seek(0, SeekOrigin.End);
-
             using var reader = new StreamReader(stream);
+
+            // Print the last <tail> matching lines before streaming new ones.
+            if (tail > 0)
+            {
+                var buffer = new Queue<string>(tail);
+                while (await reader.ReadLineAsync(cts.Token) is { } existing)
+                {
+                    if (!MatchesLevel(existing, level))
+                    {
+                        continue;
+                    }
+
+                    if (buffer.Count == tail)
+                    {
+                        buffer.Dequeue();
+                    }
+
+                    buffer.Enqueue(existing);
+                }
+
+                foreach (var line in buffer)
+                {
+                    WriteColoredLogLine(line);
+                }
+
+                Console.Out.Flush();
+            }
 
             while (!cts.Token.IsCancellationRequested)
             {
@@ -155,6 +182,7 @@ internal static class LogCommands
                     if (MatchesLevel(line, level))
                     {
                         WriteColoredLogLine(line);
+                        Console.Out.Flush();
                     }
                 }
                 else

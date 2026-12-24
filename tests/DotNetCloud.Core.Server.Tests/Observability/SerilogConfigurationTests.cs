@@ -4,6 +4,7 @@ using Serilog.Events;
 namespace DotNetCloud.Core.Server.Tests.Observability;
 
 [TestClass]
+[DoNotParallelize]
 public class SerilogConfigurationTests
 {
     [TestMethod]
@@ -18,6 +19,43 @@ public class SerilogConfigurationTests
         Assert.AreEqual(31, options.RetainedFileCountLimit);
         Assert.AreEqual(100 * 1024 * 1024, options.FileSizeLimitBytes);
         Assert.IsTrue(options.UseStructuredFormat);
+    }
+
+    [TestMethod]
+    public void ApplyLogDirectoryOverride_WhenEnvSet_RedirectsRelativePaths()
+    {
+        var previous = Environment.GetEnvironmentVariable("DOTNETCLOUD_LOG_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", "/var/log/dotnetcloud");
+            var options = new SerilogOptions();
+            SerilogConfigurationExtensions.ApplyLogDirectoryOverride(options);
+
+            Assert.AreEqual(Path.Combine("/var/log/dotnetcloud", "dotnetcloud-.log"), options.FilePath);
+            Assert.AreEqual(Path.Combine("/var/log/dotnetcloud", "audit-sync-.log"), options.AuditFilePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", previous);
+        }
+    }
+
+    [TestMethod]
+    public void ApplyLogDirectoryOverride_WhenEnvUnset_KeepsDefaults()
+    {
+        var previous = Environment.GetEnvironmentVariable("DOTNETCLOUD_LOG_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", null);
+            var options = new SerilogOptions();
+            SerilogConfigurationExtensions.ApplyLogDirectoryOverride(options);
+
+            Assert.AreEqual("logs/dotnetcloud-.log", options.FilePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", previous);
+        }
     }
 
     [TestMethod]

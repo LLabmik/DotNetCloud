@@ -87,8 +87,8 @@
     padding: 8px 10px;
     border: 1px solid var(--color-border, #cbd5e1);
     border-radius: 8px;
-    background: var(--color-input-bg, #fff);
-    color: inherit;
+    background: var(--color-surface, #fff);
+    color: var(--color-text, #1e293b);
 }
 
 .cli-command-list {

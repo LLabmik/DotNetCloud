@@ -83,13 +83,35 @@ public static class SerilogConfigurationExtensions
             var options = new SerilogOptions();
             context.Configuration.GetSection("Serilog").Bind(options);
             configureOptions?.Invoke(options);
+            ApplyLogDirectoryOverride(options);
 
             ConfigureSerilog(configuration, context.HostingEnvironment, options);
         });
     }
 
-    /// <summary>
-    /// Configures Serilog with DotNetCloud defaults.
+    /// <summary>    /// Redirects relative log paths into <c>DOTNETCLOUD_LOG_DIR</c> when that variable is set
+    /// (systemd installs set it to the same directory the CLI reads via <c>logDirectory</c>).
+    /// </summary>
+    /// <param name="options">The Serilog options.</param>
+    internal static void ApplyLogDirectoryOverride(SerilogOptions options)
+    {
+        var logDir = Environment.GetEnvironmentVariable("DOTNETCLOUD_LOG_DIR");
+        if (string.IsNullOrWhiteSpace(logDir))
+        {
+            return;
+        }
+
+        options.FilePath = ResolvePath(logDir, options.FilePath);
+        if (!string.IsNullOrWhiteSpace(options.AuditFilePath))
+        {
+            options.AuditFilePath = ResolvePath(logDir, options.AuditFilePath);
+        }
+    }
+
+    private static string ResolvePath(string logDir, string path)
+        => Path.IsPathRooted(path) ? path : Path.Combine(logDir, Path.GetFileName(path));
+
+    /// <summary>    /// Configures Serilog with DotNetCloud defaults.
     /// </summary>
     /// <param name="configuration">The logger configuration.</param>
     /// <param name="environment">The hosting environment.</param>
