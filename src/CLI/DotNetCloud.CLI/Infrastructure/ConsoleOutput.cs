@@ -6,16 +6,83 @@ namespace DotNetCloud.CLI.Infrastructure;
 internal static class ConsoleOutput
 {
     /// <summary>
+    /// Writes an ANSI SGR color sequence, or falls back to the console API when output is an
+    /// interactive terminal. ANSI is emitted for redirected output (the admin CLI page reads the
+    /// pipe) unless <c>DOTNETCLOUD_NO_COLOR=1</c>; <c>DOTNETCLOUD_FORCE_COLOR=1</c> forces it.
+    /// </summary>
+    internal static bool ShouldEmitAnsi
+    {
+        get
+        {
+            var force = Environment.GetEnvironmentVariable("DOTNETCLOUD_FORCE_COLOR");
+            if (force == "1")
+            {
+                return true;
+            }
+            if (force == "0" || Environment.GetEnvironmentVariable("DOTNETCLOUD_NO_COLOR") == "1")
+            {
+                return false;
+            }
+            return Console.IsOutputRedirected;
+        }
+    }
+
+    internal static string AnsiCode(ConsoleColor color) => color switch
+    {
+        ConsoleColor.Black => "30",
+        ConsoleColor.DarkRed => "31",
+        ConsoleColor.DarkGreen => "32",
+        ConsoleColor.DarkYellow => "33",
+        ConsoleColor.DarkBlue => "34",
+        ConsoleColor.DarkMagenta => "35",
+        ConsoleColor.DarkCyan => "36",
+        ConsoleColor.Gray => "37",
+        ConsoleColor.DarkGray => "90",
+        ConsoleColor.Red => "91",
+        ConsoleColor.Green => "92",
+        ConsoleColor.Yellow => "93",
+        ConsoleColor.Blue => "94",
+        ConsoleColor.Magenta => "95",
+        ConsoleColor.Cyan => "96",
+        ConsoleColor.White => "97",
+        _ => "0"
+    };
+
+    private static void SetColor(ConsoleColor color)
+    {
+        if (ShouldEmitAnsi)
+        {
+            Console.Write($"\u001b[{AnsiCode(color)}m");
+        }
+        else
+        {
+            Console.ForegroundColor = color;
+        }
+    }
+
+    private static void ResetColor()
+    {
+        if (ShouldEmitAnsi)
+        {
+            Console.Write("\u001b[0m");
+        }
+        else
+        {
+            Console.ResetColor();
+        }
+    }
+
+    /// <summary>
     /// Writes a header banner to the console.
     /// </summary>
     public static void WriteHeader(string title)
     {
-        Console.ForegroundColor = ConsoleColor.Cyan;
+        SetColor(ConsoleColor.Cyan);
         Console.WriteLine();
         Console.WriteLine($"  ╔══════════════════════════════════════════╗");
         Console.WriteLine($"  ║  {title,-40}║");
         Console.WriteLine($"  ╚══════════════════════════════════════════╝");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine();
     }
 
@@ -24,9 +91,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteSuccess(string message)
     {
-        Console.ForegroundColor = ConsoleColor.Green;
+        SetColor(ConsoleColor.Green);
         Console.Write("  ✓ ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(message);
     }
 
@@ -35,9 +102,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteError(string message)
     {
-        Console.ForegroundColor = ConsoleColor.Red;
+        SetColor(ConsoleColor.Red);
         Console.Write("  ✗ ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(message);
     }
 
@@ -46,9 +113,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteWarning(string message)
     {
-        Console.ForegroundColor = ConsoleColor.Yellow;
+        SetColor(ConsoleColor.Yellow);
         Console.Write("  ⚠ ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(message);
     }
 
@@ -57,9 +124,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteInfo(string message)
     {
-        Console.ForegroundColor = ConsoleColor.Blue;
+        SetColor(ConsoleColor.Blue);
         Console.Write("  ℹ ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(message);
     }
 
@@ -68,9 +135,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteStep(int current, int total, string description)
     {
-        Console.ForegroundColor = ConsoleColor.DarkCyan;
+        SetColor(ConsoleColor.DarkCyan);
         Console.Write($"  [{current}/{total}] ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(description);
     }
 
@@ -98,7 +165,7 @@ internal static class ConsoleOutput
         }
 
         // Print header
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        SetColor(ConsoleColor.DarkGray);
         Console.Write("  ");
         for (var i = 0; i < headers.Length; i++)
         {
@@ -113,7 +180,7 @@ internal static class ConsoleOutput
             Console.Write(new string('─', widths[i] + 2));
         }
         Console.WriteLine();
-        Console.ResetColor();
+        ResetColor();
 
         // Print rows
         foreach (var row in rows)
@@ -133,9 +200,9 @@ internal static class ConsoleOutput
     /// </summary>
     public static void WriteDetail(string label, string value)
     {
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        SetColor(ConsoleColor.DarkGray);
         Console.Write($"  {label}: ");
-        Console.ResetColor();
+        ResetColor();
         Console.WriteLine(value);
     }
 
@@ -162,15 +229,15 @@ internal static class ConsoleOutput
     {
         if (defaultValue is not null)
         {
-            Console.ForegroundColor = ConsoleColor.DarkGray;
+            SetColor(ConsoleColor.DarkGray);
             Console.Write($"  {message} [{defaultValue}]: ");
         }
         else
         {
-            Console.ForegroundColor = ConsoleColor.DarkGray;
+            SetColor(ConsoleColor.DarkGray);
             Console.Write($"  {message}: ");
         }
-        Console.ResetColor();
+        ResetColor();
 
         var input = Console.ReadLine()?.Trim();
         return string.IsNullOrEmpty(input) ? defaultValue ?? string.Empty : input;
@@ -181,9 +248,15 @@ internal static class ConsoleOutput
     /// </summary>
     public static string PromptPassword(string message)
     {
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        SetColor(ConsoleColor.DarkGray);
         Console.Write($"  {message}: ");
-        Console.ResetColor();
+        ResetColor();
+        // Console.ReadKey throws when stdin is a pipe (the admin CLI page spawns the binary with
+        // redirected streams). Fall back to a line read — the pipe already does not echo input.
+        if (Console.IsInputRedirected)
+        {
+            return ReadRedirectedPassword(Console.ReadLine);
+        }
 
         var password = string.Empty;
         while (true)
@@ -210,14 +283,23 @@ internal static class ConsoleOutput
     }
 
     /// <summary>
+    /// Reads a password line when stdin is redirected (no key-based masking is possible).
+    /// </summary>
+    internal static string ReadRedirectedPassword(Func<string?> readLine)
+    {
+        ArgumentNullException.ThrowIfNull(readLine);
+        return readLine()?.Trim() ?? string.Empty;
+    }
+
+    /// <summary>
     /// Prompts the user for a yes/no confirmation.
     /// </summary>
     public static bool PromptConfirm(string message, bool defaultValue = false)
     {
         var hint = defaultValue ? "[Y/n]" : "[y/N]";
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        SetColor(ConsoleColor.DarkGray);
         Console.Write($"  {message} {hint}: ");
-        Console.ResetColor();
+        ResetColor();
 
         var input = Console.ReadLine()?.Trim().ToUpperInvariant();
         return input switch
@@ -241,9 +323,9 @@ internal static class ConsoleOutput
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        SetColor(ConsoleColor.DarkGray);
         Console.WriteLine($"  {message}");
-        Console.ResetColor();
+        ResetColor();
 
         for (var i = 0; i < options.Length; i++)
         {
@@ -254,9 +336,9 @@ internal static class ConsoleOutput
         while (true)
         {
             var defaultHint = defaultIndex >= 0 ? $" [{defaultIndex + 1}]" : "";
-            Console.ForegroundColor = ConsoleColor.DarkGray;
+            SetColor(ConsoleColor.DarkGray);
             Console.Write($"  Choice{defaultHint}: ");
-            Console.ResetColor();
+            ResetColor();
 
             var input = Console.ReadLine()?.Trim();
             if (string.IsNullOrEmpty(input) && defaultIndex >= 0)
