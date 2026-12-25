@@ -65,8 +65,25 @@ public class ImapIdleWatcherTests
         public IImapIdleConnection Create() => _connection;
     }
 
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<ImapIdleWatcher>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
+    }
+
     private static (ImapIdleWatcher Watcher, ServiceProvider Provider, Guid AccountId, Guid OwnerId)
-        CreateSubject(FakeIdleConnection connection)
+        CreateSubject(FakeIdleConnection connection, Microsoft.Extensions.Logging.ILogger<ImapIdleWatcher>? logger = null)
     {
         var dbName = Guid.CreateVersion7().ToString();
         var services = new ServiceCollection();
@@ -105,7 +122,7 @@ public class ImapIdleWatcherTests
         var watcher = new ImapIdleWatcher(
             provider.GetRequiredService<IServiceScopeFactory>(),
             encryption,
-            NullLogger<ImapIdleWatcher>.Instance,
+            logger ?? NullLogger<ImapIdleWatcher>.Instance,
             new FakeConnectionFactory(connection));
 
         return (watcher, provider, account.Id, ownerId);
@@ -192,6 +209,47 @@ public class ImapIdleWatcherTests
             Assert.IsTrue(
                 watcher.IsIdleUnsupported(accountId),
                 "a server without IDLE is left to polling and not reconnected");
+        }
+    }
+
+    [TestMethod]
+    public async Task WatchAccountAsync_StartingIdle_DoesNotLogAccountId()
+    {
+        var logger = new CapturingLogger();
+        var connection = new FakeIdleConnection();
+        var (watcher, provider, accountId, _) = CreateSubject(connection, logger);
+
+        await using (provider)
+        {
+            using var cts = new CancellationTokenSource();
+            var task = watcher.WatchAccountAsync(accountId, cts.Token);
+            await connection.WaitForIdleAsync(TimeSpan.FromSeconds(5));
+            cts.Cancel();
+            await task;
+
+            Assert.IsTrue(logger.Messages.Count > 0, "the watcher logged its start");
+            Assert.IsFalse(
+                logger.Messages.Any(m => m.Contains(accountId.ToString(), StringComparison.OrdinalIgnoreCase)),
+                "account identifiers must never be written to logs");
+        }
+    }
+
+    [TestMethod]
+    public async Task WatchAccountAsync_ServerWithoutIdle_DoesNotLogAccountId()
+    {
+        var logger = new CapturingLogger();
+        var connection = new FakeIdleConnection { SupportsIdle = false };
+        var (watcher, provider, accountId, _) = CreateSubject(connection, logger);
+
+        await using (provider)
+        {
+            using var cts = new CancellationTokenSource();
+            await watcher.WatchAccountAsync(accountId, cts.Token);
+
+            Assert.IsTrue(logger.Messages.Count > 0, "the watcher logged the unsupported server");
+            Assert.IsFalse(
+                logger.Messages.Any(m => m.Contains(accountId.ToString(), StringComparison.OrdinalIgnoreCase)),
+                "account identifiers must never be written to logs");
         }
     }
 }

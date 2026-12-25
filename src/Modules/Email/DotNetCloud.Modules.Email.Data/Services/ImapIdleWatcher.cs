@@ -326,8 +326,7 @@ public sealed class ImapIdleWatcher : BackgroundService, IIdleWatchRegistry
                 if (!connection.SupportsIdle)
                 {
                     _logger.LogInformation(
-                        "IMAP server for account {AccountId} does not advertise IDLE; leaving it to polling",
-                        accountId);
+                        "IMAP server does not advertise IDLE; leaving the account to polling");
                     _unsupported[accountId] = 1;
                     return;
                 }
@@ -335,7 +334,7 @@ public sealed class ImapIdleWatcher : BackgroundService, IIdleWatchRegistry
                 await connection.OpenInboxAsync(ct).ConfigureAwait(false);
                 _watching[accountId] = 1;
                 backoff = InitialBackoff;
-                _logger.LogInformation("IMAP IDLE listener started for account {AccountId}", accountId);
+                _logger.LogInformation("IMAP IDLE listener started");
 
                 var lastCount = connection.InboxCount;
                 var newMail = 0;
