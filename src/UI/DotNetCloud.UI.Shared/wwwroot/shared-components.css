@@ -234,10 +234,15 @@
 }
 
 /* --- Inline alert dismissible --- */
-.alert {
+/* Scoped to alerts that render the shared `alert-message` wrapper (DncAlert).
+   A bare `display: flex` on every `.alert` turns each inline child (a leading
+   <strong>, a text node) into its own flex item, so multi-part alert text
+   collapses into columns instead of flowing as a paragraph. */
+.alert:has(> .alert-message) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 .alert-message {
   flex: 1;

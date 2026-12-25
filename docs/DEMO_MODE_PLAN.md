@@ -165,7 +165,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 - Visual design:
   - Prominent banner at top of content area
   - Warning/amber styling using existing `.alert-warning` CSS class
-  - Shows: "⏳ Demo Account — X days remaining. Your account and all data will be deleted on {expiry date}. Upgrade to keep your data."
+  - Shows: "⏳ Demo Account — X days remaining. Your account and all data will be deleted on {expiry date}." (No upgrade prompt — demo accounts cannot be upgraded.)
   - When 1 day remaining: switch to `.alert-danger` styling
   - When 0 days: "Your demo account has expired and will be deleted soon."
 
