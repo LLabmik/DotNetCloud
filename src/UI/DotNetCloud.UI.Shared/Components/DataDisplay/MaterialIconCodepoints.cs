@@ -46,6 +46,7 @@ public static class MaterialIconCodepoints
         ["warning"] = 0xE002,
         ["warning_amber"] = 0xE002,
         ["info"] = 0xE88E,
+        ["card_giftcard"] = 0xE8F6,
         ["help"] = 0xE887,
         ["favorite"] = 0xE87D,
         ["star"] = 0xE838,

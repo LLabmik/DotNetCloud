@@ -440,31 +440,15 @@ a:hover {
 
 /* --- Full-bleed module pages (chat, etc.) --- */
 /* Remove page padding and let the module fill the full content area.
-   Use :has() to target only pages that contain the chat layout. */
-.page-content:has(.chat-layout) {
-  padding: 0;
-  overflow: hidden;
-}
+   Use :has() to target only pages that contain the chat layout.
 
-.page-content:has(.chat-layout) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
-/* Full-bleed pages: bookmarks */
-.page-content:has(.bookmarks-layout) {
-  padding: 0;
-  overflow: hidden;
-}
-
-.page-content:has(.bookmarks-layout) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
-/* Full-bleed pages: all other module sidebars */
+   The page box is a flex column so page-level notices (the demo banner) take their
+   own row and the module fills exactly the remaining height. Without this, module
+   layouts that size against the viewport (calc(100vh - topbar)) or use height: 100%
+   of the page box overflow by the banner height, and overflow: hidden clips the
+   bottom row — e.g. the chat message composer. */
+.page-content:has(.chat-layout),
+.page-content:has(.bookmarks-layout),
 .page-content:has(
   .files-page-layout,
   .calendar-page-layout,
@@ -477,15 +461,21 @@ a:hover {
   .photos-layout,
   .ai-layout,
   .about-layout
-) {
+),
+.page-content:has(.module-app-host) {
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
+.page-content:has(.chat-layout) .content-area,
+.page-content:has(.bookmarks-layout) .content-area,
 .page-content:has(
     .files-page-layout,
-    .calendar-page-layout,
     .email-layout,
+    .calendar-page-layout,
     .notes-page-layout,
     .tracks-layout,
     .music-layout,
@@ -495,27 +485,53 @@ a:hover {
     .ai-layout,
     .about-layout
   )
-  .content-area {
+  .content-area,
+.page-content:has(.module-app-host) .content-area {
   max-width: none;
   margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page-content:has(.chat-layout) .content-area > *,
+.page-content:has(.bookmarks-layout) .content-area > *,
+.page-content:has(
+    .files-page-layout,
+    .email-layout,
+    .calendar-page-layout,
+    .notes-page-layout,
+    .tracks-layout,
+    .music-layout,
+    .video-layout,
+    .contacts-page-layout,
+    .photos-layout,
+    .ai-layout,
+    .about-layout
+  )
+  .content-area
+  > *,
+.page-content:has(.module-app-host) .content-area > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Module layouts that subtract the topbar from 100vh fill their flex parent instead,
+   so the demo banner (and the global music playbar) shrink them correctly. */
+.page-content:has(.chat-layout) .chat-layout,
+.page-content:has(.files-page-layout) .files-page-layout,
+.page-content:has(.calendar-page-layout) .calendar-page-layout,
+.page-content:has(.notes-page-layout) .notes-page-layout,
+.page-content:has(.contacts-page-layout) .contacts-page-layout {
   height: 100%;
+  min-height: 0;
 }
 
 /* Full-bleed module pages (the sandboxed iframe plane, phase A5).
    A module's own markup lives inside an iframe, so none of the selectors above can see it — without
    this rule the frame is capped at the 1400px reading width and inset by the page padding, which
    leaves a module app using only part of the window. */
-.page-content:has(.module-app-host) {
-  padding: 0;
-  overflow: hidden;
-}
-
-.page-content:has(.module-app-host) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
 .page-content:has(.module-app-host) .module-app-host {
   height: 100%;
   min-height: 0;
@@ -1568,6 +1584,11 @@ textarea.input {
   background: #d1fae5;
   color: #065f46;
   border: 1px solid #6ee7b7;
+}
+.alert-info {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
 }
 .alert-warning {
   background: #fef3c7;

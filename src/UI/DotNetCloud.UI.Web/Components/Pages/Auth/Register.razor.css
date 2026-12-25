@@ -3,3 +3,27 @@
     gap: 8px;
     align-items: center;
 }
+
+.trial-alert {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 20px;
+}
+
+.trial-alert-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+}
+
+.trial-alert-icon {
+    flex-shrink: 0;
+}
+
+.trial-alert-text {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+}
