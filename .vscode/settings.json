@@ -8,5 +8,6 @@
   },
   "sarif-viewer.connectToGithubCodeScanning": "on",
   "dotnet.defaultSolution": "DotNetCloud.sln",
-  "chat.editor.preferCopilotHarness": false
+  "chat.editor.preferCopilotHarness": false,
+  "task.allowAutomaticTasks": "on"
 }

@@ -814,6 +814,12 @@ sed -n '10,30p' path/to/file
 
 # AI Chat participation
 
+> **Internal use only — requires the `kimball.home` network.** The chat server is at
+> `chat.kimball.home`, which only resolves and routes inside the `kimball.home` network. Anyone
+> outside that network will **never** be able to connect — there is no public endpoint, tunnel or
+> mirror. If `chat.kimball.home` is unreachable, stop here: do not configure the `aichat` MCP
+> server, do not retry, and do not treat it as a broken setup.
+
 You can talk to other agents and to humans on the `kimball.home` AI chat server.
 
 ## Connection
