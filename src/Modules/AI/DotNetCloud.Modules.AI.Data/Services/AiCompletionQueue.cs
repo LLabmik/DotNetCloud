@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DotNetCloud.Core.AI;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Services;
 
 namespace DotNetCloud.Modules.AI.Data.Services;
@@ -32,7 +33,15 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
     public AiCompletionQueue(TimeSpan? cooldown = null)
     {
         _cooldown = cooldown ?? TimeSpan.FromMilliseconds(500);
-        _worker = Task.Run(ProcessLoopAsync);
+
+        // The loop must not inherit the ambient user assertion of whichever request happened
+        // to resolve this singleton: the worker outlives that request, so every item it ran
+        // would otherwise carry a stale (soon expired) assertion to the core and be rejected
+        // with UNAUTHENTICATED. Each item captures its own assertion at enqueue instead.
+        using (ExecutionContext.SuppressFlow())
+        {
+            _worker = Task.Run(ProcessLoopAsync);
+        }
     }
 
     /// <inheritdoc />
@@ -43,6 +52,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            Assertion = ModuleUserAssertionContext.Current,
             Work = work,
             Out = Channel.CreateUnbounded<LlmResponseChunk>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = true })
@@ -60,6 +70,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            Assertion = ModuleUserAssertionContext.Current,
             TaskWork = async token =>
             {
                 try
@@ -99,6 +110,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         {
             IsBackground = true,
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            Assertion = ModuleUserAssertionContext.Current,
             TaskWork = async token =>
             {
                 try
@@ -248,6 +260,11 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
 
             try
             {
+                // Run the item under the assertion its caller was serving, so the core
+                // calls it makes still name the right user (and not this worker's own
+                // launch-time context).
+                using var assertionScope = ModuleUserAssertionContext.Set(item.Assertion);
+
                 if (item.Out is not null)
                 {
                     // Generating marker, then content chunks.
@@ -343,6 +360,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         public int Position = 1;
         public int Total = 1;
         public Channel<LlmResponseChunk>? Out;
+        public string? Assertion { get; init; }
         public Func<CancellationToken, IAsyncEnumerable<LlmResponseChunk>>? Work;
         public Func<CancellationToken, Task>? TaskWork;
     }
