@@ -2,6 +2,18 @@
 
 All notable changes to the AI Assistant module are documented here.
 
+## 2.0.5
+
+Health-probe hardening; no behaviour change when Ollama is reachable.
+
+- **Ollama probe bounded at 2 seconds.** `AiHealthCheck` now runs the Ollama
+  reachability probe under its own 2-second linked `CancellationTokenSource`
+  (`DefaultOllamaProbeTimeout`) instead of waiting on the caller's token. When
+  Ollama is unreachable the probe answers `Degraded` in ~2 s; previously it ran
+  until the supervisor's 5-second probe deadline cancelled it at ~5.01 s, so
+  the supervisor never saw `Degraded` and counted the timeout as `Unhealthy`
+  (restarting the healthy host until the restart budget was exhausted).
+
 ## 2.0.4
 
 Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 60.7 MB to 42.4 MB.

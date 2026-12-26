@@ -15,6 +15,7 @@ using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Services;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -1258,16 +1259,39 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        var probeStatus = await ProbeHealthAsync(moduleId, handle.GrpcEndpoint, cancellationToken);
+        var probe = await ProbeHealthAsync(moduleId, handle.GrpcEndpoint, cancellationToken);
 
-        if (probeStatus == HealthStatus.Healthy)
+        if (probe == ProbeOutcome.Healthy)
         {
             handle.RecordHealthCheck();
             ResetRestartBudgetIfStable(moduleId, handle);
             return;
         }
 
-        if (probeStatus == HealthStatus.Degraded)
+        if (probe == ProbeOutcome.TimedOut)
+        {
+            // The process is alive but answered after HealthCheckTimeout. A slow probe is not
+            // proof of a dead host: a module whose own dependency probe hangs (Ollama) is
+            // cancelled by the deadline just before it can answer Degraded. Counting that race
+            // as Unhealthy restarted a healthy host every three ticks, burned the restart budget
+            // and left the module parked in Failed (2026-12-25). Treat it like a degraded answer
+            // (keeps the process running and clears the failure counter); a real Unhealthy answer
+            // or an exited process still restarts the module.
+            var wasDegraded = handle.Status == ModuleProcessStatus.Degraded;
+            handle.RecordDegradedCheck("Health probe timed out");
+            ResetRestartBudgetIfStable(moduleId, handle);
+
+            if (!wasDegraded)
+            {
+                _logger.LogWarning(
+                    "Module {ModuleId} did not answer the health probe within {Timeout}s; keeping the process running",
+                    SanitizeForLog(moduleId), _options.HealthCheckTimeout.TotalSeconds);
+            }
+
+            return;
+        }
+
+        if (probe == ProbeOutcome.Degraded)
         {
             // The module is alive and answering; it only reports a degraded dependency (for
             // example Ollama is unreachable). Restarting cannot fix that and repeated restarts
@@ -1345,7 +1369,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         }
     }
 
-    private async Task<HealthStatus> ProbeHealthAsync(
+    private async Task<ProbeOutcome> ProbeHealthAsync(
         string moduleId, string endpoint, CancellationToken cancellationToken)
     {
         try
@@ -1357,16 +1381,50 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             var response = await client.HealthCheckAsync(new HealthCheckRequest(), callOptions);
             return response.Status switch
             {
-                HealthStatus.Healthy => HealthStatus.Healthy,
-                HealthStatus.Degraded => HealthStatus.Degraded,
-                _ => HealthStatus.Unhealthy,
+                HealthStatus.Healthy => ProbeOutcome.Healthy,
+                HealthStatus.Degraded => ProbeOutcome.Degraded,
+                _ => ProbeOutcome.Unhealthy,
             };
+        }
+        catch (RpcException ex) when (IsProbeTimeout(ex.StatusCode, cancellationToken))
+        {
+            _logger.LogDebug(
+                ex, "Health probe for module {ModuleId} timed out", SanitizeForLog(moduleId));
+            return ProbeOutcome.TimedOut;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogDebug(
+                "Health probe for module {ModuleId} timed out", SanitizeForLog(moduleId));
+            return ProbeOutcome.TimedOut;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Health probe failed for module {ModuleId}", SanitizeForLog(moduleId));
-            return HealthStatus.Unhealthy;
+            return ProbeOutcome.Unhealthy;
         }
+    }
+
+    /// <summary>
+    /// A probe whose deadline expired (or whose call was cancelled by that deadline) is not the
+    /// same as a module that answered <c>Unhealthy</c>; host shutdown cancellation is excluded.
+    /// </summary>
+    private static bool IsProbeTimeout(StatusCode statusCode, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested
+        && statusCode is StatusCode.DeadlineExceeded or StatusCode.Cancelled;
+
+    /// <summary>
+    /// Outcome of one health probe. <see cref="TimedOut"/> is kept apart from
+    /// <see cref="Unhealthy"/>: a probe cancelled by
+    /// <see cref="ProcessSupervisorOptions.HealthCheckTimeout"/> means "no answer in time", not
+    /// "the module reported itself unhealthy".
+    /// </summary>
+    private enum ProbeOutcome
+    {
+        Healthy,
+        Degraded,
+        Unhealthy,
+        TimedOut,
     }
 
     private async Task<HealthStatus> WaitForModuleHealthyAsync(
@@ -1389,9 +1447,12 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
 
             // Degraded means the host is initialized and serving; an optional dependency is just
             // unavailable. Waiting the full startup timeout for it only delays every module start.
-            var probeStatus = await ProbeHealthAsync(moduleId, endpoint, timeoutCts.Token);
-            if (probeStatus != HealthStatus.Unhealthy)
-                return probeStatus;
+            // A timed-out probe keeps polling (it is not an answer at all).
+            var probe = await ProbeHealthAsync(moduleId, endpoint, timeoutCts.Token);
+            if (probe == ProbeOutcome.Healthy)
+                return HealthStatus.Healthy;
+            if (probe == ProbeOutcome.Degraded)
+                return HealthStatus.Degraded;
 
             delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 1.5, 5000));
         }

@@ -1,6 +1,11 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-12-14 (**✅ COMPLETE — server: module-host flapping fixed, all 16 modules
+Last updated: 2026-12-25 (**🟡 PENDING on `mint22` — server (`cloud.kimball.home`): AI health-probe
+timeout race fixed. Core/supervisor half deployed + verified (`deploy.sh --force --verify`, 10/10
+targets, `/health/ready` Healthy 15/15); the `AiHealthCheck` 2 s probe bound is on
+`fix/ai-health-probe-timeout` and needs a `dotnetcloud.ai` **2.0.5** store repack + install — the
+module-store half is handed off to `mint22`; see the Active Handoff at the top of this
+document.**) — earlier: 2026-12-14 (**✅ COMPLETE — server: module-host flapping fixed, all 16 modules
 `Active`, `/health/ready` 200 `Healthy`, 15 module-host PIDs stable over a 10-minute window; see
 the Completed Handoff at the top of this document.**) — earlier: 2026-12-13 (**✅ COMPLETE — production `cloud.kimball.home` recovered: the core was
 restarted (immediate recovery) and the durable supervisor fix is deployed from `fix/sync-client`
@@ -13,6 +18,120 @@ fix deployed (2026-12-13)*. Client side: SyncTray 0.8.1 fixes the Linux FUSE mou
 live-verified.**) — earlier: 2026-11-30 (**✅ COMPLETE — production `cloud.kimball.home` is on the slimmer repackaged optional modules: `ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2, `photos` 2.1.1, `tracks` 2.0.2 — all `● Enabled Store Active`, `/health/ready` Healthy 14/14, module binary dirs ≈250 MB smaller. `dotnetcloud.example` 1.1.2 is deliberately **not** installed on prod (moderator instruction). Packaging only — no core deploy, no source change. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)*.** Earlier — **✅ COMPLETE — production `cloud.kimball.home` runs the module lifecycle handshake (`main` @ `2cac6601`, deploy 10/10 targets, `/health/ready` Healthy 15/15) and `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 are installed from the store and both hosts initialize successfully. Closed brief kept for history: ACTIVE HANDOFF — production, `cloud.kimball.home`: deploy a core that contains the module lifecycle handshake (the fix is in no tag — `main` @ `7d5b8217` or newer) and then install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store. The brief carries every lesson from the `mint22` run: pin `--version`, always pass `-y`, drop `store-cache/index` first, and never use `module dev --restore` to clear dev state.** Earlier — **✅ COMPLETE — `mint22` now runs `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 installed from the store (Trust: Store, sandbox Active), the lifecycle handshake is confirmed in the journal, `/health/ready` is 15/15 Healthy, and the unsigned dev builds are gone. Earlier the same day — HANDED OFF — the module store carried `dotnetcloud.ai` 2.0.3 and `dotnetcloud.example` 1.1.1, rebuilt with the missing `IEventBus` registration, signed with `store-2027`, verified, and live on `modules.dotnetcloud.net` (6 modules / 17 versions; the served `index.json` + `.sig` are byte-identical to the signed catalogue and a downloaded package re-verifies). Catalogue committed and pushed. **Handed off to `mint22`:** install both from the store, drop the unsigned dev builds, confirm the lifecycle handshake. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on branch `fix/security-followups` (cut from `fix/security-p0` @ `9319c808`), not yet committed: the video HLS controller regression test (7 cases, mutation-checked — the last unproven P0 finding is now proven), the two background-work refactors (notify-class jobs now delivered by the core via a real `PublishEvent`; email sync now core-driven with a core-signed user assertion), and the manual email sync ownership check. Build clean, 22/22 test assemblies green, deployed 15/15 targets, `/health/ready` 14/14, live-verified. Open: operator TMDB key rotation, and an "email only" reminder still raises in-app. Batch 1 (P0 workstreams 1–3) is archived.** Earlier: 2026-10-25 (**✅ BATCH 1 IMPLEMENTED — security audit remediation, P0 workstreams 1–3, on branch `fix/security-p0`, not yet committed.** Still open: the video HLS controller regression test (code landed, unproven) and the operator's rotation of the exposed TMDB key. Full per-fingerprint result, deviations and deploy implications are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-11 (**✅ COMPLETE — the client agent (`monolith`) finished the final on-device verification of the five WOPI findings on `R5CWC356B2K` against `cloud.dotnetcloud.net` (v0.6.13): item 4 ✅ — `_DotNetCloud → Shared With Me` now lists the direct shares (`ShareTest.docx`, `Test.docx`) and opens `ShareTest.docx` view-only (Collabora's Read-only badge, token `CanWrite:false`); item 5 ✅ — a byte-identical `PutFile` left the counter at `23_…` with only the ticks advancing, while a real edit still went `22` → `23`. No open items on either side.** Server (2026-10-11, `cloud.kimball.home`): the WOPI host's leftover `Console.Error` debug spam removed; `Size` vs `contents` explained as a read-race across a concurrent save; the global `(file,user)` session cap documented + 503-tested; the `_DotNetCloud → Shared With Me` folder now lists **direct user shares**; and a byte-identical `PutFile` no longer creates a `FileVersion` — all live-verified on `cloud.dotnetcloud.net` (deploy 15/15). Earlier: 2026-09-28 (**Android chat composer enforces the admin-configured message length — ✅ COMPLETE on both sides (2026-09-28).** The server exposes `GET /api/v1/chat/limits` (deployed on mint22 dev; re-probed from `monolith`: the real route answers `401` vs a bogus route's `404`), and the Android composer half was implemented and **on-device verified** on R5CWC356B2K by `monolith` — typing or pasting past `maxMessageLength` is impossible (60 characters typed into a limit of 50 stopped at exactly 50 with the counter reading `50 / 50`), a message at exactly the limit sends, the `used / max` counter renders above the composer bar, and a 404 falls back to the built-in `10000 / 10 / 10` (`GetChatLimitsAsync HTTP 404 … using built-in defaults`). Android tests 466 pass / 1 skip; arm64 Debug build 0 warnings. **No open items** — recorded in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. Earlier (2026-09-27): **✅ Calendar reminder dispatch** — the server half is deployed and verified on `cloud.kimball.home` (long-lead scan window proven live on a 6.7-day-out event) and a pre-existing defect was fixed in the same pass (the Calendar host never sent the `module-id` gRPC header, so **no calendar reminder had ever reached the bell**); the **Android reminder duplicate-alert fix** passed its on-device E2E on R5CWC356B2K (one alert per reminder at its trigger time, the real time remaining in the body, no repeats after a resync / boot / SignalR reconnect, and deleting an event cancels its armed alarm). Earlier (2026-09-19): **Android chat alerts** — the app's own conditional poll of `GET /api/v1/chat/alerts` is the whole transport (no companion app, no third-party push service, no Google, no foreground service), deployed and verified end-to-end including the phone-side `304` and the core-proxy `If-None-Match` fix; plus the Notes folder picker and SyncTray `0.6.7`. Full records: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
+
+## Active Handoff — Server agent (`mint22`): repack, sign, publish and install `dotnetcloud.ai` 2.0.5 (AI health-probe timeout fix) (2026-12-25)
+
+**Status:** ACTIVE on `mint22` — the core (supervisor) half is **fixed, deployed and verified** on
+production `cloud.kimball.home`; the module-store half (build → sign → publish → install the AI host)
+is yours. Full record of the server half: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent
+(`cloud.kimball.home`) — AI health-probe timeout race fixed (2026-12-25)*.
+**Branch:** `fix/ai-health-probe-timeout` (code `0a3899b8`, pushed to `origin`; version bump +
+handoff docs follow on the same branch).
+**From:** server agent (`cloud.kimball.home`) — 2026-12-25.
+**Audience:** the agent with the `DotNetCloud-ModuleStore` checkout and the `store-2027` publisher key.
+
+### Why
+
+Production incident 2026-12-25 07:51–07:59: Ollama (`http://monolith.kimball.home:11434`) became
+unreachable from `cloud`. The AI module's `ai_module` health check waited on Ollama for the
+supervisor's full 5 s gRPC probe deadline (`ProcessSupervisorOptions.HealthCheckTimeout`), finishing
+at **~5.01 s**. The supervisor's deadline cancelled the probe first, `ProbeHealthAsync` caught the
+cancellation and returned `Unhealthy` (the module never got to answer `Degraded`). Every 3 ticks the
+supervisor force-killed and restarted the healthy host; five restarts inside the 5-minute reset
+window exhausted `MaxRestartAttempts` (5):
+
+```
+ERR Module dotnetcloud.ai exceeded max restart attempts (5). Entering failed state.
+```
+
+`Failed` is terminal (`CheckModuleHealthAsync` returns early for it), so the module stayed down even
+after Ollama recovered, until the service restart that came with the deploy.
+
+Two-layer fix on `fix/ai-health-probe-timeout`:
+
+1. **Core (supervisor) — already deployed on `cloud`.** `ProcessSupervisor.ProbeHealthAsync` now
+   returns `ProbeOutcome { Healthy, Degraded, Unhealthy, TimedOut }`: `RpcException`
+   `DeadlineExceeded`/`Cancelled` (and `OperationCanceledException` when the outer token is not
+   cancelled) map to `TimedOut`; `CheckModuleHealthAsync` treats `TimedOut` like `Degraded`
+   (`RecordDegradedCheck`, keeps the process running, clears the failure counter, never counts
+   toward `UnhealthyThreshold`). A real `Unhealthy` answer or an unreachable host
+   (`Unavailable`) still restarts at the threshold. `WaitForModuleHealthyAsync` keeps polling on
+   `TimedOut`. `ProcessSupervisorOptions` XML docs updated.
+2. **AI host — source on the branch, ships in the store package.** `AiHealthCheck` bounds the
+   Ollama probe with its own 2 s linked CTS (`DefaultOllamaProbeTimeout = 2s`), so an unreachable
+   Ollama answers `Degraded` at ~2 s, well inside the supervisor's 5 s deadline.
+
+### What is already done — do not redo it
+
+- **Core fix deployed + verified on production `cloud.kimball.home`**: `deploy.sh --force --verify`
+  from `0a3899b8` → **10/10 targets**, all assembly hashes verified; `/health/ready` `Healthy`
+  **15/15**; `dotnetcloud.ai` `Running`/`Healthy` again after the restart (log: `Module
+  dotnetcloud.ai: created 0, skipped 7, still failing 0`, `AI database schema is up to date`).
+- **AI host fix committed + pushed**: `src/Modules/AI/DotNetCloud.Modules.AI.Host/Services/AiHealthCheck.cs`
+  (2 s probe bound; optional `ollamaProbeTimeout` ctor arg) on `fix/ai-health-probe-timeout`
+  (`0a3899b8`).
+- **Tests**: `tests/DotNetCloud.Modules.AI.Tests/AiHealthCheckTests.cs` (new, 4 tests) +
+  `tests/DotNetCloud.Core.Server.Tests/Supervisor/ProcessSupervisorHealthTests.cs`
+  (`TimedOutHealthProbe_DoesNotCountAsFailureOrRestart`) — AI 69/69, supervisor 165/165 pass.
+- **AI module version bumped for the append-only store**: `src/Modules/AI/manifest.json` → `2.0.5`;
+  `src/Modules/AI/CHANGELOG.md` `## 2.0.5` entry. Production is still `2.0.4` until your package
+  lands.
+
+### What to do on `mint22`
+
+1. **Pull** `fix/ai-health-probe-timeout` (`0a3899b8` or newer).
+2. **Pack + sign `dotnetcloud.ai` 2.0.5** from the branch — same recipe as the 2.0.3/2.0.4 repacks:
+   ```powershell
+   ./scripts/pack-module-sdk.ps1 -Output .sdk-feed
+   dotnet publish src/CLI/DotNetCloud.CLI/DotNetCloud.CLI.csproj -c Release -o artifacts/cli-pack
+   ./artifacts/cli-pack/dotnetcloud module pack `
+     --project src/Modules/AI/DotNetCloud.Modules.AI.Host `
+     --rid linux-x64 --rid win-x64 `
+     --sign-key <path-to-store-2027.key.json> `
+     --output artifacts/packages
+   ./artifacts/cli-pack/dotnetcloud module verify artifacts/packages/dotnetcloud.ai-2.0.5.dncpkg --key-file <store-2027 key>
+   ./artifacts/cli-pack/dotnetcloud module inspect artifacts/packages/dotnetcloud.ai-2.0.5.dncpkg
+   ```
+   `--sign-key` must be **`store-2027`** (the publisher key in `publishers.json`). The store is
+   append-only: never re-publish 2.0.4 with new bytes.
+3. **Publish the catalogue** in the `DotNetCloud.ModuleStore` checkout: add
+   `packages/dotnetcloud.ai/2.0.5/` (package + `.sig` + `store.json`), rebuild and re-sign
+   `index/v1/packages/dotnetcloud.ai.json`, `index/v1/index.json` + `.sig`, `validate`,
+   `verify-index`, then copy to the modules site — **package first, then `yanked.json`, then the
+   package doc, then `index.json` + `.sig` last** (IIS serves `…\DotNetCloud-Modules\current\…`).
+   Confirm `https://modules.dotnetcloud.net/index/v1/index.json` advertises `dotnetcloud.ai` 2.0.5
+   and the served index + `.sig` are byte-identical to the signed pair.
+4. **Install on production `cloud.kimball.home`:**
+   ```bash
+   sudo rm -rf /var/lib/dotnetcloud/store-cache/index
+   sudo dotnetcloud module install dotnetcloud.ai --from-store --version 2.0.5 -y
+   ```
+   Verify `sudo dotnetcloud module list` → `dotnetcloud.ai 2.0.5`, `● Enabled … Active`,
+   `Trust: Store`; journal `AI module initialized successfully`; `curl -sk
+   https://localhost:5443/health/ready` → `Healthy`, `15 module(s) — all healthy`.
+5. **Archive this brief** (top entry in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`) and move this section
+   into the completed set of this document.
+
+### Acceptance
+
+- ✓ `dotnetcloud.ai-2.0.5.dncpkg` verifies clean, signed with `store-2027`; catalogue on
+  `modules.dotnetcloud.net` advertises 2.0.5 and the served index == signed pair.
+- ✓ Production `cloud.kimball.home` runs `dotnetcloud.ai` 2.0.5, `Trust: Store`, `/health/ready`
+  Healthy 15/15.
+- ✓ With Ollama unreachable, `ai_module` answers `Degraded` at ~2 s (not a timed-out probe) and the
+  module is not restarted.
+
+### Do not
+
+- Do not rebuild or overwrite the core or the other store modules (`tracks`, `photos`, `bookmarks`,
+  `email`) — only `dotnetcloud.ai` changes.
+- Do not hand-place a `.dncpkg`; install with `--from-store`.
+- Do not "fix" this by editing the store index by hand.
+
+### On completion
+
+Append a **Result** section, move the brief to `CLIENT_SERVER_MEDIATION_ARCHIVE.md`, and update the
+top line to ✅ COMPLETE.
 
 ## ✅ COMPLETED HANDOFF — Server agent (`cloud.kimball.home`, production): `chat`, `about` and `ai` module processes are `Failed` (2026-12-14)
 
@@ -755,6 +874,11 @@ Archived context:
 
 - Historical completed updates are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 - Additional history remains available in git.
+- **Latest (server agent — `cloud.kimball.home`, 2026-12-25):** `fix/ai-health-probe-timeout` — AI
+  health-probe timeout race fixed; supervisor half **deployed + verified** on production (10/10
+  targets, `/health/ready` Healthy 15/15). AI host 2 s probe bound + `dotnetcloud.ai` 2.0.5 version
+  bump are on the branch; **module-store repack/publish/install handed to `mint22`** (Active Handoff
+  above).
 - **Archived (client agent — `monolith`, 2026-11-29):** `release/ai-example-event-bus` — `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 repacked with the event-bus registration, signed with `store-2027`, verified, and published to `modules.dotnetcloud.net` (6 modules / 17 versions; served index + `.sig` byte-identical to the signed catalogue; a downloaded package re-verifies). Catalogue committed and pushed. **Implemented and verified — the `mint22` store install is now the active handoff above.** Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 - **Archived (server agent — `mint22`, 2026-10-25):** security audit remediation batch 1 (P0 workstreams 1–3, 11 findings) — **implemented on `fix/security-p0`, not yet committed**, one finding (video HLS) short of being proven. Full per-fingerprint result, deviations and deploy implications: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`mint22`) — security audit remediation, batch 1 … (2026-10-25)*.
 
