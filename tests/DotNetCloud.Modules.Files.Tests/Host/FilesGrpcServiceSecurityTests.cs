@@ -2,6 +2,9 @@ using System.Security.Claims;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Modules.Files.Data;
+using DotNetCloud.Modules.Files.Data.Services;
+using DotNetCloud.Modules.Files.DTOs;
+using FileShare = DotNetCloud.Modules.Files.Models.FileShare;
 using DotNetCloud.Modules.Files.Host.Protos;
 using DotNetCloud.Modules.Files.Host.Services;
 using DotNetCloud.Modules.Files.Models;
@@ -29,9 +32,21 @@ public class FilesGrpcServiceSecurityTests
         FilesDbContext db,
         IDownloadService? downloadService = null,
         ITrashService? trashService = null,
-        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null,
+        IPermissionService? permissionService = null,
+        IFileService? fileService = null)
     {
-        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), logger ?? NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+        return new FilesGrpcService(
+            db,
+            new Mock<IEventBus>().Object,
+            new Mock<IFileStorageEngine>().Object,
+            Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(),
+            logger ?? NullLogger<FilesGrpcService>.Instance,
+            TestFileVersioningSettings.Default,
+            downloadService: downloadService,
+            trashService: trashService,
+            permissionService: permissionService ?? new PermissionService(db),
+            fileService: fileService);
     }
 
     [TestMethod]
@@ -125,6 +140,142 @@ public class FilesGrpcServiceSecurityTests
         }, CreateContextWithAuthenticatedUser(attackerId));
 
         Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task GetNode_SharedWithCaller_ReturnsNode()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "shared.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = shareeId.ToString()
+        }, CreateContextWithAuthenticatedUser(shareeId));
+
+        Assert.IsTrue(response.Found);
+        Assert.AreEqual("shared.txt", response.Node.Name);
+    }
+
+    [TestMethod]
+    public async Task GetNode_ThirdUserOnSharedFile_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var thirdId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "shared.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = thirdId.ToString()
+        }, CreateContextWithAuthenticatedUser(thirdId));
+
+        Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task GetNode_ExpiredShare_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "expired.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            ExpiresAt = DateTime.UtcNow.AddMinutes(-1),
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = shareeId.ToString()
+        }, CreateContextWithAuthenticatedUser(shareeId));
+
+        Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task ListNodes_SharedScope_ForwardsScopeToFileService()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var fileService = new Mock<IFileService>();
+        fileService
+            .Setup(s => s.ListVisibleAsync(It.IsAny<CallerContext>(), null, "shared", 1, 50, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedResult<FileNodeDto>
+            {
+                Items =
+                [
+                    new FileNodeDto
+                    {
+                        Id = Guid.CreateVersion7(),
+                        Name = "shared.txt",
+                        NodeType = "File",
+                        OwnerId = Guid.CreateVersion7()
+                    }
+                ],
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 50
+            });
+        var service = CreateService(db, fileService: fileService.Object);
+
+        var response = await service.ListNodes(
+            new ListNodesRequest { UserId = userId.ToString(), Scope = "shared" },
+            CreateContextWithAuthenticatedUser(userId));
+
+        Assert.AreEqual(1, response.TotalCount);
+        Assert.AreEqual("shared.txt", response.Nodes[0].Name);
     }
 
     [TestMethod]

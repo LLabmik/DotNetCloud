@@ -196,6 +196,16 @@ service ModuleApi {
 
   // Removes indexed items that are reachable only through sources no longer configured.
   rpc PruneMediaLibraryItemsNotInSources (PruneMediaLibraryItemsNotInSourcesRequest) returns (PruneMediaLibraryItemsNotInSourcesResponse);
+
+  // --- Administration (IAdminOperations) ------------------------------------------------------
+  //
+  // Allowlisted, typed administration operations (module list/info/verify/lifecycle/rollback,
+  // logs tail, version, service status). Requires the privileged IAdminOperations grant AND the
+  // acting user's Administrator role, re-checked on the core side for every call. Mutating
+  // operations are proposed to the user for confirmation before the module calls this RPC.
+
+  // Executes one allowlisted administration operation for the asserted administrator.
+  rpc ExecuteAdminOperation (ExecuteAdminOperationRequest) returns (ExecuteAdminOperationResponse);
 }
 
 // --- Lifecycle --------------------------------------------------------------------------------
@@ -522,6 +532,8 @@ message ListFilesRequest {
   int32 page = 3;
   // Requested page size; the core caps it.
   int32 page_size = 4;
+  // Which nodes to list: "own" (default), "shared" or "visible".
+  string scope = 5;
 }
 
 message ModuleFileNode {
@@ -908,4 +920,41 @@ message PruneMediaLibraryItemsNotInSourcesResponse {
   bool success = 1;
   int32 removed = 2;
   string error_message = 3;
+}
+
+// --- Administration (IAdminOperations) --------------------------------------------------------
+
+message ExecuteAdminOperationRequest {
+  reserved 1;
+  reserved "caller";
+
+  // One of the allowlisted operation names (module.list, module.info, module.verify,
+  // module.start, module.stop, module.restart, module.rollback, logs.tail, version,
+  // service.status).
+  string operation = 2;
+  // The installed module the operation acts on. Named target_module_id so the request can never
+  // be mistaken for the caller identifying itself: a module's own id always comes from the
+  // authenticated transport (dnc-module-id).
+  string target_module_id = 3;
+  // 0 means the operation's default (logs.tail defaults to 50 lines).
+  int32 lines = 4;
+  string level = 5;
+  // Optional conversation id used to correlate the core audit record.
+  string conversation_id = 6;
+}
+
+enum AdminOperationResultStatus {
+  ADMIN_OPERATION_RESULT_STATUS_UNKNOWN = 0;
+  ADMIN_OPERATION_RESULT_STATUS_SUCCEEDED = 1;
+  ADMIN_OPERATION_RESULT_STATUS_REFUSED = 2;
+  ADMIN_OPERATION_RESULT_STATUS_FORBIDDEN = 3;
+  ADMIN_OPERATION_RESULT_STATUS_NOT_FOUND = 4;
+  ADMIN_OPERATION_RESULT_STATUS_FAILED = 5;
+}
+
+message ExecuteAdminOperationResponse {
+  bool succeeded = 1;
+  AdminOperationResultStatus status = 2;
+  string output = 3;
+  string error_message = 4;
 }

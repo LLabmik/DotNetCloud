@@ -14,6 +14,9 @@ public sealed record AiConversationDto
     /// <summary>Gets the model the conversation uses.</summary>
     public string? Model { get; init; }
 
+    /// <summary>Gets the conversation mode (<c>chat</c> or <c>admin</c>).</summary>
+    public string? Mode { get; init; }
+
     /// <summary>Gets the optional system prompt.</summary>
     public string? SystemPrompt { get; init; }
 
@@ -91,6 +94,39 @@ public sealed record AiSettingsDto
 
     /// <summary>Gets the provider name.</summary>
     public string? Provider { get; init; }
+
+    /// <summary>Gets a value indicating whether the acting user holds the Administrator role.</summary>
+    public bool IsAdministrator { get; init; }
+}
+
+/// <summary>
+/// The outcome of confirming or declining a pending administration operation.
+/// </summary>
+public sealed record AiAdminDecisionDto
+{
+    /// <summary>Gets whether the decision succeeded (confirmation executed successfully or decline accepted).</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the outcome status (<c>confirmed</c>, <c>declined</c>, <c>expired</c>, <c>forbidden</c>, ...).</summary>
+    public string? Status { get; init; }
+
+    /// <summary>Gets the operation output when a confirmed operation succeeded.</summary>
+    public string? Output { get; init; }
+
+    /// <summary>Gets a caller-safe error message otherwise.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// The outcome of a conversation mode change.
+/// </summary>
+public sealed record AiConversationModeDto
+{
+    /// <summary>Gets a value indicating whether the mode was changed.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the accepted mode.</summary>
+    public string? Mode { get; init; }
 }
 
 /// <summary>
@@ -133,4 +169,16 @@ public sealed record AiStreamChunk
 
     /// <summary>Gets whether a manual compaction is available on <c>context</c> frames.</summary>
     public bool CanCompact { get; init; }
+
+    /// <summary>Gets whether an administration operation awaits confirmation.</summary>
+    public bool AdminConfirmationRequired { get; init; }
+
+    /// <summary>Gets the tool-call bound confirmation identifier.</summary>
+    public string? AdminConfirmationId { get; init; }
+
+    /// <summary>Gets the allowlisted operation proposed for confirmation.</summary>
+    public string? AdminOperation { get; init; }
+
+    /// <summary>Gets the short proposal summary shown in the confirmation prompt.</summary>
+    public string? AdminOperationSummary { get; init; }
 }

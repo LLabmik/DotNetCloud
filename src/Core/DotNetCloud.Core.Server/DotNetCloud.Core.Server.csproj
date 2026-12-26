@@ -52,6 +52,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\DotNetCloud.Admin.Operations\DotNetCloud.Admin.Operations.csproj" />
     <ProjectReference Include="..\DotNetCloud.Core\DotNetCloud.Core.csproj" />
     <ProjectReference Include="..\DotNetCloud.Core.Auth\DotNetCloud.Core.Auth.csproj" />
     <ProjectReference Include="..\DotNetCloud.Core.Data\DotNetCloud.Core.Data.csproj" />

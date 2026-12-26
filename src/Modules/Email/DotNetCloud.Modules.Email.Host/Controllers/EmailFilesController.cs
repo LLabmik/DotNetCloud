@@ -67,7 +67,7 @@ public class EmailFilesController : EmailControllerBase
             parentId?.ToString(),
             page: 1,
             pageSize: 200,
-            HttpContext.RequestAborted);
+            cancellationToken: HttpContext.RequestAborted);
 
         return Ok(Envelope(new
         {

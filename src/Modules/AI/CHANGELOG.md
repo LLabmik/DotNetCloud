@@ -2,6 +2,30 @@
 
 All notable changes to the AI Assistant module are documented here.
 
+## 2.0.5
+
+Tool calling, token-budgeted context management and an administrator-only mode.
+
+- **Context management.** Prompts are budgeted in tokens (replacing the 48 000-character budget);
+  provider `prompt_eval_count` is persisted per message and the conversation keeps the last prompt
+  count as its baseline. Old exchanges compact into a rolling summary and a code-assembled
+  session-state block with a durable watermark on the queue's background lane, and the chat header
+  shows current usage, a high-water tick and **Compact now**.
+- **Tool calling.** Server-side agent loop with capped tool schemas and result trimming. Read-only
+  file tools (`files.search`, `files.list`, `files.get_meta`, `files.read`) run through
+  `IFileDirectory` with `files:read` consent, per-access audit, bounded reads and untrusted
+  `<document>` wrapping.
+- **Admin mode.** An administrator can switch a conversation to admin mode and use the allowlisted
+  administration tools (`admin.module.*`, `admin.logs.tail`, `admin.version`,
+  `admin.service.status`) that call the privileged `IAdminOperations` capability. Mutating
+  operations require explicit **Confirm** in the chat UI (`admin_confirmation` frame, 15-minute
+  expiry, tool-call bound); every call is audited, at most three operations per user message and a
+  30 s timeout.
+- **Schema.** `Conversation.Mode` and the `AdminOperationConfirmations` table (PostgreSQL and SQL
+  Server migrations).
+- **gRPC.** `AiGrpcService` resolves the acting user from the module assertion (payload `user_id`
+  fields removed) and carries tool-call, consent and admin-confirmation frames.
+
 ## 2.0.4
 
 Packaging only; the module behaves the same. The two-RID `.dncpkg` drops from 60.7 MB to 42.4 MB.

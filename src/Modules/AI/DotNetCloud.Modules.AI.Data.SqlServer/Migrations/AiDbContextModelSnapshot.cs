@@ -22,6 +22,82 @@ namespace DotNetCloud.Modules.AI.Data.SqlServer.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("DotNetCloud.Modules.AI.Models.AdminOperationConfirmation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier")
+                        .HasDefaultValueSql("NEWSEQUENTIALID()");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("DecidedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Level")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<int?>("Lines")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ModuleId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("OutcomeError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("OutcomeStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("ToolCallId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("ix_ai_admin_confirmations_status");
+
+                    b.HasIndex("ConversationId", "ToolCallId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_ai_admin_confirmations_conversation_tool_call");
+
+                    b.ToTable("AdminOperationConfirmations");
+                });
+
             modelBuilder.Entity("DotNetCloud.Modules.AI.Models.Conversation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -39,6 +115,13 @@ namespace DotNetCloud.Modules.AI.Data.SqlServer.Migrations
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("chat");
 
                     b.Property<string>("Model")
                         .IsRequired()
@@ -114,6 +197,17 @@ namespace DotNetCloud.Modules.AI.Data.SqlServer.Migrations
                     b.Property<int?>("TokenCount")
                         .HasColumnType("int");
 
+                    b.Property<string>("ToolCallId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("ToolCallsJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ToolName")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ConversationId")
@@ -123,6 +217,17 @@ namespace DotNetCloud.Modules.AI.Data.SqlServer.Migrations
                         .HasDatabaseName("ix_ai_messages_conversation_created");
 
                     b.ToTable("ConversationMessages");
+                });
+
+            modelBuilder.Entity("DotNetCloud.Modules.AI.Models.AdminOperationConfirmation", b =>
+                {
+                    b.HasOne("DotNetCloud.Modules.AI.Models.Conversation", "Conversation")
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
                 });
 
             modelBuilder.Entity("DotNetCloud.Modules.AI.Models.ConversationMessage", b =>

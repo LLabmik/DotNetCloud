@@ -22,4 +22,22 @@ public sealed record LlmResponse
 
     /// <summary>Number of tokens generated in the response.</summary>
     public int? EvalCount { get; init; }
+
+    /// <summary>The provider's finish reason (for example <c>stop</c> or <c>length</c>), if reported.</summary>
+    public string? DoneReason { get; init; }
+
+    /// <summary>Consent scopes the user must approve for a tool the model requested, if any.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
+
+    /// <summary>Whether a mutating administration operation is waiting for user confirmation.</summary>
+    public bool AdminConfirmationRequired { get; init; }
+
+    /// <summary>The tool-call bound confirmation identifier, when confirmation is required.</summary>
+    public string? AdminConfirmationId { get; init; }
+
+    /// <summary>The allowlisted operation proposed for confirmation.</summary>
+    public string? AdminOperation { get; init; }
+
+    /// <summary>Short proposal summary shown in the confirmation prompt.</summary>
+    public string? AdminOperationSummary { get; init; }
 }

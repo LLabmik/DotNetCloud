@@ -4971,12 +4971,13 @@ The sync engine follows junction contents transparently. Caveat: deleting the ju
 - ☐ Part A: Ollama host settings and GPU/VRAM verification on monolith
 - ✓ `IAiContextManager`: compaction triggers, session state, summary watermark, background queue lane
 - ✓ Context visibility UI, SSE `context` frames, **Compact now** button
-- ☐ Files permission-based module-facing list/download + `IFileDirectory` / `files:read` consent
-- ☐ Tool-calling plumbing and AI file tools
-- ☐ `AiGrpcService` onto the assertion accessor
-- ☐ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability
+- ✓ Files prerequisite: permission-based module-facing list/download and `IFileDirectory` scope `own`/`shared`/`visible`; AI module `IFileDirectory` + `files:read` consent lands with the file-tools phase
+- ✓ Tool-calling plumbing: Core DTOs (`LlmToolDefinition`, `LlmToolCall`, message/request/response tool fields), `ai_service.proto` tool fields, `ConversationMessage.ToolCallsJson`/`ToolCallId`/`ToolName` with PostgreSQL + SQL Server migrations, `OllamaChatRequest.tools` round-trip, `AiToolExecutor` schema caps + result trimming, and the `AiChatService` non-streaming/streaming agent loop
+- ✓ AI file tools (`files.search` / `files.list` / `files.get_meta` / `files.read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, bounded text-only reads, per-access audit and the consent-required SSE frame; manifest declares `IFileDirectory` and `files:read`
+- ✓ `AiGrpcService` onto the assertion accessor
+- ✓ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability: shared operation engine (`AdminOperationsCatalog` allowlist + typed validation, `AdminOperationOutputGuard` linear-time scrub/cap) reused by the CLI and the core capability; per-call Administrator role check, privileged `ExecuteAdminOperation` RPC (gRPC + REST), audit rows for executions and refusals, ten allowlisted admin tools, three-per-message budget, two-phase confirmation (`AdminOperationConfirmations`, 15 min expiry, confirm/decline endpoints + UI), `Conversation.Mode` and admin-mode toggle, `admin_confirmation` SSE/gRPC frames, PostgreSQL + SQL Server migrations, AI + core tests
 
-**Notes:** Code work is on `fix/ai-health-probe-timeout`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`.
+**Notes:** Code work is on `docs/ai-context-and-access-plan`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`. Phases 1–8 code is implemented (context budgeting/compaction/visibility, tool-calling plumbing, read-only file tools with consent/audit/untrusted wrapping, gRPC assertion move with payload `user_id` removed, and the admin operations library/capability with confirmation + admin mode). Remaining: the live end-to-end admin chat verification and the Part A warm-reload measurement.
 
 ---
 

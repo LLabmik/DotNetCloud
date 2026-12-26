@@ -80,6 +80,21 @@ Generate a shareable URL that anyone with the link can access. No DotNetCloud ac
 
 When a folder is shared, the permission level applies to all files and subfolders within it. There is no per-child override; the share applies uniformly to the entire subtree.
 
+### Module-facing visibility
+
+Modules that consume `IFileDirectory` (through the core module API) list files with a `scope`:
+
+| Scope | Returns |
+| --- | --- |
+| `own` (default) | Nodes owned by the acting user |
+| `shared` | Root nodes shared with the acting user (direct user, team and group shares, folder cascade), excluding expired shares and the user's own nodes |
+| `visible` | Own root nodes plus the shared roots above |
+
+Visibility is resolved server-side through the Files module's `IPermissionService`, not by owner or
+`GetSharedWithMeAsync` filters. A folder share exposes its subtree when the folder is listed; a
+direct share on a file is reported as a shared root. Existence is never revealed: an inaccessible
+node answers the same as a missing one. See [MODULE_SECURITY.md](MODULE_SECURITY.md#71-the-users-files-ifiledirectory--ifilewriter).
+
 ---
 
 ## Public Link Features

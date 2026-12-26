@@ -96,6 +96,12 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     /// <summary>Gets the scan ids the module cancelled.</summary>
     public List<string> CancelledScans { get; } = [];
 
+    /// <summary>Gets the administration operation requests the module sent.</summary>
+    public List<Api.DncAdminOperationRequest> AdminOperationRequests { get; } = [];
+
+    /// <summary>Gets or sets the handler that answers administration operation requests.</summary>
+    public Func<Api.DncAdminOperationRequest, Api.DncAdminOperationResult>? AdminOperationHandler { get; set; }
+
     /// <inheritdoc />
     public Task<Api.DncCurrentUser> GetCurrentUserAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncCurrentUser(
@@ -201,6 +207,7 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
         var matches = Files.Values
@@ -568,6 +575,21 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         IReadOnlyList<Api.DncMediaLibrarySource> sources,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncMediaLibraryOperationResult(true, MediaItemsPruned, null));
+
+    /// <inheritdoc />
+    public Task<Api.DncAdminOperationResult> ExecuteAdminOperationAsync(
+        Api.DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        AdminOperationRequests.Add(request);
+
+        return Task.FromResult(AdminOperationHandler?.Invoke(request)
+            ?? new Api.DncAdminOperationResult(
+                false,
+                "Forbidden",
+                null,
+                "Administration operations are not configured."));
+    }
 }
 
 /// <summary>

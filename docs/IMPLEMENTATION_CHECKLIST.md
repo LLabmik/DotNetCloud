@@ -6672,11 +6672,11 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ Token-based context budget replacing the 48 000-char truncation; `prompt_eval_count` persisted per message
 - ✓ `IAiContextManager`: four compaction trigger points, session-state block, rolling summary, watermark; background queue lane
 - ✓ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
-- ☐ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
-- ☐ Tool-calling plumbing (Core DTOs, proto, entities, `OllamaChatRequest.tools`, executor caps)
-- ☐ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted wrapping and audit
-- ☐ `AiGrpcService` moved onto the user-assertion accessor
-- ☐ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode
+- ✓ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
+- ✓ Tool-calling plumbing (Core DTOs, proto, entity columns + PostgreSQL/SQL Server migrations, `OllamaChatRequest.tools`, capped tool executor with result trimming, `AiChatService` agent loop, Ollama round-trip tests)
+- ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, per-access audit, bounded text reads and consent-required SSE prompt
+- ✓ `AiGrpcService` moved onto the user-assertion accessor
+- ✓ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode, admin-mode toggle/confirmation UI, `Conversation.Mode` + `AdminOperationConfirmations` migrations, AI + core tests
 
 ---
 

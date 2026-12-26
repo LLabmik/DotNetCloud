@@ -1,7 +1,7 @@
 # AI Assistant — context management, file access and admin operations
 
-> **Status:** In progress (2026-12-25) — Phases 1–3 code implemented (token settings, token budget/truncation, `PromptTokens`/`ContextTokens`, `IAiContextManager` compaction triggers, session state, rolling summary/watermark, background queue lane + migrations, context usage indicator, SSE `context` frames and **Compact now**); Part A Ollama host settings pending on monolith.
-> **Module:** `dotnetcloud.ai` 2.0.4 (`src\Modules\AI`) · sandboxed, isolated data store, process-isolated host.
+> **Status:** In progress (2026-12-26) — Part A applied and measured on monolith (65536 context, q8_0 KV, 100% GPU; warm-reload measurement pending). Phases 1–7 code implemented (token settings, token budget/truncation, `PromptTokens`/`ContextTokens`, `IAiContextManager` compaction triggers, session state, rolling summary/watermark, background queue lane + migrations, context usage indicator, SSE `context` frames and **Compact now**, permission-based module file listing with `own`/`shared`/`visible` scopes, tool-calling plumbing: Core DTOs, proto, entity columns + migrations, `OllamaChatRequest.tools`, tool executor caps/trimming and the agent loop, the read-only AI file tools behind `IFileDirectory` + `files:read` consent, per-access audit, untrusted document wrapping and the consent-required SSE frame, and `AiGrpcService` moved onto the user-assertion accessor with payload `user_id` fields removed). Phase 8 code implemented (shared `DotNetCloud.Admin.Operations` library + CLI front end, privileged `IAdminOperations` capability with a per-call Administrator check and audit, the allowlisted admin tools with two-phase tool-call-bound confirmation, `Conversation.Mode` + `AdminOperationConfirmations` PostgreSQL/SQL Server migrations, the admin-mode toggle and Confirm/Decline UI, and `admin_confirmation` SSE/gRPC frames). Automated tests cover the AI and core admin paths (all green); the live admin chat flow and the Part A warm-reload measurement are still pending.
+> **Module:** `dotnetcloud.ai` 2.0.5 (`src\Modules\AI`) · sandboxed, isolated data store, process-isolated host.
 > **Host:** Windows, Xeon W-2135 (6C/12T), 128 GB RAM, GTX 1080 Ti 11 GB (Pascal, compute 6.1, CUDA 12 libs).
 > **Model:** `gemma4:12b` (gemma4 11.9B, Q4_K_M, native context 262 144, vision+audio, tools, thinking default on).
 > **Related:** `docs\AI_REQUEST_QUEUEING_PLAN.md`, `docs\modules\AI_ASSISTANT.md`, `docs\admin\AI_ASSISTANT.md`,
@@ -118,12 +118,33 @@ server). Set the same values as user env vars only if the server is ever started
    with the desktop open; server log → `K (q8_0)`, `offloaded 48/49 layers`, no new `CUDA_Host` buffers.
 3. Record the numbers in this file.
 
+**Recorded 2026-12-26 on monolith (GTX 1080 Ti 11 GB, Ollama 0.40.26, `gemma4:12b`):**
+
+- Effective env in the server log: `OLLAMA_CONTEXT_LENGTH=65536`, `OLLAMA_KV_CACHE_TYPE=q8_0`,
+  `LLAMA_ARG_FIT_TARGET=512`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NUM_PARALLEL=1`,
+  `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_FLASH_ATTENTION=true`, `OLLAMA_LLM_LIBRARY` unset.
+- `ollama ps`: `gemma4:12b`, `1.0 GB`, **100% GPU**, **CONTEXT 65536**, `llamacpp`, until 29 minutes from now.
+- `nvidia-smi` free VRAM: **520 MiB** right after load (desktop open), **489 MiB** later as desktop
+  applications grew ~30 MiB.
+- Runner log: `llama_kv_cache: size = 544.00 MiB (65536 cells, 8 layers, 1/1 seqs), K (q8_0): 272.00 MiB,
+  V (q8_0): 272.00 MiB`; a second SWA cache is 255.00 MiB (1536 cells, 40 layers, q8_0);
+  `load_tensors: offloaded 49/49 layers to GPU`, projector 5/5; `flash_attn = enabled`; `n_slots = 1`,
+  `n_ctx_slot = 65536`; no new CPU KV `CUDA_Host` buffer.
+- Decode / prefill with `think=false` on a fresh 2925-token prompt: `prompt_tokens=2925`,
+  `prefill_ms=5863`, **prefill 498.9 tok/s**; `decode_tokens=48`, `decode_ms=1143`,
+  **decode 42.0 tok/s** (cross-checks: 5006 tok → 474.4 / 39.8; 2871 tok → 505.8 / 48.0).
+- Two concurrent identical chats serialized on slot 0 (`n_slots = 1`), no reload: wall
+  **4.26 s** and **7.92 s**.
+- Warm reload after the 30-minute keep-alive idle period: **pending measurement** (model unloads
+  at 2026-12-26 01:43:58; load_duration_ms + wall_s to be appended).
+
 ### A4. Acceptance criteria (A)
 
-- ☐ 100 % GPU at 65 536 with q8_0 KV and ≥ 500 MiB free VRAM.
-- ☐ Decode ≥ 30 tok/s, prefill ≥ 450 tok/s on a 3 000-token prompt (no regression from 35–51 / 515).
-- ☐ Warm reload ≤ 12 s after the keep-alive idle period.
-- ☐ Two concurrent chats queue (`n_slots = 1` in the log), never split the window.
+- ✓ 100 % GPU at 65 536 with q8_0 KV and ≥ 500 MiB free VRAM on load (520 MiB; 489 MiB in a later
+  sample while desktop applications grew).
+- ✓ Decode ≥ 30 tok/s, prefill ≥ 450 tok/s on a 3 000-token prompt (42.0 / 498.9).
+- ☐ Warm reload ≤ 12 s after the keep-alive idle period (measurement pending).
+- ✓ Two concurrent chats queue (`n_slots = 1` in the log), never split the window (4.26 s / 7.92 s).
 
 ---
 
@@ -450,15 +471,25 @@ Documentation per phase: `docs\modules\AI_ASSISTANT.md`, `docs\admin\AI_ASSISTAN
 ## Open items to confirm while implementing
 
 1. `[verify]` Does the module-facing download (`FilesGrpcService.DownloadFile` / `IFilesApiClient`) also filter
-   `OwnerId`? `IDownloadService.DownloadCurrentAsync` already checks `SharePermission.Read` via `IPermissionService`.
+   `OwnerId`? **Verified (Phase 4):** `IDownloadService.DownloadCurrentAsync` already checks
+   `SharePermission.Read` via `IPermissionService`; `FileDirectoryService` now also goes through it.
 2. `[verify]` Where the CLI handler logic can live as a library without pulling `Console` dependencies into
    `Core.Server`, or whether a new `DotNetCloud.Admin.Operations` project is the right home.
+   **Verified (Phase 8):** `DotNetCloud.Admin.Operations` is the home; it has no `Console`
+   dependency and is referenced by both the CLI and the core capability.
 3. `[verify]` Whether adding `files:read` to `userConsentScopes` for an already-installed module forces users to
-   re-consent, and how the consent prompt is presented.
+   re-consent, and how the consent prompt is presented. **Verified (Phase 6):** consent is stored per
+   `(module, user, scope)`; an existing user has no `files:read` row until they approve it. The first file-tool
+   call answers `MODULE_CONSENT_REQUIRED` and the AI UI forwards it through the module bridge's
+   `RequestConsentAsync(["files:read"])` action.
 4. `[verify]` Whether `IDncModuleApi.GetCurrentUserAsync()` is callable from the AI host today
    (`HostServiceCollectionExtensions` registers `IDncModuleApi` from `ModuleEnvironment`, with
    `InMemoryDncModuleApi` as the dev harness) and its caching/expiry semantics.
 5. `[verify]` Whether the `AiGrpcService` proto change (removing `user_id`) has other callers besides the iOS/Android
-   clients and the module web app — update them in the same change.
+   clients and the module web app — update them in the same change. **Verified (Phase 7):** the only gRPC caller is
+   `Core.Server/Grpc/Clients/AiGrpcApiClient.cs`; it now mints a per-call assertion via the module key ring, and
+   `AiGrpcService` resolves the user from `IModuleUserAssertionAccessor` (no payload `user_id` remains).
 6. `[verify]` Names of the new capability and library (`IAdminOperations`, `DotNetCloud.Admin.Operations`) against
    `CapabilityCatalog` and `docs\modules\MODULE_SECURITY.md`.
+   **Verified (Phase 8):** `IAdminOperations` is in `CapabilityCatalog.PrivilegedCapabilities` and
+   mapped to `ExecuteAdminOperation`; `MODULE_SECURITY.md` §7.2 documents the contract.

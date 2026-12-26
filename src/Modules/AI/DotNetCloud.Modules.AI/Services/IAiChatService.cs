@@ -29,6 +29,21 @@ public interface IAiChatService
     Task<bool> RenameConversationAsync(CallerContext caller, Guid conversationId, string newTitle, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Changes a conversation's mode (<c>chat</c> or <c>admin</c>). Switching to <c>admin</c> requires
+    /// the caller's Administrator role, resolved per request from the core identity store.
+    /// </summary>
+    /// <param name="caller">The asserted caller.</param>
+    /// <param name="conversationId">The conversation to change.</param>
+    /// <param name="mode">The requested mode.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The outcome of the change.</returns>
+    Task<AiConversationModeOutcome> SetConversationModeAsync(
+        CallerContext caller,
+        Guid conversationId,
+        string mode,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Queues a manual context compaction for a conversation owned by the caller. Returns
     /// <see cref="AiCompactionRequestOutcome.NotFound"/> when the conversation is not the caller's,
     /// <see cref="AiCompactionRequestOutcome.AlreadyBusy"/> when one is queued/running, and

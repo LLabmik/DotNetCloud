@@ -29,6 +29,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan CopiedResetDelay = TimeSpan.FromSeconds(2);
+    private const string ChatMode = "chat";
+    private const string AdminMode = "admin";
+    private const int AdminOutputDisplayLimit = 4_000;
 
     private readonly List<AiConversationDto> _conversations = [];
     private readonly List<ChatMessage> _messages = [];
@@ -39,6 +42,14 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool _loading;
     private bool _helpOpen;
     private string? _error;
+
+    private bool _isAdministrator;
+    private string _conversationMode = ChatMode;
+    private bool _adminModeBusy;
+    private AdminConfirmationPrompt? _adminPrompt;
+    private bool _adminDecisionBusy;
+    private string? _adminDecisionNotice;
+    private string? _adminDecisionOutput;
 
     private bool _streaming;
     private string _pendingText = string.Empty;
@@ -93,6 +104,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
     private bool CanCompactNow => !_loading && !CompactionBusy && _canCompact;
 
+    private bool IsAdminMode => string.Equals(_conversationMode, AdminMode, StringComparison.OrdinalIgnoreCase);
+
+    private bool CanToggleAdminMode =>
+        _isAdministrator && _activeId is not null && !_streaming && !_loading && !_adminModeBusy;
+
     private int ContextPercent => _contextWindowTokens > 0
         ? Math.Clamp((int)Math.Round(_contextTokens * 100.0 / _contextWindowTokens), 0, 100)
         : 0;
@@ -127,10 +143,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         {
             var settings = await Api.GetSettingsAsync();
             _defaultModel = settings?.DefaultModel ?? string.Empty;
+            _isAdministrator = settings?.IsAdministrator ?? false;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
         {
-            // A missing settings read only costs the model label.
+            // A missing settings read only costs the model label and the admin-mode button.
         }
 
         _modelHealthy = await Api.IsModelHealthyAsync();
@@ -198,6 +215,8 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _activeId = conversation.Id;
             _messages.Clear();
             ApplyContext(conversation);
+            ApplyMode(conversation.Mode);
+            ClearAdminPrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             _scrollPending = true;
@@ -233,8 +252,13 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             _activeId = detail.Id;
             _messages.Clear();
-            _messages.AddRange(detail.Messages.Select(ToChatMessage));
+            _messages.AddRange(detail.Messages
+                .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
+                .Where(m => !string.IsNullOrWhiteSpace(m.Content))
+                .Select(ToChatMessage));
             ApplyContext(detail);
+            ApplyMode(detail.Mode);
+            ClearAdminPrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             if (CompactionBusy)
@@ -412,6 +436,41 @@ public partial class Ai : ComponentBase, IAsyncDisposable
                 return;
             }
 
+            if (string.Equals(status, "admin_confirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                var confirmationId = GetString(root, "adminConfirmationId");
+                var operation = GetString(root, "adminOperation") ?? string.Empty;
+                var summary = GetString(root, "adminOperationSummary") ?? operation;
+                if (!string.IsNullOrWhiteSpace(confirmationId))
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        _adminPrompt = new AdminConfirmationPrompt(confirmationId, operation, summary);
+                        _adminDecisionNotice = null;
+                        _adminDecisionOutput = null;
+                        StateHasChanged();
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(status, "consent_required", StringComparison.OrdinalIgnoreCase))
+            {
+                var scopes = GetStringArray(root, "requiredScopes");
+                _ = InvokeAsync(async () =>
+                {
+                    if (scopes.Length > 0)
+                    {
+                        await Bridge.RequestConsentAsync(scopes);
+                    }
+
+                    _error = "The assistant needs permission to read your files. Grant the requested consent to continue.";
+                    StateHasChanged();
+                });
+                return;
+            }
+
             _queuePosition = null;
             _queueTotal = null;
 
@@ -492,6 +551,161 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
         _scrollPending = true;
         _ = InvokeAsync(StateHasChanged);
+    }
+
+    // ── Administration ───────────────────────────────────────
+
+    private async Task ToggleAdminModeAsync()
+    {
+        if (!CanToggleAdminMode || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        var next = IsAdminMode ? ChatMode : AdminMode;
+        _adminModeBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await Api.SetConversationModeAsync(conversationId, next);
+            _conversationMode = next;
+            ClearAdminPrompt();
+            _adminDecisionNotice = next == AdminMode
+                ? "Admin mode enabled. Mutating administration operations still require your confirmation."
+                : "Admin mode disabled. The assistant is back to normal chat mode.";
+            ReplaceConversation(conversationId, item => item with { Mode = next });
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminModeBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ConfirmAdminOperationAsync()
+    {
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _adminDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.ConfirmAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = TruncateAdminOutput(result?.Output);
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation confirmed and executed."
+                : DescribeAdminDecision(result, "The administration operation could not be confirmed.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeclineAdminOperationAsync()
+    {
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _adminDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.DeclineAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = null;
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation declined. Nothing was executed."
+                : DescribeAdminDecision(result, "The administration operation could not be declined.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ApplyMode(string? mode) => _conversationMode = NormalizeMode(mode);
+
+    private void ClearAdminPrompt()
+    {
+        _adminPrompt = null;
+        _adminDecisionNotice = null;
+        _adminDecisionOutput = null;
+    }
+
+    private static string NormalizeMode(string? mode) =>
+        string.Equals(mode, AdminMode, StringComparison.OrdinalIgnoreCase) ? AdminMode : ChatMode;
+
+    private static string? TruncateAdminOutput(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        return output.Length <= AdminOutputDisplayLimit
+            ? output
+            : output[..AdminOutputDisplayLimit] + "\n…";
+    }
+
+    private static string DescribeAdminDecision(AiAdminDecisionDto? result, string fallback)
+    {
+        if (result is null)
+        {
+            return fallback;
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            return result.ErrorMessage;
+        }
+
+        return result.Status switch
+        {
+            "expired" => "This confirmation has expired. Nothing was executed.",
+            "confirmed" or "declined" => "This confirmation was already decided.",
+            "not_found" => "This confirmation is no longer available.",
+            "forbidden" => "Only the administrator who proposed this operation can confirm it.",
+            _ => fallback
+        };
     }
 
     // ── Context ─────────────────────────────────────────────
@@ -814,6 +1028,16 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             ? value.GetString()
             : null;
 
+    private static string[] GetStringArray(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString())
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .Select(item => item!)
+                .ToArray()
+            : [];
+
     private static int? GetInt(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
 
@@ -830,4 +1054,6 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             : null;
 
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
+
+    private sealed record AdminConfirmationPrompt(string ToolCallId, string Operation, string Summary);
 }

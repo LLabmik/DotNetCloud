@@ -50,7 +50,7 @@ public class ModuleApiFilesRpcTests
 
         var harness = new Harness();
         harness.Files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult
             {
                 Status = FilesAccessStatus.Success,
@@ -78,6 +78,23 @@ public class ModuleApiFilesRpcTests
         Assert.AreEqual(nodeId.ToString(), response.Nodes[0].Id);
         Assert.AreEqual("application/pdf", response.Nodes[0].MimeType);
         Assert.AreEqual(string.Empty, response.Nodes[0].ParentId, "root-level nodes have no parent id on the wire");
+    }
+
+    [TestMethod]
+    public async Task ListFiles_SharedScope_IsForwardedToFiles()
+    {
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Shared, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Success, TotalCount = 0 });
+
+        await harness.Service.ListFiles(
+            new Api.ListFilesRequest { Scope = FileListScopes.Shared },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ListFiles"));
+
+        harness.Files.Verify(
+            client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Shared, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [TestMethod]

@@ -1,7 +1,7 @@
 # DotNetCloud AI Assistant Module
 
 > **Module ID:** `dotnetcloud.ai`  
-> **Version:** 2.0.4  
+> **Version:** 2.0.5  
 > **Status:** Sandboxed module (Track C) — process-isolated, own data store, module-hosted UI  
 > **License:** AGPL-3.0-or-later
 
@@ -28,6 +28,8 @@ The AI Assistant module provides LLM-powered conversational AI within DotNetClou
 | **Token Accounting** | Provider `prompt_eval_count` / `eval_count` persisted per assistant message; conversation context baseline; token-based prompt budget with newest-message truncation notice |
 | **Context Compaction** | Four compaction trigger points, code-assembled session-state block, rolling summary with durable watermark, background queue lane and hard-drop fallback |
 | **Context Visibility** | Chat-header usage indicator with high-water tick and 70 % colour shift, live SSE `context` frames, compacted chip, "Compacting conversation context…" progress and the **Compact now** button (`POST /conversations/{id}/compact`) |
+| **Tool Calling** | Server-side tool loop: Core tool DTOs, Ollama `tools` round-trip, capped schema surface (≤ 12 tools / ≤ 2 000 tokens), result trimming with continuation hint, persisted tool calls/results and `tool_call` SSE status frames. Read-only file tools (`files.search`, `files.list`, `files.get_meta`, `files.read`) run through `IFileDirectory` with `files:read` consent, per-access audit and untrusted `<document>` wrapping |
+| **Admin Mode & Tools** | Administrators can switch a conversation to admin mode (`PATCH /conversations/{id}/mode`; stored on the conversation, re-checked every call). Admin mode advertises only the allowlisted administration tools (`admin.module.list/info/verify/start/stop/restart/rollback`, `admin.logs.tail`, `admin.version`, `admin.service.status`) through the privileged `IAdminOperations` capability. Read-only calls run directly; mutating calls propose a confirmation that executes only after the user presses **Confirm** (`admin_confirmation` SSE frame). ≤ 3 operations per message, 30 s timeout, one audit row per call |
 | **Admin Settings** | Provider, model and limit configuration in the core's module settings plane (module admin page); the API key is encrypted at rest |
 | **Health Monitoring** | Built-in Ollama health check endpoint |
 | **Own UI** | The module serves its own app (framed at `/apps/dotnetcloud.ai/`) and a Home-page widget |
@@ -64,10 +66,12 @@ opens the core database.
 
 | Type | Purpose |
 |---|---|
-| `LlmMessage` | Single message in an LLM conversation (role + content) |
-| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt, optional thinking override |
-| `LlmResponse` | Full completion response with prompt/eval token counts and duration |
-| `LlmResponseChunk` | Streaming chunk with partial content, done flag and final prompt/eval token counts |
+| `LlmMessage` | Single message in an LLM conversation (role + content, plus optional tool calls / tool call id / tool name) |
+| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt, optional thinking override and tool definitions |
+| `LlmResponse` | Full completion response with prompt/eval token counts, duration and finish reason |
+| `LlmResponseChunk` | Streaming chunk with partial content, done flag, tool calls and final prompt/eval token counts |
+| `LlmToolDefinition` | Tool schema advertised to the model (name, description, JSON parameters schema) |
+| `LlmToolCall` | Tool invocation requested by the model (server-side id, tool name, JSON arguments) |
 | `LlmModelInfo` | Available model metadata: ID, name, provider, size, parameter count |
 
 ### Capability Interface
@@ -87,6 +91,9 @@ Base route: `/api/v1/ai`
 | `GET` | `/api/v1/ai/conversations/{id}` | Get a conversation with all messages and context usage (`contextTokens`, `contextWindowTokens`, `highWaterTokens`, `compactionState`, `summaryThroughMessageId`, `canCompact`) |
 | `GET` | `/api/v1/ai/conversations/stats` | Conversation count/last activity; pass `?conversationId={id}` to include that conversation's context usage |
 | `POST` | `/api/v1/ai/conversations/{id}/compact` | Queue a manual context compaction (returns the queue position; 409 when busy or nothing to compact) |
+| `PATCH` | `/api/v1/ai/conversations/{id}/mode` | Change the conversation mode (`chat` or `admin`; switching to `admin` requires the Administrator role — 403 otherwise) |
+| `POST` | `/api/v1/ai/conversations/{id}/admin-confirmations/{toolCallId}/confirm` | Confirm and execute the exact stored administration proposal bound to that tool-call id |
+| `POST` | `/api/v1/ai/conversations/{id}/admin-confirmations/{toolCallId}/decline` | Decline the proposal without executing anything |
 | `DELETE` | `/api/v1/ai/conversations/{id}` | Soft-delete a conversation |
 | `POST` | `/api/v1/ai/conversations/{id}/messages` | Send a message and get a full response |
 | `POST` | `/api/v1/ai/conversations/{id}/messages/stream` | Send a message and get a streaming SSE response |
@@ -112,6 +119,7 @@ Two non-content status frames are emitted alongside the stream:
 - `{"status":"context","contextTokens":…,"contextWindowTokens":…,"highWaterTokens":…,"compactionState":"idle|queued|running","summaryThroughMessageId":…,"canCompact":true|false}` — sent before generation starts and again after it ends.
 - `{"status":"compacting"}` — emitted when a compaction is queued or running for the conversation.
 - `{"status":"queued","position":1,"total":2}` — emitted while the request waits for the inference queue.
+- `{"status":"admin_confirmation","adminConfirmationRequired":true,"adminConfirmationId":"…","adminOperation":"module.restart","adminOperationSummary":"Restart module 'dotnetcloud.files'"}` — emitted when a mutating administration operation awaits the user's confirmation. The UI shows **Confirm** / **Decline** bound to `adminConfirmationId`.
 
 Context values are computed server-side only; the browser never derives them from text length.
 
@@ -119,14 +127,24 @@ Context values are computed server-side only; the browser never derives them fro
 
 The manifest declares no published or subscribed events (`"publishes": [], "subscribes": []`).
 
-## Required Capabilities
-
 ## Capabilities
 
 | Capability | Usage |
 |---|---|
-| `IAuditLogger` | Audit AI operations |
+| `IAuditLogger` | Audit AI operations, including one row per file-tool access |
 | `IModuleSettings` | Read and write module-scoped settings |
+| `IFileDirectory` | Read-only file listing, metadata and text excerpts for the assistant's file tools |
+| `IAdminOperations` | Privileged allowlisted administration operations (module lifecycle, logs, version, service status) for admin-mode conversations. **Not declared in the manifest**: an administrator grants it in the module's Capabilities panel, and every call is re-checked for the acting user's Administrator role |
+
+**Consent scopes:** `files:read`. An administrator must grant `IFileDirectory`; each user then approves
+`files:read` before the assistant can read their files. A refusal returns the consent message and an
+SSE `consent_required` frame that asks the shell for the missing scope, rather than an error. The
+underlying file listing respects `scope=own|shared|visible` (user/team/group shares, folder
+inheritance, expiry) and never reveals whether an inaccessible node exists.
+
+`IAdminOperations` has no user-consent scope: the Administrator role is the per-call grant, and the
+capability itself must be granted to `dotnetcloud.ai` by an administrator. Without it every admin
+tool answers `CAP_NOT_GRANTED`; a non-administrator never receives the admin tool schemas.
 
 ## Cross-Module Integration (not implemented)
 
@@ -145,8 +163,9 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 
 | Table | Purpose |
 |---|---|
-| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete flag |
-| `ConversationMessages` | Messages: role (system/user/assistant), content, token count, prompt token count, timestamp |
+| `Conversations` | Chat conversations: owner, title, model, mode (`chat`/`admin`), system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete flag |
+| `ConversationMessages` | Messages: role (system/user/assistant/tool), content, token count, prompt token count, optional tool call JSON / tool call id / tool name, timestamp |
+| `AdminOperationConfirmations` | Pending/decided confirmation proposals for mutating administration operations: conversation, tool-call id binding, operation, typed arguments, status, outcome, expiry |
 
 ## Documentation
 
@@ -161,8 +180,11 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 | Test File | Coverage |
 |---|---|
 | `AiModuleTests.cs` | Module lifecycle, manifest, event subscriptions |
-| `OllamaClientTests.cs` | HTTP client: health check, chat requests, thinking/window options, streaming prompt counts, error handling |
-| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, token accounting, prompt budget and truncation, message persistence |
+| `OllamaClientTests.cs` | HTTP client: health check, chat requests, thinking/window options, streaming prompt counts, tool schema/history round-trip, tool-call response parsing, error handling |
+| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, token accounting, prompt budget and truncation, tool-call agent loop (non-streaming and streaming), message persistence |
+| `AiToolExecutorTests.cs` | Tool executor: schema count/token caps, unavailable-tool filtering, result trimming with offset hints, invalid arguments, generic failure handling |
+| `FileToolsTests.cs` | AI file tools: list/search/get_meta/read, scope forwarding, fail-closed not-found/permission answers, binary/large-file refusal, 32 000-character read bound, untrusted wrapping, per-access audit and consent-required/capability errors |
+| `AiAdminToolsTests.cs` | Administration tools: mode/role gating, three-per-message budget, capability errors, confirmation-only mutating tools, confirm/decline/expiry/foreign-user semantics, audit rows and chat-service role resolution/confirmation forwarding |
 | `AiTokenEstimatorTests.cs` | Planning token estimator for prose and structured output |
 | `AiSettingsProviderTests.cs` | Context settings resolution (module plane, configuration, defaults) |
 | `AiContextManagerTests.cs` | Compaction triggers, summary/watermark durability, hard-drop fallback, atomic message pairs and session state |

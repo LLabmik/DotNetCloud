@@ -374,6 +374,32 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var response = await _client.ExecuteAdminOperationAsync(
+            new ModuleApiV1.ExecuteAdminOperationRequest
+            {
+                Operation = request.Operation ?? string.Empty,
+                TargetModuleId = request.ModuleId ?? string.Empty,
+                Lines = request.Lines ?? 0,
+                Level = request.Level ?? string.Empty,
+                ConversationId = request.ConversationId ?? string.Empty,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncAdminOperationResult(
+            response.Succeeded,
+            response.Status.ToString(),
+            response.Output.Length > 0 ? response.Output : null,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null);
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         if (_disposed)
@@ -390,6 +416,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
         var response = await _client.ListFilesAsync(
@@ -398,6 +425,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
                 ParentId = parentId ?? string.Empty,
                 Page = page,
                 PageSize = pageSize,
+                Scope = scope ?? string.Empty,
             },
             Metadata(),
             cancellationToken: cancellationToken);

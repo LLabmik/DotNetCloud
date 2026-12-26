@@ -56,6 +56,7 @@ public class ModuleApiContractTests
         "CancelMediaLibraryScan",
         "CountMediaLibraryItemsNotInSources",
         "PruneMediaLibraryItemsNotInSources",
+        "ExecuteAdminOperation",
     ];
 
     [TestMethod]

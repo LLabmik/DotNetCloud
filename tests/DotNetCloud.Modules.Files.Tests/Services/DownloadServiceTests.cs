@@ -650,6 +650,58 @@ public class DownloadServiceTests
     }
 
     [TestMethod]
+    public async Task DownloadCurrentAsync_SharedFile_ShareeCanDownloadThirdUserIsForbidden()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var thirdId = Guid.CreateVersion7();
+        var chunkData = Encoding.UTF8.GetBytes("shared");
+
+        var node = new FileNode { Name = "shared.txt", NodeType = FileNodeType.File, OwnerId = ownerId };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new DotNetCloud.Modules.Files.Models.FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId
+        });
+        var chunk = new FileChunk { ChunkHash = "hash-shared", StoragePath = "chunks/ha/sh/hash-shared", Size = chunkData.Length };
+        db.FileChunks.Add(chunk);
+        var version = new FileVersion
+        {
+            FileNodeId = node.Id,
+            VersionNumber = 1,
+            Size = chunkData.Length,
+            ContentHash = "hash-shared",
+            StoragePath = "files/shared",
+            CreatedByUserId = ownerId
+        };
+        db.FileVersions.Add(version);
+        db.FileVersionChunks.Add(new FileVersionChunk
+        {
+            FileVersionId = version.Id,
+            FileChunkId = chunk.Id,
+            SequenceIndex = 0
+        });
+        await db.SaveChangesAsync();
+
+        var storageMock = new Mock<IFileStorageEngine>();
+        storageMock.Setup(s => s.OpenReadStreamAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MemoryStream(chunkData));
+        var service = CreateService(db, storageMock.Object);
+
+        await using var stream = await service.DownloadCurrentAsync(node.Id, UserCaller(shareeId));
+        using var reader = new StreamReader(stream);
+        Assert.AreEqual("shared", await reader.ReadToEndAsync());
+
+        await Assert.ThrowsExactlyAsync<ForbiddenException>(
+            () => service.DownloadCurrentAsync(node.Id, UserCaller(thirdId)));
+    }
+
+    [TestMethod]
     public async Task DownloadZipAsync_WithinZipSizeLimit_ReturnsReadableStream()
     {
         using var db = CreateContext();

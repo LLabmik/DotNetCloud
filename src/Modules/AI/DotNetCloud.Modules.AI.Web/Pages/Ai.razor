@@ -122,6 +122,18 @@
                     <MaterialIcon Icon="refresh" Size="MaterialIconSize.Sm" />
                     <span>Compact now</span>
                 </button>
+                @if (_isAdministrator)
+                {
+                    <button type="button"
+                            class="ai-mode-btn @(IsAdminMode ? "is-admin" : null)"
+                            disabled="@(CanToggleAdminMode is false)"
+                            aria-pressed="@(IsAdminMode ? "true" : "false")"
+                            title="@(IsAdminMode ? "Admin mode is on — switch back to chat mode" : "Enable admin mode (administrators only)")"
+                            @onclick="ToggleAdminModeAsync">
+                        <MaterialIcon Icon="shield" Size="MaterialIconSize.Sm" />
+                        <span>@(IsAdminMode ? "Admin mode: on" : "Admin mode")</span>
+                    </button>
+                }
             </header>
 
             <div class="ai-messages" id="ai-messages">
@@ -217,6 +229,45 @@
                     @if (_compactionPosition is { } position)
                     {
                         <span class="ai-queue">In queue: position @position of @(_compactionTotal ?? 1)</span>
+                    }
+                </div>
+            }
+
+            @if (_adminPrompt is { } prompt)
+            {
+                <div class="ai-admin-prompt" role="alertdialog" aria-label="Confirm administration operation">
+                    <div class="ai-admin-prompt-head">
+                        <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                        <span>Confirm administration operation</span>
+                    </div>
+                    <p class="ai-admin-prompt-summary">@prompt.Summary</p>
+                    <p class="ai-admin-prompt-detail">@prompt.Operation</p>
+                    <div class="ai-admin-prompt-actions">
+                        <button type="button"
+                                class="ai-admin-confirm"
+                                disabled="@_adminDecisionBusy"
+                                @onclick="ConfirmAdminOperationAsync">
+                            <MaterialIcon Icon="check" Size="MaterialIconSize.Sm" />
+                            <span>Confirm</span>
+                        </button>
+                        <button type="button"
+                                class="ai-admin-decline"
+                                disabled="@_adminDecisionBusy"
+                                @onclick="DeclineAdminOperationAsync">
+                            <MaterialIcon Icon="close" Size="MaterialIconSize.Sm" />
+                            <span>Decline</span>
+                        </button>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_adminDecisionNotice))
+            {
+                <div class="ai-admin-notice" role="status">
+                    <span>@_adminDecisionNotice</span>
+                    @if (!string.IsNullOrEmpty(_adminDecisionOutput))
+                    {
+                        <pre class="ai-admin-output">@_adminDecisionOutput</pre>
                     }
                 </div>
             }

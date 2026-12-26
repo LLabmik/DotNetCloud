@@ -3,6 +3,7 @@ using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Services;
+using DotNetCloud.Modules.Sdk.Api;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -25,6 +26,8 @@ public sealed class AiChatController : ControllerBase
     private readonly IAiChatService _chatService;
     private readonly IAiSettingsProvider _settingsProvider;
     private readonly IAiContextManager _contextManager;
+    private readonly IAiAdminConfirmationService? _adminConfirmations;
+    private readonly IDncModuleApi? _moduleApi;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiChatController"/> class.
@@ -32,11 +35,15 @@ public sealed class AiChatController : ControllerBase
     public AiChatController(
         IAiChatService chatService,
         IAiSettingsProvider settingsProvider,
-        IAiContextManager contextManager)
+        IAiContextManager contextManager,
+        IAiAdminConfirmationService? adminConfirmations = null,
+        IDncModuleApi? moduleApi = null)
     {
         _chatService = chatService;
         _settingsProvider = settingsProvider;
         _contextManager = contextManager;
+        _adminConfirmations = adminConfirmations;
+        _moduleApi = moduleApi;
     }
 
     /// <summary>Creates a new conversation.</summary>
@@ -56,6 +63,7 @@ public sealed class AiChatController : ControllerBase
             Id = conversation.Id,
             Title = conversation.Title,
             Model = conversation.Model,
+            Mode = ConversationModes.Normalize(conversation.Mode),
             SystemPrompt = conversation.SystemPrompt,
             CreatedAt = conversation.CreatedAt,
             UpdatedAt = conversation.UpdatedAt
@@ -81,6 +89,7 @@ public sealed class AiChatController : ControllerBase
             Id = conversation.Id,
             Title = conversation.Title,
             Model = conversation.Model,
+            Mode = ConversationModes.Normalize(conversation.Mode),
             SystemPrompt = conversation.SystemPrompt,
             CreatedAt = conversation.CreatedAt,
             UpdatedAt = conversation.UpdatedAt,
@@ -91,6 +100,9 @@ public sealed class AiChatController : ControllerBase
                 Content = m.Content,
                 TokenCount = m.TokenCount,
                 PromptTokens = m.PromptTokens,
+                ToolCalls = AiToolCallSerialization.Deserialize(m.ToolCallsJson),
+                ToolCallId = m.ToolCallId,
+                ToolName = m.ToolName,
                 CreatedAt = m.CreatedAt
             }).ToList()
         }, usage));
@@ -108,6 +120,7 @@ public sealed class AiChatController : ControllerBase
             Id = c.Id,
             Title = c.Title,
             Model = c.Model,
+            Mode = ConversationModes.Normalize(c.Mode),
             CreatedAt = c.CreatedAt,
             UpdatedAt = c.UpdatedAt,
             ContextTokens = c.ContextTokens
@@ -226,7 +239,13 @@ public sealed class AiChatController : ControllerBase
                 Content = response.Message.Content,
                 Done = response.Done,
                 PromptEvalCount = response.PromptEvalCount,
-                EvalCount = response.EvalCount
+                EvalCount = response.EvalCount,
+                ToolCalls = response.Message.ToolCalls ?? [],
+                RequiredScopes = response.RequiredScopes,
+                AdminConfirmationRequired = response.AdminConfirmationRequired,
+                AdminConfirmationId = response.AdminConfirmationId,
+                AdminOperation = response.AdminOperation,
+                AdminOperationSummary = response.AdminOperationSummary
             });
         }
         catch (InvalidOperationException)
@@ -261,6 +280,9 @@ public sealed class AiChatController : ControllerBase
                         LlmStreamStatus.Compacting => "compacting",
                         LlmStreamStatus.Context => "context",
                         LlmStreamStatus.Done => "done",
+                        LlmStreamStatus.ToolCall => "tool_call",
+                        LlmStreamStatus.ConsentRequired => "consent_required",
+                        LlmStreamStatus.AdminConfirmationRequired => "admin_confirmation",
                         _ => "generating"
                     },
                     position = chunk.QueuedPosition,
@@ -275,7 +297,13 @@ public sealed class AiChatController : ControllerBase
                     highWaterTokens = chunk.HighWaterTokens,
                     compactionState = chunk.CompactionState,
                     summaryThroughMessageId = chunk.SummaryThroughMessageId,
-                    canCompact = chunk.CanCompact
+                    canCompact = chunk.CanCompact,
+                    toolCalls = chunk.ToolCalls,
+                    requiredScopes = chunk.RequiredScopes,
+                    adminConfirmationRequired = chunk.AdminConfirmationRequired,
+                    adminConfirmationId = chunk.AdminConfirmationId,
+                    adminOperation = chunk.AdminOperation,
+                    adminOperationSummary = chunk.AdminOperationSummary
                 });
 
                 await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
@@ -298,8 +326,149 @@ public sealed class AiChatController : ControllerBase
         return Ok(new
         {
             defaultModel = await _settingsProvider.GetDefaultModelAsync(cancellationToken),
-            provider = await _settingsProvider.GetProviderAsync(cancellationToken)
+            provider = await _settingsProvider.GetProviderAsync(cancellationToken),
+            isAdministrator = await IsAdministratorAsync(cancellationToken)
         });
+    }
+
+    /// <summary>
+    /// Changes the conversation mode (<c>chat</c> or <c>admin</c>). Switching to admin mode is
+    /// only allowed for an administrator.
+    /// </summary>
+    [HttpPatch("conversations/{conversationId:guid}/mode")]
+    public async Task<IActionResult> SetConversationMode(
+        Guid conversationId,
+        [FromBody] SetConversationModeRequest request,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        var outcome = await _chatService.SetConversationModeAsync(
+            caller, conversationId, request.Mode, cancellationToken);
+
+        return outcome switch
+        {
+            AiConversationModeOutcome.NotFound => NotFound(),
+            AiConversationModeOutcome.Forbidden => StatusCode(
+                StatusCodes.Status403Forbidden,
+                new
+                {
+                    success = false,
+                    error = new
+                    {
+                        code = "ADMIN_REQUIRED",
+                        message = "Only administrators can enable admin mode."
+                    }
+                }),
+            AiConversationModeOutcome.InvalidMode => BadRequest(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "INVALID_MODE",
+                    message = "The mode must be 'chat' or 'admin'."
+                }
+            }),
+            _ => Ok(new { success = true, mode = ConversationModes.Normalize(request.Mode) })
+        };
+    }
+
+    /// <summary>Confirms a pending mutating administration operation and executes it.</summary>
+    [HttpPost("conversations/{conversationId:guid}/admin-confirmations/{toolCallId}/confirm")]
+    public Task<IActionResult> ConfirmAdminOperation(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        if (_adminConfirmations is null)
+        {
+            return Task.FromResult<IActionResult>(StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { success = false, error = new { code = "CONFIRMATIONS_UNAVAILABLE", message = "Confirmation is not available in this host." } }));
+        }
+
+        return ConfirmOrDeclineAsync(
+            token => _adminConfirmations.ConfirmAsync(caller, conversationId, toolCallId, token),
+            cancellationToken);
+    }
+
+    /// <summary>Declines a pending mutating administration operation; nothing is executed.</summary>
+    [HttpPost("conversations/{conversationId:guid}/admin-confirmations/{toolCallId}/decline")]
+    public Task<IActionResult> DeclineAdminOperation(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        if (_adminConfirmations is null)
+        {
+            return Task.FromResult<IActionResult>(StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { success = false, error = new { code = "CONFIRMATIONS_UNAVAILABLE", message = "Confirmation is not available in this host." } }));
+        }
+
+        return ConfirmOrDeclineAsync(
+            token => _adminConfirmations.DeclineAsync(caller, conversationId, toolCallId, token),
+            cancellationToken);
+    }
+
+    private static async Task<IActionResult> ConfirmOrDeclineAsync(
+        Func<CancellationToken, Task<AiAdminConfirmationResult>> action,
+        CancellationToken cancellationToken)
+    {
+        var result = await action(cancellationToken);
+
+        if (result.IsNotFound)
+        {
+            return new NotFoundObjectResult(new
+            {
+                success = false,
+                status = result.Status,
+                message = result.ErrorMessage
+            });
+        }
+
+        if (result.IsForbidden)
+        {
+            return new ObjectResult(new
+            {
+                success = false,
+                status = result.Status,
+                message = result.ErrorMessage
+            })
+            { StatusCode = StatusCodes.Status403Forbidden };
+        }
+
+        return new OkObjectResult(new
+        {
+            success = result.Success,
+            status = result.Status,
+            output = result.Output,
+            errorMessage = result.ErrorMessage
+        });
+    }
+
+    private async Task<bool> IsAdministratorAsync(CancellationToken cancellationToken)
+    {
+        if (_moduleApi is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var user = await _moduleApi.GetCurrentUserAsync(cancellationToken);
+            return user.Roles.Any(role =>
+                string.Equals(role, SystemRoleNames.Administrator, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>Lists available models.</summary>
@@ -397,6 +566,9 @@ public sealed class ConversationDto
     /// <summary>Model in use.</summary>
     public string Model { get; set; } = string.Empty;
 
+    /// <summary>Conversation mode: <c>chat</c> or <c>admin</c>.</summary>
+    public string Mode { get; set; } = ConversationModes.Chat;
+
     /// <summary>System prompt, if any.</summary>
     public string? SystemPrompt { get; set; }
 
@@ -447,6 +619,15 @@ public sealed class MessageDto
     /// <summary>Number of prompt tokens reported when this assistant message was generated.</summary>
     public int? PromptTokens { get; set; }
 
+    /// <summary>Tool calls requested by this assistant message, if any.</summary>
+    public IReadOnlyList<LlmToolCall> ToolCalls { get; set; } = [];
+
+    /// <summary>Identifier of the tool call a tool-result message answers, if any.</summary>
+    public string? ToolCallId { get; set; }
+
+    /// <summary>Name of the tool a tool-result message answers, if any.</summary>
+    public string? ToolName { get; set; }
+
     /// <summary>When created.</summary>
     public DateTime CreatedAt { get; set; }
 }
@@ -468,4 +649,29 @@ public sealed class ChatResponseDto
 
     /// <summary>Response tokens generated.</summary>
     public int? EvalCount { get; set; }
+
+    /// <summary>Tool calls requested by the assistant, if any.</summary>
+    public IReadOnlyList<LlmToolCall> ToolCalls { get; set; } = [];
+
+    /// <summary>Consent scopes the user must approve before tools can continue, if any.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; set; } = [];
+
+    /// <summary>Whether a mutating administration operation awaits user confirmation.</summary>
+    public bool AdminConfirmationRequired { get; set; }
+
+    /// <summary>The tool-call bound confirmation identifier.</summary>
+    public string? AdminConfirmationId { get; set; }
+
+    /// <summary>The allowlisted operation proposed for confirmation.</summary>
+    public string? AdminOperation { get; set; }
+
+    /// <summary>Short proposal summary shown in the confirmation prompt.</summary>
+    public string? AdminOperationSummary { get; set; }
+}
+
+/// <summary>Request to change a conversation's mode.</summary>
+public sealed class SetConversationModeRequest
+{
+    /// <summary>The requested mode: <c>chat</c> or <c>admin</c>.</summary>
+    public required string Mode { get; set; }
 }

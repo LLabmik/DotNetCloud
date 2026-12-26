@@ -255,6 +255,7 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
         var path = $"files?page={page}&pageSize={pageSize}";
@@ -262,6 +263,11 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         if (!string.IsNullOrEmpty(parentId))
         {
             path += $"&parentId={Uri.EscapeDataString(parentId)}";
+        }
+
+        if (!string.IsNullOrEmpty(scope))
+        {
+            path += $"&scope={Uri.EscapeDataString(scope)}";
         }
 
         using var response = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
@@ -747,6 +753,34 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         return new DncMediaLibraryOperationResult(result.Success, result.Removed, result.ErrorMessage);
     }
 
+    /// <inheritdoc />
+    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "admin/operations",
+            JsonContent.Create(new
+            {
+                operation = request.Operation,
+                moduleId = request.ModuleId,
+                lines = request.Lines,
+                level = request.Level,
+                conversationId = request.ConversationId,
+            }, options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<AdminOperationDto>(response, cancellationToken);
+        return new DncAdminOperationResult(
+            result.Succeeded,
+            result.Status ?? string.Empty,
+            string.IsNullOrEmpty(result.Output) ? null : result.Output,
+            string.IsNullOrEmpty(result.ErrorMessage) ? null : result.ErrorMessage);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         string path,
@@ -985,6 +1019,12 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         int PercentComplete);
 
     private sealed record MediaOperationDto(bool Success, int Count, int Removed, string? ErrorMessage);
+
+    private sealed record AdminOperationDto(
+        bool Succeeded,
+        string? Status,
+        string? Output,
+        string? ErrorMessage);
 
     private sealed record FileNodeDto(
         string? Id,

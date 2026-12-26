@@ -1,6 +1,7 @@
 using System.Globalization;
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
 using Legacy = DotNetCloud.Core.Grpc.Capabilities;
+using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Modules;
@@ -43,6 +44,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     private readonly ModuleFileAccessService _files;
     private readonly ModuleMediaLibraryService? _media;
     private readonly IModuleShareLinkService? _shareLinks;
+    private readonly IAdminOperations? _adminOperations;
     private readonly ILogger<ModuleApiV1Service> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleApiV1Service"/> class.</summary>
@@ -58,6 +60,10 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     /// <param name="shareLinks">
     /// Core anonymous share-link service, or <see langword="null"/> in hosts that do not wire it.
     /// </param>
+    /// <param name="adminOperations">
+    /// Allowlisted administration operations, or <see langword="null"/> in unit-test hosts that do
+    /// not wire the capability.
+    /// </param>
     public ModuleApiV1Service(
         CoreCapabilitiesServiceImpl legacy,
         ModuleHealthRegistry health,
@@ -65,7 +71,8 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         ModuleFileAccessService files,
         ILogger<ModuleApiV1Service> logger,
         ModuleMediaLibraryService? media = null,
-        IModuleShareLinkService? shareLinks = null)
+        IModuleShareLinkService? shareLinks = null,
+        IAdminOperations? adminOperations = null)
     {
         _legacy = legacy;
         _health = health;
@@ -74,6 +81,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         _logger = logger;
         _media = media;
         _shareLinks = shareLinks;
+        _adminOperations = adminOperations;
     }
 
     /// <inheritdoc />
@@ -476,6 +484,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             ParseOptionalGuid(request.ParentId),
             request.Page,
             request.PageSize,
+            request.Scope,
             context.CancellationToken);
 
         var response = new Api.ListFilesResponse { TotalCount = result.TotalCount };
@@ -1265,6 +1274,48 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         }
 
         return binding.UserId;
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.ExecuteAdminOperationResponse> ExecuteAdminOperation(
+        Api.ExecuteAdminOperationRequest request,
+        ServerCallContext context)
+    {
+        var operation = request.Operation ?? string.Empty;
+        var adminOperations = _adminOperations ?? throw new RpcException(new Status(
+            StatusCode.Unimplemented,
+            "Administration operations are not wired in this host."));
+
+        var userId = context.UserState.TryGetValue("CallerContext", out var callerValue)
+                     && callerValue is CallerContext { Type: CallerType.User } caller
+            ? caller.UserId
+            : Guid.Empty;
+
+        var adminRequest = new AdminOperationRequest
+        {
+            Operation = operation,
+            ModuleId = string.IsNullOrWhiteSpace(request.TargetModuleId) ? null : request.TargetModuleId,
+            Lines = request.Lines > 0 ? request.Lines : null,
+            Level = string.IsNullOrWhiteSpace(request.Level) ? null : request.Level,
+            ConversationId = ParseOptionalGuid(request.ConversationId),
+        };
+
+        var result = await adminOperations.ExecuteAsync(userId, adminRequest, context.CancellationToken);
+
+        return new Api.ExecuteAdminOperationResponse
+        {
+            Succeeded = result.Succeeded,
+            Status = result.Status switch
+            {
+                AdminOperationStatus.Succeeded => Api.AdminOperationResultStatus.Succeeded,
+                AdminOperationStatus.Refused => Api.AdminOperationResultStatus.Refused,
+                AdminOperationStatus.Forbidden => Api.AdminOperationResultStatus.Forbidden,
+                AdminOperationStatus.NotFound => Api.AdminOperationResultStatus.NotFound,
+                _ => Api.AdminOperationResultStatus.Failed,
+            },
+            Output = result.Output ?? string.Empty,
+            ErrorMessage = result.ErrorMessage ?? string.Empty,
+        };
     }
 
     /// <inheritdoc />

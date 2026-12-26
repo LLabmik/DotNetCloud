@@ -1,7 +1,9 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
+using DotNetCloud.Admin.Operations;
 using DotNetCloud.CLI.Infrastructure;
+using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.DTOs;
@@ -265,39 +267,20 @@ internal static class ModuleCommands
         if (provider is null)
             return 1;
 
+        if (!TryLoadCliConfiguration(out var config))
+            return 1;
+
         using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        var modules = await db.InstalledModules
-            .AsNoTracking()
-            .Include(m => m.CapabilityGrants)
-            .OrderBy(m => m.ModuleId)
-            .ToListAsync();
-
-        if (modules.Count == 0)
+        var adminOperations = CliAdminOperations.Create(scope.ServiceProvider, config);
+        var result = await adminOperations.ExecuteAsync(new AdminOperationRequest
         {
-            ConsoleOutput.WriteInfo("No modules installed.");
-            return 0;
-        }
+            Operation = AdminOperationNames.ModuleList
+        });
 
-        var headers = new[] { "Module ID", "Version", "Status", "Trust", "Sandbox", "Capabilities", "Installed" };
-        var rows = modules.Select(m => new[]
-        {
-            m.ModuleId,
-            m.Version.ToString(),
-            ConsoleOutput.FormatStatus(m.Status),
-            m.TrustTier.ToString(),
-            m.SandboxStatus.ToString(),
-            m.CapabilityGrants.Count.ToString(),
-            m.InstalledAt.ToString("yyyy-MM-dd")
-        }).ToList();
+        if (!result.Succeeded)
+            return WriteOperationFailure(result);
 
-        ConsoleOutput.WriteTable(headers, rows);
-        Console.WriteLine();
-        ConsoleOutput.WriteInfo($"Total: {modules.Count} module(s)");
-
-        await WriteWithdrawalWarningsAsync(scope, modules);
-
+        Console.WriteLine(result.Output);
         return 0;
     }
 
@@ -385,26 +368,27 @@ internal static class ModuleCommands
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
 
-        if (newStatus == "Disabled" && DotNetCloud.Core.Modules.RequiredModules.IsRequired(moduleId))
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' is architecturally required and cannot be stopped or disabled.");
-            return 1;
-        }
-
         await using var provider = ServiceProviderFactory.CreateFromConfig();
         if (provider is null)
             return 1;
 
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        if (!await TrySetLifecycleStatusAsync(db, moduleId, newStatus))
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
+        if (!TryLoadCliConfiguration(out var config))
             return 1;
-        }
 
-        ConsoleOutput.WriteSuccess($"Module '{moduleId}' {verb}.");
+        using var scope = provider.CreateScope();
+        var adminOperations = CliAdminOperations.Create(scope.ServiceProvider, config);
+        var result = await adminOperations.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = newStatus == ModuleInstallStatus.Enabled
+                ? AdminOperationNames.ModuleStart
+                : AdminOperationNames.ModuleStop,
+            ModuleId = moduleId
+        });
+
+        if (!result.Succeeded)
+            return WriteOperationFailure(result);
+
+        ConsoleOutput.WriteSuccess(result.Output ?? $"Module '{moduleId}' {verb}.");
         ConsoleOutput.WriteInfo(
             $"A running server applies this within {DescribeReconcileLatency()}; no restart is required.");
         return 0;
@@ -418,18 +402,21 @@ internal static class ModuleCommands
         if (provider is null)
             return 1;
 
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        // The supervisor reconciles this flag: it restarts the process (minting a fresh launch
-        // credential) and resets the row to Enabled.
-        if (!await TrySetLifecycleStatusAsync(db, moduleId, ModuleInstallStatus.RestartPending))
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
+        if (!TryLoadCliConfiguration(out var config))
             return 1;
-        }
 
-        ConsoleOutput.WriteSuccess($"Restart of module '{moduleId}' requested.");
+        using var scope = provider.CreateScope();
+        var adminOperations = CliAdminOperations.Create(scope.ServiceProvider, config);
+        var result = await adminOperations.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ModuleRestart,
+            ModuleId = moduleId
+        });
+
+        if (!result.Succeeded)
+            return WriteOperationFailure(result);
+
+        ConsoleOutput.WriteSuccess(result.Output ?? $"Restart of module '{moduleId}' requested.");
         ConsoleOutput.WriteInfo(
             $"A running server applies this within {DescribeReconcileLatency()}. " +
             "If it is not running, start it with 'dotnetcloud serve'.");
@@ -450,25 +437,25 @@ internal static class ModuleCommands
     /// <param name="moduleId">The module whose status changes.</param>
     /// <param name="status">The status to persist.</param>
     /// <returns><see langword="true"/> when a row was found and the new status was written.</returns>
-    internal static async Task<bool> TrySetLifecycleStatusAsync(
-        CoreDbContext db, string moduleId, string status)
+    internal static Task<bool> TrySetLifecycleStatusAsync(
+        CoreDbContext db, string moduleId, string status) =>
+        AdminOperationsService.TrySetLifecycleStatusAsync(db, moduleId, status);
+
+    private static bool TryLoadCliConfiguration(out CliConfig config)
     {
-        ArgumentNullException.ThrowIfNull(db);
-        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
-
-        var module = await db.InstalledModules
-            .AsTracking()
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
-
-        if (module is null)
+        if (!CliConfiguration.TryLoad(out config, out var errorMessage))
         {
+            ConsoleOutput.WriteError(errorMessage ?? "Configuration exists but could not be loaded.");
             return false;
         }
 
-        module.Status = status;
-        module.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
         return true;
+    }
+
+    private static int WriteOperationFailure(AdminOperationResult result)
+    {
+        ConsoleOutput.WriteError(result.ErrorMessage ?? "The module operation failed.");
+        return 1;
     }
 
     /// <summary>
@@ -937,64 +924,22 @@ internal static class ModuleCommands
         if (provider is null)
             return 1;
 
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        var module = await db.InstalledModules
-            .AsNoTracking()
-            .Include(m => m.CapabilityGrants)
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
-
-        if (module is null)
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' is not installed.");
+        if (!TryLoadCliConfiguration(out var config))
             return 1;
-        }
 
-        var moduleDirectory = Path.Combine(ResolveModulesDirectory(), moduleId);
-        var manifest = ReadManifestIfPresent(Path.Combine(moduleDirectory, "manifest.json"));
-        var receipt = ReadReceipt(Path.Combine(moduleDirectory, ModulePackageInstaller.ReceiptFileName));
-        var devState = ReadModuleDevState(moduleId);
+        using var scope = provider.CreateScope();
+        var adminOperations = CliAdminOperations.Create(scope.ServiceProvider, config);
+        var result = await adminOperations.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ModuleInfo,
+            ModuleId = moduleId
+        });
+
+        if (!result.Succeeded)
+            return WriteOperationFailure(result);
 
         ConsoleOutput.WriteHeader($"Module {moduleId}");
-
-        ConsoleOutput.WriteDetail("Version", module.Version);
-        ConsoleOutput.WriteDetail("Status", ConsoleOutput.FormatStatus(module.Status));
-        ConsoleOutput.WriteDetail(
-            "Build",
-            devState is null
-                ? "installed package"
-                : $"LOCAL DEV BUILD deployed {devState.DeployedAtUtc:yyyy-MM-dd HH:mm} UTC "
-                  + $"(hash {devState.ContentHash[..Math.Min(12, devState.ContentHash.Length)]})");
-        ConsoleOutput.WriteDetail("Trust tier", module.TrustTier.ToString());
-        ConsoleOutput.WriteDetail("Data store", module.DataStoreMode.ToString());
-        ConsoleOutput.WriteDetail("Sandbox", module.SandboxStatus.ToString());
-        ConsoleOutput.WriteDetail("Publisher", module.PublisherId ?? "(none)");
-        ConsoleOutput.WriteDetail("Signed by", module.SignedByKeyId ?? "(unverified / bundled)");
-        ConsoleOutput.WriteDetail("Installed", module.InstalledAt.ToString("yyyy-MM-dd HH:mm 'UTC'"));
-        ConsoleOutput.WriteDetail("Directory", moduleDirectory);
-
-        if (manifest is not null)
-        {
-            ConsoleOutput.WriteDetail("Manifest", $"v{manifest.ManifestVersion}");
-            ConsoleOutput.WriteDetail(
-                "Capabilities",
-                manifest.Capabilities.Count == 0 ? "(none)" : string.Join(", ", manifest.Capabilities));
-        }
-
-        if (receipt is not null)
-        {
-            ConsoleOutput.WriteDetail("Package", receipt.PackageFile ?? "(unknown)");
-            ConsoleOutput.WriteDetail("Package hash", receipt.Sha256 ?? "(none)");
-            ConsoleOutput.WriteDetail("Install receipt", receipt.Unverified ? "UNVERIFIED" : "verified");
-        }
-
-        ConsoleOutput.WriteDetail(
-            "Grants",
-            module.CapabilityGrants.Count == 0
-                ? "(none)"
-                : string.Join(", ", module.CapabilityGrants.Select(grant => grant.CapabilityName)));
-
+        Console.WriteLine(result.Output);
         return 0;
     }
 
@@ -1032,19 +977,21 @@ internal static class ModuleCommands
         if (provider is null)
             return 1;
 
-        using var scope = provider.CreateScope();
-        var installer = scope.ServiceProvider.GetRequiredService<IModulePackageInstaller>();
-
-        var result = await installer.RollbackAsync(moduleId);
-
-        if (!result.Success)
-        {
-            ConsoleOutput.WriteError(result.Error ?? "The rollback failed.");
+        if (!TryLoadCliConfiguration(out var config))
             return 1;
-        }
 
-        ConsoleOutput.WriteSuccess(
-            $"Rolled {moduleId} back to {result.Version} (was {result.PreviousVersion}).");
+        using var scope = provider.CreateScope();
+        var adminOperations = CliAdminOperations.Create(scope.ServiceProvider, config);
+        var result = await adminOperations.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ModuleRollback,
+            ModuleId = moduleId
+        });
+
+        if (!result.Succeeded)
+            return WriteOperationFailure(result);
+
+        ConsoleOutput.WriteSuccess(result.Output ?? $"Rolled {moduleId} back.");
 
         // The restored generation may have been created by an earlier root-run CLI install.
         RepairModuleOwnershipForServiceAccount();

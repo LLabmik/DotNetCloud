@@ -17,6 +17,18 @@ public interface IFileService
     /// <summary>Lists children of a folder.</summary>
     Task<IReadOnlyList<FileNodeDto>> ListChildrenAsync(Guid folderId, CallerContext caller, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Lists the nodes visible to the caller for a scope: <c>own</c>, <c>shared</c> (user, team and
+    /// group shares, folder inheritance, non-expired) or <c>visible</c> (own plus shared).
+    /// </summary>
+    Task<PagedResult<FileNodeDto>> ListVisibleAsync(
+        CallerContext caller,
+        Guid? parentId,
+        string scope,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Lists root-level nodes for the caller.</summary>
     Task<IReadOnlyList<FileNodeDto>> ListRootAsync(CallerContext caller, CancellationToken cancellationToken = default);
 

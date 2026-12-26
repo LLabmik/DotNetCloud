@@ -11,10 +11,14 @@ public interface IFilesApiClient
     /// <summary>
     /// Lists one folder of a user's files.
     /// </summary>
-    /// <param name="ownerId">The user whose files to list.</param>
-    /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
+    /// <param name="ownerId">The acting user (from the verified assertion).</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the root for the scope.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Page size (the module caps it).</param>
+    /// <param name="scope">
+    /// <c>own</c> (default), <c>shared</c> or <c>visible</c>; resolved against the Files module's
+    /// effective permissions.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder's children, or why they could not be read.</returns>
     Task<FileListResult> ListChildrenAsync(
@@ -22,6 +26,7 @@ public interface IFilesApiClient
         Guid? parentId,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

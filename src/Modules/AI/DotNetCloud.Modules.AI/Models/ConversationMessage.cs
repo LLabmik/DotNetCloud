@@ -25,6 +25,21 @@ public sealed class ConversationMessage
     /// </summary>
     public int? PromptTokens { get; set; }
 
+    /// <summary>
+    /// JSON array of tool calls requested by an assistant message, if any.
+    /// </summary>
+    public string? ToolCallsJson { get; set; }
+
+    /// <summary>
+    /// Identifier of the tool call this tool-result message answers, if any.
+    /// </summary>
+    public string? ToolCallId { get; set; }
+
+    /// <summary>
+    /// Name of the tool this tool-result message answers, if any.
+    /// </summary>
+    public string? ToolName { get; set; }
+
     /// <summary>When this message was created.</summary>
     public DateTime CreatedAt { get; set; }
 

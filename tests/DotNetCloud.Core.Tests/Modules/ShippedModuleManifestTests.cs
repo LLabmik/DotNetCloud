@@ -21,7 +21,7 @@ public class ShippedModuleManifestTests
     private static readonly JsonDocumentOptions Options = new() { CommentHandling = JsonCommentHandling.Skip };
 
     [TestMethod]
-    [DataRow("AI", "dotnetcloud.ai", "IAuditLogger|IModuleSettings")]
+    [DataRow("AI", "dotnetcloud.ai", "IAuditLogger|IModuleSettings|IFileDirectory")]
     [DataRow("Bookmarks", "dotnetcloud.bookmarks", "IAuditLogger")]
     [DataRow("Email", "dotnetcloud.email", "IAuditLogger|ISearchProvider|IFileDirectory|IFileWriter")]
     [DataRow("Example", "dotnetcloud.example", "INotificationService|IAuditLogger")]

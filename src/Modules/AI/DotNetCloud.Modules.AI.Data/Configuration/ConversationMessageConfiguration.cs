@@ -27,6 +27,13 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
 
         builder.Property(m => m.TokenCount);
         builder.Property(m => m.PromptTokens);
+        builder.Property(m => m.ToolCallsJson);
+
+        builder.Property(m => m.ToolCallId)
+            .HasMaxLength(128);
+
+        builder.Property(m => m.ToolName)
+            .HasMaxLength(128);
 
         // Indexes
         builder.HasIndex(m => m.ConversationId)

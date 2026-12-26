@@ -28,9 +28,18 @@ its own web UI and Home-page widget.
   after a turn and falls back to a hard drop if the provider reports a context-length error. The
   chat header shows server-computed usage with a high-water tick and **Compact now**, and SSE
   `context` frames keep it current before and after each answer.
-- **No capability over-request.** The module declares only `IAuditLogger` and `IModuleSettings` — audit,
-  and the settings plane it reads its configuration through. Conversations never leave the module's
-  schema, and the module publishes no cross-module events.
+- **No capability over-request.** The module declares `IAuditLogger`, `IModuleSettings` and
+  `IFileDirectory` plus the `files:read` consent scope. Conversations never leave the module's schema,
+  and the module publishes no cross-module events; file tools are read-only, audited and consent-gated.
+- **Tool calling.** A server-side agent loop executes capped tools through `OllamaClient` `tools`;
+  the current set is the four read-only file tools (`files.search`, `files.list`, `files.get_meta`,
+  `files.read`) with untrusted-document wrapping and bounded excerpts.
+- **Admin mode.** Administrators can switch a conversation to admin mode; it advertises only the
+  allowlisted administration tools (`admin.module.*`, `admin.logs.tail`, `admin.version`,
+  `admin.service.status`) behind the privileged `IAdminOperations` capability. Read-only operations
+  run directly; mutating ones are proposed and execute only after the user presses **Confirm** in
+  the chat UI (`admin_confirmation` SSE frame, 15-minute expiry, tool-call bound). Budget: three
+  operations per message, 30 s timeout, one audit row per call.
 - **Erasure.** `AiUserErasureHandler` deletes the deleted user's conversations and messages,
   including conversations the user had soft-deleted.
 
@@ -40,8 +49,9 @@ its own web UI and Home-page widget.
 | ----- | ----- |
 | `id` | `dotnetcloud.ai` |
 | `dataStore` | `isolated` |
-| `capabilities` | `IAuditLogger`, `IModuleSettings` |
-| `userConsentScopes` | none — the module reads and writes only its own data |
+| `capabilities` | `IAuditLogger`, `IModuleSettings`, `IFileDirectory` |
+| `userConsentScopes` | `files:read` — required before file tools can read a user's files |
+| admin capability | `IAdminOperations` (privileged) — **not declared**; an administrator grants it in the Capabilities panel to enable admin mode, and every call re-checks the Administrator role |
 | `ui` | iframe app with a sidebar entry and a Home-page widget |
 
 ## Settings

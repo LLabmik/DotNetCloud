@@ -133,6 +133,9 @@ internal static class ModuleRestMethods
 
     /// <summary><c>POST /health</c>.</summary>
     public const string ReportHealth = Service + "ReportHealth";
+
+    /// <summary><c>POST /admin/operations</c>.</summary>
+    public const string ExecuteAdminOperation = Service + "ExecuteAdminOperation";
 }
 
 /// <summary>
@@ -323,6 +326,30 @@ internal sealed class ModuleRestApiService
             return Json(new { teams = response.Teams.Select(ToTeam).ToArray() });
         });
 
+    /// <summary>Handles <c>POST /admin/operations</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The allowlisted administration operation.</param>
+    /// <returns>The response.</returns>
+    public Task<IResult> ExecuteAdminOperationAsync(
+        HttpContext http,
+        ModuleRestContracts.AdminOperationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return ExecuteAsync(http, ModuleRestMethods.ExecuteAdminOperation, async context =>
+        {
+            var response = await _api.ExecuteAdminOperation(request.ToProto(), context);
+
+            return Json(new
+            {
+                succeeded = response.Succeeded,
+                status = response.Status.ToString(),
+                output = response.Output,
+                errorMessage = response.ErrorMessage,
+            });
+        });
+    }
+
     /// <summary>Handles <c>POST /notifications</c>.</summary>
     /// <param name="http">The HTTP request.</param>
     /// <param name="request">The notification to send.</param>
@@ -472,8 +499,9 @@ internal sealed class ModuleRestApiService
     /// <param name="parentId">Folder to list; empty or absent lists the user's root.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Requested page size (the core caps it).</param>
+    /// <param name="scope">Listing scope: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
     /// <returns>The folder listing.</returns>
-    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize) =>
+    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize, string? scope = null) =>
         ExecuteAsync(http, ModuleRestMethods.ListFiles, async context =>
         {
             var response = await _api.ListFiles(
@@ -482,6 +510,7 @@ internal sealed class ModuleRestApiService
                     ParentId = parentId ?? string.Empty,
                     Page = page ?? 1,
                     PageSize = pageSize ?? 200,
+                    Scope = scope ?? string.Empty,
                 },
                 context);
 

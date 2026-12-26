@@ -304,6 +304,187 @@ public class OllamaClientTests
             () => _client.ChatAsync(request));
     }
 
+    [TestMethod]
+    public async Task ChatAsync_WithTools_SendsToolSchemaAndToolHistory()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages =
+            [
+                new LlmMessage("user", "list my shared files"),
+                new LlmMessage("assistant", string.Empty)
+                {
+                    ToolCalls =
+                    [
+                        new LlmToolCall
+                        {
+                            Id = "call-1",
+                            Name = "files.list",
+                            ArgumentsJson = """{"scope":"shared"}"""
+                        }
+                    ]
+                },
+                new LlmMessage("tool", """[{"name":"report.txt"}]""")
+                {
+                    ToolCallId = "call-1",
+                    ToolName = "files.list"
+                }
+            ],
+            Tools =
+            [
+                new LlmToolDefinition
+                {
+                    Name = "files.list",
+                    Description = "List files visible to the user",
+                    ParametersJson = """{"type":"object","properties":{"scope":{"type":"string"}}}"""
+                }
+            ]
+        };
+
+        await _client.ChatAsync(request);
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        var root = document.RootElement;
+
+        var tool = root.GetProperty("tools")[0];
+        Assert.AreEqual("function", tool.GetProperty("type").GetString());
+        Assert.AreEqual("files.list", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.AreEqual(
+            "string",
+            tool.GetProperty("function").GetProperty("parameters").GetProperty("properties").GetProperty("scope").GetProperty("type").GetString());
+
+        var messages = root.GetProperty("messages");
+        var assistant = messages[1];
+        var toolCall = assistant.GetProperty("tool_calls")[0].GetProperty("function");
+        Assert.AreEqual("files.list", toolCall.GetProperty("name").GetString());
+        Assert.AreEqual("shared", toolCall.GetProperty("arguments").GetProperty("scope").GetString());
+
+        var toolResult = messages[2];
+        Assert.AreEqual("tool", toolResult.GetProperty("role").GetString());
+        Assert.AreEqual("files.list", toolResult.GetProperty("tool_name").GetString());
+        Assert.IsFalse(toolResult.TryGetProperty("thinking", out _));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_WithoutTools_OmitsToolSchema()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        await _client.ChatAsync(new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = [new LlmMessage("user", "Hello")]
+        });
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        Assert.IsFalse(document.RootElement.TryGetProperty("tools", out _));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_ToolCallResponse_ParsesToolCalls()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new
+            {
+                role = "assistant",
+                content = string.Empty,
+                tool_calls = new[]
+                {
+                    new
+                    {
+                        function = new
+                        {
+                            name = "files.list",
+                            arguments = new { scope = "shared" }
+                        }
+                    }
+                }
+            },
+            done = true,
+            done_reason = "stop"
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var response = await _client.ChatAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "list files")]
+        });
+
+        Assert.IsNotNull(response.Message.ToolCalls);
+        Assert.HasCount(1, response.Message.ToolCalls);
+        var call = response.Message.ToolCalls[0];
+        Assert.AreEqual("files.list", call.Name);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(call.Id));
+        using var arguments = JsonDocument.Parse(call.ArgumentsJson);
+        Assert.AreEqual("shared", arguments.RootElement.GetProperty("scope").GetString());
+        Assert.AreEqual("stop", response.DoneReason);
+    }
+
+    [TestMethod]
+    public async Task ChatStreaming_ToolCallChunk_ReportsToolCalls()
+    {
+        var lines =
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-4o",
+                message = new
+                {
+                    role = "assistant",
+                    content = string.Empty,
+                    tool_calls = new[]
+                    {
+                        new
+                        {
+                            function = new
+                            {
+                                name = "files.get_meta",
+                                arguments = new { fileId = "abc" }
+                            }
+                        }
+                    }
+                },
+                done = false
+            }) + "\n" +
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-4o",
+                message = new { role = "assistant", content = string.Empty },
+                done = true,
+                done_reason = "stop",
+                eval_count = 2,
+                prompt_eval_count = 20
+            }) + "\n";
+
+        SetupResponse(HttpStatusCode.OK, lines, "/api/chat");
+
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _client.ChatStreamingAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "meta")]
+        }))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.HasCount(2, chunks);
+        Assert.IsNotNull(chunks[0].ToolCalls);
+        Assert.HasCount(1, chunks[0].ToolCalls);
+        Assert.AreEqual("files.get_meta", chunks[0].ToolCalls[0].Name);
+        using var arguments = JsonDocument.Parse(chunks[0].ToolCalls[0].ArgumentsJson);
+        Assert.AreEqual("abc", arguments.RootElement.GetProperty("fileId").GetString());
+        Assert.IsTrue(chunks[1].Done);
+        Assert.AreEqual("stop", chunks[1].DoneReason);
+    }
+
     private CapturedBody CaptureRequestBody()
     {
         var captured = new CapturedBody();

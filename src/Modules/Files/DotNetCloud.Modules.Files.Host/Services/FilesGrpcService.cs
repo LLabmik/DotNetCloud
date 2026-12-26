@@ -1,5 +1,6 @@
 using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
+using FileListScopes = DotNetCloud.Core.Capabilities.FileListScopes;
 using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
 using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
 using AuditAction = DotNetCloud.Core.Capabilities.AuditAction;
@@ -45,6 +46,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
     private readonly IFileService? _fileService;
+    private readonly IPermissionService? _permissionService;
     private readonly ITrashService? _trashService;
     private readonly IQuotaService? _quotaService;
     private readonly long _maxFileSizeBytes;
@@ -69,7 +71,8 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         IQuotaService? quotaService = null,
         ITrashService? trashService = null,
         IOptions<FileUploadOptions>? uploadOptions = null,
-        IOptions<FileSystemOptions>? fileSystemOptions = null)
+        IOptions<FileSystemOptions>? fileSystemOptions = null,
+        IPermissionService? permissionService = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -82,6 +85,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
         _fileService = fileService;
+        _permissionService = permissionService;
         _trashService = trashService;
         _quotaService = quotaService;
         _maxFileSizeBytes = uploadOptions?.Value.MaxFileSizeBytes ?? new FileUploadOptions().MaxFileSizeBytes;
@@ -478,9 +482,34 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return response;
         }
 
+        if (!FileListScopes.TryNormalize(request.Scope, out var scope))
+        {
+            return response;
+        }
+
         Guid? parentId = string.IsNullOrEmpty(request.ParentId)
             ? null
             : Guid.TryParse(request.ParentId, out var pid) ? pid : null;
+
+        var pageSize = request.PageSize > 0 ? Math.Min(request.PageSize, 500) : 50;
+        var page = request.Page > 0 ? request.Page : 1;
+
+        if (_fileService is not null)
+        {
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            var pageResult = await _fileService.ListVisibleAsync(
+                caller, parentId, scope, page, pageSize, context.CancellationToken);
+
+            response.TotalCount = pageResult.TotalCount;
+            response.Nodes.AddRange(pageResult.Items.Select(ToMessage));
+            return response;
+        }
+
+        // Fallback for hosts/tests without IFileService: owner-only; shared/visible fail closed.
+        if (scope != FileListScopes.Own)
+        {
+            return response;
+        }
 
         var query = _db.FileNodes
             .AsNoTracking()
@@ -498,10 +527,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         };
 
         response.TotalCount = await query.CountAsync(context.CancellationToken);
-
-        // Pagination
-        var pageSize = request.PageSize > 0 ? Math.Min(request.PageSize, 500) : 50;
-        var page = request.Page > 0 ? request.Page : 1;
 
         var nodes = await query
             .Skip((page - 1) * pageSize)
@@ -541,6 +566,25 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     OwnerId = userId.ToString(),
                 },
             };
+        }
+
+        if (_permissionService is not null)
+        {
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            var permission = await _permissionService.GetEffectivePermissionAsync(
+                nodeId, caller, context.CancellationToken);
+            if (permission is null)
+            {
+                return new GetNodeResponse { Found = false };
+            }
+
+            var accessibleNode = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == nodeId && !n.IsDeleted, context.CancellationToken);
+
+            return accessibleNode is null
+                ? new GetNodeResponse { Found = false }
+                : new GetNodeResponse { Found = true, Node = ToMessage(accessibleNode) };
         }
 
         var node = await _db.FileNodes
@@ -2018,6 +2062,33 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }
 
         return null;
+    }
+
+    private static FileNodeMessage ToMessage(DotNetCloud.Modules.Files.DTOs.FileNodeDto node)
+    {
+        var message = new FileNodeMessage
+        {
+            Id = node.Id.ToString(),
+            Name = node.Name,
+            NodeType = node.NodeType,
+            MimeType = node.MimeType ?? string.Empty,
+            Size = node.Size,
+            ParentId = node.ParentId?.ToString() ?? string.Empty,
+            OwnerId = node.OwnerId.ToString(),
+            CurrentVersion = node.CurrentVersion,
+            IsFavorite = node.IsFavorite,
+            ContentHash = node.ContentHash ?? string.Empty,
+            CreatedAt = node.CreatedAt.ToString("O"),
+            UpdatedAt = node.UpdatedAt.ToString("O"),
+            PosixOwnerHint = node.PosixOwnerHint ?? string.Empty,
+            LinkTarget = node.LinkTarget ?? string.Empty,
+            ModuleId = node.ModuleId ?? string.Empty,
+            ExternalId = node.ExternalId ?? string.Empty,
+            ChildCount = node.ChildCount
+        };
+        if (node.PosixMode.HasValue)
+            message.PosixMode = node.PosixMode.Value;
+        return message;
     }
 
     private static FileNodeMessage ToMessage(FileNode node)

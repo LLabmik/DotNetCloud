@@ -20,6 +20,7 @@ public class CapabilityCatalogTests
     [DataRow(nameof(IUserManager), CapabilityTier.Privileged)]
     [DataRow(nameof(IBackupProvider), CapabilityTier.Privileged)]
     [DataRow(nameof(IAdminSharedFolderCleanup), CapabilityTier.Privileged)]
+    [DataRow(nameof(IAdminOperations), CapabilityTier.Privileged)]
     public void GetCapabilityTier_KnownCapability_ReturnsExpectedTier(string capability, CapabilityTier expected)
     {
         var tier = CapabilityCatalog.GetCapabilityTier(capability);
@@ -84,6 +85,15 @@ public class CapabilityCatalogTests
         };
 
         Assert.AreEqual(expected, CapabilityCatalog.RequiresGrant(capability));
+    }
+
+    [TestMethod]
+    public void ResolveCapability_ExecuteAdminOperation_MapsToIAdminOperations()
+    {
+        Assert.AreEqual(
+            nameof(IAdminOperations),
+            CapabilityCatalog.ResolveCapability(
+                CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, "ExecuteAdminOperation")));
     }
 
     [TestMethod]

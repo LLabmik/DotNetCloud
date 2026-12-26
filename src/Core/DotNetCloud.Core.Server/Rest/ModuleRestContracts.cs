@@ -46,6 +46,31 @@ internal static class ModuleRestContracts
         }
     }
 
+    /// <summary>Body of <c>POST /admin/operations</c>.</summary>
+    /// <param name="Operation">The allowlisted operation name.</param>
+    /// <param name="ModuleId">Optional target module id.</param>
+    /// <param name="Lines">Optional log line count.</param>
+    /// <param name="Level">Optional log level filter.</param>
+    /// <param name="ConversationId">Optional conversation id for audit correlation.</param>
+    public sealed record AdminOperationRequest(
+        string? Operation,
+        string? ModuleId,
+        int? Lines,
+        string? Level,
+        string? ConversationId)
+    {
+        /// <summary>Maps the request onto the canonical message.</summary>
+        /// <returns>The canonical request.</returns>
+        public Api.ExecuteAdminOperationRequest ToProto() => new()
+        {
+            Operation = Operation ?? string.Empty,
+            TargetModuleId = ModuleId ?? string.Empty,
+            Lines = Lines ?? 0,
+            Level = Level ?? string.Empty,
+            ConversationId = ConversationId ?? string.Empty,
+        };
+    }
+
     /// <summary>Body of <c>POST /events</c>.</summary>
     /// <param name="EventType">The platform event type name.</param>
     /// <param name="PayloadJson">The event payload as JSON.</param>

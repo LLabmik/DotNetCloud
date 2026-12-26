@@ -22,6 +22,11 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
             .IsRequired()
             .HasMaxLength(200);
 
+        builder.Property(c => c.Mode)
+            .IsRequired()
+            .HasMaxLength(20)
+            .HasDefaultValue("chat");
+
         builder.Property(c => c.SystemPrompt);
 
         builder.Property(c => c.CreatedAt)

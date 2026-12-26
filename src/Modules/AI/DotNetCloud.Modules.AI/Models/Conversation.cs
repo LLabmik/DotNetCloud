@@ -17,6 +17,12 @@ public sealed class Conversation
     /// <summary>The model used for this conversation (e.g., "gpt-oss:20b").</summary>
     public string Model { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Conversation mode: <c>chat</c> (file tools) or <c>admin</c> (administration tools).
+    /// Only an explicit administrator action can switch a conversation to admin mode.
+    /// </summary>
+    public string Mode { get; set; } = "chat";
+
     /// <summary>System prompt for the conversation, if any.</summary>
     public string? SystemPrompt { get; set; }
 

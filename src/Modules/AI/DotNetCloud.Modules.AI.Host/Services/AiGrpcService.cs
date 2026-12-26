@@ -1,4 +1,6 @@
+using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Host.Protos;
 using DotNetCloud.Modules.AI.Services;
 using Grpc.Core;
@@ -11,9 +13,12 @@ namespace DotNetCloud.Modules.AI.Host.Services;
 /// </summary>
 public sealed class AiGrpcService : AiService.AiServiceBase
 {
+    private const string AuthenticationRequiredMessage = "Authentication is required.";
+
     private readonly IAiChatService _chatService;
     private readonly IAiSettingsProvider _settingsProvider;
     private readonly IOllamaClient _ollamaClient;
+    private readonly IModuleUserAssertionAccessor _userAssertions;
     private readonly ILogger<AiGrpcService> _logger;
 
     /// <summary>
@@ -23,11 +28,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         IAiChatService chatService,
         IAiSettingsProvider settingsProvider,
         IOllamaClient ollamaClient,
+        IModuleUserAssertionAccessor userAssertions,
         ILogger<AiGrpcService> logger)
     {
         _chatService = chatService;
         _settingsProvider = settingsProvider;
         _ollamaClient = ollamaClient;
+        _userAssertions = userAssertions;
         _logger = logger;
     }
 
@@ -35,9 +42,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ConversationResponse> CreateConversation(
         CreateConversationRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ConversationResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
-            var caller = ToCaller(request.UserId);
             var conversation = await _chatService.CreateConversationAsync(
                 caller,
                 string.IsNullOrWhiteSpace(request.Title) ? null : request.Title,
@@ -61,10 +72,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ConversationResponse> GetConversation(
         GetConversationRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ConversationResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var conversation = await _chatService.GetConversationAsync(
-                ToCaller(request.UserId),
+                caller,
                 Guid.Parse(request.ConversationId),
                 context.CancellationToken);
 
@@ -88,10 +104,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ListConversationsResponse> ListConversations(
         ListConversationsRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ListConversationsResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var list = await _chatService.ListConversationsAsync(
-                ToCaller(request.UserId),
+                caller,
                 context.CancellationToken);
 
             var response = new ListConversationsResponse { Success = true };
@@ -111,14 +132,14 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<GetConversationStatsResponse> GetConversationStats(
         GetConversationStatsRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new GetConversationStatsResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
-            if (!Guid.TryParse(request.UserId, out var userId) || userId == Guid.Empty)
-            {
-                return new GetConversationStatsResponse { Success = false, ErrorMessage = "Invalid user id." };
-            }
-
-            var stats = await _chatService.GetConversationStatsAsync(userId, context.CancellationToken);
+            var stats = await _chatService.GetConversationStatsAsync(caller.UserId, context.CancellationToken);
 
             return new GetConversationStatsResponse
             {
@@ -138,10 +159,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<DeleteConversationResponse> DeleteConversation(
         DeleteConversationRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new DeleteConversationResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var deleted = await _chatService.DeleteConversationAsync(
-                ToCaller(request.UserId),
+                caller,
                 Guid.Parse(request.ConversationId),
                 context.CancellationToken);
 
@@ -158,10 +184,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ConversationResponse> RenameConversation(
         RenameConversationRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ConversationResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var ok = await _chatService.RenameConversationAsync(
-                ToCaller(request.UserId),
+                caller,
                 Guid.Parse(request.ConversationId),
                 request.NewTitle,
                 context.CancellationToken);
@@ -179,23 +210,35 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ChatResponse> SendMessage(
         SendMessageRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ChatResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var response = await _chatService.SendMessageAsync(
-                ToCaller(request.UserId),
+                caller,
                 Guid.Parse(request.ConversationId),
                 request.Message,
                 context.CancellationToken);
 
-            return new ChatResponse
+            var chatResponse = new ChatResponse
             {
                 Success = true,
                 Model = response.Model,
                 Content = response.Message.Content,
                 Done = response.Done,
                 PromptEvalCount = response.PromptEvalCount ?? 0,
-                EvalCount = response.EvalCount ?? 0
+                EvalCount = response.EvalCount ?? 0,
+                AdminConfirmationRequired = response.AdminConfirmationRequired,
+                AdminConfirmationId = response.AdminConfirmationId ?? string.Empty,
+                AdminOperation = response.AdminOperation ?? string.Empty,
+                AdminOperationSummary = response.AdminOperationSummary ?? string.Empty
             };
+            chatResponse.ToolCalls.AddRange(MapToolCalls(response.Message.ToolCalls));
+            chatResponse.RequiredScopes.AddRange(response.RequiredScopes);
+            return chatResponse;
         }
         catch (Exception ex)
         {
@@ -210,13 +253,18 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         IServerStreamWriter<MessageChunk> stream,
         ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, AuthenticationRequiredMessage));
+        }
+
         await foreach (var chunk in _chatService.SendMessageStreamingAsync(
-            ToCaller(request.UserId),
+            caller,
             Guid.Parse(request.ConversationId),
             request.Message,
             context.CancellationToken))
         {
-            await stream.WriteAsync(new MessageChunk
+            var messageChunk = new MessageChunk
             {
                 Content = chunk.Content,
                 Done = chunk.Done,
@@ -231,8 +279,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 HighWaterTokens = chunk.HighWaterTokens ?? 0,
                 CompactionState = chunk.CompactionState ?? string.Empty,
                 SummaryThroughMessageId = chunk.SummaryThroughMessageId?.ToString("D") ?? string.Empty,
-                CanCompact = chunk.CanCompact ?? false
-            });
+                CanCompact = chunk.CanCompact ?? false,
+                AdminConfirmationRequired = chunk.AdminConfirmationRequired,
+                AdminConfirmationId = chunk.AdminConfirmationId ?? string.Empty,
+                AdminOperation = chunk.AdminOperation ?? string.Empty,
+                AdminOperationSummary = chunk.AdminOperationSummary ?? string.Empty
+            };
+            messageChunk.ToolCalls.AddRange(MapToolCalls(chunk.ToolCalls));
+            messageChunk.RequiredScopes.AddRange(chunk.RequiredScopes);
+            await stream.WriteAsync(messageChunk);
         }
     }
 
@@ -240,10 +295,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<ListModelsResponse> ListModels(
         ListModelsRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is not { } caller)
+        {
+            return new ListModelsResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             var models = await _chatService.ListModelsAsync(
-                ToCaller(request.UserId),
+                caller,
                 context.CancellationToken);
 
             var response = new ListModelsResponse { Success = true };
@@ -263,6 +323,11 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<OllamaHealthResponse> GetOllamaHealth(
         GetOllamaHealthRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is null)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, AuthenticationRequiredMessage));
+        }
+
         try
         {
             var healthy = await _ollamaClient.IsHealthyAsync(context.CancellationToken);
@@ -279,6 +344,11 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<SettingsResponse> GetSettings(
         GetSettingsRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is null)
+        {
+            return new SettingsResponse { Success = false, ErrorMessage = AuthenticationRequiredMessage };
+        }
+
         try
         {
             return new SettingsResponse
@@ -302,6 +372,15 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override Task<SettingsResponse> UpdateSettings(
         UpdateSettingsRequest request, ServerCallContext context)
     {
+        if (ResolveCaller() is null)
+        {
+            return Task.FromResult(new SettingsResponse
+            {
+                Success = false,
+                ErrorMessage = AuthenticationRequiredMessage
+            });
+        }
+
         return Task.FromResult(new SettingsResponse
         {
             Success = true,
@@ -314,13 +393,12 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     }
 
     /// <summary>
-    /// Builds a real user <see cref="CallerContext"/> from the request's <c>user_id</c>.
-    /// Ownership filtering in <see cref="IAiChatService"/> depends on the correct user id.
+    /// Builds the acting user from the verified end-user assertion; the RPC payload never names a user.
     /// </summary>
-    private static CallerContext ToCaller(string? userId)
-        => Guid.TryParse(userId, out var id) && id != Guid.Empty
-            ? new CallerContext(id, Array.Empty<string>(), CallerType.User)
-            : CallerContext.CreateSystemContext();
+    private CallerContext? ResolveCaller()
+        => _userAssertions.GetCurrentUserId() is { } userId && userId != Guid.Empty
+            ? new CallerContext(userId, Array.Empty<string>(), CallerType.User)
+            : null;
 
     private static ConversationMessage MapConversation(Models.Conversation c)
         => new()
@@ -337,17 +415,34 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     private static ConversationMessage MapConversationWithMessages(Models.Conversation c)
     {
         var msg = MapConversation(c);
-        msg.Messages.AddRange(c.Messages.Select(x => new MessageDtoMessage
+        foreach (var x in c.Messages)
         {
-            Id = x.Id.ToString(),
-            Role = x.Role,
-            Content = x.Content,
-            CreatedAt = x.CreatedAt.ToString("O"),
-            TokenCount = x.TokenCount ?? 0,
-            PromptTokens = x.PromptTokens ?? 0
-        }));
+            var message = new MessageDtoMessage
+            {
+                Id = x.Id.ToString(),
+                Role = x.Role,
+                Content = x.Content,
+                CreatedAt = x.CreatedAt.ToString("O"),
+                TokenCount = x.TokenCount ?? 0,
+                PromptTokens = x.PromptTokens ?? 0,
+                ToolCallId = x.ToolCallId ?? string.Empty,
+                ToolName = x.ToolName ?? string.Empty
+            };
+            message.ToolCalls.AddRange(MapToolCalls(AiToolCallSerialization.Deserialize(x.ToolCallsJson)));
+            msg.Messages.Add(message);
+        }
         return msg;
     }
+
+    private static IEnumerable<ToolCallMessage> MapToolCalls(IReadOnlyList<LlmToolCall>? toolCalls)
+        => toolCalls is { Count: > 0 }
+            ? toolCalls.Select(call => new ToolCallMessage
+            {
+                Id = call.Id,
+                Name = call.Name,
+                ArgumentsJson = call.ArgumentsJson
+            })
+            : [];
 
     private static ConversationSummaryMessage MapSummary(Models.Conversation c)
         => new()

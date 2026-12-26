@@ -67,6 +67,7 @@ internal sealed class ModuleFileAccessService
     /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Page size.</param>
+    /// <param name="scope">Listing scope: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder listing.</returns>
     public async Task<FileListResult> ListAsync(
@@ -75,8 +76,16 @@ internal sealed class ModuleFileAccessService
         Guid? parentId,
         int page,
         int pageSize,
+        string? scope,
         CancellationToken cancellationToken)
     {
+        if (!FileListScopes.TryNormalize(scope, out var normalizedScope))
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "scope must be 'own', 'shared' or 'visible'."));
+        }
+
         await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesRead, cancellationToken);
 
         // Normalize here rather than trusting the caller: an unbounded page size is a cheap way for a
@@ -84,10 +93,11 @@ internal sealed class ModuleFileAccessService
         var safePage = page > 0 ? page : 1;
         var safePageSize = pageSize > 0 ? Math.Min(pageSize, MaxPageSize) : DefaultPageSize;
 
-        using var scope = _scopeFactory.CreateScope();
-        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+        using var scopeFactoryScope = _scopeFactory.CreateScope();
+        var files = scopeFactoryScope.ServiceProvider.GetRequiredService<IFilesApiClient>();
 
-        var result = await files.ListChildrenAsync(userId, parentId, safePage, safePageSize, cancellationToken);
+        var result = await files.ListChildrenAsync(
+            userId, parentId, safePage, safePageSize, normalizedScope, cancellationToken);
         ThrowIfFailed(result.Status, result.ErrorMessage, "list files");
 
         return result;

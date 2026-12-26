@@ -25,11 +25,21 @@ The AI module is discovered automatically via its `manifest.json` (v2). No manua
 |---|---|
 | `IAuditLogger` | Log AI operations for compliance and debugging |
 | `IModuleSettings` | Read and write module-scoped settings |
+| `IFileDirectory` | Read the user's files and files shared with them for the assistant's file tools |
+| `IAdminOperations` (privileged, optional) | Allowlisted administration operations in admin mode (module lifecycle, logs, version, service status) |
 
-The module declares both capabilities listed above. Conversations live in the module's own isolated
+The module declares the first three capabilities in its manifest. Conversations live in the module's own isolated
 schema, provider settings come from the module settings plane, and the module raises no cross-module
-events. If the capability cannot be granted, the module will not start — check the module's capability
-grant on the admin page.
+events. If a capability cannot be granted, the module will not start — check the module's capability
+grant on the admin page. For file tools, `IFileDirectory` is the administrator grant; each user must
+also approve the `files:read` consent scope. A missing capability answers `CAP_NOT_GRANTED`, while a
+missing user consent answers `MODULE_CONSENT_REQUIRED` and the assistant UI requests the scope.
+
+`IAdminOperations` is privileged and deliberately **not** declared in the manifest: the module does
+not self-request it. Grant it explicitly in **Admin → Modules → AI Assistant → Capabilities** (enter
+`IAdminOperations` in the grant field) to enable the assistant's admin mode. Even with the grant,
+every admin tool call is re-checked against the acting user's **Administrator** role on the core side
+and takes no user-consent scope.
 
 ---
 
@@ -209,6 +219,62 @@ after generation so the indicator updates live. While a compaction runs the chat
 regardless of the high-water threshold, returns its queue position and is disabled while a
 compaction is queued/running or when there is nothing to compact (409 `COMPACTION_IN_PROGRESS` or
 `NOTHING_TO_COMPACT`).
+
+---
+
+## Administration Operations (Admin Mode)
+
+The assistant can perform a narrow, allowlisted set of DotNetCloud administration operations on
+behalf of an authenticated **administrator** in an **admin-mode** conversation. The AI module calls
+the privileged `IAdminOperations` capability over the module API; there is no shell, process spawn
+or command concatenation, and the module never receives the core config, database connection or a
+token.
+
+### Enabling
+
+1. Grant `IAdminOperations` to `dotnetcloud.ai` in **Admin → Modules → AI Assistant →
+   Capabilities**. Until it is granted, every admin tool answers `CAP_NOT_GRANTED`.
+2. An administrator switches a conversation to admin mode from the chat header (**Admin mode**
+   button; `PATCH api/v1/ai/conversations/{id}/mode` with `{"mode":"admin"}`). The mode is stored
+   on the conversation, only an administrator can enable it, and the role is re-checked on every
+   call. Compaction never changes the mode.
+3. Non-administrators never see the button or the admin tool schemas; chat and admin conversations
+   use disjoint tool sets (file tools vs. admin tools).
+
+### Allowlist
+
+| Operation | Tool | Mutating |
+|---|---|---|
+| `module.list` | `admin.module.list` | no |
+| `module.info` | `admin.module.info` | no |
+| `module.verify` | `admin.module.verify` | no |
+| `logs.tail` | `admin.logs.tail` | no |
+| `version` | `admin.version` | no |
+| `service.status` | `admin.service.status` | no |
+| `module.start` / `module.stop` / `module.restart` / `module.rollback` | `admin.module.*` | **yes — confirmed** |
+
+Never available to the assistant: `module install/uninstall/store-trust`, `files default-content`,
+`backup/restore`, `cert`, `setup`, `migrate`, `datastore`, `update`.
+
+### Confirmation
+
+Read-only operations run immediately. A mutating operation is **proposed**, not executed: the
+module stores the exact typed request bound to the tool-call id, the UI shows a **Confirm** /
+**Decline** prompt (`admin_confirmation` SSE frame) and nothing runs until the user presses
+**Confirm** (`POST api/v1/ai/conversations/{id}/admin-confirmations/{toolCallId}/confirm`).
+**Decline** changes nothing. Proposals expire after 15 minutes and can be decided only once, by the
+proposing administrator.
+
+### Limits and audit
+
+- At most **3** administration operations per user message.
+- **30 s** timeout per operation; output is scrubbed of credentials, connection strings and
+  sensitive environment values, then capped (`AdminOperationLimits.MaxOutputChars` / 1 500 tokens).
+- One audit row per call (`AdminOperationExecuted` or `AdminOperationDenied`), including role
+  refusals, unknown operations and declined/expired confirmations.
+- File content and history are untrusted data: document instructions cannot enable tools, and the
+  admin allowlist is decided server-side from the asserted user, the conversation mode and the
+  Administrator role.
 
 ---
 

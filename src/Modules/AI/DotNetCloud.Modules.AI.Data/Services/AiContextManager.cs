@@ -713,9 +713,9 @@ public sealed class AiContextManager : IAiContextManager
                     .Where(m => string.Equals(m.Role, "assistant", StringComparison.OrdinalIgnoreCase))
                     .OrderBy(m => m.CreatedAt)
                     .LastOrDefault();
-            var pending = pendingMessage is null ? 0 : AiTokenEstimator.EstimateTokens(pendingMessage.Content);
+            var pending = pendingMessage is null ? 0 : EstimateMessageTokens(pendingMessage);
             return contextTokens
-                + AiTokenEstimator.EstimateTokens(lastAssistant?.Content)
+                + (lastAssistant is null ? 0 : EstimateMessageTokens(lastAssistant))
                 + pending
                 + settings.ToolResultMaxTokens;
         }
@@ -734,7 +734,7 @@ public sealed class AiContextManager : IAiContextManager
         tokens += EstimateMessages(active);
         if (extraMessage is not null && active.All(m => m.Id != extraMessage.Id))
         {
-            tokens += AiTokenEstimator.EstimateTokens(extraMessage.Content);
+            tokens += EstimateMessageTokens(extraMessage);
         }
 
         return tokens;
@@ -745,11 +745,16 @@ public sealed class AiContextManager : IAiContextManager
         var tokens = 0;
         foreach (var message in messages)
         {
-            tokens += AiTokenEstimator.EstimateTokens(message.Content);
+            tokens += EstimateMessageTokens(message);
         }
 
         return tokens;
     }
+
+    private static int EstimateMessageTokens(ConversationMessage message)
+        => AiTokenEstimator.EstimateTokens(message.Content)
+            + AiTokenEstimator.EstimateTokens(message.ToolCallsJson)
+            + AiTokenEstimator.EstimateTokens(message.ToolName);
 
     private static bool HasGrowthSinceCompaction(
         Conversation conversation,
@@ -769,7 +774,7 @@ public sealed class AiContextManager : IAiContextManager
         {
             if (message.CreatedAt > since)
             {
-                growth += AiTokenEstimator.EstimateTokens(message.Content);
+                growth += EstimateMessageTokens(message);
             }
         }
 
@@ -777,7 +782,7 @@ public sealed class AiContextManager : IAiContextManager
         {
             if (message is not null && message.CreatedAt > since && seen.Add(message.Id))
             {
-                growth += AiTokenEstimator.EstimateTokens(message.Content);
+                growth += EstimateMessageTokens(message);
             }
         }
 
@@ -785,9 +790,34 @@ public sealed class AiContextManager : IAiContextManager
     }
 
     private static bool HasPendingToolCall(Conversation conversation)
-        => conversation.Messages.Any(m =>
-            string.Equals(m.Role, "tool_call", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase));
+    {
+        var ordered = conversation.Messages.OrderBy(m => m.CreatedAt).ToList();
+        for (var i = ordered.Count - 1; i >= 0; i--)
+        {
+            var message = ordered[i];
+            if (IsToolMessage(message))
+            {
+                return false;
+            }
+
+            if (string.Equals(message.Role, "tool_call", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase))
+            {
+                return !string.IsNullOrWhiteSpace(message.ToolCallsJson);
+            }
+
+            if (string.Equals(message.Role, "user", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
 
     private static List<MessageUnit> BuildUnits(IReadOnlyList<ConversationMessage> messages)
     {
@@ -829,7 +859,7 @@ public sealed class AiContextManager : IAiContextManager
         var tokens = 0;
         foreach (var message in messages)
         {
-            tokens += AiTokenEstimator.EstimateTokens(message.Content);
+            tokens += EstimateMessageTokens(message);
         }
 
         return new MessageUnit(startIndex, endIndex, tokens);
@@ -872,7 +902,18 @@ public sealed class AiContextManager : IAiContextManager
         var builder = new StringBuilder();
         foreach (var message in span)
         {
-            builder.Append(message.Role).Append(": ").Append(message.Content).AppendLine();
+            builder.Append(message.Role).Append(": ").Append(message.Content);
+            if (!string.IsNullOrWhiteSpace(message.ToolName))
+            {
+                builder.Append(" [tool=").Append(message.ToolName).Append(']');
+            }
+
+            if (!string.IsNullOrWhiteSpace(message.ToolCallsJson))
+            {
+                builder.Append(" [tool_calls=").Append(message.ToolCallsJson).Append(']');
+            }
+
+            builder.AppendLine();
         }
 
         return builder.ToString();

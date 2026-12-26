@@ -22,13 +22,22 @@ public sealed class AiModuleManifest : IModuleManifest
     public string Name => "AI Assistant";
 
     /// <inheritdoc />
-    public string Version => "2.0.0";
+    public string Version => "2.0.5";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]
     {
         nameof(Core.Capabilities.IAuditLogger),
-        nameof(Core.Capabilities.IModuleSettings)
+        nameof(Core.Capabilities.IModuleSettings),
+        nameof(Core.Capabilities.IFileDirectory)
+    };
+
+    /// <summary>
+    /// The user consent scopes the module declares in manifest.json.
+    /// </summary>
+    public IReadOnlyCollection<string> UserConsentScopes => new[]
+    {
+        "files:read"
     };
 
     /// <inheritdoc />
