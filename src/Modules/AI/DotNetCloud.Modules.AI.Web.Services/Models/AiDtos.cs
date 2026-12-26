@@ -118,6 +118,27 @@ public sealed record AiAdminDecisionDto
 }
 
 /// <summary>
+/// The outcome of confirming or declining a pending file write.
+/// </summary>
+public sealed record AiFileWriteDecisionDto
+{
+    /// <summary>Gets whether the decision succeeded (confirmation wrote the file or decline was accepted).</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the outcome status (<c>confirmed</c>, <c>declined</c>, <c>expired</c>, <c>forbidden</c>, ...).</summary>
+    public string? Status { get; init; }
+
+    /// <summary>Gets the written file node id when the confirmed write succeeded.</summary>
+    public string? NodeId { get; init; }
+
+    /// <summary>Gets a short summary of the executed write when successful.</summary>
+    public string? Output { get; init; }
+
+    /// <summary>Gets a caller-safe error message otherwise.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
 /// The outcome of a conversation mode change.
 /// </summary>
 public sealed record AiConversationModeDto
@@ -181,4 +202,19 @@ public sealed record AiStreamChunk
 
     /// <summary>Gets the short proposal summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Gets whether a file write proposed by a tool awaits confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; init; }
+
+    /// <summary>Gets the tool-call bound identifier of the proposed file write.</summary>
+    public string? FileWriteConfirmationId { get; init; }
+
+    /// <summary>Gets the proposed write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; init; }
+
+    /// <summary>Gets the target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; init; }
+
+    /// <summary>Gets the short proposal summary shown in the confirmation prompt.</summary>
+    public string? FileWriteSummary { get; init; }
 }

@@ -50,6 +50,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool _adminDecisionBusy;
     private string? _adminDecisionNotice;
     private string? _adminDecisionOutput;
+    private FileWritePrompt? _fileWritePrompt;
+    private bool _fileWriteDecisionBusy;
+    private string? _fileWriteDecisionNotice;
 
     private bool _streaming;
     private string _pendingText = string.Empty;
@@ -218,6 +221,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             ApplyContext(conversation);
             ApplyMode(conversation.Mode);
             ClearAdminPrompt();
+            ClearFileWritePrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             _scrollPending = true;
@@ -267,6 +271,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             ApplyContext(detail);
             ApplyMode(detail.Mode);
             ClearAdminPrompt();
+            ClearFileWritePrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             if (CompactionBusy)
@@ -373,6 +378,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         _pendingThinking = string.Empty;
         _queuePosition = null;
         _queueTotal = null;
+        ClearFileWritePrompt();
 
         _messages.Add(new ChatMessage($"local-{Guid.NewGuid():N}", IsUser: true, text));
         _input = string.Empty;
@@ -477,6 +483,25 @@ public partial class Ai : ComponentBase, IAsyncDisposable
                         _adminPrompt = new AdminConfirmationPrompt(confirmationId, operation, summary);
                         _adminDecisionNotice = null;
                         _adminDecisionOutput = null;
+                        StateHasChanged();
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(status, "file_write_confirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                var confirmationId = GetString(root, "fileWriteConfirmationId");
+                var action = GetString(root, "fileWriteAction") ?? string.Empty;
+                var fileName = GetString(root, "fileWriteFileName") ?? string.Empty;
+                var summary = GetString(root, "fileWriteSummary") ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(confirmationId))
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        _fileWritePrompt = new FileWritePrompt(confirmationId, action, fileName, summary);
+                        _fileWriteDecisionNotice = null;
                         StateHasChanged();
                     });
                 }
@@ -601,6 +626,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             await Api.SetConversationModeAsync(conversationId, next);
             _conversationMode = next;
             ClearAdminPrompt();
+            ClearFileWritePrompt();
             _adminDecisionNotice = next == AdminMode
                 ? "Admin mode enabled. Mutating administration operations still require your confirmation."
                 : "Admin mode disabled. The assistant is back to normal chat mode.";
@@ -698,6 +724,104 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         _adminPrompt = null;
         _adminDecisionNotice = null;
         _adminDecisionOutput = null;
+    }
+
+    private void ClearFileWritePrompt()
+    {
+        _fileWritePrompt = null;
+        _fileWriteDecisionNotice = null;
+    }
+
+    private async Task ConfirmFileWriteAsync()
+    {
+        if (_fileWriteDecisionBusy || _fileWritePrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _fileWriteDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.ConfirmFileWriteAsync(conversationId, prompt.ToolCallId);
+            _fileWritePrompt = null;
+            _fileWriteDecisionNotice = result?.Success == true
+                ? (string.IsNullOrWhiteSpace(result.Output)
+                    ? "File write confirmed and executed."
+                    : result.Output)
+                : DescribeFileWriteDecision(result, "The file write could not be confirmed.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _fileWriteDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeclineFileWriteAsync()
+    {
+        if (_fileWriteDecisionBusy || _fileWritePrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _fileWriteDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.DeclineFileWriteAsync(conversationId, prompt.ToolCallId);
+            _fileWritePrompt = null;
+            _fileWriteDecisionNotice = result?.Success == true
+                ? "File write declined. Nothing was written."
+                : DescribeFileWriteDecision(result, "The file write could not be declined.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _fileWriteDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string DescribeFileWriteDecision(AiFileWriteDecisionDto? result, string fallback)
+    {
+        if (result is null)
+        {
+            return fallback;
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            return result.ErrorMessage;
+        }
+
+        return result.Status switch
+        {
+            "expired" => "This confirmation has expired. Nothing was written.",
+            "confirmed" or "declined" => "This confirmation was already decided.",
+            "not_found" => "This confirmation is no longer available.",
+            "forbidden" => "Only the user who proposed this file write can confirm it.",
+            _ => fallback
+        };
     }
 
     private static string NormalizeMode(string? mode) =>
@@ -1085,4 +1209,6 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
 
     private sealed record AdminConfirmationPrompt(string ToolCallId, string Operation, string Summary);
+
+    private sealed record FileWritePrompt(string ToolCallId, string Action, string FileName, string Summary);
 }

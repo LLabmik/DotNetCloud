@@ -32,6 +32,7 @@ public sealed class AiChatController : ControllerBase
     private readonly IAiSettingsProvider _settingsProvider;
     private readonly IAiContextManager _contextManager;
     private readonly IAiAdminConfirmationService? _adminConfirmations;
+    private readonly IAiFileWriteConfirmationService? _fileWriteConfirmations;
     private readonly IDncModuleApi? _moduleApi;
 
     /// <summary>
@@ -42,13 +43,15 @@ public sealed class AiChatController : ControllerBase
         IAiSettingsProvider settingsProvider,
         IAiContextManager contextManager,
         IAiAdminConfirmationService? adminConfirmations = null,
-        IDncModuleApi? moduleApi = null)
+        IDncModuleApi? moduleApi = null,
+        IAiFileWriteConfirmationService? fileWriteConfirmations = null)
     {
         _chatService = chatService;
         _settingsProvider = settingsProvider;
         _contextManager = contextManager;
         _adminConfirmations = adminConfirmations;
         _moduleApi = moduleApi;
+        _fileWriteConfirmations = fileWriteConfirmations;
     }
 
     /// <summary>Creates a new conversation.</summary>
@@ -251,7 +254,13 @@ public sealed class AiChatController : ControllerBase
                 AdminConfirmationId = response.AdminConfirmationId,
                 AdminOperation = response.AdminOperation,
                 AdminOperationSummary = response.AdminOperationSummary,
-                AdminConfirmations = response.AdminConfirmations
+                AdminConfirmations = response.AdminConfirmations,
+                FileWriteConfirmationRequired = response.FileWriteConfirmationRequired,
+                FileWriteConfirmationId = response.FileWriteConfirmationId,
+                FileWriteAction = response.FileWriteAction,
+                FileWriteFileName = response.FileWriteFileName,
+                FileWriteSummary = response.FileWriteSummary,
+                FileWriteConfirmations = response.FileWriteConfirmations
             });
         }
         catch (InvalidOperationException)
@@ -298,6 +307,7 @@ public sealed class AiChatController : ControllerBase
                         LlmStreamStatus.ToolCall => "tool_call",
                         LlmStreamStatus.ConsentRequired => "consent_required",
                         LlmStreamStatus.AdminConfirmationRequired => "admin_confirmation",
+                        LlmStreamStatus.FileWriteConfirmationRequired => "file_write_confirmation",
                         _ => "generating"
                     },
                     position = chunk.QueuedPosition,
@@ -318,7 +328,12 @@ public sealed class AiChatController : ControllerBase
                     adminConfirmationRequired = chunk.AdminConfirmationRequired,
                     adminConfirmationId = chunk.AdminConfirmationId,
                     adminOperation = chunk.AdminOperation,
-                    adminOperationSummary = chunk.AdminOperationSummary
+                    adminOperationSummary = chunk.AdminOperationSummary,
+                    fileWriteConfirmationRequired = chunk.FileWriteConfirmationRequired,
+                    fileWriteConfirmationId = chunk.FileWriteConfirmationId,
+                    fileWriteAction = chunk.FileWriteAction,
+                    fileWriteFileName = chunk.FileWriteFileName,
+                    fileWriteSummary = chunk.FileWriteSummary
                 }, SseJsonOptions);
 
                 await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
@@ -447,6 +462,89 @@ public sealed class AiChatController : ControllerBase
         return ConfirmOrDeclineAsync(
             token => _adminConfirmations.DeclineAsync(caller, conversationId, toolCallId, token),
             cancellationToken);
+    }
+
+    /// <summary>Confirms a pending file write and uploads the stored content.</summary>
+    [HttpPost("conversations/{conversationId:guid}/file-write-confirmations/{toolCallId}/confirm")]
+    public Task<IActionResult> ConfirmFileWrite(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        if (_fileWriteConfirmations is null)
+        {
+            return Task.FromResult<IActionResult>(StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { success = false, error = new { code = "CONFIRMATIONS_UNAVAILABLE", message = "Confirmation is not available in this host." } }));
+        }
+
+        return ConfirmOrDeclineFileWriteAsync(
+            token => _fileWriteConfirmations.ConfirmAsync(caller, conversationId, toolCallId, token),
+            cancellationToken);
+    }
+
+    /// <summary>Declines a pending file write; nothing is written.</summary>
+    [HttpPost("conversations/{conversationId:guid}/file-write-confirmations/{toolCallId}/decline")]
+    public Task<IActionResult> DeclineFileWrite(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        if (_fileWriteConfirmations is null)
+        {
+            return Task.FromResult<IActionResult>(StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { success = false, error = new { code = "CONFIRMATIONS_UNAVAILABLE", message = "Confirmation is not available in this host." } }));
+        }
+
+        return ConfirmOrDeclineFileWriteAsync(
+            token => _fileWriteConfirmations.DeclineAsync(caller, conversationId, toolCallId, token),
+            cancellationToken);
+    }
+
+    private static async Task<IActionResult> ConfirmOrDeclineFileWriteAsync(
+        Func<CancellationToken, Task<AiFileWriteConfirmationResult>> action,
+        CancellationToken cancellationToken)
+    {
+        var result = await action(cancellationToken);
+
+        if (result.IsNotFound)
+        {
+            return new NotFoundObjectResult(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "CONFIRMATION_NOT_FOUND",
+                    message = result.ErrorMessage ?? "The confirmation was not found."
+                }
+            });
+        }
+
+        if (result.IsForbidden)
+        {
+            return new ObjectResult(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "FORBIDDEN",
+                    message = result.ErrorMessage ?? "This confirmation is not yours."
+                }
+            })
+            { StatusCode = StatusCodes.Status403Forbidden };
+        }
+
+        return new OkObjectResult(new
+        {
+            success = result.Success,
+            status = result.Status,
+            nodeId = result.NodeId,
+            output = result.Output,
+            errorMessage = result.ErrorMessage
+        });
     }
 
     private static async Task<IActionResult> ConfirmOrDeclineAsync(
@@ -721,6 +819,24 @@ public sealed class ChatResponseDto
 
     /// <summary>Every mutating administration operation awaiting confirmation in this turn.</summary>
     public IReadOnlyList<LlmAdminConfirmation> AdminConfirmations { get; set; } = [];
+
+    /// <summary>Whether a file write proposed by a tool awaits user confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; set; }
+
+    /// <summary>The tool-call bound identifier of the proposed file write.</summary>
+    public string? FileWriteConfirmationId { get; set; }
+
+    /// <summary>The proposed file write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; set; }
+
+    /// <summary>The target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; set; }
+
+    /// <summary>Short human-readable summary of the proposed write.</summary>
+    public string? FileWriteSummary { get; set; }
+
+    /// <summary>Every file write awaiting confirmation in this turn.</summary>
+    public IReadOnlyList<LlmFileWriteConfirmation> FileWriteConfirmations { get; set; } = [];
 }
 
 /// <summary>Request to change a conversation's mode.</summary>

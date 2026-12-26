@@ -29,6 +29,19 @@ public sealed class ModuleAssertionKeyRing : IDisposable
     /// <summary>How long a freshly minted assertion stays valid.</summary>
     public static readonly TimeSpan DefaultLifetime = TimeSpan.FromSeconds(60);
 
+    /// <summary>Maximum lifetime of a renewal chain for browser UI operations.</summary>
+    public static readonly TimeSpan MaxUiRenewalChain = TimeSpan.FromHours(12);
+
+    /// <summary>Maximum lifetime of a renewal chain for any other operation.</summary>
+    public static readonly TimeSpan MaxRenewalChain = TimeSpan.FromHours(1);
+
+    /// <summary>The operations that may renew for the longer chain.</summary>
+    private static readonly HashSet<string> UiOperations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ui",
+        "ui-read"
+    };
+
     /// <summary>The operation value used when a call is not further narrowed.</summary>
     public const string DefaultOperation = "act";
 
@@ -53,12 +66,14 @@ public sealed class ModuleAssertionKeyRing : IDisposable
     /// <param name="audience">The module the assertion is valid for.</param>
     /// <param name="operation">Optional coarse operation scope.</param>
     /// <param name="lifetime">Optional lifetime override.</param>
+    /// <param name="issuedAt">Optional chain start; defaults to now.</param>
     /// <returns>The signed compact token.</returns>
     public string Mint(
         Guid userId,
         string audience,
         string operation = DefaultOperation,
-        TimeSpan? lifetime = null)
+        TimeSpan? lifetime = null,
+        DateTimeOffset? issuedAt = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(audience);
@@ -68,18 +83,64 @@ public sealed class ModuleAssertionKeyRing : IDisposable
             throw new ArgumentException("An assertion cannot name an empty user id.", nameof(userId));
         }
 
+        var now = DateTimeOffset.UtcNow;
+        var chainStart = issuedAt ?? now;
         var assertion = new ModuleUserAssertion
         {
             UserId = userId,
             Audience = audience,
             Operation = operation,
-            ExpiresAtUnixSeconds = DateTimeOffset.UtcNow
+            IssuedAtUnixSeconds = chainStart.ToUnixTimeSeconds(),
+            ExpiresAtUnixSeconds = now
                 .Add(lifetime ?? DefaultLifetime)
                 .ToUnixTimeSeconds(),
             Id = Guid.CreateVersion7(),
         };
 
         return ModuleUserAssertions.Sign(assertion, _key);
+    }
+
+    /// <summary>
+    /// Renews a verified assertion: same user, audience and operation, the original chain start,
+    /// and a fresh expiry. Returns <see langword="null"/> once the renewal chain cap is reached
+    /// or the assertion is already expired.
+    /// </summary>
+    /// <param name="assertion">The verified assertion to renew.</param>
+    /// <param name="now">Optional clock value for tests.</param>
+    /// <param name="lifetime">Optional lifetime override.</param>
+    /// <returns>The freshly signed token, or <see langword="null"/> when renewal is refused.</returns>
+    public string? Renew(
+        ModuleUserAssertion assertion,
+        DateTimeOffset? now = null,
+        TimeSpan? lifetime = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(assertion);
+
+        var current = now ?? DateTimeOffset.UtcNow;
+        if (assertion.UserId == Guid.Empty
+            || string.IsNullOrWhiteSpace(assertion.Audience)
+            || DateTimeOffset.FromUnixTimeSeconds(assertion.ExpiresAtUnixSeconds) <= current)
+        {
+            return null;
+        }
+
+        var chainStartSeconds = assertion.IssuedAtUnixSeconds > 0
+            ? assertion.IssuedAtUnixSeconds
+            : assertion.ExpiresAtUnixSeconds - (long)DefaultLifetime.TotalSeconds;
+        var chainAge = current.ToUnixTimeSeconds() - chainStartSeconds;
+        var maxChain = UiOperations.Contains(assertion.Operation) ? MaxUiRenewalChain : MaxRenewalChain;
+        if (chainAge > maxChain.TotalSeconds)
+        {
+            return null;
+        }
+
+        return Mint(
+            assertion.UserId,
+            assertion.Audience,
+            assertion.Operation,
+            lifetime,
+            DateTimeOffset.FromUnixTimeSeconds(chainStartSeconds));
     }
 
     /// <summary>

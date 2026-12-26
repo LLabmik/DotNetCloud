@@ -119,23 +119,33 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
         {
             using var scope = _scopeFactory.CreateScope();
             var services = scope.ServiceProvider;
-            var dbContext = services.GetRequiredService<CoreDbContext>();
-            var supervisor = services.GetService<IProcessSupervisor>();
-            var installer = services.GetService<IModulePackageInstaller>();
-            var store = services.GetService<IModuleStoreService>();
-            var adminLogger = services.GetService<ILogger<AdminOperationsService>>();
-            var options = BuildOptions(services);
 
-            var service = new AdminOperationsService(
-                dbContext,
-                options,
-                supervisor,
-                installer,
-                store,
-                TimeProvider.System,
-                adminLogger);
+            if (CoreAdminExtendedOperations.Handles(operation))
+            {
+                var caller = new CallerContext(actingUserId, roles, CallerType.User);
+                result = await CoreAdminExtendedOperations.ExecuteAsync(
+                    services, caller, request, cancellationToken);
+            }
+            else
+            {
+                var dbContext = services.GetRequiredService<CoreDbContext>();
+                var supervisor = services.GetService<IProcessSupervisor>();
+                var installer = services.GetService<IModulePackageInstaller>();
+                var store = services.GetService<IModuleStoreService>();
+                var adminLogger = services.GetService<ILogger<AdminOperationsService>>();
+                var options = BuildOptions(services);
 
-            result = await service.ExecuteAsync(request, cancellationToken);
+                var service = new AdminOperationsService(
+                    dbContext,
+                    options,
+                    supervisor,
+                    installer,
+                    store,
+                    TimeProvider.System,
+                    adminLogger);
+
+                result = await service.ExecuteAsync(request, cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

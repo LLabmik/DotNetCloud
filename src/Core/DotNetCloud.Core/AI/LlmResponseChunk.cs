@@ -73,4 +73,19 @@ public sealed record LlmResponseChunk
 
     /// <summary>Short proposal summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Whether a file write proposed by a tool awaits user confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; init; }
+
+    /// <summary>The tool-call bound identifier of the proposed file write.</summary>
+    public string? FileWriteConfirmationId { get; init; }
+
+    /// <summary>The proposed file write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; init; }
+
+    /// <summary>The target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; init; }
+
+    /// <summary>Short human-readable summary of the proposed write.</summary>
+    public string? FileWriteSummary { get; init; }
 }

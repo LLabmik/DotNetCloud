@@ -95,6 +95,12 @@ Visibility is resolved server-side through the Files module's `IPermissionServic
 direct share on a file is reported as a shared root. Existence is never revealed: an inaccessible
 node answers the same as a missing one. See [MODULE_SECURITY.md](MODULE_SECURITY.md#71-the-users-files-ifiledirectory--ifilewriter).
 
+**Module writes stay `own`-scope.** A module granted `IFileWriter` + the user's `files:write`
+consent can create files in (or upload over) the acting user's **own** tree only — shared and
+visible folders are read-only for module callers. The assistant's `files.create` / `files.append` /
+`files.update` tools follow the same rule and additionally need a per-write user confirmation; see
+[MODULE_SECURITY.md §7.3](MODULE_SECURITY.md#73-ai-file-write-tools-ifilewriter).
+
 ---
 
 ## Public Link Features

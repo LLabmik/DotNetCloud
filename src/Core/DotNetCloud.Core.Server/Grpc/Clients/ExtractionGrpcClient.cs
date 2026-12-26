@@ -83,6 +83,59 @@ public sealed class ExtractionGrpcClient : IExtractionService, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<ExtractedSheet?> ExtractSheetAsync(
+        byte[] content,
+        string mimeType,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+
+        var request = new ExtractSheetRequest
+        {
+            Content = Google.Protobuf.ByteString.CopyFrom(content),
+            MimeType = mimeType ?? string.Empty,
+            SheetName = sheetName ?? string.Empty,
+            FromRow = fromRow,
+            MaxRows = maxRows,
+            MaxColumns = maxColumns
+        };
+
+        try
+        {
+            var response = await _client.Value
+                .ExtractSheetAsync(request, cancellationToken: cancellationToken)
+                .ResponseAsync
+                .ConfigureAwait(false);
+
+            if (!response.Success)
+            {
+                _logger.LogWarning("Extraction worker sheet extract failed for MIME type {MimeType}: {Error}",
+                    mimeType, response.ErrorMessage);
+                return null;
+            }
+
+            return new ExtractedSheet
+            {
+                SheetNames = response.SheetNames.ToArray(),
+                SheetName = string.IsNullOrEmpty(response.SheetName) ? null : response.SheetName,
+                TotalRows = response.TotalRows,
+                Rows = response.Rows
+                    .Select(row => new ExtractedSheetRow(row.RowNumber, row.Cells.ToArray()))
+                    .ToArray()
+            };
+        }
+        catch (RpcException ex)
+        {
+            _logger.LogError(ex, "ExtractionGrpcClient.ExtractSheetAsync failed for MIME type {MimeType}", mimeType);
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         // The channel belongs to GrpcChannelManager and is shared, so there is nothing to release.

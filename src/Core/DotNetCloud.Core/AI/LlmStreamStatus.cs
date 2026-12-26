@@ -30,5 +30,8 @@ public enum LlmStreamStatus
     ConsentRequired = 7,
 
     /// <summary>A mutating administration operation awaits explicit user confirmation.</summary>
-    AdminConfirmationRequired = 8
+    AdminConfirmationRequired = 8,
+
+    /// <summary>A file write proposed by a tool awaits explicit user confirmation.</summary>
+    FileWriteConfirmationRequired = 9
 }

@@ -16,22 +16,18 @@ internal abstract class AiAdminToolBase : IAiTool
     private readonly ILogger _logger;
 
     protected AiAdminToolBase(
-        string operation,
+        LlmToolDefinition definition,
         IDncModuleApi moduleApi,
         ILogger logger)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(moduleApi);
         ArgumentNullException.ThrowIfNull(logger);
 
-        Operation = operation;
         _moduleApi = moduleApi;
         _logger = logger;
-        Definition = AiAdminToolDefinitions.GetDefinition(operation);
+        Definition = definition;
     }
-
-    /// <summary>The allowlisted operation this tool maps to.</summary>
-    public string Operation { get; }
 
     /// <inheritdoc />
     public LlmToolDefinition Definition { get; }
@@ -181,7 +177,8 @@ internal abstract class AiAdminToolBase : IAiTool
                     request.ModuleId,
                     request.Lines,
                     request.Level,
-                    request.ConversationId?.ToString()),
+                    request.ConversationId?.ToString(),
+                    request.Component),
                 cancellationToken);
 
             if (result.Succeeded)
@@ -229,76 +226,33 @@ internal abstract class AiAdminToolBase : IAiTool
     };
 }
 
-/// <summary>Read-only administration tool that calls the core capability directly.</summary>
-internal sealed class AiAdminReadTool : AiAdminToolBase
+/// <summary>
+/// Grouped administration tool: resolves the requested operation from the operation catalogue
+/// (never a second list), validates its typed arguments, and either runs it (read-only) or
+/// proposes it for user confirmation (mutating).
+/// </summary>
+internal abstract class AiAdminGroupToolBase : AiAdminToolBase
 {
-    public AiAdminReadTool(
-        string operation,
+    private readonly IAiAdminConfirmationService? _confirmations;
+
+    protected AiAdminGroupToolBase(
+        LlmToolDefinition definition,
         IDncModuleApi moduleApi,
-        ILogger<AiAdminReadTool> logger)
-        : base(operation, moduleApi, logger)
+        IAiAdminConfirmationService? confirmations,
+        ILogger logger)
+        : base(definition, moduleApi, logger)
     {
-    }
-
-    /// <inheritdoc />
-    protected override Task<AiToolResult> ExecuteCoreAsync(
-        AiToolExecutionContext context,
-        JsonElement arguments,
-        CancellationToken cancellationToken)
-    {
-        string? moduleId = null;
-        if (AiAdminDefinitions.RequiresModuleId(Operation))
-        {
-            if (!TryReadRequiredString(arguments, "moduleId", out moduleId))
-            {
-                return Task.FromResult(Error("A moduleId argument is required."));
-            }
-        }
-
-        int? lines = null;
-        if (Operation == AdminOperationNames.LogsTail)
-        {
-            if (!TryReadOptionalInt(arguments, "lines", out lines, out var invalid) || invalid)
-            {
-                return Task.FromResult(Error("lines must be an integer between 1 and 500."));
-            }
-        }
-
-        string? level = null;
-        if (Operation == AdminOperationNames.LogsTail
-            && !TryReadOptionalString(arguments, "level", out level))
-        {
-            return Task.FromResult(Error("level must be a string."));
-        }
-
-        return InvokeCoreOperationAsync(
-            new AdminOperationRequest
-            {
-                Operation = Operation,
-                ModuleId = moduleId,
-                Lines = lines,
-                Level = level,
-                ConversationId = context.ConversationId
-            },
-            cancellationToken);
-    }
-}
-
-/// <summary>Mutating administration tool that only proposes the operation for confirmation.</summary>
-internal sealed class AiAdminMutatingTool : AiAdminToolBase
-{
-    private readonly IAiAdminConfirmationService _confirmations;
-
-    public AiAdminMutatingTool(
-        string operation,
-        IDncModuleApi moduleApi,
-        IAiAdminConfirmationService confirmations,
-        ILogger<AiAdminMutatingTool> logger)
-        : base(operation, moduleApi, logger)
-    {
-        ArgumentNullException.ThrowIfNull(confirmations);
         _confirmations = confirmations;
     }
+
+    /// <summary>The operation group this tool serves (one of <see cref="AdminOperationGroups"/>).</summary>
+    protected abstract string Group { get; }
+
+    /// <summary>Whether the tool's JSON schema carries an <c>operation</c> argument.</summary>
+    protected virtual bool HasOperationArgument => true;
+
+    /// <summary>The fixed operation for tools whose schema carries no <c>operation</c> argument.</summary>
+    protected virtual string DefaultOperation => string.Empty;
 
     /// <inheritdoc />
     protected override async Task<AiToolResult> ExecuteCoreAsync(
@@ -306,18 +260,91 @@ internal sealed class AiAdminMutatingTool : AiAdminToolBase
         JsonElement arguments,
         CancellationToken cancellationToken)
     {
-        if (!TryReadRequiredString(arguments, "moduleId", out var moduleId))
+        AdminOperationDescriptor? descriptor;
+        if (HasOperationArgument)
         {
-            return Error("A moduleId argument is required.");
+            if (!TryReadRequiredString(arguments, "operation", out var operation)
+                || !AdminOperationCatalog.TryGet(operation, out descriptor)
+                || descriptor is null)
+            {
+                return Error("A valid operation argument is required. Call admin.cli.help to list operations.");
+            }
+
+            if (!string.Equals(descriptor.Group, Group, StringComparison.Ordinal))
+            {
+                return Error(
+                    $"Operation '{descriptor.Name}' belongs to {AiAdminToolDefinitions.GroupToolName(descriptor.Group)}, not {Definition.Name}.");
+            }
+        }
+        else if (!AdminOperationCatalog.TryGet(DefaultOperation, out descriptor) || descriptor is null)
+        {
+            return Error("The administration operation is unavailable.");
+        }
+
+        string? moduleId = null;
+        if (descriptor.RequiresModuleId)
+        {
+            if (!TryReadRequiredString(arguments, "moduleId", out moduleId))
+            {
+                return Error("A moduleId argument is required.");
+            }
+        }
+        else if (!TryReadOptionalString(arguments, "moduleId", out moduleId))
+        {
+            return Error("moduleId must be a string.");
+        }
+
+        string? component = null;
+        if (descriptor.RequiresComponent)
+        {
+            if (!TryReadRequiredString(arguments, "component", out component)
+                || !AdminOperationCatalog.IsComponentAllowed(component))
+            {
+                return Error(
+                    $"A valid component argument is required ({string.Join(", ", AdminOperationCatalog.AllowedComponents)}).");
+            }
+        }
+        else if (!TryReadOptionalString(arguments, "component", out component))
+        {
+            return Error("component must be a string.");
+        }
+
+        int? lines = null;
+        string? level = null;
+        if (string.Equals(descriptor.Group, AdminOperationGroups.Logs, StringComparison.Ordinal))
+        {
+            if (!TryReadOptionalInt(arguments, "lines", out lines, out var invalid) || invalid)
+            {
+                return Error("lines must be an integer between 1 and 500.");
+            }
+
+            if (!TryReadOptionalString(arguments, "level", out level))
+            {
+                return Error("level must be a string.");
+            }
         }
 
         var request = new AdminOperationRequest
         {
-            Operation = Operation,
+            Operation = descriptor.Name,
             ModuleId = moduleId,
+            Lines = lines,
+            Level = level,
+            Component = component,
             ConversationId = context.ConversationId
         };
-        var summary = AiAdminToolDefinitions.Describe(Operation, moduleId);
+
+        if (descriptor.Risk != AdminOperationRisk.Mutating)
+        {
+            return await InvokeCoreOperationAsync(request, cancellationToken);
+        }
+
+        if (_confirmations is null)
+        {
+            return Error(AiAdminToolDefinitions.OperationRefusedMessage);
+        }
+
+        var summary = AiAdminToolDefinitions.Describe(descriptor, moduleId, component);
         var toolCallId = string.IsNullOrWhiteSpace(context.ToolCallId)
             ? Guid.CreateVersion7().ToString("N")
             : context.ToolCallId;
@@ -341,15 +368,105 @@ internal sealed class AiAdminMutatingTool : AiAdminToolBase
     }
 }
 
-/// <summary>Operation metadata helpers shared by admin tools.</summary>
-internal static class AiAdminDefinitions
+/// <summary>Module lifecycle and inspection tool (<c>admin.module</c>).</summary>
+internal sealed class AiAdminModuleTool : AiAdminGroupToolBase
 {
-    /// <summary>Whether an operation needs a module id.</summary>
-    public static bool RequiresModuleId(string operation) =>
-        operation is AdminOperationNames.ModuleInfo
-            or AdminOperationNames.ModuleVerify
-            or AdminOperationNames.ModuleStart
-            or AdminOperationNames.ModuleStop
-            or AdminOperationNames.ModuleRestart
-            or AdminOperationNames.ModuleRollback;
+    public AiAdminModuleTool(
+        IDncModuleApi moduleApi,
+        IAiAdminConfirmationService confirmations,
+        ILogger<AiAdminModuleTool> logger)
+        : base(
+            AiAdminToolDefinitions.GetGroupDefinition(AdminOperationGroups.Module),
+            moduleApi,
+            confirmations,
+            logger)
+    {
+    }
+
+    protected override string Group => AdminOperationGroups.Module;
+}
+
+/// <summary>Server log tail tool (<c>admin.logs</c>).</summary>
+internal sealed class AiAdminLogsTool : AiAdminGroupToolBase
+{
+    public AiAdminLogsTool(
+        IDncModuleApi moduleApi,
+        ILogger<AiAdminLogsTool> logger)
+        : base(
+            AiAdminToolDefinitions.GetGroupDefinition(AdminOperationGroups.Logs),
+            moduleApi,
+            confirmations: null,
+            logger)
+    {
+    }
+
+    protected override string Group => AdminOperationGroups.Logs;
+
+    protected override bool HasOperationArgument => false;
+
+    protected override string DefaultOperation => AdminOperationNames.LogsTail;
+}
+
+/// <summary>System status, component and data-store tool (<c>admin.system</c>).</summary>
+internal sealed class AiAdminSystemTool : AiAdminGroupToolBase
+{
+    public AiAdminSystemTool(
+        IDncModuleApi moduleApi,
+        IAiAdminConfirmationService confirmations,
+        ILogger<AiAdminSystemTool> logger)
+        : base(
+            AiAdminToolDefinitions.GetGroupDefinition(AdminOperationGroups.System),
+            moduleApi,
+            confirmations,
+            logger)
+    {
+    }
+
+    protected override string Group => AdminOperationGroups.System;
+}
+
+/// <summary>Default-content and backup maintenance tool (<c>admin.maintenance</c>).</summary>
+internal sealed class AiAdminMaintenanceTool : AiAdminGroupToolBase
+{
+    public AiAdminMaintenanceTool(
+        IDncModuleApi moduleApi,
+        IAiAdminConfirmationService confirmations,
+        ILogger<AiAdminMaintenanceTool> logger)
+        : base(
+            AiAdminToolDefinitions.GetGroupDefinition(AdminOperationGroups.Maintenance),
+            moduleApi,
+            confirmations,
+            logger)
+    {
+    }
+
+    protected override string Group => AdminOperationGroups.Maintenance;
+}
+
+/// <summary>Administration discovery tool (<c>admin.cli.help</c>) generated from the operation catalogue.</summary>
+internal sealed class AdminCliHelpTool : AiAdminToolBase
+{
+    public AdminCliHelpTool(
+        IDncModuleApi moduleApi,
+        ILogger<AdminCliHelpTool> logger)
+        : base(AiAdminToolDefinitions.GetHelpDefinition(), moduleApi, logger)
+    {
+    }
+
+    /// <inheritdoc />
+    protected override Task<AiToolResult> ExecuteCoreAsync(
+        AiToolExecutionContext context,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
+        if (!TryReadOptionalString(arguments, "category", out var category))
+        {
+            return Task.FromResult(Error("category must be a string."));
+        }
+
+        return Task.FromResult(new AiToolResult
+        {
+            Content = AiAdminToolDefinitions.BuildHelpText(category)
+        });
+    }
 }

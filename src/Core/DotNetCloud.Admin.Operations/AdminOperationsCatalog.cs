@@ -15,53 +15,39 @@ public static class AdminOperationsCatalog
         RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(100));
 
-    private static readonly HashSet<string> MutatingOperations = new(StringComparer.Ordinal)
-    {
-        AdminOperationNames.ModuleStart,
-        AdminOperationNames.ModuleStop,
-        AdminOperationNames.ModuleRestart,
-        AdminOperationNames.ModuleRollback
-    };
-
-    private static readonly HashSet<string> ModuleOperations = new(StringComparer.Ordinal)
-    {
-        AdminOperationNames.ModuleInfo,
-        AdminOperationNames.ModuleVerify,
-        AdminOperationNames.ModuleStart,
-        AdminOperationNames.ModuleStop,
-        AdminOperationNames.ModuleRestart,
-        AdminOperationNames.ModuleRollback
-    };
-
-    private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
-    {
-        AdminOperationNames.ModuleList,
-        AdminOperationNames.ModuleInfo,
-        AdminOperationNames.ModuleVerify,
-        AdminOperationNames.ModuleStart,
-        AdminOperationNames.ModuleStop,
-        AdminOperationNames.ModuleRestart,
-        AdminOperationNames.ModuleRollback,
-        AdminOperationNames.LogsTail,
-        AdminOperationNames.Version,
-        AdminOperationNames.ServiceStatus
-    };
-
     private static readonly HashSet<string> AllowedLogLevels = new(StringComparer.OrdinalIgnoreCase)
     {
         "Debug", "Info", "Information", "Warning", "Warn", "Error", "Fatal"
     };
 
     /// <summary>Gets every allowlisted operation name.</summary>
-    public static IReadOnlyCollection<string> Allowed => AllowedOperations;
+    public static IReadOnlyCollection<string> Allowed => AdminOperationCatalog.Allowed;
+
+    /// <summary>Gets every allowlisted operation descriptor (name, group, summary, risk, arguments).</summary>
+    public static IReadOnlyList<AdminOperationDescriptor> Descriptors => AdminOperationCatalog.All;
 
     /// <summary>Whether the operation changes system state and therefore needs confirmation.</summary>
     public static bool IsMutating(string? operation) =>
-        !string.IsNullOrWhiteSpace(operation) && MutatingOperations.Contains(operation);
+        AdminOperationCatalog.TryGet(operation, out var descriptor)
+        && descriptor!.Risk == AdminOperationRisk.Mutating;
+
+    /// <summary>
+    /// Whether the operation is in the destructive tier. No destructive operation is on the
+    /// allowlist in v1, so this is always <see langword="false"/> today.
+    /// </summary>
+    public static bool IsDestructive(string? operation) =>
+        AdminOperationCatalog.TryGet(operation, out var descriptor)
+        && descriptor!.Risk == AdminOperationRisk.Destructive;
 
     /// <summary>Whether the operation targets a named installed module.</summary>
     public static bool RequiresModuleId(string? operation) =>
-        !string.IsNullOrWhiteSpace(operation) && ModuleOperations.Contains(operation);
+        AdminOperationCatalog.TryGet(operation, out var descriptor)
+        && descriptor!.RequiresModuleId;
+
+    /// <summary>Whether the operation targets a named component.</summary>
+    public static bool RequiresComponent(string? operation) =>
+        AdminOperationCatalog.TryGet(operation, out var descriptor)
+        && descriptor!.RequiresComponent;
 
     /// <summary>Validates a request against the allowlist and typed arguments.</summary>
     public static bool TryValidate(
@@ -76,13 +62,13 @@ public static class AdminOperationsCatalog
             return false;
         }
 
-        if (!AllowedOperations.Contains(request.Operation))
+        if (!AdminOperationCatalog.TryGet(request.Operation, out var descriptor))
         {
             errorMessage = "That administration operation is not allowed.";
             return false;
         }
 
-        if (RequiresModuleId(request.Operation))
+        if (descriptor!.RequiresModuleId)
         {
             if (string.IsNullOrWhiteSpace(request.ModuleId) || !ModuleIdPattern.IsMatch(request.ModuleId))
             {
@@ -93,6 +79,21 @@ public static class AdminOperationsCatalog
         else if (!string.IsNullOrWhiteSpace(request.ModuleId))
         {
             errorMessage = "This operation does not take a module id.";
+            return false;
+        }
+
+        if (descriptor.RequiresComponent)
+        {
+            if (!AdminOperationCatalog.IsComponentAllowed(request.Component))
+            {
+                errorMessage =
+                    $"A valid component is required for this operation ({string.Join(", ", AdminOperationCatalog.AllowedComponents)}).";
+                return false;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Component))
+        {
+            errorMessage = "This operation does not take a component.";
             return false;
         }
 

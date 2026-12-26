@@ -46,6 +46,7 @@ public class ModuleRpcCapabilityMappingTests
     [DataRow("ReportHealth")]
     [DataRow("CheckUserConsent")]
     [DataRow("GetGrantedScopes")]
+    [DataRow("RenewUserAssertion")]
     public void ModuleApi_SelfServiceRpc_IsAllowListedWithoutCapability(string rpc)
     {
         var path = CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, rpc);
@@ -58,6 +59,9 @@ public class ModuleRpcCapabilityMappingTests
     [DataRow("ListFiles", nameof(IFileDirectory))]
     [DataRow("GetFileInfo", nameof(IFileDirectory))]
     [DataRow("DownloadFile", nameof(IFileDirectory))]
+    [DataRow("ExtractFileText", nameof(IFileDirectory))]
+    [DataRow("ExtractSheet", nameof(IFileDirectory))]
+    [DataRow("SearchContent", nameof(IFileDirectory))]
     [DataRow("UploadFile", nameof(IFileWriter))]
     [DataRow("DeleteFile", nameof(IFileWriter))]
     [DataRow("CreateFolder", nameof(IFileWriter))]
@@ -72,6 +76,19 @@ public class ModuleRpcCapabilityMappingTests
         Assert.IsTrue(
             CapabilityCatalog.RequiresGrant(expected),
             "Reading or writing the user's real files must stay grant-gated.");
+    }
+
+    [TestMethod]
+    public void ModuleApi_WriteRpc_IsNotSatisfiedByAReadOnlyGrant()
+    {
+        var read = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, "ListFiles"));
+        var write = CapabilityCatalog.ResolveCapability(
+            CapabilityCatalog.Rpc(CapabilityCatalog.ModuleApiService, "UploadFile"));
+
+        Assert.AreEqual(nameof(IFileDirectory), read);
+        Assert.AreEqual(nameof(IFileWriter), write);
+        Assert.AreNotEqual(read, write);
     }
 
     [TestMethod]

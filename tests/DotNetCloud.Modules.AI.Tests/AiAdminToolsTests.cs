@@ -49,7 +49,7 @@ public class AiAdminToolsTests
     [TestMethod]
     public void AdminTool_InChatMode_IsUnavailableEvenForAdministrator()
     {
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
 
         Assert.IsFalse(tool.IsAvailable(Context(ConversationModes.Chat, isAdmin: true)));
         Assert.IsTrue(tool.IsAvailable(Context(ConversationModes.Admin, isAdmin: true)));
@@ -58,7 +58,7 @@ public class AiAdminToolsTests
     [TestMethod]
     public void AdminTool_InAdminMode_IsUnavailableWithoutAdministratorRole()
     {
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
 
         Assert.IsFalse(tool.IsAvailable(Context(ConversationModes.Admin, isAdmin: false)));
     }
@@ -68,9 +68,9 @@ public class AiAdminToolsTests
     {
         _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DncAdminOperationResult(true, "Succeeded", "Module ID | Version", null));
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
 
-        var result = await tool.ExecuteAsync(Context(), Parse("{}"));
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
 
         Assert.IsFalse(result.IsError);
         Assert.AreEqual("Module ID | Version", result.Content);
@@ -87,9 +87,9 @@ public class AiAdminToolsTests
     [TestMethod]
     public async Task AdminReadTool_NamedModuleOperation_RequiresModuleId()
     {
-        var tool = CreateReadTool(AdminOperationNames.ModuleInfo);
+        var tool = CreateModuleTool();
 
-        var result = await tool.ExecuteAsync(Context(), Parse("{}"));
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.info"}"""));
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "moduleId");
@@ -109,16 +109,16 @@ public class AiAdminToolsTests
                 return new DncAdminOperationResult(true, "Succeeded", "ok", null);
             });
         var budget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage);
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
         var context = Context(budget: budget);
 
         for (var i = 0; i < AdminOperationLimits.MaxOperationsPerMessage; i++)
         {
-            var allowed = await tool.ExecuteAsync(context, Parse("{}"));
+            var allowed = await tool.ExecuteAsync(context, Parse("""{"operation":"module.list"}"""));
             Assert.IsFalse(allowed.IsError);
         }
 
-        var refused = await tool.ExecuteAsync(context, Parse("{}"));
+        var refused = await tool.ExecuteAsync(context, Parse("""{"operation":"module.list"}"""));
 
         Assert.IsTrue(refused.IsError);
         StringAssert.Contains(refused.Content, "At most 3");
@@ -130,9 +130,9 @@ public class AiAdminToolsTests
     {
         _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new DncModuleApiException("CAP_NOT_GRANTED", "denied", 403));
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
 
-        var result = await tool.ExecuteAsync(Context(), Parse("{}"));
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
 
         Assert.IsTrue(result.IsError);
         Assert.AreEqual(AiAdminToolDefinitions.CapabilityNotGrantedMessage, result.Content);
@@ -141,9 +141,11 @@ public class AiAdminToolsTests
     [TestMethod]
     public async Task AdminReadTool_NonAdministrator_RefusedWithoutCallingCore()
     {
-        var tool = CreateReadTool(AdminOperationNames.ModuleList);
+        var tool = CreateModuleTool();
 
-        var result = await tool.ExecuteAsync(Context(ConversationModes.Admin, isAdmin: false), Parse("{}"));
+        var result = await tool.ExecuteAsync(
+            Context(ConversationModes.Admin, isAdmin: false),
+            Parse("""{"operation":"module.list"}"""));
 
         Assert.IsTrue(result.IsError);
         Assert.AreEqual(AiAdminToolDefinitions.AdminRequiredMessage, result.Content);
@@ -168,14 +170,12 @@ public class AiAdminToolsTests
                 "call-1",
                 AdminOperationNames.ModuleRestart,
                 "Restart module 'dotnetcloud.files'"));
-        var tool = new AiAdminMutatingTool(
-            AdminOperationNames.ModuleRestart,
-            _api.Object,
-            _confirmations.Object,
-            NullLogger<AiAdminMutatingTool>.Instance);
+        var tool = CreateModuleTool();
         var context = Context() with { ToolCallId = "call-1" };
 
-        var result = await tool.ExecuteAsync(context, Parse("""{"moduleId":"dotnetcloud.files"}"""));
+        var result = await tool.ExecuteAsync(
+            context,
+            Parse("""{"operation":"module.restart","moduleId":"dotnetcloud.files"}"""));
 
         Assert.IsFalse(result.IsError);
         Assert.IsTrue(result.AdminConfirmationRequired);
@@ -202,13 +202,9 @@ public class AiAdminToolsTests
     [TestMethod]
     public async Task AdminMutatingTool_MissingModuleId_ReturnsError()
     {
-        var tool = new AiAdminMutatingTool(
-            AdminOperationNames.ModuleStop,
-            _api.Object,
-            _confirmations.Object,
-            NullLogger<AiAdminMutatingTool>.Instance);
+        var tool = CreateModuleTool();
 
-        var result = await tool.ExecuteAsync(Context(), Parse("{}"));
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.stop"}"""));
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "moduleId");
@@ -219,7 +215,7 @@ public class AiAdminToolsTests
     public void ToolExecutor_AdminSchemas_AreDisjointFromChatTools()
     {
         var fileTool = new StubTool("files.list", ConversationModes.Chat);
-        var adminTool = CreateReadTool(AdminOperationNames.ModuleList);
+        var adminTool = CreateModuleTool();
         var executor = CreateExecutor(fileTool, adminTool);
 
         var chatDefinitions = executor.GetToolDefinitions(Context(ConversationModes.Chat, isAdmin: true));
@@ -713,10 +709,10 @@ public class AiAdminToolsTests
             AdminBudget = budget
         };
 
-    private AiAdminReadTool CreateReadTool(string operation) => new(
-        operation,
+    private AiAdminModuleTool CreateModuleTool() => new(
         _api.Object,
-        NullLogger<AiAdminReadTool>.Instance);
+        _confirmations.Object,
+        NullLogger<AiAdminModuleTool>.Instance);
 
     private AiToolExecutor CreateExecutor(params IAiTool[] tools)
     {

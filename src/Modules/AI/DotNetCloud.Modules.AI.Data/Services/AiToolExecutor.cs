@@ -162,7 +162,12 @@ public sealed class AiToolExecutor : IAiToolExecutor
                 AdminConfirmationRequired = result.AdminConfirmationRequired,
                 AdminConfirmationId = result.AdminConfirmationId,
                 AdminOperation = result.AdminOperation,
-                AdminOperationSummary = result.AdminOperationSummary
+                AdminOperationSummary = result.AdminOperationSummary,
+                FileWriteConfirmationRequired = result.FileWriteConfirmationRequired,
+                FileWriteConfirmationId = result.FileWriteConfirmationId,
+                FileWriteAction = result.FileWriteAction,
+                FileWriteFileName = result.FileWriteFileName,
+                FileWriteSummary = result.FileWriteSummary
             };
         }
 
@@ -180,7 +185,12 @@ public sealed class AiToolExecutor : IAiToolExecutor
             AdminConfirmationRequired = result.AdminConfirmationRequired,
             AdminConfirmationId = result.AdminConfirmationId,
             AdminOperation = result.AdminOperation,
-            AdminOperationSummary = result.AdminOperationSummary
+            AdminOperationSummary = result.AdminOperationSummary,
+            FileWriteConfirmationRequired = result.FileWriteConfirmationRequired,
+            FileWriteConfirmationId = result.FileWriteConfirmationId,
+            FileWriteAction = result.FileWriteAction,
+            FileWriteFileName = result.FileWriteFileName,
+            FileWriteSummary = result.FileWriteSummary
         };
     }
 

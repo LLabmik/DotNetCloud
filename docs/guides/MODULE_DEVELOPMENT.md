@@ -569,8 +569,21 @@ brokers the request and enforces the user's consent:
 | `IFileDirectory` | `files:read`  | `ListFilesAsync`, `GetNodeInfoAsync`, `DownloadFileAsync`                                                                 |
 | `IFileWriter`    | `files:write` | `UploadFileAsync`, `DeleteFileAsync`, `CreateFolderAsync`, `CreateModuleFileAsync`, `UpdateModuleFileAsync`, `CreateModuleFileShareAsync`, `DeleteModuleFileSharesAsync` |
 
-Both are **Restricted** and per-user consent is required on top of the grant. Declare the capability
-and the scope in the manifest:
+Both are **Restricted** and per-user consent is required on top of the grant. `IFileDirectory` also
+covers the content RPCs — `ExtractFileTextAsync` (bounded document text: PDF/DOCX/PPTX/ODT/RTF/HTML;
+`offset`, `maxChars` default 8 000, cap 32 000, `totalChars` + `truncated`), `ExtractSheetAsync`
+(spreadsheet sheet names and a bounded row/column window: XLSX/XLSM/XLS/ODS; ≤ 200 rows, ≤ 30
+columns) and `SearchContentAsync` (the core's full-text index over the acting user's visible files;
+`files` module filter, ≤ 10 hits per page, ≤ 256-char query). No new capability or consent is needed.
+
+**User assertions renew automatically.** The per-call `dnc-user-assertion` lives 60 seconds. The SDK
+and `DotNetCloud.Core.Grpc` renew it transparently (a module→core refresh interceptor before each
+call, and a 45 s keep-alive while a module request is open; chain capped at 12 h for `ui`/`ui-read`,
+1 h otherwise). Read the ambient token through `ModuleUserAssertionContext.Current`, or hand the
+holder to background work as the AI completion queue does — **do not cache the token string**,
+because it expires.
+
+Declare the capability and the scope in the manifest:
 
 ```json
 "capabilities": ["IFileDirectory", "IFileWriter"],

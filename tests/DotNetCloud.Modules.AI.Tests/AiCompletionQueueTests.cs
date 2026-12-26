@@ -348,6 +348,37 @@ public class AiCompletionQueueTests
     }
 
     [TestMethod]
+    public async Task EnqueueStreaming_SeesTokenRenewedWhileQueued()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var observed = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        AiQueuedStream second;
+        using (ModuleUserAssertionContext.Set("token-expiring"))
+        {
+            second = queue.EnqueueStreaming(ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+
+            // A keep-alive renewal while the item waits updates the shared holder in place.
+            ModuleUserAssertionContext.Holder!.Update("token-renewed");
+        }
+
+        release.TrySetResult();
+        await DrainAsync(first);
+        await DrainAsync(second);
+
+        Assert.AreEqual(
+            "token-renewed",
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)),
+            "A queued item must observe a token renewed while it waited.");
+    }
+
+    [TestMethod]
     public async Task QueueCreatedInsideAnAssertionFlow_DoesNotLeakItToLaterItems()
     {
         AiCompletionQueue queue;

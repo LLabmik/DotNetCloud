@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.DTOs.Search;
 
 namespace DotNetCloud.Core.Services.ModuleApis;
 
@@ -132,6 +133,109 @@ public sealed record FileDeleteResult
 
     /// <summary>Gets the module's error message, when it reported one.</summary>
     public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// Result of extracting bounded text from a document file.
+/// </summary>
+public sealed record FileExtractionResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets whether extraction produced text.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets a caller-safe error message when the call did not produce text.</summary>
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>Gets the requested text slice.</summary>
+    public string Text { get; init; } = string.Empty;
+
+    /// <summary>Gets the total number of characters in the extracted document text.</summary>
+    public int TotalChars { get; init; }
+
+    /// <summary>Gets whether more text follows the returned slice.</summary>
+    public bool Truncated { get; init; }
+
+    /// <summary>Gets the MIME type used for extraction.</summary>
+    public string MimeType { get; init; } = string.Empty;
+
+    /// <summary>Gets extractor metadata (page count, sheet count, author, title, ...).</summary>
+    public IReadOnlyDictionary<string, string> Metadata { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>
+/// Result of reading a bounded range from a spreadsheet.
+/// </summary>
+public sealed record FileSheetResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets whether extraction produced sheet information.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets a caller-safe error message when the call did not produce sheet information.</summary>
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>Gets all sheet names in the workbook.</summary>
+    public IReadOnlyList<string> SheetNames { get; init; } = [];
+
+    /// <summary>Gets the sheet the rows were read from, or <see langword="null"/> for a names-only request.</summary>
+    public string? SheetName { get; init; }
+
+    /// <summary>Gets the returned rows.</summary>
+    public IReadOnlyList<ExtractedSheetRow> Rows { get; init; } = [];
+
+    /// <summary>Gets the highest populated row number in the sheet.</summary>
+    public int TotalRows { get; init; }
+
+    /// <summary>Gets the MIME type used for extraction.</summary>
+    public string MimeType { get; init; } = string.Empty;
+}
+
+/// <summary>One content-search hit across the acting user's files.</summary>
+public sealed record ContentSearchHit
+{
+    /// <summary>Gets the hit's file node id.</summary>
+    public required string NodeId { get; init; }
+
+    /// <summary>Gets the file name.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Gets an optional path hint (the file's materialized path).</summary>
+    public string PathHint { get; init; } = string.Empty;
+
+    /// <summary>Gets the snippet around the match.</summary>
+    public string Snippet { get; init; } = string.Empty;
+
+    /// <summary>Gets the relevance score.</summary>
+    public double Score { get; init; }
+
+    /// <summary>Gets the file's MIME type, when indexed.</summary>
+    public string MimeType { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Result of a full-text content search restricted to visible files.
+/// </summary>
+public sealed record ContentSearchResult
+{
+    /// <summary>Gets the outcome of the call.</summary>
+    public required FilesAccessStatus Status { get; init; }
+
+    /// <summary>Gets whether the search ran.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets a caller-safe error message when the search could not run.</summary>
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>Gets the total number of matching documents.</summary>
+    public int Total { get; init; }
+
+    /// <summary>Gets the matching files for the requested page.</summary>
+    public IReadOnlyList<ContentSearchHit> Hits { get; init; } = [];
 }
 
 /// <summary>

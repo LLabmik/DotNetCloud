@@ -65,6 +65,33 @@ public class ModuleApiAdminOperationRpcTests
     }
 
     [TestMethod]
+    public async Task ExecuteAdminOperation_ForwardsComponentArgument()
+    {
+        var harness = new Harness();
+        AdminOperationRequest? captured = null;
+        harness.Admin
+            .Setup(a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, AdminOperationRequest, CancellationToken>((_, request, _) => captured = request)
+            .ReturnsAsync(AdminOperationResult.Success(AdminOperationNames.ComponentStatus, "Database: Healthy"));
+
+        var response = await harness.Service.ExecuteAdminOperation(
+            new Api.ExecuteAdminOperationRequest
+            {
+                Operation = AdminOperationNames.ComponentStatus,
+                Component = "database"
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation"));
+
+        Assert.IsTrue(response.Succeeded);
+        Assert.IsNotNull(captured);
+        Assert.AreEqual(AdminOperationNames.ComponentStatus, captured.Operation);
+        Assert.AreEqual("database", captured.Component);
+    }
+
+    [TestMethod]
     public async Task ExecuteAdminOperation_ForbiddenResult_MapsStatusAndMessage()
     {
         var harness = new Harness();

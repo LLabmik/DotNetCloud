@@ -48,6 +48,12 @@ public sealed record AiToolExecutionContext
     /// <summary>Shared budget for administration operations in the current user message.</summary>
     public AiAdminOperationBudget? AdminBudget { get; init; }
 
+    /// <summary>Shared budget for file writes in the current user message.</summary>
+    public AiFileWriteBudget? FileWriteBudget { get; init; }
+
+    /// <summary>Shared budget for file content reads in the current user message.</summary>
+    public AiFileReadBudget? FileReadBudget { get; init; }
+
     /// <summary>The tool-call identifier supplied by the executor for this invocation.</summary>
     public string? ToolCallId { get; init; }
 
@@ -111,6 +117,21 @@ public sealed record AiToolResult
 
     /// <summary>Short summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Whether a file write proposed by this tool needs user confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; init; }
+
+    /// <summary>The confirmation identifier bound to the tool-call id.</summary>
+    public string? FileWriteConfirmationId { get; init; }
+
+    /// <summary>The proposed write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; init; }
+
+    /// <summary>The target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; init; }
+
+    /// <summary>Short summary shown in the confirmation prompt.</summary>
+    public string? FileWriteSummary { get; init; }
 }
 
 /// <summary>
@@ -153,4 +174,19 @@ public sealed record AiToolExecutionResult
 
     /// <summary>Short summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Whether a file write proposed by the tool needs user confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; init; }
+
+    /// <summary>The confirmation identifier bound to the tool-call id.</summary>
+    public string? FileWriteConfirmationId { get; init; }
+
+    /// <summary>The proposed write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; init; }
+
+    /// <summary>The target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; init; }
+
+    /// <summary>Short summary shown in the confirmation prompt.</summary>
+    public string? FileWriteSummary { get; init; }
 }

@@ -52,7 +52,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
-            Assertion = ModuleUserAssertionContext.Current,
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             Work = work,
             Out = Channel.CreateUnbounded<LlmResponseChunk>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = true })
@@ -70,7 +70,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
-            Assertion = ModuleUserAssertionContext.Current,
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             TaskWork = async token =>
             {
                 try
@@ -110,7 +110,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         {
             IsBackground = true,
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
-            Assertion = ModuleUserAssertionContext.Current,
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             TaskWork = async token =>
             {
                 try
@@ -262,8 +262,9 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             {
                 // Run the item under the assertion its caller was serving, so the core
                 // calls it makes still name the right user (and not this worker's own
-                // launch-time context).
-                using var assertionScope = ModuleUserAssertionContext.Set(item.Assertion);
+                // launch-time context). The holder is shared with the caller's request, so a
+                // keep-alive renewal made while the item was queued is visible here.
+                using var assertionScope = ModuleUserAssertionContext.SetHolder(item.AssertionHolder);
 
                 if (item.Out is not null)
                 {
@@ -360,7 +361,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         public int Position = 1;
         public int Total = 1;
         public Channel<LlmResponseChunk>? Out;
-        public string? Assertion { get; init; }
+        public ModuleUserAssertionHolder? AssertionHolder { get; init; }
         public Func<CancellationToken, IAsyncEnumerable<LlmResponseChunk>>? Work;
         public Func<CancellationToken, Task>? TaskWork;
     }

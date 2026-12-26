@@ -1,6 +1,8 @@
 # AI Assistant — access and tools expansion plan
 
-> **Status:** Proposed (2026-12-26) — not started. Design only; no code.
+> **Status:** Implemented (2026-12-26) — Parts A–D code complete with automated tests green; live
+> verification (pack `dotnetcloud.ai` 2.2.0, grant `IFileWriter`, approve `files:write`, end-to-end
+> chat checks) still pending.
 > **Scope:**
 > - **Part A** — file write tools (`files.create`, `files.append`, `files.update`) behind `IFileWriter` +
 >   `files:write` consent with a two-phase user confirmation.
@@ -194,72 +196,74 @@ Use **✓** (done) and **☐** (pending) — never `[x]` / `[ ]`.
 
 - ☐ `src/Modules/AI/manifest.json`: `version` 2.2.0, `capabilities` add `IFileWriter`,
   `userConsentScopes` add `files:write`
-- ☐ `src/Modules/AI/CHANGELOG.md`: 2.2.0 entry (write tools, confirmation, consent)
-- ☐ No core change needed (`IFileWriter` + `ModuleScopes.FilesWrite` + `ModuleFileAccessService.SaveAsync`
+- ✓ `src/Modules/AI/CHANGELOG.md`: 2.2.0 entry (write tools, confirmation, consent)
+- ✓ No core change needed (`IFileWriter` + `ModuleScopes.FilesWrite` + `ModuleFileAccessService.SaveAsync`
   consent check already exist); add a core test that a store module with only `IFileDirectory` granted is
   refused `UploadFile` (`CAP_NOT_GRANTED`) and that `files:write` consent is required
+  (`ModuleRpcCapabilityMappingTests.ModuleApi_WriteRpc_IsNotSatisfiedByAReadOnlyGrant`,
+  `ModuleFileAccessServiceTests.SaveAsync_WithoutFilesWriteConsent_ThrowsConsentRequired`)
 
 ### Phase 1 — Contracts, SSE fields, executor pass-through
 
-- ☐ `AiFileWriteDefaults` (bounds, messages, scope constant)
-- ☐ `AiToolResult`: `FileWriteConfirmationRequired`, `FileWriteConfirmationId`, summary text
-- ☐ `LlmResponseChunk` + `LlmStreamStatus.FileWriteConfirmationRequired` (`AI/Services/IAiTool.cs`)
-- ☐ `AiToolExecutor`: carry the new flags through (`AiToolExecutor.cs` ≈ L162, next to
+- ✓ `AiFileWriteDefaults` (bounds, messages, scope constant)
+- ✓ `AiToolResult`: `FileWriteConfirmationRequired`, `FileWriteConfirmationId`, summary text
+- ✓ `LlmResponseChunk` + `LlmStreamStatus.FileWriteConfirmationRequired` (`AI/Services/IAiTool.cs`)
+- ✓ `AiToolExecutor`: carry the new flags through (`AiToolExecutor.cs` ≈ L162, next to
   `AdminConfirmationRequired`)
-- ☐ `AiChatService`: write budget per message, emit the SSE frames (next to the admin-confirmation emit
+- ✓ `AiChatService`: write budget per message, emit the SSE frames (next to the admin-confirmation emit
   at ≈ L437 / L699)
 
 ### Phase 2 — Write operations service
 
-- ☐ `AiFileWriteService` (`AI.Data/Services`): `CreateAsync`, `AppendAsync`, `UpdateAsync`
-  - resolve node (`GetFileInfoAsync`) → text MIME gate (`AiFileText`), size caps
-  - `DownloadFileAsync` + re-`UploadFileAsync` (append/update), `UploadFileAsync` (create)
-  - results: node id, name, size, version
-  - audit row per executed write (`IAuditLogger`)
-- ☐ Unit tests: create / append / update happy paths; binary refused; name exists; read-only node
+- ✓ `AiFileWriteService` (`AI.Data/Services`): `CreateAsync`, `AppendAsync`, `UpdateAsync`
+  - ✓ resolve node (`GetFileInfoAsync`) → text MIME gate (`AiFileText`), size caps
+  - ✓ `DownloadFileAsync` + re-`UploadFileAsync` (append/update), `UploadFileAsync` (create)
+  - ✓ results: node id, name, size, version
+  - ✓ audit row per executed write (`IAuditLogger`)
+- ✓ Unit tests: create / append / update happy paths; binary refused; name exists; read-only node
   (`FileReadOnlyException`); consent required; capability not granted; size caps
 
 ### Phase 3 — Confirmation store
 
-- ☐ `FileWriteConfirmations` entity (`AI.Data/Models`) + `AiDbContext` configuration + DbSet
-- ☐ Migrations, **both providers**:
-  - PostgreSQL: `dotnet ef migrations add AddAiFileWriteConfirmations --project src/Modules/AI/DotNetCloud.Modules.AI.Data --context AiDbContext`
-  - SQL Server: `dotnet ef migrations add AddAiFileWriteConfirmations_SqlServer --project src/Modules/AI/DotNetCloud.Modules.AI.Data.SqlServer --context AiDbContext --output-dir Migrations`
-- ☐ `AiFileWriteConfirmationService` (`ProposeAsync` / `ConfirmAsync` / `DeclineAsync`, 15-min TTL,
+- ✓ `FileWriteConfirmations` entity (`AI.Data/Models`) + `AiDbContext` configuration + DbSet
+- ✓ Migrations, **both providers**:
+  - ✓ PostgreSQL: `dotnet ef migrations add AddAiFileWriteConfirmations --project src/Modules/AI/DotNetCloud.Modules.AI.Data --context AiDbContext`
+  - ✓ SQL Server: `dotnet ef migrations add AddAiFileWriteConfirmations_SqlServer --project src/Modules/AI/DotNetCloud.Modules.AI.Data.SqlServer --context AiDbContext --output-dir Migrations`
+- ✓ `AiFileWriteConfirmationService` (`ProposeAsync` / `ConfirmAsync` / `DeclineAsync`, 15-min TTL,
   tool-call-bound, same-user + same-conversation checks, payload hash re-check, expire-on-new-turn like
   `ExpirePendingAdminConfirmationsAsync`)
-- ☐ Tests: propose → confirm executes once; decline/expire never writes; wrong user / wrong conversation
+- ✓ Tests: propose → confirm executes once; decline/expire never writes; wrong user / wrong conversation
   / expired / replayed confirm refused; tool-call id reuse retires the old row
 
 ### Phase 4 — Tools and wiring
 
-- ☐ `FilesCreateTool`, `FilesAppendTool`, `FilesUpdateTool` (`AI.Data/Services/Tools`)
-- ☐ Registration in `AiServiceRegistration` (`AddScoped<IAiTool, …>` ≈ L59-62)
-- ☐ Tool definitions in `AiAdminToolDefinitions`-style definitions file; descriptions short enough for the
+- ✓ `FilesCreateTool`, `FilesAppendTool`, `FilesUpdateTool` (`AI.Data/Services/Tools`)
+- ✓ Registration in `AiServiceRegistration` (`AddScoped<IAiTool, …>` ≈ L59-62)
+- ✓ Tool definitions in `AiAdminToolDefinitions`-style definitions file; descriptions short enough for the
   schema cap
-- ☐ Wire the proposal/confirmation into the agent loop (`AiChatService` tool batch handling)
-- ☐ Tests: tool schema count/tokens still within `MaxSchemaTools` / `MaxSchemaTokens`; availability guard
+- ✓ Wire the proposal/confirmation into the agent loop (`AiChatService` tool batch handling)
+- ✓ Tests: tool schema count/tokens still within `MaxSchemaTools` / `MaxSchemaTokens`; availability guard
   (chat mode, asserted user); confirmation round-trip end-to-end (tool → propose → confirm → upload)
 
 ### Phase 5 — REST, SSE and UI
 
-- ☐ `AiChatController` SSE fields + confirm/decline endpoints
-- ☐ gRPC service (`AiGrpcService`) — expose the same chunk fields if the gRPC stream carries them
-- ☐ `DotNetCloud.Modules.AI.Web.Services` client methods
-- ☐ `Ai.razor` / `Ai.razor.cs` prompt card + handlers (mirror `AdminConfirmationPrompt`)
-- ☐ Bump any `?v=` cache-buster for changed module web assets
+- ✓ `AiChatController` SSE fields + confirm/decline endpoints
+- ✓ gRPC service (`AiGrpcService`) — expose the same chunk fields if the gRPC stream carries them
+- ✓ `DotNetCloud.Modules.AI.Web.Services` client methods
+- ✓ `Ai.razor` / `Ai.razor.cs` prompt card + handlers (mirror `AdminConfirmationPrompt`)
+- ✓ Bump any `?v=` cache-buster for changed module web assets (none exists in the AI UI — no change needed)
 
 ### Phase 6 — Docs and tracking
 
-- ☐ `docs/modules/AI_ASSISTANT.md` — tool table: add the three write tools, consent `files:write`,
+- ✓ `docs/modules/AI_ASSISTANT.md` — tool table: add the three write tools, consent `files:write`,
   `IFileWriter`
-- ☐ `docs/modules/MODULE_SECURITY.md` — new §7.3 "AI file write tools" (capability, consent, confirm,
+- ✓ `docs/modules/MODULE_SECURITY.md` — new §7.3 "AI file write tools" (capability, consent, confirm,
   audit, bounds, no delete)
-- ☐ `docs/modules/SHARING.md` — note writes are `own`-scope only
-- ☐ `docs/AI_CONTEXT_AND_ACCESS_PLAN.md` — status line / cross-link to this plan
-- ☐ `docs/IMPLEMENTATION_CHECKLIST.md` + `docs/MASTER_PROJECT_PLAN.md` — targeted edits
-- ☐ `docs/README.md` — index row for this plan
-- ☐ `src/Modules/AI/README.md` — capability table add `IFileWriter`
+- ✓ `docs/modules/SHARING.md` — note writes are `own`-scope only
+- ✓ `docs/AI_CONTEXT_AND_ACCESS_PLAN.md` — status line / cross-link to this plan
+- ✓ `docs/IMPLEMENTATION_CHECKLIST.md` + `docs/MASTER_PROJECT_PLAN.md` — targeted edits
+- ✓ `docs/README.md` — index row for this plan
+- ✓ `src/Modules/AI/README.md` — capability table add `IFileWriter`
 
 ### Phase 7 — Packaging and live verification (store-managed module)
 
@@ -455,27 +459,27 @@ This stops the generic "I'm a language model, I see no CLI" answer even in chat 
 
 #### Phase 9 — allowlist expansion (service side)
 
-- ☐ `AdminOperationNames`: new constants
-- ☐ `AdminOperationsCatalog`: allowlist + per-op argument validation (module id pattern, component name allowlist, no path args)
-- ☐ `DotNetCloud.Admin.Operations`: in-process implementations reusing the extracted CLI handlers
-- ☐ `CoreAdminOperationsService`: dispatch (role check + audit unchanged)
-- ☐ risk tiers: `IsDestructive` / ReadOnly / Mutating / Destructive
-- ☐ tests: each new op validated/allowed/refused; missing args refused; path arguments refused
+- ✓ `AdminOperationNames`: new constants
+- ✓ `AdminOperationsCatalog`: allowlist + per-op argument validation (module id pattern, component name allowlist, no path args)
+- ✓ `DotNetCloud.Admin.Operations`: in-process implementations reusing the extracted CLI handlers (module/log/status operations in `AdminOperationsService`; data stores, default content and backups in `CoreAdminExtendedOperations`)
+- ✓ `CoreAdminOperationsService`: dispatch (role check + audit unchanged)
+- ✓ risk tiers: `IsDestructive` / ReadOnly / Mutating / Destructive
+- ✓ tests: each new op validated/allowed/refused; missing args refused; path arguments refused
 
 #### Phase 10 — AI tool surface
 
-- ☐ grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) with `operation` enums, inside the schema cap
-- ☐ `admin.cli.help` discovery tool (admin mode only), generated from the same catalog
-- ☐ session-state hint for administrators (chat vs admin mode)
-- ☐ `AiServiceRegistration` + `AiAdminToolDefinitions` updated; old per-op tool names removed or aliased
-- ☐ tests: admin-mode schema fits `MaxSchemaTools` / `MaxSchemaTokens`; `admin.cli.help` matches the allowlist; mutating ops still go through confirmation; destructive ops are not offered in v1
+- ✓ grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) with `operation` enums, inside the schema cap
+- ✓ `admin.cli.help` discovery tool (admin mode only), generated from the same catalog
+- ✓ session-state hint for administrators (chat vs admin mode)
+- ✓ `AiServiceRegistration` + `AiAdminToolDefinitions` updated; old per-op tool names removed or aliased
+- ✓ tests: admin-mode schema fits `MaxSchemaTools` / `MaxSchemaTokens`; `admin.cli.help` matches the allowlist; mutating ops still go through confirmation; destructive ops are not offered in v1
 
 #### Phase 11 — docs
 
-- ☐ `docs/modules/MODULE_SECURITY.md` §7.2 — expanded allowlist, risk tiers, destructive tier
-- ☐ `docs/modules/AI_ASSISTANT.md` — admin mode tool table
-- ☐ `docs/admin/` Admin CLI doc — the assistant mirrors a subset of the console catalog **in-process** (no process spawn)
-- ☐ `docs/IMPLEMENTATION_CHECKLIST.md` + `docs/MASTER_PROJECT_PLAN.md` — targeted edits
+- ✓ `docs/modules/MODULE_SECURITY.md` §7.2 — expanded allowlist, risk tiers, destructive tier
+- ✓ `docs/modules/AI_ASSISTANT.md` — admin mode tool table
+- ✓ `docs/admin/` Admin CLI doc — the assistant mirrors a subset of the console catalog **in-process** (no process spawn)
+- ✓ `docs/IMPLEMENTATION_CHECKLIST.md` + `docs/MASTER_PROJECT_PLAN.md` — targeted edits
 
 ### B6. Security notes (Part B)
 
@@ -588,29 +592,29 @@ message RenewUserAssertionResponse { string assertion = 1; bool success = 2; }
 
 #### Phase 12 — core renewal RPC
 
-- ☐ `ModuleUserAssertion.IssuedAtUnixSeconds` (`iat`) + `ModuleAssertionKeyRing.Mint(issuedAt)` / `Renew`
-- ☐ proto: `RenewUserAssertion` request/response in `module_api.proto`
-- ☐ `ModuleApiV1Service.RenewUserAssertion`: validate, chain cap, re-mint (module identity from the transport)
-- ☐ `CapabilityCatalog.SelfServiceMethods`: add `RenewUserAssertion`
-- ☐ tests: a valid token renews with same `sub/aud/op`, same `iat`, new `exp`/`jti`; expired / malformed / other-module tokens refused; chain cap enforced
+- ✓ `ModuleUserAssertion.IssuedAtUnixSeconds` (`iat`) + `ModuleAssertionKeyRing.Mint(issuedAt)` / `Renew`
+- ✓ proto: `RenewUserAssertion` request/response in `module_api.proto`
+- ✓ `ModuleApiV1Service.RenewUserAssertion`: validate, chain cap, re-mint (module identity from the transport)
+- ✓ `CapabilityCatalog.SelfServiceMethods`: add `RenewUserAssertion`
+- ✓ tests: a valid token renews with same `sub/aud/op`, same `iat`, new `exp`/`jti`; expired / malformed / other-module tokens refused; chain cap enforced
 
 #### Phase 13 — SDK + Core.Grpc (all modules)
 
-- ☐ `ModuleUserAssertionContext` mutable holder (update `ModuleUserAssertionMiddleware`, `ModuleUserAssertionGrpcInterceptor`, `ModuleUserAssertionAccessor`)
-- ☐ `ModuleAssertionRefreshInterceptor` (module→core calls; single-flight; recursion guard)
-- ☐ `ModuleUserAssertionMiddleware` keep-alive refresher (45 s while the request is open)
-- ☐ wire into the SDK registration and the module API client channel
-- ☐ tests: a token expiring mid-flow is renewed transparently; concurrent calls renew once; renewal failure stays `Unauthenticated` (no downgrade); keep-alive stops when the request ends
+- ✓ `ModuleUserAssertionContext` mutable holder (update `ModuleUserAssertionMiddleware`, `ModuleUserAssertionGrpcInterceptor`, `ModuleUserAssertionAccessor`)
+- ✓ `ModuleAssertionRefreshInterceptor` (module→core calls; single-flight; recursion guard)
+- ✓ `ModuleUserAssertionMiddleware` keep-alive refresher (45 s while the request is open)
+- ✓ wire into the SDK registration and the module API client channel
+- ✓ tests: a token expiring mid-flow is renewed transparently; concurrent calls renew once; renewal failure stays `Unauthenticated` (no downgrade); keep-alive stops when the request ends
 
 #### Phase 14 — AI module
 
-- ☐ `AiCompletionQueue.QueueItem` stores the holder; worker sets it before running the item
-- ☐ verify: a stream longer than 60 s keeps calling core; a queued item waiting > 60 s still acts for its user; the compaction background lane keeps working
+- ✓ `AiCompletionQueue.QueueItem` stores the holder; worker sets it before running the item
+- ✓ verify: a stream longer than 60 s keeps calling core; a queued item waiting > 60 s still acts for its user; the compaction background lane keeps working (automated tests; live check pending)
 
 #### Phase 15 — docs + live verification
 
-- ☐ `docs/modules/MODULE_SECURITY.md` — assertion lifetime + renewal (gate, chain cap)
-- ☐ `docs/modules/MODULE_DEVELOPMENT.md` — modules get renewal transparently; do not cache the token string
+- ✓ `docs/modules/MODULE_SECURITY.md` — assertion lifetime + renewal (gate, chain cap)
+- ✓ `docs/guides/MODULE_DEVELOPMENT.md` — modules get renewal transparently; do not cache the token string
 - ☐ live: chat reply > 60 s; two chats queued behind each other; compaction during idle — no `Invalid user assertion` in the log
 
 ---
@@ -721,24 +725,24 @@ message SearchContentResponse {
 
 #### Phase 16 — core extraction RPC
 
-- ☐ `ExtractFileText` proto + `ModuleApiV1Service` handler (capability/consent by interceptor, Files permission via download, `IExtractionService` call, slicing, caps)
-- ☐ tests: text file, docx, pdf, unsupported MIME, over-cap, missing node, no consent
+- ✓ `ExtractFileText` proto + `ModuleApiV1Service` handler (capability/consent by interceptor, Files permission via download, `IExtractionService` call, slicing, caps); plus `ExtractSheet` with `SpreadsheetRangeExtractor`
+- ✓ tests: text file, docx, pdf, unsupported MIME, over-cap, missing node, no consent
 
 #### Phase 17 — core content-search RPC
 
-- ☐ `SearchContent` proto + handler (`SearchQueryService`, visibility filter, module filter, snippet, caps)
-- ☐ tests: query → hits filtered by visibility, snippet present, empty query refused
+- ✓ `SearchContent` proto + handler (`SearchQueryService`, visibility filter, module filter, snippet, caps)
+- ✓ tests: query → hits filtered by visibility, snippet present, empty query refused
 
 #### Phase 18 — AI tools
 
-- ☐ `FilesReadDocumentTool`, `FilesSheetTool`, `FilesSearchContentTool`, `FilesReadManyTool` (+ registration; schema cap check)
-- ☐ sheet-extraction support (structured rows) as needed
-- ☐ read budget per message; untrusted wrapping; audit; error messages
-- ☐ tests: tool definitions fit the schema cap; extraction/search happy paths; consent/capability error mapping; binary/oversize refusals
+- ✓ `FilesReadDocumentTool`, `FilesSheetTool`, `FilesSearchContentTool`, `FilesReadManyTool` (+ registration; schema cap check)
+- ✓ sheet-extraction support (structured rows) as needed
+- ✓ read budget per message; untrusted wrapping; audit; error messages
+- ✓ tests: tool definitions fit the schema cap; extraction/search happy paths; consent/capability error mapping; binary/oversize refusals
 
 #### Phase 19 — docs + live verification
 
-- ☐ `docs/modules/AI_ASSISTANT.md` file-tool table; `docs/modules/MODULE_SECURITY.md` §7.1 (reader tools list)
+- ✓ `docs/modules/AI_ASSISTANT.md` file-tool table; `docs/modules/MODULE_SECURITY.md` §7.1 (reader tools list)
 - ☐ live: read `mind-the-seam-complete.pdf` (excerpt + offset), `Blue Chicken Eggs.docx`, `Checkbook Register - 2025.ods` (sheets + range), content search for a word inside a document, cross-folder question
 
 ### D8. Open questions (Part D)

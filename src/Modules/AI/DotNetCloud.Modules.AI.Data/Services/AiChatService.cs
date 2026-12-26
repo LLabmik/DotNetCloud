@@ -3,6 +3,7 @@ using System.Text;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Modules.AI.Data.Services.Tools;
 using DotNetCloud.Modules.AI.Models;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
@@ -29,6 +30,7 @@ public sealed class AiChatService : IAiChatService
     private readonly ILogger<AiChatService> _logger;
     private readonly IAiToolExecutor? _toolExecutor;
     private readonly IDncModuleApi? _moduleApi;
+    private readonly IAiFileWriteConfirmationService? _fileWriteConfirmations;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiChatService"/> class.
@@ -42,7 +44,8 @@ public sealed class AiChatService : IAiChatService
         IAuditLogger auditLogger,
         ILogger<AiChatService> logger,
         IAiToolExecutor? toolExecutor = null,
-        IDncModuleApi? moduleApi = null)
+        IDncModuleApi? moduleApi = null,
+        IAiFileWriteConfirmationService? fileWriteConfirmations = null)
     {
         _db = db;
         _ollamaClient = ollamaClient;
@@ -53,6 +56,7 @@ public sealed class AiChatService : IAiChatService
         _logger = logger;
         _toolExecutor = toolExecutor;
         _moduleApi = moduleApi;
+        _fileWriteConfirmations = fileWriteConfirmations;
     }
 
     /// <inheritdoc />
@@ -234,6 +238,7 @@ public sealed class AiChatService : IAiChatService
             // Pending proposals belong to the old mode; a mode switch invalidates them so they
             // cannot be confirmed afterwards.
             await ExpirePendingAdminConfirmationsAsync(conversationId, cancellationToken);
+            await ExpirePendingFileWritesAsync(conversationId, "ModeChanged", cancellationToken);
         }
 
         await _auditLogger.LogAsync(new AuditEntry
@@ -247,6 +252,28 @@ public sealed class AiChatService : IAiChatService
         }, cancellationToken);
 
         return AiConversationModeOutcome.Updated;
+    }
+
+    private async Task ExpirePendingFileWritesAsync(
+        Guid conversationId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (_fileWriteConfirmations is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _fileWriteConfirmations.ExpirePendingAsync(conversationId, reason, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                "Expiring pending AI file writes failed with {ExceptionType}",
+                ex.GetType().Name);
+        }
     }
 
     private async Task ExpirePendingAdminConfirmationsAsync(
@@ -324,6 +351,10 @@ public sealed class AiChatService : IAiChatService
         // failure or disconnect cannot leave the question unrecorded.
         await _db.SaveChangesAsync(cancellationToken);
 
+        // A new user turn supersedes any file write the previous turn proposed but the user did
+        // not confirm.
+        await ExpirePendingFileWritesAsync(conversationId, "NewTurn", cancellationToken);
+
         var roles = await ResolveRolesAsync(cancellationToken);
         var toolContext = CreateToolContext(caller, conversation, roles);
         var toolSchemaTokens = GetToolSchemaTokens(toolContext);
@@ -332,6 +363,7 @@ public sealed class AiChatService : IAiChatService
         var decision = fit.Decision;
         var requiredScopes = new HashSet<string>(StringComparer.Ordinal);
         var adminConfirmations = new List<AiToolExecutionResult>();
+        var fileWriteConfirmations = new List<AiToolExecutionResult>();
         var assistantPersisted = false;
         var partialContent = string.Empty;
 
@@ -364,6 +396,7 @@ public sealed class AiChatService : IAiChatService
                     }
 
                     adminConfirmations.AddRange(toolBatch.AdminConfirmations);
+                    fileWriteConfirmations.AddRange(toolBatch.FileWriteConfirmations);
 
                     var nextFit = await _contextManager.EnsureFitsAsync(
                         conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, toolSchemaTokens, cancellationToken);
@@ -447,6 +480,27 @@ public sealed class AiChatService : IAiChatService
                 };
             }
 
+            if (fileWriteConfirmations.Count > 0)
+            {
+                var last = fileWriteConfirmations[^1];
+                return response with
+                {
+                    RequiredScopes = requiredScopes.ToList(),
+                    FileWriteConfirmationRequired = true,
+                    FileWriteConfirmationId = last.FileWriteConfirmationId,
+                    FileWriteAction = last.FileWriteAction,
+                    FileWriteFileName = last.FileWriteFileName,
+                    FileWriteSummary = last.FileWriteSummary,
+                    FileWriteConfirmations = fileWriteConfirmations
+                        .Select(c => new LlmFileWriteConfirmation(
+                            c.FileWriteConfirmationId,
+                            c.FileWriteAction,
+                            c.FileWriteFileName,
+                            c.FileWriteSummary))
+                        .ToList()
+                };
+            }
+
             return requiredScopes.Count > 0
                 ? response with { RequiredScopes = requiredScopes.ToList() }
                 : response;
@@ -493,6 +547,10 @@ public sealed class AiChatService : IAiChatService
         };
         AddMessage(conversation, userMsg);
         await _db.SaveChangesAsync(cancellationToken);
+
+        // A new user turn supersedes any file write the previous turn proposed but the user did
+        // not confirm.
+        await ExpirePendingFileWritesAsync(conversationId, "NewTurn", cancellationToken);
 
         var roles = await ResolveRolesAsync(cancellationToken);
         var toolContext = CreateToolContext(caller, conversation, roles);
@@ -711,6 +769,22 @@ public sealed class AiChatService : IAiChatService
                         };
                     }
 
+                    foreach (var confirmation in toolBatch.FileWriteConfirmations)
+                    {
+                        yield return new LlmResponseChunk
+                        {
+                            Model = llmRequest.Model,
+                            Content = string.Empty,
+                            Status = LlmStreamStatus.FileWriteConfirmationRequired,
+                            Done = false,
+                            FileWriteConfirmationRequired = true,
+                            FileWriteConfirmationId = confirmation.FileWriteConfirmationId,
+                            FileWriteAction = confirmation.FileWriteAction,
+                            FileWriteFileName = confirmation.FileWriteFileName,
+                            FileWriteSummary = confirmation.FileWriteSummary
+                        };
+                    }
+
                     var nextFit = await _contextManager.EnsureFitsAsync(
                         conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, toolSchemaTokens, cancellationToken);
                     decision = nextFit.Decision;
@@ -908,7 +982,9 @@ public sealed class AiChatService : IAiChatService
         if (promptBudget < 1)
             promptBudget = Math.Max(1, contextWindow);
 
-        var systemPrompt = AiContextPromptBuilder.BuildSystemPrompt(conversation);
+        var systemPrompt = AiContextPromptBuilder.BuildSystemPrompt(
+            conversation,
+            isAdministrator: toolContext?.IsAdministrator == true);
         var toolDefinitions = toolContext is not null && _toolExecutor is not null
             ? _toolExecutor.GetToolDefinitions(toolContext) ?? []
             : [];
@@ -1067,6 +1143,7 @@ public sealed class AiChatService : IAiChatService
         ConversationMessage? lastResultMessage = null;
         var requiredScopes = new HashSet<string>(StringComparer.Ordinal);
         var adminConfirmations = new List<AiToolExecutionResult>();
+        var fileWriteConfirmations = new List<AiToolExecutionResult>();
         for (var callIndex = 0; callIndex < toolCalls.Count; callIndex++)
         {
             var call = toolCalls[callIndex];
@@ -1112,6 +1189,11 @@ public sealed class AiChatService : IAiChatService
                 adminConfirmations.Add(result);
             }
 
+            if (result.FileWriteConfirmationRequired)
+            {
+                fileWriteConfirmations.Add(result);
+            }
+
             var resultMessage = new ConversationMessage
             {
                 Id = Guid.CreateVersion7(),
@@ -1135,13 +1217,15 @@ public sealed class AiChatService : IAiChatService
         return new AiToolExecutionBatch(
             lastResultMessage ?? throw new InvalidOperationException("At least one tool call is required."),
             requiredScopes.ToList(),
-            adminConfirmations);
+            adminConfirmations,
+            fileWriteConfirmations);
     }
 
     private sealed record AiToolExecutionBatch(
         ConversationMessage LastResultMessage,
         IReadOnlyList<string> RequiredScopes,
-        IReadOnlyList<AiToolExecutionResult> AdminConfirmations);
+        IReadOnlyList<AiToolExecutionResult> AdminConfirmations,
+        IReadOnlyList<AiToolExecutionResult> FileWriteConfirmations);
 
     private static readonly string ToolRoundLimitNotice =
         $"(Stopped after {AiToolDefaults.MaxToolRounds} tool rounds.)";
@@ -1168,7 +1252,9 @@ public sealed class AiChatService : IAiChatService
             ConversationId = conversation.Id,
             Mode = ConversationModes.Normalize(conversation.Mode),
             Roles = roles,
-            AdminBudget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage)
+            AdminBudget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage),
+            FileWriteBudget = new AiFileWriteBudget(AiFileWriteDefaults.WritesPerMessage),
+            FileReadBudget = new AiFileReadBudget(AiFileReadDefaults.ReadsPerMessage)
         };
 
     /// <summary>

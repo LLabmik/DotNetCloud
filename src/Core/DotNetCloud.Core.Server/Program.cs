@@ -389,6 +389,14 @@ public class Program
             ModuleDbContextConfiguration.Configure(options, provider, connectionString, "DotNetCloud.Modules.Files.Data.SqlServer"),
             ServiceLifetime.Transient);
         builder.Services.AddFilesUiServices(builder.Configuration!);
+        // Default-content maintenance services for the core-host administration operations
+        // (files.default_content.*): the admin facade, provisioner, queue and importer. Their
+        // dependencies (FilesDbContext, DefaultUserContentStore, settings provider, storage
+        // engine) are already registered above.
+        builder.Services.AddScoped<DotNetCloud.Modules.Files.Data.Services.FileImportService>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Files.Data.Services.DefaultUserContentProvisioner>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Files.Data.Services.DefaultUserContentQueue>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Files.Data.Services.DefaultUserContentAdminService>();
         builder.Services.AddScoped<
             DotNetCloud.Core.Modules.FileHandlers.IModuleFileAvailabilityResolver,
             DotNetCloud.Core.Server.Services.ModuleFileAvailabilityResolver>();
