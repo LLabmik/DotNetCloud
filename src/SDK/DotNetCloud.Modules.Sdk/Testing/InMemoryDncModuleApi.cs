@@ -243,6 +243,121 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     }
 
     /// <inheritdoc />
+    public Task<Api.DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset = 0,
+        int maxChars = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Files.ContainsKey(nodeId))
+        {
+            return Task.FromResult(new Api.DncFileExtraction(
+                false,
+                false,
+                "The file does not exist.",
+                string.Empty,
+                0,
+                false,
+                string.Empty,
+                new Dictionary<string, string>()));
+        }
+
+        if (FileContents.TryGetValue(nodeId, out var content))
+        {
+            var text = System.Text.Encoding.UTF8.GetString(content);
+            var safeOffset = Math.Max(0, offset);
+            var length = maxChars <= 0 ? 8_000 : Math.Min(maxChars, 32_000);
+            var slice = safeOffset >= text.Length
+                ? string.Empty
+                : text.Substring(safeOffset, Math.Min(length, text.Length - safeOffset));
+            return Task.FromResult(new Api.DncFileExtraction(
+                true,
+                true,
+                null,
+                slice,
+                text.Length,
+                safeOffset + slice.Length < text.Length,
+                "text/plain",
+                new Dictionary<string, string>()));
+        }
+
+        return Task.FromResult(new Api.DncFileExtraction(
+            true,
+            false,
+            "No extractor supports this file type or extraction failed.",
+            string.Empty,
+            0,
+            false,
+            string.Empty,
+            new Dictionary<string, string>()));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Files.ContainsKey(nodeId))
+        {
+            return Task.FromResult(new Api.DncFileSheet(
+                false,
+                false,
+                "The file does not exist.",
+                [],
+                null,
+                [],
+                0,
+                string.Empty));
+        }
+
+        return Task.FromResult(new Api.DncFileSheet(
+            true,
+            false,
+            "The simulated file is not a supported spreadsheet.",
+            [],
+            null,
+            [],
+            0,
+            Files[nodeId].MimeType ?? string.Empty));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return Task.FromResult(new Api.DncContentSearchResult(
+                false,
+                "A non-empty search query is required.",
+                0,
+                []));
+        }
+
+        var matches = Files.Values
+            .Where(node => string.Equals(node.NodeType, "File", StringComparison.OrdinalIgnoreCase)
+                && node.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Select(node => new Api.DncContentSearchHit(
+                node.Id,
+                node.Name,
+                string.Empty,
+                string.Empty,
+                1.0,
+                node.MimeType ?? string.Empty))
+            .ToArray();
+
+        return Task.FromResult(new Api.DncContentSearchResult(true, null, matches.Length, matches));
+    }
+
+    /// <inheritdoc />
     public async Task<Api.DncFileNode> UploadFileAsync(
         string? parentId,
         string fileName,

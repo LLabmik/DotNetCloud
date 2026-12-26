@@ -6794,6 +6794,11 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, per-access audit, bounded text reads and consent-required SSE prompt
 - ✓ `AiGrpcService` moved onto the user-assertion accessor
 - ✓ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode, admin-mode toggle/confirmation UI, `Conversation.Mode` + `AdminOperationConfirmations` migrations, AI + core tests
+- ✓ AI access & tools plan Part A (`docs/AI_ACCESS_AND_TOOLS_PLAN.md`): `files.create` / `files.append` / `files.update` behind `IFileWriter` + `files:write` consent with two-phase `FileWriteConfirmations` (PostgreSQL + SQL Server migrations), SSE/REST/UI prompt card, audit, bounds, payload hash, 3-write budget; manifest 2.2.0 + CHANGELOG
+- ✓ Part B: shared `AdminOperationCatalog` (23 allowlisted ops, ReadOnly/Mutating/Destructive risk tiers, typed module/component arguments, no shell/path args), core extended handlers (data stores, default content, backups), grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) + `admin.cli.help`, session-state hint, schema cap test
+- ✓ Part C: user-assertion renewal (`RenewUserAssertion` RPC, `iat` + `Renew`, 12 h `ui` / 1 h chain caps, SDK refresh interceptor + 45 s keep-alive, AI completion queue carries the holder)
+- ✓ Part D: `ExtractFileText` / `ExtractSheet` / `SearchContent` RPCs (+ REST façade), `files.read_document` / `files.sheet` / `files.search_content` / `files.read_many` tools, 6-read budget, 11-tool chat schema cap
+- ☐ Live verification of the above (pack `dotnetcloud.ai` 2.2.0, grant `IFileWriter`, approve `files:write`, end-to-end chat checks)
 
 ---
 

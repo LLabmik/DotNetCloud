@@ -74,6 +74,15 @@ internal static class ModuleRestMethods
     /// <summary><c>GET /files/{nodeId}/content</c>.</summary>
     public const string DownloadFile = Service + "DownloadFile";
 
+    /// <summary><c>POST /files/{nodeId}/extract-text</c>.</summary>
+    public const string ExtractFileText = Service + "ExtractFileText";
+
+    /// <summary><c>POST /files/{nodeId}/extract-sheet</c>.</summary>
+    public const string ExtractSheet = Service + "ExtractSheet";
+
+    /// <summary><c>GET /files/search-content</c>.</summary>
+    public const string SearchContent = Service + "SearchContent";
+
     /// <summary><c>POST /files</c>.</summary>
     public const string UploadFile = Service + "UploadFile";
 
@@ -566,6 +575,121 @@ internal sealed class ModuleRestApiService
             var read = await _files.OpenReadAsync(moduleId, userId, id, context.CancellationToken);
 
             return Results.Stream(read.Content!, "application/octet-stream");
+        });
+
+    /// <summary>Handles <c>POST /files/{nodeId}/extract-text</c>: extracts bounded text from a document.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The document node.</param>
+    /// <param name="offset">Zero-based character offset.</param>
+    /// <param name="maxChars">Maximum characters to return.</param>
+    /// <returns>The extracted slice and metadata.</returns>
+    public Task<IResult> ExtractFileTextAsync(HttpContext http, string nodeId, int? offset, int? maxChars) =>
+        ExecuteAsync(http, ModuleRestMethods.ExtractFileText, async context =>
+        {
+            var response = await _api.ExtractFileText(
+                new Api.ExtractFileTextRequest
+                {
+                    NodeId = nodeId,
+                    Offset = offset ?? 0,
+                    MaxChars = maxChars ?? 0,
+                },
+                context);
+
+            return Json(new
+            {
+                found = response.Found,
+                success = response.Success,
+                error = response.Error,
+                text = response.Text,
+                totalChars = response.TotalChars,
+                truncated = response.Truncated,
+                mimeType = response.MimeType,
+                metadata = string.IsNullOrWhiteSpace(response.Metadata)
+                    ? new Dictionary<string, string>()
+                    : System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(response.Metadata),
+            });
+        });
+
+    /// <summary>Handles <c>POST /files/{nodeId}/extract-sheet</c>: reads a bounded spreadsheet range.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The spreadsheet node.</param>
+    /// <param name="sheet">Sheet name; empty reads the first sheet.</param>
+    /// <param name="fromRow">1-based first row.</param>
+    /// <param name="maxRows">Maximum rows; 0 lists sheet names only.</param>
+    /// <param name="maxColumns">Maximum columns per row.</param>
+    /// <returns>The sheet names and rows.</returns>
+    public Task<IResult> ExtractSheetAsync(
+        HttpContext http,
+        string nodeId,
+        string? sheet,
+        int? fromRow,
+        int? maxRows,
+        int? maxColumns) =>
+        ExecuteAsync(http, ModuleRestMethods.ExtractSheet, async context =>
+        {
+            var response = await _api.ExtractSheet(
+                new Api.ExtractSheetRequest
+                {
+                    NodeId = nodeId,
+                    Sheet = sheet ?? string.Empty,
+                    FromRow = fromRow ?? 1,
+                    MaxRows = maxRows ?? 50,
+                    MaxColumns = maxColumns ?? 30,
+                },
+                context);
+
+            return Json(new
+            {
+                found = response.Found,
+                success = response.Success,
+                error = response.Error,
+                sheetNames = response.SheetNames.ToArray(),
+                sheetName = response.SheetName,
+                totalRows = response.TotalRows,
+                mimeType = response.MimeType,
+                rows = response.Rows.Select(row => new
+                {
+                    rowNumber = row.RowNumber,
+                    cells = row.Cells.ToArray(),
+                }).ToArray(),
+            });
+        });
+
+    /// <summary>Handles <c>GET /files/search-content</c>: full-text search across visible files.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="query">The search text.</param>
+    /// <param name="scope">Reserved for future scope filtering.</param>
+    /// <param name="page">One-based page number.</param>
+    /// <param name="pageSize">Requested page size (capped at 10).</param>
+    /// <returns>The matching files.</returns>
+    public Task<IResult> SearchContentAsync(HttpContext http, string? query, string? scope, int? page, int? pageSize) =>
+        ExecuteAsync(http, ModuleRestMethods.SearchContent, async context =>
+        {
+            var response = await _api.SearchContent(
+                new Api.SearchContentRequest
+                {
+                    Query = query ?? string.Empty,
+                    Scope = scope ?? string.Empty,
+                    Page = page ?? 1,
+                    PageSize = pageSize ?? 10,
+                },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                error = response.Error,
+                totalCount = response.TotalCount,
+                items = response.Items.Select(item => new
+                {
+                    nodeId = item.NodeId,
+                    name = item.Name,
+                    pathHint = item.PathHint,
+                    snippet = item.Snippet,
+                    score = item.Score,
+                    mimeType = item.MimeType,
+                }).ToArray(),
+            });
         });
 
     /// <summary>Handles <c>POST /files?parentId=&amp;fileName=</c>: stores a file in the user's files.</summary>

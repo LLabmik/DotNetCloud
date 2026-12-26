@@ -1,13 +1,16 @@
 using System.Globalization;
+using System.Text.Json;
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
 using Legacy = DotNetCloud.Core.Grpc.Capabilities;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Errors;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.ShareLinks;
 using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.Services;
+using DotNetCloud.Core.Server.Supervisor;
 using DotNetCloud.Core.Services.ModuleApis;
 using Grpc.Core;
 using Microsoft.Extensions.Logging;
@@ -45,6 +48,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     private readonly ModuleMediaLibraryService? _media;
     private readonly IModuleShareLinkService? _shareLinks;
     private readonly IAdminOperations? _adminOperations;
+    private readonly ModuleAssertionKeyRing? _assertionKeyRing;
     private readonly ILogger<ModuleApiV1Service> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleApiV1Service"/> class.</summary>
@@ -64,6 +68,10 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     /// Allowlisted administration operations, or <see langword="null"/> in unit-test hosts that do
     /// not wire the capability.
     /// </param>
+    /// <param name="assertionKeyRing">
+    /// The core's assertion signer/verifier, or <see langword="null"/> in unit-test hosts that do
+    /// not wire assertion renewal.
+    /// </param>
     public ModuleApiV1Service(
         CoreCapabilitiesServiceImpl legacy,
         ModuleHealthRegistry health,
@@ -72,7 +80,8 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         ILogger<ModuleApiV1Service> logger,
         ModuleMediaLibraryService? media = null,
         IModuleShareLinkService? shareLinks = null,
-        IAdminOperations? adminOperations = null)
+        IAdminOperations? adminOperations = null,
+        ModuleAssertionKeyRing? assertionKeyRing = null)
     {
         _legacy = legacy;
         _health = health;
@@ -82,6 +91,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         _media = media;
         _shareLinks = shareLinks;
         _adminOperations = adminOperations;
+        _assertionKeyRing = assertionKeyRing;
     }
 
     /// <inheritdoc />
@@ -548,6 +558,113 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
                 new Api.FileContentChunk { Data = Google.Protobuf.ByteString.CopyFrom(buffer, 0, read) },
                 context.CancellationToken);
         }
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.ExtractFileTextResponse> ExtractFileText(
+        Api.ExtractFileTextRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var result = await _files.ExtractTextAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            request.Offset,
+            request.MaxChars,
+            context.CancellationToken);
+
+        return new Api.ExtractFileTextResponse
+        {
+            Found = result.Status != FilesAccessStatus.NotFound,
+            Success = result.Success,
+            Error = result.ErrorMessage ?? string.Empty,
+            Text = result.Text,
+            TotalChars = result.TotalChars,
+            Truncated = result.Truncated,
+            MimeType = result.MimeType,
+            Metadata = result.Metadata.Count == 0 ? "{}" : JsonSerializer.Serialize(result.Metadata)
+        };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.ExtractSheetResponse> ExtractSheet(
+        Api.ExtractSheetRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+        if (!Guid.TryParse(request.NodeId, out var nodeId) || nodeId == Guid.Empty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "node_id must be a GUID."));
+        }
+
+        var result = await _files.ExtractSheetAsync(
+            GetModuleId(context),
+            userId,
+            nodeId,
+            request.Sheet,
+            request.FromRow,
+            request.MaxRows,
+            request.MaxColumns,
+            context.CancellationToken);
+
+        var response = new Api.ExtractSheetResponse
+        {
+            Found = result.Status != FilesAccessStatus.NotFound,
+            Success = result.Success,
+            Error = result.ErrorMessage ?? string.Empty,
+            SheetName = result.SheetName ?? string.Empty,
+            TotalRows = result.TotalRows,
+            MimeType = result.MimeType
+        };
+        response.SheetNames.AddRange(result.SheetNames);
+        foreach (var row in result.Rows)
+        {
+            var message = new Api.FileSheetRow { RowNumber = row.RowNumber };
+            message.Cells.AddRange(row.Cells);
+            response.Rows.Add(message);
+        }
+
+        return response;
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.SearchContentResponse> SearchContent(
+        Api.SearchContentRequest request,
+        ServerCallContext context)
+    {
+        var userId = RequireActingUser(context);
+
+        var result = await _files.SearchContentAsync(
+            GetModuleId(context),
+            userId,
+            request.Query,
+            request.Page,
+            request.PageSize,
+            context.CancellationToken);
+
+        var response = new Api.SearchContentResponse
+        {
+            Success = result.Success,
+            Error = result.ErrorMessage ?? string.Empty,
+            TotalCount = result.Total
+        };
+        response.Items.AddRange(result.Hits.Select(hit => new Api.SearchContentHit
+        {
+            NodeId = hit.NodeId,
+            Name = hit.Name,
+            PathHint = hit.PathHint,
+            Snippet = hit.Snippet,
+            Score = hit.Score,
+            MimeType = hit.MimeType
+        }));
+
+        return response;
     }
 
     /// <inheritdoc />
@@ -1302,6 +1419,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             ModuleId = string.IsNullOrWhiteSpace(request.TargetModuleId) ? null : request.TargetModuleId,
             Lines = request.Lines > 0 ? request.Lines : null,
             Level = string.IsNullOrWhiteSpace(request.Level) ? null : request.Level,
+            Component = string.IsNullOrWhiteSpace(request.Component) ? null : request.Component,
             ConversationId = ParseOptionalGuid(request.ConversationId),
         };
 
@@ -1321,6 +1439,39 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             Output = result.Output ?? string.Empty,
             ErrorMessage = result.ErrorMessage ?? string.Empty,
         };
+    }
+
+    /// <inheritdoc />
+    public override Task<Api.RenewUserAssertionResponse> RenewUserAssertion(
+        Api.RenewUserAssertionRequest request,
+        ServerCallContext context)
+    {
+        var moduleId = GetModuleId(context);
+        var presented = context.RequestHeaders.Get(ModuleIdentityMetadata.UserAssertionHeader)?.Value;
+        var token = request.Assertion;
+
+        // The renewal must be for the same currently valid assertion the call presented: a module
+        // cannot use one valid assertion to renew a different (for example another user's) token.
+        if (_assertionKeyRing is null
+            || string.IsNullOrWhiteSpace(token)
+            || !string.Equals(token, presented, StringComparison.Ordinal)
+            || !_assertionKeyRing.TryValidate(token, moduleId, out var assertion)
+            || assertion is null)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "assertion renewal refused"));
+        }
+
+        var renewed = _assertionKeyRing.Renew(assertion);
+        if (string.IsNullOrEmpty(renewed))
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "assertion renewal refused"));
+        }
+
+        return Task.FromResult(new Api.RenewUserAssertionResponse
+        {
+            Assertion = renewed,
+            Success = true,
+        });
     }
 
     /// <inheritdoc />

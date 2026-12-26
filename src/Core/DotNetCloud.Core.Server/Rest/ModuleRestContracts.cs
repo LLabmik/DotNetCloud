@@ -52,12 +52,14 @@ internal static class ModuleRestContracts
     /// <param name="Lines">Optional log line count.</param>
     /// <param name="Level">Optional log level filter.</param>
     /// <param name="ConversationId">Optional conversation id for audit correlation.</param>
+    /// <param name="Component">Optional component name for component.status / component.restart.</param>
     public sealed record AdminOperationRequest(
         string? Operation,
         string? ModuleId,
         int? Lines,
         string? Level,
-        string? ConversationId)
+        string? ConversationId,
+        string? Component = null)
     {
         /// <summary>Maps the request onto the canonical message.</summary>
         /// <returns>The canonical request.</returns>
@@ -68,6 +70,7 @@ internal static class ModuleRestContracts
             Lines = Lines ?? 0,
             Level = Level ?? string.Empty,
             ConversationId = ConversationId ?? string.Empty,
+            Component = Component ?? string.Empty,
         };
     }
 

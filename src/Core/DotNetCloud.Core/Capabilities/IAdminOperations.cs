@@ -69,6 +69,45 @@ public static class AdminOperationNames
 
     /// <summary>Report service and listener status (<c>service status</c>).</summary>
     public const string ServiceStatus = "service.status";
+
+    /// <summary>Report the overall status with the installed module summary (<c>status</c>).</summary>
+    public const string Status = "status";
+
+    /// <summary>Check one component's status (<c>component status</c>).</summary>
+    public const string ComponentStatus = "component.status";
+
+    /// <summary>Explain how to restart one server component (<c>component restart</c>).</summary>
+    public const string ComponentRestart = "component.restart";
+
+    /// <summary>List provisioned module data stores (<c>datastore status</c>).</summary>
+    public const string DatastoreStatus = "datastore.status";
+
+    /// <summary>Provision an isolated module's schema and principal (<c>datastore provision</c>).</summary>
+    public const string DatastoreProvision = "datastore.provision";
+
+    /// <summary>Rotate an isolated module principal's credentials (<c>datastore rotate</c>).</summary>
+    public const string DatastoreRotate = "datastore.rotate";
+
+    /// <summary>Show the default user content template state (<c>files default-content status</c>).</summary>
+    public const string DefaultContentStatus = "files.default_content.status";
+
+    /// <summary>Validate the default user content template (<c>files default-content validate</c>).</summary>
+    public const string DefaultContentValidate = "files.default_content.validate";
+
+    /// <summary>Converge the default user content template (<c>files default-content reconcile</c>).</summary>
+    public const string DefaultContentReconcile = "files.default_content.reconcile";
+
+    /// <summary>Seed the stock default content folders (<c>files default-content seed-defaults</c>).</summary>
+    public const string DefaultContentSeedDefaults = "files.default_content.seed_defaults";
+
+    /// <summary>Copy the packaged seed tree into the template (<c>files default-content sync-seed</c>).</summary>
+    public const string DefaultContentSyncSeed = "files.default_content.sync_seed";
+
+    /// <summary>Report the last backup status and manifest summary (<c>backup manifest</c>).</summary>
+    public const string BackupManifest = "backup.manifest";
+
+    /// <summary>Start a server-side backup (<c>backup</c>).</summary>
+    public const string BackupCreate = "backup.create";
 }
 
 /// <summary>
@@ -129,6 +168,11 @@ public sealed record AdminOperationRequest
 
     /// <summary>Optional minimum level for <see cref="AdminOperationNames.LogsTail"/>.</summary>
     public string? Level { get; init; }
+
+    /// <summary>Component name for <see cref="AdminOperationNames.ComponentStatus"/> and
+    /// <see cref="AdminOperationNames.ComponentRestart"/> (one of
+    /// <see cref="AdminOperationCatalog.AllowedComponents"/>).</summary>
+    public string? Component { get; init; }
 
     /// <summary>Optional conversation id used to correlate audit records.</summary>
     public Guid? ConversationId { get; init; }

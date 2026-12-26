@@ -14,24 +14,6 @@ namespace DotNetCloud.Modules.AI.Data;
 /// </summary>
 public static class AiServiceRegistration
 {
-    private static readonly string[] ReadOnlyAdminOperations =
-    [
-        AdminOperationNames.ModuleList,
-        AdminOperationNames.ModuleInfo,
-        AdminOperationNames.ModuleVerify,
-        AdminOperationNames.LogsTail,
-        AdminOperationNames.Version,
-        AdminOperationNames.ServiceStatus
-    ];
-
-    private static readonly string[] MutatingAdminOperations =
-    [
-        AdminOperationNames.ModuleStart,
-        AdminOperationNames.ModuleStop,
-        AdminOperationNames.ModuleRestart,
-        AdminOperationNames.ModuleRollback
-    ];
-
     /// <summary>
     /// Adds AI module services to the DI container.
     /// </summary>
@@ -54,30 +36,33 @@ public static class AiServiceRegistration
         services.AddSingleton<AiCompactionTracker>();
         services.AddScoped<IAiContextManager, AiContextManager>();
         services.AddScoped<IAiAdminConfirmationService, AiAdminConfirmationService>();
+        services.AddScoped<AiFileWriteService>();
+        services.AddScoped<IAiFileWriteConfirmationService, AiFileWriteConfirmationService>();
 
         // Read-only file tools: only available in chat mode with files:read consent.
         services.AddScoped<IAiTool, FilesListTool>();
         services.AddScoped<IAiTool, FilesSearchTool>();
         services.AddScoped<IAiTool, FilesGetMetaTool>();
         services.AddScoped<IAiTool, FilesReadTool>();
+        services.AddScoped<IAiTool, FilesReadDocumentTool>();
+        services.AddScoped<IAiTool, FilesSheetTool>();
+        services.AddScoped<IAiTool, FilesSearchContentTool>();
+        services.AddScoped<IAiTool, FilesReadManyTool>();
+
+        // File write tools: propose a write that only executes after the user confirms it
+        // (chat mode, files:write consent, IFileWriter capability).
+        services.AddScoped<IAiTool, FilesCreateTool>();
+        services.AddScoped<IAiTool, FilesAppendTool>();
+        services.AddScoped<IAiTool, FilesUpdateTool>();
 
         // Allowlisted administration tools: only available in admin mode to an administrator.
-        foreach (var operation in ReadOnlyAdminOperations)
-        {
-            services.AddScoped<IAiTool>(sp => new AiAdminReadTool(
-                operation,
-                sp.GetRequiredService<IDncModuleApi>(),
-                sp.GetRequiredService<ILogger<AiAdminReadTool>>()));
-        }
-
-        foreach (var operation in MutatingAdminOperations)
-        {
-            services.AddScoped<IAiTool>(sp => new AiAdminMutatingTool(
-                operation,
-                sp.GetRequiredService<IDncModuleApi>(),
-                sp.GetRequiredService<IAiAdminConfirmationService>(),
-                sp.GetRequiredService<ILogger<AiAdminMutatingTool>>()));
-        }
+        // Domain-grouped tools keep the admin tool surface inside the schema cap; the operation
+        // argument is validated against the shared operation catalogue.
+        services.AddScoped<IAiTool, AiAdminModuleTool>();
+        services.AddScoped<IAiTool, AiAdminLogsTool>();
+        services.AddScoped<IAiTool, AiAdminSystemTool>();
+        services.AddScoped<IAiTool, AiAdminMaintenanceTool>();
+        services.AddScoped<IAiTool, AdminCliHelpTool>();
 
         services.AddScoped<IAiToolExecutor, AiToolExecutor>();
         services.AddScoped<IAiChatService, AiChatService>();

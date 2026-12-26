@@ -19,7 +19,12 @@ public static class AiContextPromptBuilder
     /// Builds the code-assembled session-state block (goal, task status, files/actions/decisions/
     /// pending steps; capped at <see cref="SessionStateMaxTokens"/> tokens).
     /// </summary>
-    public static string BuildSessionStateBlock(Conversation conversation)
+    /// <param name="conversation">The conversation.</param>
+    /// <param name="isAdministrator">
+    /// Whether the caller holds the Administrator role. Only administrators receive the
+    /// administration-tool availability hint.
+    /// </param>
+    public static string BuildSessionStateBlock(Conversation conversation, bool isAdministrator = false)
     {
         ArgumentNullException.ThrowIfNull(conversation);
 
@@ -32,6 +37,16 @@ public static class AiContextPromptBuilder
         builder.AppendLine("Actions executed: none");
         builder.AppendLine("Decisions: none");
         builder.AppendLine("Pending steps: none");
+
+        if (isAdministrator)
+        {
+            builder.AppendLine(string.Equals(
+                ConversationModes.Normalize(conversation.Mode),
+                ConversationModes.Admin,
+                StringComparison.Ordinal)
+                ? "Admin CLI tools: available (call admin.cli.help to list operations)."
+                : "Admin CLI tools: unavailable in chat mode (enable admin mode to use them).");
+        }
 
         var block = builder.ToString().TrimEnd();
         return AiTokenEstimator.TruncateToTokenBudget(block, SessionStateMaxTokens);
@@ -73,7 +88,7 @@ public static class AiContextPromptBuilder
     /// Composes the pinned system prompt: the conversation system prompt, the session-state block
     /// and the rolling summary (when present).
     /// </summary>
-    public static string BuildSystemPrompt(Conversation conversation)
+    public static string BuildSystemPrompt(Conversation conversation, bool isAdministrator = false)
     {
         ArgumentNullException.ThrowIfNull(conversation);
 
@@ -83,7 +98,7 @@ public static class AiContextPromptBuilder
             parts.Add(conversation.SystemPrompt.Trim());
         }
 
-        parts.Add(BuildSessionStateBlock(conversation));
+        parts.Add(BuildSessionStateBlock(conversation, isAdministrator));
         parts.Add(UntrustedDocumentRule);
 
         if (!string.IsNullOrWhiteSpace(conversation.Summary))

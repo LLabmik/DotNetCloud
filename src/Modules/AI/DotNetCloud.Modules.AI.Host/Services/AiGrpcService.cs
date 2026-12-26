@@ -234,7 +234,12 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 AdminConfirmationRequired = response.AdminConfirmationRequired,
                 AdminConfirmationId = response.AdminConfirmationId ?? string.Empty,
                 AdminOperation = response.AdminOperation ?? string.Empty,
-                AdminOperationSummary = response.AdminOperationSummary ?? string.Empty
+                AdminOperationSummary = response.AdminOperationSummary ?? string.Empty,
+                FileWriteConfirmationRequired = response.FileWriteConfirmationRequired,
+                FileWriteConfirmationId = response.FileWriteConfirmationId ?? string.Empty,
+                FileWriteAction = response.FileWriteAction ?? string.Empty,
+                FileWriteFileName = response.FileWriteFileName ?? string.Empty,
+                FileWriteSummary = response.FileWriteSummary ?? string.Empty
             };
             chatResponse.ToolCalls.AddRange(MapToolCalls(response.Message.ToolCalls));
             chatResponse.RequiredScopes.AddRange(response.RequiredScopes);
@@ -283,7 +288,12 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 AdminConfirmationRequired = chunk.AdminConfirmationRequired,
                 AdminConfirmationId = chunk.AdminConfirmationId ?? string.Empty,
                 AdminOperation = chunk.AdminOperation ?? string.Empty,
-                AdminOperationSummary = chunk.AdminOperationSummary ?? string.Empty
+                AdminOperationSummary = chunk.AdminOperationSummary ?? string.Empty,
+                FileWriteConfirmationRequired = chunk.FileWriteConfirmationRequired,
+                FileWriteConfirmationId = chunk.FileWriteConfirmationId ?? string.Empty,
+                FileWriteAction = chunk.FileWriteAction ?? string.Empty,
+                FileWriteFileName = chunk.FileWriteFileName ?? string.Empty,
+                FileWriteSummary = chunk.FileWriteSummary ?? string.Empty
             };
             messageChunk.ToolCalls.AddRange(MapToolCalls(chunk.ToolCalls));
             messageChunk.RequiredScopes.AddRange(chunk.RequiredScopes);

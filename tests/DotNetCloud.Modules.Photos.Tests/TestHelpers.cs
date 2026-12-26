@@ -328,4 +328,31 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
         DncAdminOperationRequest request,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset,
+        int maxChars,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }

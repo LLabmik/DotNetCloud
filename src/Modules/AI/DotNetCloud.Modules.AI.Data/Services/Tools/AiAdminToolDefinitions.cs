@@ -1,3 +1,4 @@
+using System.Text;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Capabilities;
 
@@ -27,97 +28,153 @@ internal static class AiAdminToolDefinitions
     public static readonly string BudgetExceededMessage =
         $"At most {AdminOperationLimits.MaxOperationsPerMessage} administration operations are allowed per user message.";
 
-    private const string ModuleIdSchema =
-        """
-        {"type":"object","properties":{"moduleId":{"type":"string","description":"Installed module id, for example dotnetcloud.files."}},"required":["moduleId"],"additionalProperties":false}
-        """;
+    /// <summary>Tool name of the administration discovery tool.</summary>
+    public const string HelpToolName = "admin.cli.help";
 
-    private const string NoArgumentsSchema =
-        """{"type":"object","properties":{},"additionalProperties":false}""";
+    private const string LogLevels = """["Debug","Information","Warning","Error","Fatal"]""";
 
-    private const string LogsSchema =
-        """
-        {"type":"object","properties":{"lines":{"type":"integer","minimum":1,"maximum":500,"description":"Number of trailing lines to return (default 50)."},"level":{"type":"string","enum":["Debug","Information","Warning","Error","Fatal"],"description":"Optional minimum log level filter."}},"additionalProperties":false}
-        """;
+    private static readonly string[] Components = [.. AdminOperationCatalog.AllowedComponents];
 
-    /// <summary>Gets the tool definition for an allowlisted operation.</summary>
-    /// <param name="operation">One of <see cref="AdminOperationNames"/>.</param>
-    /// <returns>The definition advertised to the model.</returns>
-    public static LlmToolDefinition GetDefinition(string operation) => operation switch
+    /// <summary>Gets the tool name for one operation group.</summary>
+    /// <param name="group">One of the <see cref="AdminOperationGroups"/> names.</param>
+    /// <returns>The tool name (<c>admin.&lt;group&gt;</c>).</returns>
+    public static string GroupToolName(string group) => "admin." + group;
+
+    /// <summary>Gets the tool definition for one administration group.</summary>
+    /// <param name="group">One of the <see cref="AdminOperationGroups"/> names.</param>
+    /// <returns>The definition advertised to the model in admin mode.</returns>
+    public static LlmToolDefinition GetGroupDefinition(string group) => group switch
     {
-        AdminOperationNames.ModuleList => new LlmToolDefinition
+        AdminOperationGroups.Module => GroupDefinition(
+            group,
+            "Inspect and control installed DotNetCloud modules. Mutating operations are proposed for user confirmation.",
+            includeComponent: false),
+        AdminOperationGroups.Logs => new LlmToolDefinition
         {
-            Name = "admin.module.list",
-            Description = "List installed DotNetCloud modules with version, status, trust tier and capability count.",
-            ParametersJson = NoArgumentsSchema
-        },
-        AdminOperationNames.ModuleInfo => new LlmToolDefinition
-        {
-            Name = "admin.module.info",
-            Description = "Show one installed DotNetCloud module's record, manifest and install receipt summary.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.ModuleVerify => new LlmToolDefinition
-        {
-            Name = "admin.module.verify",
-            Description = "Verify one installed module's manifest and entry point against its install receipt.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.ModuleStart => new LlmToolDefinition
-        {
-            Name = "admin.module.start",
-            Description = "Propose starting an installed module. The user must confirm before it runs.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.ModuleStop => new LlmToolDefinition
-        {
-            Name = "admin.module.stop",
-            Description = "Propose stopping an installed module. The user must confirm before it runs.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.ModuleRestart => new LlmToolDefinition
-        {
-            Name = "admin.module.restart",
-            Description = "Propose restarting an installed module. The user must confirm before it runs.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.ModuleRollback => new LlmToolDefinition
-        {
-            Name = "admin.module.rollback",
-            Description = "Propose rolling an installed module back to its previous version. The user must confirm before it runs.",
-            ParametersJson = ModuleIdSchema
-        },
-        AdminOperationNames.LogsTail => new LlmToolDefinition
-        {
-            Name = "admin.logs.tail",
+            Name = GroupToolName(AdminOperationGroups.Logs),
             Description = "Read the most recent server log lines (read-only, output is capped).",
-            ParametersJson = LogsSchema
+            ParametersJson =
+                $$$"""
+                {"type":"object","properties":{"lines":{"type":"integer","minimum":1,"maximum":500,"description":"Number of trailing lines to return (default 50)."},"level":{"type":"string","enum":{{{LogLevels}}},"description":"Optional minimum log level filter."}},"additionalProperties":false}
+                """
         },
-        AdminOperationNames.Version => new LlmToolDefinition
-        {
-            Name = "admin.version",
-            Description = "Report the DotNetCloud version, runtime, OS and database provider.",
-            ParametersJson = NoArgumentsSchema
-        },
-        AdminOperationNames.ServiceStatus => new LlmToolDefinition
-        {
-            Name = "admin.service.status",
-            Description = "Report whether the DotNetCloud server process is running, its listeners and health.",
-            ParametersJson = NoArgumentsSchema
-        },
-        _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported administration tool.")
+        AdminOperationGroups.System => GroupDefinition(
+            group,
+            "Report version, service, component and module data-store status; mutate component/data-store state only with user confirmation.",
+            includeComponent: true),
+        AdminOperationGroups.Maintenance => GroupDefinition(
+            group,
+            "Default user content template maintenance and backups; mutating operations are proposed for user confirmation.",
+            includeComponent: false),
+        _ => throw new ArgumentOutOfRangeException(nameof(group), group, "Unsupported administration tool group.")
     };
+
+    /// <summary>Gets the definition of the administration discovery tool.</summary>
+    /// <returns>The definition advertised to the model in admin mode.</returns>
+    public static LlmToolDefinition GetHelpDefinition() => new()
+    {
+        Name = HelpToolName,
+        Description = "List the allowlisted administration operations with their arguments and risk tier (read-only).",
+        ParametersJson =
+            """
+            {"type":"object","properties":{"category":{"type":"string","enum":["module","logs","system","maintenance"],"description":"Optional group filter."}},"additionalProperties":false}
+            """
+    };
+
+    private static LlmToolDefinition GroupDefinition(string group, string description, bool includeComponent)
+    {
+        var operations = AdminOperationCatalog.GetGroup(group);
+        var enumJson = string.Join(",", operations.Select(op => $"\"{op.Name}\""));
+        var properties = new StringBuilder();
+        properties.Append("\"operation\":{\"type\":\"string\",\"enum\":[")
+            .Append(enumJson)
+            .Append("],\"description\":\"Operation to run.\"}");
+
+        if (operations.Any(op => op.RequiresModuleId))
+        {
+            properties.Append(",\"moduleId\":{\"type\":\"string\",\"description\":\"Installed module id (for example dotnetcloud.files) for operations that act on one module.\"}");
+        }
+
+        if (includeComponent)
+        {
+            var componentEnum = string.Join(",", Components.Select(component => $"\"{component}\""));
+            properties.Append(",\"component\":{\"type\":\"string\",\"enum\":[")
+                .Append(componentEnum)
+                .Append("],\"description\":\"Component for component.status / component.restart.\"}");
+        }
+
+        return new LlmToolDefinition
+        {
+            Name = GroupToolName(group),
+            Description = description,
+            ParametersJson =
+                $$$"""{"type":"object","properties":{{{properties}}},"required":["operation"],"additionalProperties":false}"""
+        };
+    }
+
+    /// <summary>Builds the discovery text for <c>admin.cli.help</c> from the operation catalogue.</summary>
+    /// <param name="category">Optional group filter.</param>
+    /// <returns>One line per allowlisted operation: name — risk — summary — arguments.</returns>
+    public static string BuildHelpText(string? category)
+    {
+        var groups = string.IsNullOrWhiteSpace(category)
+            ? AdminOperationGroups.All
+            : AdminOperationGroups.All
+                .Where(group => string.Equals(group, category.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+        if (groups.Count == 0)
+        {
+            return $"Unknown category '{category}'. Categories: {string.Join(", ", AdminOperationGroups.All)}.";
+        }
+
+        var builder = new StringBuilder();
+        builder.AppendLine("Allowlisted administration operations (run them through the matching admin.<group> tool).");
+        builder.AppendLine("ReadOnly runs directly; Mutating is proposed for user confirmation; no destructive operation is offered.");
+        foreach (var group in groups)
+        {
+            builder.AppendLine();
+            builder.Append("[").Append(group).Append("] tool ").AppendLine(GroupToolName(group));
+            foreach (var descriptor in AdminOperationCatalog.GetGroup(group))
+            {
+                builder.Append("  ").Append(descriptor.Name)
+                    .Append(" — ").Append(descriptor.Risk)
+                    .Append(" — ").Append(descriptor.Summary);
+                if (!string.IsNullOrWhiteSpace(descriptor.Arguments))
+                {
+                    builder.Append(" (arguments: ").Append(descriptor.Arguments).Append(')');
+                }
+
+                builder.AppendLine();
+            }
+        }
+
+        return builder.ToString().TrimEnd();
+    }
 
     /// <summary>Builds a short human-readable summary for a confirmation prompt.</summary>
-    /// <param name="operation">The allowlisted operation.</param>
+    /// <param name="descriptor">The operation descriptor.</param>
     /// <param name="moduleId">Optional module id.</param>
+    /// <param name="component">Optional component name.</param>
     /// <returns>The summary.</returns>
-    public static string Describe(string operation, string? moduleId) => operation switch
+    public static string Describe(AdminOperationDescriptor descriptor, string? moduleId, string? component)
     {
-        AdminOperationNames.ModuleStart => $"Start module '{moduleId}'",
-        AdminOperationNames.ModuleStop => $"Stop module '{moduleId}'",
-        AdminOperationNames.ModuleRestart => $"Restart module '{moduleId}'",
-        AdminOperationNames.ModuleRollback => $"Roll back module '{moduleId}'",
-        _ => operation
-    };
+        ArgumentNullException.ThrowIfNull(descriptor);
+
+        return descriptor.Name switch
+        {
+            AdminOperationNames.ModuleStart => $"Start module '{moduleId}'",
+            AdminOperationNames.ModuleStop => $"Stop module '{moduleId}'",
+            AdminOperationNames.ModuleRestart => $"Restart module '{moduleId}'",
+            AdminOperationNames.ModuleRollback => $"Roll back module '{moduleId}'",
+            AdminOperationNames.ComponentRestart => $"Restart component '{component}'",
+            AdminOperationNames.DatastoreProvision => $"Provision the data store for module '{moduleId}'",
+            AdminOperationNames.DatastoreRotate => $"Rotate the data-store credentials for module '{moduleId}'",
+            AdminOperationNames.DefaultContentReconcile => "Run an additive default-content convergence pass",
+            AdminOperationNames.DefaultContentSeedDefaults => "Create the stock default-content folders",
+            AdminOperationNames.DefaultContentSyncSeed => "Copy the packaged seed tree into the default-content template",
+            AdminOperationNames.BackupCreate => "Start a background backup of DotNetCloud",
+            _ => descriptor.Name
+        };
+    }
 }

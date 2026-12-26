@@ -151,6 +151,9 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "ListFiles")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "GetFileInfo")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "DownloadFile")] = nameof(IFileDirectory),
+        [Rpc(ModuleApiService, "ExtractFileText")] = nameof(IFileDirectory),
+        [Rpc(ModuleApiService, "ExtractSheet")] = nameof(IFileDirectory),
+        [Rpc(ModuleApiService, "SearchContent")] = nameof(IFileDirectory),
         [Rpc(ModuleApiService, "UploadFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "DeleteFile")] = nameof(IFileWriter),
         [Rpc(ModuleApiService, "CreateFolder")] = nameof(IFileWriter),
@@ -191,6 +194,10 @@ public static class CapabilityCatalog
         // the consent check at the data RPC.
         Rpc(ModuleApiService, "CheckUserConsent"),
         Rpc(ModuleApiService, "GetGrantedScopes"),
+
+        // Renewal concerns the caller's own assertion; it is refused unless the presented assertion
+        // is currently valid and scoped to the calling module.
+        Rpc(ModuleApiService, "RenewUserAssertion"),
     };
 
     /// <summary>

@@ -131,6 +131,34 @@ public sealed class AiApi
             $"{BasePath}/conversations/{conversationId}/admin-confirmations/{Uri.EscapeDataString(toolCallId)}/decline",
             cancellationToken: cancellationToken);
 
+    /// <summary>Confirms a pending file write and uploads the stored content.</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="toolCallId">The tool-call bound confirmation id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The decision outcome.</returns>
+    public Task<AiFileWriteDecisionDto?> ConfirmFileWriteAsync(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<AiFileWriteDecisionDto>(
+            HttpMethod.Post,
+            $"{BasePath}/conversations/{conversationId}/file-write-confirmations/{Uri.EscapeDataString(toolCallId)}/confirm",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Declines a pending file write without writing anything.</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="toolCallId">The tool-call bound confirmation id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The decision outcome.</returns>
+    public Task<AiFileWriteDecisionDto?> DeclineFileWriteAsync(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<AiFileWriteDecisionDto>(
+            HttpMethod.Post,
+            $"{BasePath}/conversations/{conversationId}/file-write-confirmations/{Uri.EscapeDataString(toolCallId)}/decline",
+            cancellationToken: cancellationToken);
+
     /// <summary>Gets the resolved AI settings.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The settings, or <see langword="null"/> when the host could not resolve them.</returns>

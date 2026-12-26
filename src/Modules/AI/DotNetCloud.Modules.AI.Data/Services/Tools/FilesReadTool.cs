@@ -65,6 +65,12 @@ internal sealed class FilesReadTool : AiFileToolBase
         JsonElement arguments,
         CancellationToken cancellationToken)
     {
+        var readBudget = context.FileReadBudget ?? new AiFileReadBudget(AiFileReadDefaults.ReadsPerMessage);
+        if (!readBudget.TryConsume())
+        {
+            return ErrorResult(AiFileReadDefaults.BudgetExceededMessage);
+        }
+
         var rawFileId = GetStringOption(arguments, "fileId", out var invalidFileId);
         if (invalidFileId
             || string.IsNullOrWhiteSpace(rawFileId)

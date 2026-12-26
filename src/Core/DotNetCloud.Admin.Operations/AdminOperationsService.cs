@@ -152,6 +152,9 @@ public sealed class AdminOperationsService
             AdminOperationNames.LogsTail => await TailLogsAsync(request, cancellationToken),
             AdminOperationNames.Version => GetVersion(request),
             AdminOperationNames.ServiceStatus => await GetServiceStatusAsync(request, cancellationToken),
+            AdminOperationNames.Status => await GetOverallStatusAsync(request, cancellationToken),
+            AdminOperationNames.ComponentStatus => await GetComponentStatusAsync(request, cancellationToken),
+            AdminOperationNames.ComponentRestart => RestartComponent(request),
             _ => AdminOperationResult.Denied(
                 request.Operation,
                 AdminOperationStatus.Refused,
@@ -693,6 +696,135 @@ public sealed class AdminOperationsService
         }
 
         return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> GetOverallStatusAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var service = await GetServiceStatusAsync(request, cancellationToken);
+        var modules = await ListModulesAsync(request, cancellationToken);
+
+        var output = new StringBuilder();
+        output.AppendLine("[service]");
+        output.AppendLine(service.Output ?? "(no service status)");
+        output.AppendLine();
+        output.AppendLine("[modules]");
+        output.AppendLine(modules.Output ?? "(no module list)");
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> GetComponentStatusAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var component = AdminOperationCatalog.NormalizeComponent(request.Component);
+        if (!AdminOperationCatalog.IsComponentAllowed(component))
+        {
+            return AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                $"Unknown component '{component}'. Known components: {string.Join(", ", AdminOperationCatalog.AllowedComponents)}.");
+        }
+
+        var output = new StringBuilder();
+        switch (component)
+        {
+            case "database":
+            {
+                var canConnect = false;
+                try
+                {
+                    canConnect = await _dbContext.Database.CanConnectAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    canConnect = false;
+                }
+
+                output.Append("Database: ").AppendLine(canConnect ? "Healthy" : "Unhealthy");
+                if (!string.IsNullOrWhiteSpace(_options.DatabaseProvider))
+                {
+                    output.Append("Provider: ").AppendLine(_options.DatabaseProvider);
+                }
+
+                if (canConnect)
+                {
+                    try
+                    {
+                        var pending = (await _dbContext.Database.GetPendingMigrationsAsync(cancellationToken))
+                            .ToList();
+                        output.Append("Pending migrations: ").AppendLine(pending.Count.ToString());
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        output.AppendLine("Pending migrations: unknown");
+                    }
+                }
+
+                break;
+            }
+
+            case "modules":
+            {
+                var modules = await _dbContext.InstalledModules
+                    .AsNoTracking()
+                    .OrderBy(module => module.ModuleId)
+                    .ToListAsync(cancellationToken);
+
+                output.Append("Installed: ").AppendLine(modules.Count.ToString());
+                output.Append("Enabled: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Enabled).ToString());
+                output.Append("Disabled: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Disabled).ToString());
+                output.Append("Failed: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Failed).ToString());
+                break;
+            }
+
+            case "server":
+            {
+                var service = await GetServiceStatusAsync(request, cancellationToken);
+                output.AppendLine(service.Output ?? "Server: unknown");
+                break;
+            }
+
+            default:
+            {
+                // signalr / grpc live inside the server process.
+                output.Append(component)
+                    .AppendLine(" is part of the server process; use service.status for listener state.");
+                break;
+            }
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private AdminOperationResult RestartComponent(AdminOperationRequest request)
+    {
+        var component = AdminOperationCatalog.NormalizeComponent(request.Component);
+        if (!AdminOperationCatalog.IsComponentAllowed(component))
+        {
+            return AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                $"Unknown component '{component}'. Known components: {string.Join(", ", AdminOperationCatalog.AllowedComponents)}.");
+        }
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Component '{component}' is part of the server process. Restart the server " +
+            "(admin UI or the dotnetcloud restart command) to restart it.");
     }
 
     /// <summary>

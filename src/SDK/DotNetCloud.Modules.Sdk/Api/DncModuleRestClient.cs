@@ -326,6 +326,98 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset = 0,
+        int maxChars = 0,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        var path = $"files/{Uri.EscapeDataString(nodeId)}/extract-text" +
+                   $"?offset={offset}&maxChars={maxChars}";
+        using var response = await SendAsync(HttpMethod.Post, path, content: null, cancellationToken);
+
+        var result = await ReadAsync<ExtractionDto>(response, cancellationToken);
+        return new DncFileExtraction(
+            result.Found,
+            result.Success,
+            result.Error,
+            result.Text ?? string.Empty,
+            result.TotalChars,
+            result.Truncated,
+            result.MimeType ?? string.Empty,
+            result.Metadata ?? new Dictionary<string, string>());
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        var path = $"files/{Uri.EscapeDataString(nodeId)}/extract-sheet" +
+                   $"?fromRow={fromRow}&maxRows={maxRows}&maxColumns={maxColumns}";
+        if (!string.IsNullOrEmpty(sheetName))
+        {
+            path += $"&sheet={Uri.EscapeDataString(sheetName)}";
+        }
+
+        using var response = await SendAsync(HttpMethod.Post, path, content: null, cancellationToken);
+
+        var result = await ReadAsync<SheetDto>(response, cancellationToken);
+        return new DncFileSheet(
+            result.Found,
+            result.Success,
+            result.Error,
+            result.SheetNames ?? [],
+            string.IsNullOrEmpty(result.SheetName) ? null : result.SheetName,
+            (result.Rows ?? [])
+                .Select(row => new DncFileSheetRow(row.RowNumber, row.Cells ?? []))
+                .ToArray(),
+            result.TotalRows,
+            result.MimeType ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var path = $"files/search-content?query={Uri.EscapeDataString(query ?? string.Empty)}" +
+                   $"&page={page}&pageSize={pageSize}";
+        if (!string.IsNullOrEmpty(scope))
+        {
+            path += $"&scope={Uri.EscapeDataString(scope)}";
+        }
+
+        using var response = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
+
+        var result = await ReadAsync<SearchContentDto>(response, cancellationToken);
+        return new DncContentSearchResult(
+            result.Success,
+            result.Error,
+            result.TotalCount,
+            (result.Items ?? [])
+                .Select(item => new DncContentSearchHit(
+                    item.NodeId ?? string.Empty,
+                    item.Name ?? string.Empty,
+                    item.PathHint ?? string.Empty,
+                    item.Snippet ?? string.Empty,
+                    item.Score,
+                    item.MimeType ?? string.Empty))
+                .ToArray());
+    }
+
+    /// <inheritdoc />
     public async Task<DncFileNode> UploadFileAsync(
         string? parentId,
         string fileName,
@@ -769,6 +861,7 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
                 lines = request.Lines,
                 level = request.Level,
                 conversationId = request.ConversationId,
+                component = request.Component,
             }, options: Json),
             cancellationToken);
 
@@ -1038,6 +1131,42 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         string? UpdatedAt,
         string? ModuleId = null,
         string? ExternalId = null);
+
+    private sealed record ExtractionDto(
+        bool Found,
+        bool Success,
+        string? Error,
+        string? Text,
+        int TotalChars,
+        bool Truncated,
+        string? MimeType,
+        Dictionary<string, string>? Metadata);
+
+    private sealed record SheetRowDto(int RowNumber, string[]? Cells);
+
+    private sealed record SheetDto(
+        bool Found,
+        bool Success,
+        string? Error,
+        string[]? SheetNames,
+        string? SheetName,
+        SheetRowDto[]? Rows,
+        int TotalRows,
+        string? MimeType);
+
+    private sealed record SearchContentHitDto(
+        string? NodeId,
+        string? Name,
+        string? PathHint,
+        string? Snippet,
+        double Score,
+        string? MimeType);
+
+    private sealed record SearchContentDto(
+        bool Success,
+        string? Error,
+        int TotalCount,
+        SearchContentHitDto[]? Items);
 
     private sealed record FileListDto(IReadOnlyList<FileNodeDto>? Nodes, int TotalCount);
 

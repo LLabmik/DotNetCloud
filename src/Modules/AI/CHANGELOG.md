@@ -2,6 +2,30 @@
 
 All notable changes to the AI Assistant module are documented here.
 
+## 2.2.0
+
+File write tools behind confirmation, richer file content access and grouped administration tools.
+
+- **File write tools.** `files.create`, `files.append` and `files.update` propose a plain-text write
+  to the acting user's own files through the new `IFileWriter` capability and the `files:write`
+  consent scope. Nothing is written until the user presses **Confirm** in the chat UI: the exact
+  resolved payload is stored server-side (15-minute TTL, tool-call bound, payload hash re-checked)
+  and uploaded as a new file version. Declining or expiry writes nothing. At most three writes per
+  user message; 256 KB payload cap, 32 000-character append/replace cap, 2 MB rewrite cap. No delete.
+- **Richer file content.** `files.read_document` reads extracted text from PDF/DOCX/PPTX/ODT/RTF/HTML
+  and spreadsheets via a core-brokered `ExtractFileText` RPC; `files.sheet` reads a bounded range of a
+  spreadsheet; `files.search_content` searches file content via the existing full-text index
+  (`SearchContent` RPC); `files.read_many` reads up to six files in one call. All ride `IFileDirectory`
+  + `files:read` and are wrapped as untrusted content.
+- **Administration tools.** The per-operation `admin.*` tools are replaced by grouped domain tools
+  (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) plus an `admin.cli.help`
+  discovery tool, all admin-mode only and generated from the same allowlist the core validates. The
+  allowlist gains read-only status operations and confirmed mutating operations; destructive
+  operations (uninstall, datastore destroy, backup restore) are not offered.
+- **Schema.** `FileWriteConfirmations` table (PostgreSQL and SQL Server migrations).
+- **gRPC / SSE.** `file_write_confirmation` frame and confirm/decline endpoints; gRPC chunk fields
+  for the file-write confirmation.
+
 ## 2.1.0
 
 Tool calling, token-budgeted context management and an administrator-only mode.

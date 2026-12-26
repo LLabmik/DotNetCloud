@@ -261,6 +261,41 @@
                 </div>
             }
 
+            @if (_fileWritePrompt is { } writePrompt)
+            {
+                <div class="ai-admin-prompt" role="alertdialog" aria-label="Confirm file write">
+                    <div class="ai-admin-prompt-head">
+                        <MaterialIcon Icon="edit" Size="MaterialIconSize.Sm" />
+                        <span>Confirm file write</span>
+                    </div>
+                    <p class="ai-admin-prompt-summary">@writePrompt.Summary</p>
+                    <p class="ai-admin-prompt-detail">@writePrompt.Action · @writePrompt.FileName</p>
+                    <div class="ai-admin-prompt-actions">
+                        <button type="button"
+                                class="ai-admin-confirm"
+                                disabled="@_fileWriteDecisionBusy"
+                                @onclick="ConfirmFileWriteAsync">
+                            <MaterialIcon Icon="check" Size="MaterialIconSize.Sm" />
+                            <span>Confirm</span>
+                        </button>
+                        <button type="button"
+                                class="ai-admin-decline"
+                                disabled="@_fileWriteDecisionBusy"
+                                @onclick="DeclineFileWriteAsync">
+                            <MaterialIcon Icon="close" Size="MaterialIconSize.Sm" />
+                            <span>Decline</span>
+                        </button>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_fileWriteDecisionNotice))
+            {
+                <div class="ai-admin-notice" role="status">
+                    <span>@_fileWriteDecisionNotice</span>
+                </div>
+            }
+
             @if (!string.IsNullOrEmpty(_adminDecisionNotice))
             {
                 <div class="ai-admin-notice" role="status">
@@ -330,7 +365,8 @@
             <h3>Privacy</h3>
             <p>
                 Your prompts and the model's answers are sent to the configured language-model provider.
-                This assistant does not read your files, mail, calendar or contacts.
+                The assistant can read your files only after you approve the <code>files:read</code> permission,
+                and every file change is proposed first and happens only when you press <strong>Confirm</strong>.
             </p>
         </section>
     </main>

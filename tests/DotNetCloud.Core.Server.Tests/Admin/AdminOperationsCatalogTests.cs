@@ -23,10 +23,43 @@ public class AdminOperationsCatalogTests
             AdminOperationNames.ModuleRollback,
             AdminOperationNames.LogsTail,
             AdminOperationNames.Version,
-            AdminOperationNames.ServiceStatus
+            AdminOperationNames.ServiceStatus,
+            AdminOperationNames.Status,
+            AdminOperationNames.ComponentStatus,
+            AdminOperationNames.ComponentRestart,
+            AdminOperationNames.DatastoreStatus,
+            AdminOperationNames.DatastoreProvision,
+            AdminOperationNames.DatastoreRotate,
+            AdminOperationNames.DefaultContentStatus,
+            AdminOperationNames.DefaultContentValidate,
+            AdminOperationNames.DefaultContentReconcile,
+            AdminOperationNames.DefaultContentSeedDefaults,
+            AdminOperationNames.DefaultContentSyncSeed,
+            AdminOperationNames.BackupManifest,
+            AdminOperationNames.BackupCreate
         };
 
         CollectionAssert.AreEquivalent(expected, AdminOperationsCatalog.Allowed.ToArray());
+    }
+
+    [TestMethod]
+    public void Allowed_MatchesTheSharedOperationCatalogue()
+    {
+        CollectionAssert.AreEquivalent(
+            AdminOperationCatalog.Allowed.ToArray(),
+            AdminOperationsCatalog.Allowed.ToArray());
+        Assert.HasCount(AdminOperationCatalog.All.Count, AdminOperationsCatalog.Descriptors);
+    }
+
+    [TestMethod]
+    public void Allowed_NoDestructiveOperationIsOffered()
+    {
+        Assert.IsFalse(
+            AdminOperationCatalog.All.Any(op => op.Risk == AdminOperationRisk.Destructive));
+        foreach (var operation in AdminOperationsCatalog.Allowed)
+        {
+            Assert.IsFalse(AdminOperationsCatalog.IsDestructive(operation));
+        }
     }
 
     [TestMethod]
@@ -34,6 +67,13 @@ public class AdminOperationsCatalogTests
     [DataRow(AdminOperationNames.ModuleStop)]
     [DataRow(AdminOperationNames.ModuleRestart)]
     [DataRow(AdminOperationNames.ModuleRollback)]
+    [DataRow(AdminOperationNames.ComponentRestart)]
+    [DataRow(AdminOperationNames.DatastoreProvision)]
+    [DataRow(AdminOperationNames.DatastoreRotate)]
+    [DataRow(AdminOperationNames.DefaultContentReconcile)]
+    [DataRow(AdminOperationNames.DefaultContentSeedDefaults)]
+    [DataRow(AdminOperationNames.DefaultContentSyncSeed)]
+    [DataRow(AdminOperationNames.BackupCreate)]
     public void IsMutating_LifecycleOperations_ReturnTrue(string operation)
     {
         Assert.IsTrue(AdminOperationsCatalog.IsMutating(operation));
@@ -46,9 +86,105 @@ public class AdminOperationsCatalogTests
     [DataRow(AdminOperationNames.LogsTail)]
     [DataRow(AdminOperationNames.Version)]
     [DataRow(AdminOperationNames.ServiceStatus)]
+    [DataRow(AdminOperationNames.Status)]
+    [DataRow(AdminOperationNames.ComponentStatus)]
+    [DataRow(AdminOperationNames.DatastoreStatus)]
+    [DataRow(AdminOperationNames.DefaultContentStatus)]
+    [DataRow(AdminOperationNames.DefaultContentValidate)]
+    [DataRow(AdminOperationNames.BackupManifest)]
     public void IsMutating_ReadOnlyOperations_ReturnFalse(string operation)
     {
         Assert.IsFalse(AdminOperationsCatalog.IsMutating(operation));
+    }
+
+    [TestMethod]
+    [DataRow(AdminOperationNames.ComponentStatus)]
+    [DataRow(AdminOperationNames.ComponentRestart)]
+    public void TryValidate_ComponentOperationWithoutComponent_IsRefused(string operation)
+    {
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest { Operation = operation },
+            out var error));
+        StringAssert.Contains(error, "component");
+    }
+
+    [TestMethod]
+    public void TryValidate_ComponentOperationWithUnknownComponent_IsRefused()
+    {
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest
+            {
+                Operation = AdminOperationNames.ComponentStatus,
+                Component = "database; drop table"
+            },
+            out _));
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest
+            {
+                Operation = AdminOperationNames.ComponentStatus,
+                Component = "files"
+            },
+            out _));
+    }
+
+    [TestMethod]
+    public void TryValidate_ComponentOperationWithAllowedComponent_IsAccepted()
+    {
+        foreach (var component in AdminOperationCatalog.AllowedComponents)
+        {
+            Assert.IsTrue(AdminOperationsCatalog.TryValidate(
+                new AdminOperationRequest
+                {
+                    Operation = AdminOperationNames.ComponentStatus,
+                    Component = component.ToUpperInvariant()
+                },
+                out var error), error);
+        }
+    }
+
+    [TestMethod]
+    public void TryValidate_NonComponentOperationWithComponent_IsRefused()
+    {
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest
+            {
+                Operation = AdminOperationNames.Version,
+                Component = "database"
+            },
+            out _));
+    }
+
+    [TestMethod]
+    public void TryValidate_DataStoreOperations_RequireAModuleId()
+    {
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest { Operation = AdminOperationNames.DatastoreProvision },
+            out _));
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest { Operation = AdminOperationNames.DatastoreRotate, ModuleId = "../evil" },
+            out _));
+        Assert.IsTrue(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest
+            {
+                Operation = AdminOperationNames.DatastoreProvision,
+                ModuleId = "dotnetcloud.ai"
+            },
+            out _));
+    }
+
+    [TestMethod]
+    public void TryValidate_MaintenanceOperations_TakeNoArguments()
+    {
+        Assert.IsTrue(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest { Operation = AdminOperationNames.BackupCreate },
+            out _));
+        Assert.IsFalse(AdminOperationsCatalog.TryValidate(
+            new AdminOperationRequest
+            {
+                Operation = AdminOperationNames.BackupCreate,
+                ModuleId = "dotnetcloud.files"
+            },
+            out _));
     }
 
     [TestMethod]

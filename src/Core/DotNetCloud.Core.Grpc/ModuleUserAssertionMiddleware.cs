@@ -32,6 +32,7 @@ public sealed class ModuleUserAssertionMiddleware
     private readonly RequestDelegate _next;
     private readonly string _audience;
     private readonly System.Security.Cryptography.ECDsa? _verificationKey;
+    private readonly Lazy<ModuleAssertionRefresher?> _refresher;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ModuleUserAssertionMiddleware"/> class.
@@ -47,6 +48,10 @@ public sealed class ModuleUserAssertionMiddleware
         _verificationKey = ModuleUserAssertions.TryImportPublicKey(
             Environment.GetEnvironmentVariable(
                 ModuleIdentityMetadata.AssertionPublicKeyEnvironmentVariable));
+
+        // Created lazily from the supervisor-provided environment; absent in developer runs and
+        // unit tests, where no keep-alive refresh is needed.
+        _refresher = new Lazy<ModuleAssertionRefresher?>(() => ModuleAssertionRefresher.TryCreateFromEnvironment());
     }
 
     /// <summary>
@@ -85,7 +90,11 @@ public sealed class ModuleUserAssertionMiddleware
         // here is core-attested, not caller-supplied.
         context.User = CreatePrincipal(assertion);
 
-        using var scope = ModuleUserAssertionContext.Set(token);
+        // The holder is shared with any task this request starts (for example an AI queue item) and
+        // is kept fresh while the request is open so a long wait cannot let it expire.
+        var holder = new ModuleUserAssertionHolder(token);
+        using var scope = ModuleUserAssertionContext.SetHolder(holder);
+        using var keepAlive = _refresher.Value?.StartKeepAlive(holder);
         await _next(context);
     }
 

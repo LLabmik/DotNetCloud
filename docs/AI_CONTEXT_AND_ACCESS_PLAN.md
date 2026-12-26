@@ -4,8 +4,11 @@
 > **Module:** `dotnetcloud.ai` 2.1.0 (`src\Modules\AI`) · sandboxed, isolated data store, process-isolated host.
 > **Host:** Windows, Xeon W-2135 (6C/12T), 128 GB RAM, GTX 1080 Ti 11 GB (Pascal, compute 6.1, CUDA 12 libs).
 > **Model:** `gemma4:12b` (gemma4 11.9B, Q4_K_M, native context 262 144, vision+audio, tools, thinking default on).
-> **Related:** `docs\AI_REQUEST_QUEUEING_PLAN.md`, `docs\modules\AI_ASSISTANT.md`, `docs\admin\AI_ASSISTANT.md`,
-> `docs\user\AI_ASSISTANT.md`, `docs\modules\MODULE_SECURITY.md`, `docs\modules\SHARING.md`.
+> **Related:** `docs\AI_REQUEST_QUEUEING_PLAN.md`, **`docs\AI_ACCESS_AND_TOOLS_PLAN.md`** (follow-up:
+> file write tools, expanded admin access, user-assertion renewal, document/sheet extraction and
+> content search — code complete 2026-12-26), `docs\modules\AI_ASSISTANT.md`,
+> `docs\admin\AI_ASSISTANT.md`, `docs\user\AI_ASSISTANT.md`, `docs\modules\MODULE_SECURITY.md`,
+> `docs\modules\SHARING.md`.
 
 ## Decisions taken (2026-12-25)
 

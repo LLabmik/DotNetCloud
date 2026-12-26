@@ -103,6 +103,12 @@ public static class ModuleIdentityMetadata
     /// </summary>
     public const string AssertionPublicKeyEnvironmentVariable = "DOTNETCLOUD_ASSERTION_PUBLIC_KEY";
 
+    /// <summary>The environment variable carrying the module id the supervisor launched.</summary>
+    public const string ModuleIdEnvironmentVariable = "DOTNETCLOUD_MODULE_ID";
+
+    /// <summary>The environment variable carrying the core's gRPC endpoint.</summary>
+    public const string CoreEndpointEnvironmentVariable = "DOTNETCLOUD_CORE_ENDPOINT";
+
     /// <summary>
     /// The environment variable carrying the base address of the core's internal JSON module facade
     /// (for example <c>http://localhost:5000/internal/moduleapi/v1/</c>), so a module backend written

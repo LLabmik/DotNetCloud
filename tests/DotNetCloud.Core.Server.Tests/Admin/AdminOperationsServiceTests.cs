@@ -78,6 +78,120 @@ public class AdminOperationsServiceTests
         Assert.IsFalse(result.Output.Contains("line 16", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public async Task Status_IncludesServiceAndModulesSections()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest { Operation = AdminOperationNames.Status });
+
+        Assert.IsTrue(result.Succeeded);
+        StringAssert.Contains(result.Output, "[service]");
+        StringAssert.Contains(result.Output, "[modules]");
+    }
+
+    [TestMethod]
+    public async Task ComponentStatus_Database_ReportsHealth()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentStatus,
+            Component = "database"
+        });
+
+        Assert.IsTrue(result.Succeeded);
+        StringAssert.Contains(result.Output, "Database: Healthy");
+    }
+
+    [TestMethod]
+    public async Task ComponentStatus_Modules_ReportsInstalledCounts()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentStatus,
+            Component = "modules"
+        });
+
+        Assert.IsTrue(result.Succeeded);
+        StringAssert.Contains(result.Output, "Installed: 0");
+    }
+
+    [TestMethod]
+    public async Task ComponentStatus_SignalR_ReportsServerProcess()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentStatus,
+            Component = "signalr"
+        });
+
+        Assert.IsTrue(result.Succeeded);
+        StringAssert.Contains(result.Output, "server process");
+    }
+
+    [TestMethod]
+    public async Task ComponentStatus_UnknownComponent_IsRefused()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentStatus,
+            Component = "files"
+        });
+
+        Assert.AreEqual(AdminOperationStatus.Refused, result.Status);
+        StringAssert.Contains(result.ErrorMessage, "component");
+    }
+
+    [TestMethod]
+    public async Task ComponentStatus_MissingComponent_IsRefused()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentStatus
+        });
+
+        Assert.AreEqual(AdminOperationStatus.Refused, result.Status);
+        StringAssert.Contains(result.ErrorMessage, "component");
+    }
+
+    [TestMethod]
+    public async Task ComponentRestart_IsInformationalSuccess()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ComponentRestart,
+            Component = "database"
+        });
+
+        Assert.IsTrue(result.Succeeded);
+        StringAssert.Contains(result.Output, "server process");
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_CoreExtendedOperation_IsRefusedByTheSharedEngine()
+    {
+        var service = CreateService();
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.DatastoreStatus
+        });
+
+        Assert.AreEqual(AdminOperationStatus.Refused, result.Status);
+    }
+
     private AdminOperationsService CreateService()
     {
         var options = new DbContextOptionsBuilder<CoreDbContext>()

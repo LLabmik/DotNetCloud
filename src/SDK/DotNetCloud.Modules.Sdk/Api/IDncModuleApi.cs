@@ -201,6 +201,75 @@ public sealed record DncMediaScanStatus(
 /// <param name="ErrorMessage">A caller-safe reason when <paramref name="Success"/> is not set.</param>
 public sealed record DncMediaLibraryOperationResult(bool Success, int Count, string? ErrorMessage);
 
+/// <summary>Bounded text extracted from one document file.</summary>
+/// <param name="Found">Whether the node exists and belongs to the acting user.</param>
+/// <param name="Success">Whether extraction produced text.</param>
+/// <param name="Error">A caller-safe error message when the call did not produce text.</param>
+/// <param name="Text">The requested text slice.</param>
+/// <param name="TotalChars">Total characters in the extracted document text.</param>
+/// <param name="Truncated">Whether more text follows the returned slice.</param>
+/// <param name="MimeType">The MIME type used for extraction.</param>
+/// <param name="Metadata">Extractor metadata (page count, sheet count, author, title, ...).</param>
+public sealed record DncFileExtraction(
+    bool Found,
+    bool Success,
+    string? Error,
+    string Text,
+    int TotalChars,
+    bool Truncated,
+    string MimeType,
+    IReadOnlyDictionary<string, string> Metadata);
+
+/// <summary>One spreadsheet row with its 1-based row number and cell text.</summary>
+/// <param name="RowNumber">The 1-based row number.</param>
+/// <param name="Cells">The cell text in column order.</param>
+public sealed record DncFileSheetRow(int RowNumber, IReadOnlyList<string> Cells);
+
+/// <summary>A bounded slice of a spreadsheet.</summary>
+/// <param name="Found">Whether the node exists and belongs to the acting user.</param>
+/// <param name="Success">Whether sheet extraction succeeded.</param>
+/// <param name="Error">A caller-safe error message when the call did not succeed.</param>
+/// <param name="SheetNames">All sheet names in the workbook.</param>
+/// <param name="SheetName">The sheet the rows were read from.</param>
+/// <param name="Rows">The returned rows.</param>
+/// <param name="TotalRows">The highest populated row number in the sheet.</param>
+/// <param name="MimeType">The MIME type used for extraction.</param>
+public sealed record DncFileSheet(
+    bool Found,
+    bool Success,
+    string? Error,
+    IReadOnlyList<string> SheetNames,
+    string? SheetName,
+    IReadOnlyList<DncFileSheetRow> Rows,
+    int TotalRows,
+    string MimeType);
+
+/// <summary>One content-search hit across the acting user's files.</summary>
+/// <param name="NodeId">The matching file node id.</param>
+/// <param name="Name">The file name.</param>
+/// <param name="PathHint">An optional path hint.</param>
+/// <param name="Snippet">A snippet around the match.</param>
+/// <param name="Score">The relevance score.</param>
+/// <param name="MimeType">The file's MIME type, when indexed.</param>
+public sealed record DncContentSearchHit(
+    string NodeId,
+    string Name,
+    string PathHint,
+    string Snippet,
+    double Score,
+    string MimeType);
+
+/// <summary>Result of a full-text content search across visible files.</summary>
+/// <param name="Success">Whether the search ran.</param>
+/// <param name="Error">A caller-safe error message when the search could not run.</param>
+/// <param name="TotalCount">Total matching documents.</param>
+/// <param name="Items">The matches for the requested page.</param>
+public sealed record DncContentSearchResult(
+    bool Success,
+    string? Error,
+    int TotalCount,
+    IReadOnlyList<DncContentSearchHit> Items);
+
 /// <summary>
 /// The core API surface a module uses, independent of transport.
 /// </summary>
@@ -341,6 +410,58 @@ public interface IDncModuleApi
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A readable stream the caller owns and must dispose.</returns>
     Task<Stream> DownloadFileAsync(string nodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Extracts bounded text from one of the acting user's documents (PDF, DOCX, PPTX, ODT, RTF,
+    /// HTML, …) through the core's out-of-process extraction worker. Requires the
+    /// <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
+    /// </summary>
+    /// <param name="nodeId">The file node id.</param>
+    /// <param name="offset">Zero-based character offset into the extracted text.</param>
+    /// <param name="maxChars">Maximum characters to return; 0 uses the default (8000), capped at 32000.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The extracted slice and metadata.</returns>
+    Task<DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset = 0,
+        int maxChars = 0,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads a bounded range from one of the acting user's spreadsheets (XLSX/XLSM/XLS/ODS).
+    /// Requires the <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
+    /// </summary>
+    /// <param name="nodeId">The spreadsheet node id.</param>
+    /// <param name="sheetName">Sheet to read; <see langword="null"/> reads the first sheet.</param>
+    /// <param name="fromRow">1-based first row to return.</param>
+    /// <param name="maxRows">Maximum rows to return; 0 lists sheet names only (cap 200).</param>
+    /// <param name="maxColumns">Maximum columns per row (cap 30).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The sheet names and rows.</returns>
+    Task<DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Full-text content search across the acting user's visible files (own plus shared).
+    /// Requires the <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
+    /// </summary>
+    /// <param name="query">The search text.</param>
+    /// <param name="scope">Reserved for future scope filtering.</param>
+    /// <param name="page">One-based page number.</param>
+    /// <param name="pageSize">Requested page size (capped at 10).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The matching files.</returns>
+    Task<DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Stores a file in the acting user's files. Requires the <c>IFileWriter</c> capability and the
@@ -577,12 +698,14 @@ public interface IDncModuleApi
 /// <param name="Lines">Optional log line count.</param>
 /// <param name="Level">Optional log level filter.</param>
 /// <param name="ConversationId">Optional conversation id for audit correlation.</param>
+/// <param name="Component">Optional component name for component.status / component.restart.</param>
 public sealed record DncAdminOperationRequest(
     string Operation,
     string? ModuleId = null,
     int? Lines = null,
     string? Level = null,
-    string? ConversationId = null);
+    string? ConversationId = null,
+    string? Component = null);
 
 /// <summary>
 /// The core's outcome for an administration operation.

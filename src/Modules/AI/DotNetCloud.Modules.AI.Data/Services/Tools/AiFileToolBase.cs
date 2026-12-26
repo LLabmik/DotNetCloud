@@ -47,6 +47,9 @@ internal abstract class AiFileToolBase : IAiTool
     /// <summary>Message returned for failed or inaccessible file operations.</summary>
     protected virtual string FailureMessage => AiFileToolDefaults.FileAccessUnavailableMessage;
 
+    /// <summary>Consent scope required when the core refuses the call for missing consent.</summary>
+    protected virtual string RequiredScope => AiFileToolDefaults.FilesReadScope;
+
     /// <summary>The core module API client.</summary>
     protected IDncModuleApi ModuleApi => _moduleApi;
 
@@ -80,15 +83,27 @@ internal abstract class AiFileToolBase : IAiTool
         {
             return new AiToolResult
             {
-                Content = AiFileToolDefaults.ConsentRequiredMessage,
+                Content = RequiredScope == AiFileWriteDefaults.FilesWriteScope
+                    ? AiFileWriteDefaults.ConsentRequiredMessage
+                    : AiFileToolDefaults.ConsentRequiredMessage,
                 IsError = false,
                 ConsentRequired = true,
-                RequiredScopes = [AiFileToolDefaults.FilesReadScope]
+                RequiredScopes = [RequiredScope]
             };
         }
         catch (AiFileCapabilityNotGrantedException)
         {
-            return ErrorResult(AiFileToolDefaults.CapabilityNotGrantedMessage);
+            return ErrorResult(RequiredScope == AiFileWriteDefaults.FilesWriteScope
+                ? AiFileWriteDefaults.CapabilityNotGrantedMessage
+                : AiFileToolDefaults.CapabilityNotGrantedMessage);
+        }
+        catch (AiFileReadOnlyException)
+        {
+            return ErrorResult(AiFileWriteDefaults.FileReadOnlyMessage);
+        }
+        catch (AiFileWriteValidationException validation)
+        {
+            return ErrorResult(validation.Message);
         }
         catch (AiFileNotAccessibleException)
         {
@@ -283,6 +298,12 @@ internal abstract class AiFileToolBase : IAiTool
             return new AiFileCapabilityNotGrantedException();
         }
 
+        if (exception.StatusCode == StatusCode.FailedPrecondition
+            && (exception.Status.Detail?.Contains("FILE_READ_ONLY", StringComparison.Ordinal) ?? false))
+        {
+            return new AiFileReadOnlyException();
+        }
+
         if (exception.StatusCode is StatusCode.NotFound or StatusCode.PermissionDenied)
         {
             return new AiFileNotAccessibleException();
@@ -355,5 +376,9 @@ internal sealed class AiFileNotAccessibleException : Exception
 }
 
 internal sealed class AiFileAccessException : Exception
+{
+}
+
+internal sealed class AiFileReadOnlyException : Exception
 {
 }

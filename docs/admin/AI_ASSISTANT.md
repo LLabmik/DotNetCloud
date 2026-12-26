@@ -25,15 +25,18 @@ The AI module is discovered automatically via its `manifest.json` (v2). No manua
 |---|---|
 | `IAuditLogger` | Log AI operations for compliance and debugging |
 | `IModuleSettings` | Read and write module-scoped settings |
-| `IFileDirectory` | Read the user's files and files shared with them for the assistant's file tools |
-| `IAdminOperations` (privileged, optional) | Allowlisted administration operations in admin mode (module lifecycle, logs, version, service status) |
+| `IFileDirectory` | Read the user's files and files shared with them for the assistant's file tools (listing, text excerpts, document/sheet extraction, content search) |
+| `IFileWriter` | Create, append and rewrite the user's own text files (every write is confirmed by the user first) |
+| `IAdminOperations` (privileged, optional) | Allowlisted administration operations in admin mode (module lifecycle, logs, system/component/data-store status, default content, backups) |
 
 The module declares the first three capabilities in its manifest. Conversations live in the module's own isolated
 schema, provider settings come from the module settings plane, and the module raises no cross-module
 events. If a capability cannot be granted, the module will not start — check the module's capability
-grant on the admin page. For file tools, `IFileDirectory` is the administrator grant; each user must
-also approve the `files:read` consent scope. A missing capability answers `CAP_NOT_GRANTED`, while a
-missing user consent answers `MODULE_CONSENT_REQUIRED` and the assistant UI requests the scope.
+grant on the admin page. For file tools, `IFileDirectory` and `IFileWriter` are the administrator grants;
+each user must also approve the `files:read` and `files:write` consent scopes. A missing capability
+answers `CAP_NOT_GRANTED`, while a missing user consent answers `MODULE_CONSENT_REQUIRED` and the
+assistant UI requests the scope. After the 2.2.0 upgrade `IFileWriter` starts `Pending` for store-tier
+modules — grant it explicitly to enable writes.
 
 `IAdminOperations` is privileged and deliberately **not** declared in the manifest: the module does
 not self-request it. Grant it explicitly in **Admin → Modules → AI Assistant → Capabilities** (enter
@@ -243,18 +246,33 @@ token.
 
 ### Allowlist
 
-| Operation | Tool | Mutating |
-|---|---|---|
-| `module.list` | `admin.module.list` | no |
-| `module.info` | `admin.module.info` | no |
-| `module.verify` | `admin.module.verify` | no |
-| `logs.tail` | `admin.logs.tail` | no |
-| `version` | `admin.version` | no |
-| `service.status` | `admin.service.status` | no |
-| `module.start` / `module.stop` / `module.restart` / `module.rollback` | `admin.module.*` | **yes — confirmed** |
+The assistant mirrors a subset of the console catalogue **in-process** (no shell, no process spawn,
+no path arguments); the path-taking console commands (`module verify <package>`, `files
+default-content export/import <path>`, `backup restore --data-dir`) stay human-console only.
 
-Never available to the assistant: `module install/uninstall/store-trust`, `files default-content`,
-`backup/restore`, `cert`, `setup`, `migrate`, `datastore`, `update`.
+| Operation | Group tool | Risk |
+|---|---|---|
+| `module.list` / `module.info` / `module.verify` | `admin.module` | ReadOnly |
+| `module.start` / `module.stop` / `module.restart` / `module.rollback` | `admin.module` | Mutating — confirmed |
+| `logs.tail` | `admin.logs` | ReadOnly |
+| `version` / `service.status` / `status` | `admin.system` | ReadOnly |
+| `component.status` | `admin.system` | ReadOnly |
+| `component.restart` | `admin.system` | Mutating — confirmed (explains the server restart path) |
+| `datastore.status` | `admin.system` | ReadOnly |
+| `datastore.provision` / `datastore.rotate` | `admin.system` | Mutating — confirmed |
+| `files.default_content.status` / `files.default_content.validate` | `admin.maintenance` | ReadOnly |
+| `files.default_content.reconcile` / `seed_defaults` / `sync_seed` | `admin.maintenance` | Mutating — confirmed (additive only) |
+| `backup.manifest` | `admin.maintenance` | ReadOnly |
+| `backup.create` | `admin.maintenance` | Mutating — confirmed (starts a background backup) |
+
+`admin.cli.help` (read-only, admin mode only) lists the same operations with their arguments and
+risk tier; it is generated from the operation catalogue the core validates against, so the two
+cannot drift. For administrators the session prompt also states whether admin tools are available
+(admin mode) or unavailable (chat mode).
+
+Never available to the assistant (destructive tier): `module install/uninstall/store-trust`,
+`datastore.destroy`, `backup restore`/`restore`, `files default-content export/import`, `cert`,
+`setup`, `migrate`, `update`.
 
 ### Confirmation
 
