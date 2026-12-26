@@ -1,7 +1,7 @@
 # DotNetCloud AI Assistant Module
 
 > **Module ID:** `dotnetcloud.ai`  
-> **Version:** 2.0.5  
+> **Version:** 2.1.0  
 > **Status:** Sandboxed module (Track C) — process-isolated, own data store, module-hosted UI  
 > **License:** AGPL-3.0-or-later
 

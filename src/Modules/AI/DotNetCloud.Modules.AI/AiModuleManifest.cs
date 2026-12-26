@@ -23,7 +23,7 @@ public sealed class AiModuleManifest : IModuleManifest
     public string Name => "AI Assistant";
 
     /// <inheritdoc />
-    public string Version => "2.0.5";
+    public string Version => "2.1.0";
 
     /// <inheritdoc />
     public IReadOnlyCollection<string> RequiredCapabilities => new[]

@@ -2,7 +2,7 @@
 
 All notable changes to the AI Assistant module are documented here.
 
-## 2.0.5
+## 2.1.0
 
 Tool calling, token-budgeted context management and an administrator-only mode.
 
