@@ -12,16 +12,36 @@ namespace DotNetCloud.Modules.AI.Host.Services;
 /// </summary>
 public sealed class AiHealthCheck : IHealthCheck
 {
+    /// <summary>
+    /// Upper bound for the Ollama reachability probe. Must stay below the supervisor's health
+    /// probe deadline (<c>ProcessSupervisorOptions.HealthCheckTimeout</c>, 5 seconds by default):
+    /// when the supervisor's deadline cancels this check first, the module never gets to answer
+    /// <c>Degraded</c>, and the supervisor treats the cancelled probe as a failed health check and
+    /// restarts a healthy host until the restart budget is exhausted.
+    /// </summary>
+    public static readonly TimeSpan DefaultOllamaProbeTimeout = TimeSpan.FromSeconds(2);
+
     private readonly IOllamaClient _ollamaClient;
     private readonly AiDbContext _db;
+    private readonly TimeSpan _ollamaProbeTimeout;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiHealthCheck"/> class.
     /// </summary>
-    public AiHealthCheck(IOllamaClient ollamaClient, AiDbContext db)
+    /// <param name="ollamaClient">Client used to probe the configured Ollama instance.</param>
+    /// <param name="db">Database context used for the reachability probe.</param>
+    /// <param name="ollamaProbeTimeout">
+    /// Optional override for the Ollama probe budget. Defaults to
+    /// <see cref="DefaultOllamaProbeTimeout"/>; tests pass a short value.
+    /// </param>
+    public AiHealthCheck(
+        IOllamaClient ollamaClient,
+        AiDbContext db,
+        TimeSpan? ollamaProbeTimeout = null)
     {
         _ollamaClient = ollamaClient;
         _db = db;
+        _ollamaProbeTimeout = ollamaProbeTimeout ?? DefaultOllamaProbeTimeout;
     }
 
     /// <inheritdoc />
@@ -37,7 +57,12 @@ public sealed class AiHealthCheck : IHealthCheck
 
         try
         {
-            var isHealthy = await _ollamaClient.IsHealthyAsync(cancellationToken).ConfigureAwait(false);
+            // Answer before the supervisor's 5s probe deadline: a hanging Ollama must produce a
+            // Degraded answer (alive process, unreachable dependency), never a timed-out probe.
+            using var ollamaCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ollamaCts.CancelAfter(_ollamaProbeTimeout);
+
+            var isHealthy = await _ollamaClient.IsHealthyAsync(ollamaCts.Token).ConfigureAwait(false);
 
             return isHealthy
                 ? HealthCheckResult.Healthy("Ollama instance is reachable")

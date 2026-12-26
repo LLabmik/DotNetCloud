@@ -155,6 +155,53 @@ public class ProcessSupervisorHealthTests
     }
 
     [TestMethod]
+    public async Task TimedOutHealthProbe_DoesNotCountAsFailureOrRestart()
+    {
+        // The module answers later than the probe deadline: this is the 2026-12-25 AI incident —
+        // the module's Ollama probe ran ~5.01s, the 5s supervisor deadline fired first, and the
+        // degraded dependency check was counted as Unhealthy until the module was parked in Failed.
+        var (app, endpoint) = await StartProbeHostAsync(
+            DotNetCloud.Core.Grpc.Lifecycle.HealthStatus.Degraded, TimeSpan.FromSeconds(30));
+        var process = StartDummyProcess();
+        var handle = CreateRunningHandle(endpoint, process);
+        var log = new SupervisorLogCapture();
+        var supervisor = CreateSupervisor(log, healthCheckTimeout: TimeSpan.FromMilliseconds(200));
+
+        try
+        {
+            AddModule(supervisor, handle);
+
+            // More calls than UnhealthyThreshold (3): a timeout must never trip the restart.
+            for (var i = 0; i < 4; i++)
+            {
+                await CheckModuleHealthAsync(supervisor, handle);
+            }
+
+            Assert.AreEqual(
+                ModuleProcessStatus.Degraded,
+                handle.Status,
+                "a probe that timed out must keep the process alive instead of restarting it");
+            Assert.AreEqual(
+                0,
+                handle.ConsecutiveHealthFailures,
+                "a probe timeout is not a module-reported Unhealthy answer");
+            Assert.IsTrue(handle.IsRunning, "a timed-out probe must not force-kill the process");
+            Assert.AreEqual(0L, handle.TotalRestarts, "no restart should be attempted for a timed-out probe");
+            Assert.AreEqual(
+                0,
+                log.CountContaining("consecutive health checks; restarting it"),
+                "a timed-out probe must not trigger the health-check restart path");
+        }
+        finally
+        {
+            handle.Dispose();
+            supervisor.Dispose();
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task FailedModule_IsNotProbedAgainOnEveryHealthTick()
     {
         var log = new SupervisorLogCapture();
@@ -215,7 +262,8 @@ public class ProcessSupervisorHealthTests
     }
 
     private static async Task<(WebApplication App, string Endpoint)> StartProbeHostAsync(
-        DotNetCloud.Core.Grpc.Lifecycle.HealthStatus status)
+        DotNetCloud.Core.Grpc.Lifecycle.HealthStatus status,
+        TimeSpan? responseDelay = null)
     {
         var port = FindFreeLoopbackPort();
         var endpoint = ModuleEndpoint.Tcp(port);
@@ -224,7 +272,7 @@ public class ProcessSupervisorHealthTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel => ModuleGrpcEndpointBinding.Bind(kestrel, endpoint));
         builder.Services.AddGrpc();
-        builder.Services.AddSingleton(new StubLifecycleService(status));
+        builder.Services.AddSingleton(new StubLifecycleService(status, responseDelay ?? TimeSpan.Zero));
 
         var app = builder.Build();
         app.MapGrpcService<StubLifecycleService>();
@@ -262,7 +310,7 @@ public class ProcessSupervisorHealthTests
         await task;
     }
 
-    private ProcessSupervisor CreateSupervisor(SupervisorLogCapture log)
+    private ProcessSupervisor CreateSupervisor(SupervisorLogCapture log, TimeSpan? healthCheckTimeout = null)
     {
         var options = new ProcessSupervisorOptions
         {
@@ -270,6 +318,7 @@ public class ProcessSupervisorHealthTests
             // No startup grace so a single probe exercises the health decision.
             StartupGracePeriod = TimeSpan.Zero,
             UnhealthyThreshold = 3,
+            HealthCheckTimeout = healthCheckTimeout ?? TimeSpan.FromSeconds(5),
         };
 
         var optionsAccessor = Options.Create(options);
@@ -312,12 +361,27 @@ public class ProcessSupervisorHealthTests
         return provider.GetRequiredService<IServiceScopeFactory>();
     }
 
-    private sealed class StubLifecycleService(DotNetCloud.Core.Grpc.Lifecycle.HealthStatus status)
-        : ModuleLifecycle.ModuleLifecycleBase
+    private sealed class StubLifecycleService(
+        DotNetCloud.Core.Grpc.Lifecycle.HealthStatus status,
+        TimeSpan responseDelay) : ModuleLifecycle.ModuleLifecycleBase
     {
-        public override Task<HealthCheckResponse> HealthCheck(
-            HealthCheckRequest request, ServerCallContext context) =>
-            Task.FromResult(new HealthCheckResponse { Status = status });
+        public override async Task<HealthCheckResponse> HealthCheck(
+            HealthCheckRequest request, ServerCallContext context)
+        {
+            if (responseDelay > TimeSpan.Zero)
+            {
+                try
+                {
+                    await Task.Delay(responseDelay, context.CancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The client's deadline cancelled the call; the response is never delivered.
+                }
+            }
+
+            return new HealthCheckResponse { Status = status };
+        }
     }
 
     /// <summary>Captures the supervisor's own log lines.</summary>
