@@ -2,12 +2,14 @@ using System.Text.Json;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.AI.Data;
 using DotNetCloud.Modules.AI.Data.Services;
 using DotNetCloud.Modules.AI.Data.Services.Tools;
 using DotNetCloud.Modules.AI.Models;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -123,6 +125,105 @@ public class AiAdminToolsTests
         Assert.IsTrue(refused.IsError);
         StringAssert.Contains(refused.Content, "At most 3");
         Assert.AreEqual(AdminOperationLimits.MaxOperationsPerMessage, calls);
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_InvalidOperation_DoesNotConsumeBudget()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DncAdminOperationResult(true, "Succeeded", "ok", null));
+        var budget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage);
+        var tool = CreateModuleTool();
+        var context = Context(budget: budget);
+
+        var missing = await tool.ExecuteAsync(context, Parse("""{}"""));
+        var bareKey = await tool.ExecuteAsync(context, Parse("""{"status":"status"}"""));
+
+        Assert.IsTrue(missing.IsError);
+        Assert.IsTrue(bareKey.IsError);
+        Assert.AreEqual(0, budget.Used, "malformed calls must not use up the operation budget");
+
+        for (var i = 0; i < AdminOperationLimits.MaxOperationsPerMessage; i++)
+        {
+            var allowed = await tool.ExecuteAsync(context, Parse("""{"operation":"module.list"}"""));
+            Assert.IsFalse(allowed.IsError);
+        }
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_MissingOperation_NamesArgumentAndAllowedOperations()
+    {
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{}"""));
+
+        Assert.IsTrue(result.IsError);
+        StringAssert.Contains(result.Content, "\"operation\"");
+        StringAssert.Contains(result.Content, "module.list");
+        StringAssert.Contains(result.Content, "admin.cli.help");
+    }
+
+    [TestMethod]
+    public async Task AdminSystemTool_BareOperationKey_ResolvesOperation()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DncAdminOperationResult(true, "Succeeded", "Healthy", null));
+        var tool = new AiAdminSystemTool(
+            _api.Object,
+            _confirmations.Object,
+            NullLogger<AiAdminSystemTool>.Instance);
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"status":"status"}"""));
+
+        Assert.IsFalse(result.IsError);
+        _api.Verify(
+            a => a.ExecuteAdminOperationAsync(
+                It.Is<DncAdminOperationRequest>(r => r.Operation == AdminOperationNames.Status),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task AdminHelpTool_DoesNotConsumeBudget()
+    {
+        var budget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage);
+        var tool = new AdminCliHelpTool(_api.Object, NullLogger<AdminCliHelpTool>.Instance);
+
+        var result = await tool.ExecuteAsync(Context(budget: budget), Parse("""{}"""));
+
+        Assert.IsFalse(result.IsError);
+        Assert.AreEqual(0, budget.Used);
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_CapabilityNotGrantedRpc_ReturnsCapabilityMessage()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RpcException(
+                new Status(
+                    StatusCode.PermissionDenied,
+                    "[CAP_NOT_GRANTED] Capability 'IAdminOperations' is not granted for module 'dotnetcloud.ai'."),
+                new Metadata { { "error-code", ErrorCodes.CapabilityNotGranted } }));
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
+
+        Assert.IsTrue(result.IsError);
+        Assert.AreEqual(AiAdminToolDefinitions.CapabilityNotGrantedMessage, result.Content);
+        StringAssert.Contains(result.Content, "IAdminOperations");
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_PermissionDeniedWithoutCapabilityCode_RequiresAdminRole()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RpcException(new Status(StatusCode.PermissionDenied, "Administrator role is required.")));
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
+
+        Assert.IsTrue(result.IsError);
+        StringAssert.Contains(result.Content, "Administrator role");
     }
 
     [TestMethod]

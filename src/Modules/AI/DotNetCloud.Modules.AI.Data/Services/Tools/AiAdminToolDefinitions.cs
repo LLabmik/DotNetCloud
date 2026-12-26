@@ -13,7 +13,9 @@ internal static class AiAdminToolDefinitions
 
     /// <summary>Message shown when the core does not grant IAdminOperations to the module.</summary>
     public const string CapabilityNotGrantedMessage =
-        "The assistant has not been granted the IAdminOperations capability.";
+        "The assistant has not been granted the `IAdminOperations` capability. An administrator must "
+        + "grant `IAdminOperations` to dotnetcloud.ai in Admin → Modules → AI Assistant → Capabilities "
+        + "(Grant capability), then try again.";
 
     /// <summary>Message shown when an operation is refused by the allowlist or role check.</summary>
     public const string OperationRefusedMessage =
@@ -26,7 +28,23 @@ internal static class AiAdminToolDefinitions
 
     /// <summary>Message shown when one user message reached the operation limit.</summary>
     public static readonly string BudgetExceededMessage =
-        $"At most {AdminOperationLimits.MaxOperationsPerMessage} administration operations are allowed per user message.";
+        $"At most {AdminOperationLimits.MaxOperationsPerMessage} administration operations are allowed per user message. "
+        + "Do not call the admin.* tools again in this message — answer the user with the results you already have.";
+
+    /// <summary>
+    /// Builds the message for a missing or unrecognised <c>operation</c> argument: names the argument,
+    /// the operations the group allows and a concrete example call.
+    /// </summary>
+    /// <param name="group">The operation group the tool serves.</param>
+    /// <returns>An error text the model can act on.</returns>
+    public static string InvalidOperationMessage(string group)
+    {
+        var operations = AdminOperationCatalog.GetGroup(group);
+        var names = string.Join(", ", operations.Select(op => op.Name));
+        var example = operations.Count > 0 ? operations[0].Name : "status";
+        return $"The {GroupToolName(group)} tool requires an \"operation\" argument — for example "
+            + $"{{\"operation\":\"{example}\"}}. Allowed: {names}. Call admin.cli.help for the full list.";
+    }
 
     /// <summary>Tool name of the administration discovery tool.</summary>
     public const string HelpToolName = "admin.cli.help";

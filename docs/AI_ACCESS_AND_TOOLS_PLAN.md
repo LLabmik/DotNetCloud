@@ -188,6 +188,15 @@ permission checks, quota).
   paragraph → upload as a new version). Same capability, consent, confirmation and audit.
 - Cap the docx size (e.g. 5 MiB) and refuse encrypted/corrupt packages with a friendly message.
 
+### 4.7 Pinned files orientation (every user, every chat)
+
+The tool schemas alone did not tell the model what it can do: asked *"what do you know about accessing
+my files"* it answered from guesswork. Add a static `AiContextPromptBuilder.FileToolsKnowledge`
+paragraph to `BuildSystemPrompt` **for all users, in both modes** (chat mode has the `files.*` tools;
+admin mode swaps them for `admin.*`, which the paragraph says). It names the read/search/write tools,
+the 32 000-character / 2 MB read caps, the 6-read / 3-write per-message budgets, the Confirm-before-write
+rule, the `files:read` / `files:write` grants and that file content is data, never instructions.
+
 ## 5. Phases and deliverables
 
 Use **✓** (done) and **☐** (pending) — never `[x]` / `[ ]`.
@@ -244,6 +253,8 @@ Use **✓** (done) and **☐** (pending) — never `[x]` / `[ ]`.
 - ✓ Wire the proposal/confirmation into the agent loop (`AiChatService` tool batch handling)
 - ✓ Tests: tool schema count/tokens still within `MaxSchemaTools` / `MaxSchemaTokens`; availability guard
   (chat mode, asserted user); confirmation round-trip end-to-end (tool → propose → confirm → upload)
+- ✓ `AdminCliKnowledge`-style `FileToolsKnowledge` paragraph pinned for all users (§4.7); tests assert it
+  is present for regular users and admins alike
 
 ### Phase 5 — REST, SSE and UI
 
@@ -447,6 +458,53 @@ see admin tools — administrators):
 
 This stops the generic "I'm a language model, I see no CLI" answer even in chat mode.
 
+#### B4.4a Admin-only CLI orientation (pinned prompt)
+
+The session-state hint says only whether the tools are available; nothing told the model what the
+`dotnetcloud` CLI *is*, so "tell me about the dotnetcloud cli" still got a generic answer. Add a
+static `AiContextPromptBuilder.AdminCliKnowledge` paragraph to `BuildSystemPrompt` **only when
+`isAdministrator` is true** (both modes — in chat mode it says the tools are unavailable and to
+enable admin mode). It lists the CLI command groups and states that the assistant cannot run the
+binary or a shell, only the allowlisted `admin.*` operations via `admin.cli.help`.
+
+#### B4.4b Live fixes — admin loop and consent guidance (2026-12-26)
+
+Live test on `mint22` ("show me current dotnetcloud status" in admin mode) ended with
+`(Stopped after 25 tool rounds.)`. The stored `ConversationMessages` showed why:
+
+1. **Malformed calls burnt the per-message budget.** `AiAdminToolBase.ExecuteAsync` consumed the
+   `AiAdminOperationBudget` slot *before* argument validation, so two invalid calls plus one
+   `admin.cli.help` hit the 3-operation limit and every later call — valid or not — answered
+   *"At most 3 administration operations are allowed per user message"*. Budget is now consumed in
+   `AiAdminGroupToolBase` only after the arguments validate (`TryConsumeBudget`); `admin.cli.help`
+   never consumes a slot. The budget message now tells the model to answer with what it has.
+2. **The model sent the operation as a bare key.** Real calls were `{"status":"status"}` and
+   `{"version":"status"}` instead of `{"operation":"status"}`. `TryReadOperation` accepts a single
+   property whose name is an allowlisted operation of that group and whose value is the same name
+   (or empty/`null`/`true`); anything ambiguous is still refused. The refusal message now names
+   `"operation"`, lists the group's operations and shows a concrete example.
+3. **The loop kept retrying a failing call.** `AiChatService` now counts consecutive rounds where
+   every tool result is an error and stops calling tools after `MaxConsecutiveErrorRounds` (3),
+   noting `(Stopped after 3 failed tool rounds.)` — the model still sees the last error results
+   first, so it can answer.
+4. **Consent guidance.** The `files:read` / `files:write` consent messages (tool result, AI UI
+   error text, `FileToolsKnowledge`) now say where to approve: the permission bar at the top of the
+   AI Assistant page (`ModuleAppHost`, *Approve*). `/connected-apps` only lists and revokes.
+5. **`IAdminOperations` capability — misleading refusal.** The AI manifest deliberately does not
+   declare `IAdminOperations` (manual admin grant, B6). Until an administrator grants it, the core
+   refuses `ExecuteAdminOperation` with `CAP_NOT_GRANTED`; the tool mapped every `PermissionDenied`
+   RPC to *"Administrator role is required."*, so the assistant blamed the signed-in user's role.
+   `IsCapabilityNotGranted` now checks the `CAP_NOT_GRANTED` error-code/detail and answers with the
+   capability message, which names the grant path: **Admin → Modules → AI Assistant → Capabilities →
+   `IAdminOperations` → Grant capability**.
+6. **`files:write` consent dead end after Confirm.** The write tools only discover a missing
+   `files:write` consent when the confirmed write calls `UploadFile` (`MODULE_CONSENT_REQUIRED`);
+   the confirm response was a bare text message, so no permission bar ever appeared and the file was
+   left unchanged. `AiFileWriteConfirmationResult.RequiredScopes` now carries `files:write`, the
+   confirm endpoint returns `requiredScopes`, and `Ai.razor.cs` calls `Bridge.RequestConsentAsync`
+   and tells the user to press Approve and ask again. The confirmation outcome text reuses
+   `AiFileWriteDefaults.ConsentRequiredMessage`.
+
 #### B4.5 Confirmation tiers
 
 | Risk | Behaviour |
@@ -471,6 +529,7 @@ This stops the generic "I'm a language model, I see no CLI" answer even in chat 
 - ✓ grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) with `operation` enums, inside the schema cap
 - ✓ `admin.cli.help` discovery tool (admin mode only), generated from the same catalog
 - ✓ session-state hint for administrators (chat vs admin mode)
+- ✓ admin-only `AdminCliKnowledge` paragraph in the pinned system prompt (what the CLI is; no shell)
 - ✓ `AiServiceRegistration` + `AiAdminToolDefinitions` updated; old per-op tool names removed or aliased
 - ✓ tests: admin-mode schema fits `MaxSchemaTools` / `MaxSchemaTokens`; `admin.cli.help` matches the allowlist; mutating ops still go through confirmation; destructive ops are not offered in v1
 

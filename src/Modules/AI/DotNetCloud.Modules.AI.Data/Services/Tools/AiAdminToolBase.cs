@@ -2,6 +2,7 @@ using System.Text.Json;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
 using Grpc.Core;
@@ -58,12 +59,6 @@ internal abstract class AiAdminToolBase : IAiTool
             return Error(AiAdminToolDefinitions.AdminRequiredMessage);
         }
 
-        var budget = context.AdminBudget ?? new AiAdminOperationBudget();
-        if (!budget.TryConsume())
-        {
-            return Error(AiAdminToolDefinitions.BudgetExceededMessage);
-        }
-
         try
         {
             return await ExecuteCoreAsync(context, arguments, cancellationToken);
@@ -80,6 +75,18 @@ internal abstract class AiAdminToolBase : IAiTool
                 ex.GetType().Name);
             return Error("The administration operation could not be completed.");
         }
+    }
+
+    /// <summary>
+    /// Consumes one administration-operation slot for the current user message. It is called only
+    /// after the arguments validate, so a malformed call never uses up the budget.
+    /// </summary>
+    /// <param name="context">The tool context carrying the per-message budget.</param>
+    /// <returns><see langword="null"/> when a slot was available; otherwise the refusal result.</returns>
+    protected static AiToolResult? TryConsumeBudget(AiToolExecutionContext context)
+    {
+        var budget = context.AdminBudget ?? new AiAdminOperationBudget();
+        return budget.TryConsume() ? null : Error(AiAdminToolDefinitions.BudgetExceededMessage);
     }
 
     /// <summary>Runs the tool-specific action.</summary>
@@ -209,14 +216,34 @@ internal abstract class AiAdminToolBase : IAiTool
         }
         catch (RpcException ex)
         {
+            if (IsCapabilityNotGranted(ex))
+            {
+                return Error(AiAdminToolDefinitions.CapabilityNotGrantedMessage);
+            }
+
             return Error(ex.StatusCode switch
             {
-                StatusCode.PermissionDenied => "Administrator role is required.",
-                StatusCode.Unauthenticated => "Administrator role is required.",
+                StatusCode.PermissionDenied or StatusCode.Unauthenticated => "Administrator role is required.",
                 _ => "The administration operation could not be completed."
             });
         }
     }
+
+    /// <summary>
+    /// Whether the core refused the RPC because the module lacks the <c>IAdminOperations</c>
+    /// capability (rather than because the acting user is not an administrator).
+    /// </summary>
+    /// <param name="exception">The refused RPC.</param>
+    /// <returns><see langword="true"/> when the capability is not granted.</returns>
+    private static bool IsCapabilityNotGranted(RpcException exception)
+        => exception.StatusCode == StatusCode.PermissionDenied
+            && (string.Equals(
+                    exception.Trailers?.GetValue("error-code"),
+                    ErrorCodes.CapabilityNotGranted,
+                    StringComparison.Ordinal)
+                || (exception.Status.Detail?.Contains(
+                    ErrorCodes.CapabilityNotGranted,
+                    StringComparison.Ordinal) ?? false));
 
     /// <summary>Creates an error result.</summary>
     protected static AiToolResult Error(string message) => new()
@@ -251,6 +278,70 @@ internal abstract class AiAdminGroupToolBase : AiAdminToolBase
     /// <summary>Whether the tool's JSON schema carries an <c>operation</c> argument.</summary>
     protected virtual bool HasOperationArgument => true;
 
+    /// <summary>
+    /// Reads the <c>operation</c> argument. Weaker tool-calling models sometimes send the
+    /// operation as a bare key instead (for example <c>{"status":"status"}</c>), so a single
+    /// property whose name is an allowlisted operation of this group and whose value is the same
+    /// name (or empty, <c>null</c> or <c>true</c>) is accepted as the operation.
+    /// </summary>
+    /// <param name="arguments">The tool-call arguments.</param>
+    /// <param name="operation">The resolved operation name.</param>
+    /// <returns><see langword="true"/> when an operation was resolved.</returns>
+    private bool TryReadOperation(JsonElement arguments, out string operation)
+    {
+        operation = string.Empty;
+        if (TryReadRequiredString(arguments, "operation", out var declared))
+        {
+            operation = declared;
+            return true;
+        }
+
+        if (arguments.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        string? candidate = null;
+        foreach (var property in arguments.EnumerateObject())
+        {
+            if (!AdminOperationCatalog.TryGet(property.Name, out var descriptor)
+                || descriptor is null
+                || !string.Equals(descriptor.Group, Group, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var matches = property.Value.ValueKind switch
+            {
+                JsonValueKind.Null => true,
+                JsonValueKind.True => true,
+                JsonValueKind.String => string.IsNullOrWhiteSpace(property.Value.GetString())
+                    || string.Equals(property.Value.GetString(), property.Name, StringComparison.Ordinal),
+                _ => false
+            };
+
+            if (!matches)
+            {
+                continue;
+            }
+
+            if (candidate is not null)
+            {
+                return false; // more than one plausible operation — do not guess
+            }
+
+            candidate = property.Name;
+        }
+
+        if (candidate is null)
+        {
+            return false;
+        }
+
+        operation = candidate;
+        return true;
+    }
+
     /// <summary>The fixed operation for tools whose schema carries no <c>operation</c> argument.</summary>
     protected virtual string DefaultOperation => string.Empty;
 
@@ -263,11 +354,11 @@ internal abstract class AiAdminGroupToolBase : AiAdminToolBase
         AdminOperationDescriptor? descriptor;
         if (HasOperationArgument)
         {
-            if (!TryReadRequiredString(arguments, "operation", out var operation)
+            if (!TryReadOperation(arguments, out var operation)
                 || !AdminOperationCatalog.TryGet(operation, out descriptor)
                 || descriptor is null)
             {
-                return Error("A valid operation argument is required. Call admin.cli.help to list operations.");
+                return Error(AiAdminToolDefinitions.InvalidOperationMessage(Group));
             }
 
             if (!string.Equals(descriptor.Group, Group, StringComparison.Ordinal))
@@ -322,6 +413,11 @@ internal abstract class AiAdminGroupToolBase : AiAdminToolBase
             {
                 return Error("level must be a string.");
             }
+        }
+
+        if (TryConsumeBudget(context) is { } budgetError)
+        {
+            return budgetError;
         }
 
         var request = new AdminOperationRequest

@@ -136,6 +136,9 @@ public sealed record AiFileWriteDecisionDto
 
     /// <summary>Gets a caller-safe error message otherwise.</summary>
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Gets the consent scopes the user must approve before the write can succeed.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
 }
 
 /// <summary>

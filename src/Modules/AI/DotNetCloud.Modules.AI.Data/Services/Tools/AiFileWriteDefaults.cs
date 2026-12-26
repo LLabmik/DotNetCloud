@@ -26,7 +26,8 @@ internal static class AiFileWriteDefaults
     public const int PreviewChars = 200;
 
     public const string ConsentRequiredMessage =
-        "The assistant needs permission to change your files. Ask the user to grant the `files:write` permission for the AI Assistant, then try again.";
+        "The assistant needs permission to change your files (`files:write`). A permission bar appears "
+        + "at the top of the AI Assistant page — ask the user to press Approve on it, then try again.";
 
     public const string CapabilityNotGrantedMessage =
         "The AI Assistant does not have file write access enabled. An administrator must grant the `IFileWriter` capability to `dotnetcloud.ai`.";

@@ -519,7 +519,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
                         await Bridge.RequestConsentAsync(scopes);
                     }
 
-                    _error = "The assistant needs permission to read your files. Grant the requested consent to continue.";
+                    _error = "The assistant is asking for permission — press Approve in the permission bar at the top of this page, then try again.";
                     StateHasChanged();
                 });
                 return;
@@ -747,11 +747,22 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         {
             var result = await Api.ConfirmFileWriteAsync(conversationId, prompt.ToolCallId);
             _fileWritePrompt = null;
-            _fileWriteDecisionNotice = result?.Success == true
-                ? (string.IsNullOrWhiteSpace(result.Output)
-                    ? "File write confirmed and executed."
-                    : result.Output)
-                : DescribeFileWriteDecision(result, "The file write could not be confirmed.");
+            if (result?.RequiredScopes is { Count: > 0 } scopes)
+            {
+                // The write was refused for a missing consent (files:write): ask the shell to
+                // show its permission bar so the user can approve it and try again.
+                await Bridge.RequestConsentAsync([.. scopes]);
+                _fileWriteDecisionNotice = "The assistant needs permission to change your files — "
+                    + "press Approve in the permission bar at the top of this page, then ask again.";
+            }
+            else
+            {
+                _fileWriteDecisionNotice = result?.Success == true
+                    ? (string.IsNullOrWhiteSpace(result.Output)
+                        ? "File write confirmed and executed."
+                        : result.Output)
+                    : DescribeFileWriteDecision(result, "The file write could not be confirmed.");
+            }
         }
         catch (ModuleApiException ex)
         {

@@ -18,7 +18,8 @@ internal static class AiFileToolDefaults
     public const long ReadMaxWholeBytes = 2L * 1024 * 1024;
 
     public const string ConsentRequiredMessage =
-        "The assistant needs permission to read your files. Ask the user to grant the `files:read` permission for the AI Assistant, then try again.";
+        "The assistant needs permission to read your files (`files:read`). A permission bar appears at "
+        + "the top of the AI Assistant page — ask the user to press Approve on it, then try again.";
 
     public const string CapabilityNotGrantedMessage =
         "The AI Assistant does not have file access enabled. An administrator must grant the `IFileDirectory` capability to `dotnetcloud.ai`.";

@@ -119,18 +119,26 @@ public sealed record AiFileWriteConfirmationProposal(
 /// <param name="NodeId">The written node id when the confirmed write succeeded.</param>
 /// <param name="Output">A short summary of the executed write, when successful.</param>
 /// <param name="ErrorMessage">Caller-safe error message otherwise.</param>
+/// <param name="RequiredScopes">
+/// Consent scopes the user must approve before the write can succeed, when the failure was a
+/// missing consent (for example <c>files:write</c>).
+/// </param>
 public sealed record AiFileWriteConfirmationResult(
     bool Success,
     string Status,
     string? NodeId,
     string? Output,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    IReadOnlyList<string>? RequiredScopes = null)
 {
     /// <summary>Whether the request was forbidden (owner mismatch or mode mismatch).</summary>
     public bool IsForbidden => string.Equals(Status, "forbidden", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether the proposal was not found.</summary>
     public bool IsNotFound => string.Equals(Status, "not_found", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the user must approve a consent scope before the write can succeed.</summary>
+    public bool ConsentRequired => RequiredScopes is { Count: > 0 };
 }
 
 /// <summary>

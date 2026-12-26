@@ -318,6 +318,43 @@ public class AiAdminGroupedToolsTests
     }
 
     [TestMethod]
+    public void SystemPrompt_Administrator_IncludesAdminCliKnowledge()
+    {
+        var conversation = new DotNetCloud.Modules.AI.Models.Conversation
+        {
+            Id = Guid.CreateVersion7(),
+            OwnerId = _caller.UserId,
+            Title = "Chat",
+            Model = "test-model",
+            Mode = ConversationModes.Chat
+        };
+
+        var prompt = AiContextPromptBuilder.BuildSystemPrompt(conversation, isAdministrator: true);
+
+        StringAssert.Contains(prompt, AiContextPromptBuilder.AdminCliKnowledge);
+        StringAssert.Contains(prompt, "dotnetcloud");
+        StringAssert.Contains(prompt, "admin.cli.help");
+    }
+
+    [TestMethod]
+    public void SystemPrompt_NonAdministrator_OmitsAdminCliKnowledge()
+    {
+        var conversation = new DotNetCloud.Modules.AI.Models.Conversation
+        {
+            Id = Guid.CreateVersion7(),
+            OwnerId = _caller.UserId,
+            Title = "Chat",
+            Model = "test-model",
+            Mode = ConversationModes.Chat
+        };
+
+        var prompt = AiContextPromptBuilder.BuildSystemPrompt(conversation);
+
+        Assert.IsFalse(prompt.Contains("DOTNETCLOUD ADMIN CLI", StringComparison.Ordinal));
+        Assert.IsFalse(prompt.Contains("admin.cli.help", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public void AdminModeToolSurface_FitsSchemaCap()
     {
         var settings = new Mock<IAiSettingsProvider>();
