@@ -210,8 +210,6 @@ public class AiChatServiceTests
     [TestMethod]
     public async Task SendMessage_OversizedNewestMessage_IsTruncatedToTokenBudget()
     {
-        SetupContextBudget(contextWindow: 300, outputReserve: 0, safetyMargin: 0, highWater: 200);
-
         LlmRequest? captured = null;
         _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
             .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
@@ -223,6 +221,13 @@ public class AiChatServiceTests
             });
 
         var conversation = await _service.CreateConversationAsync(_caller, "Budget", null);
+        var systemTokens = AiTokenEstimator.EstimateTokens(
+            AiContextPromptBuilder.BuildSystemPrompt(conversation));
+        SetupContextBudget(
+            contextWindow: systemTokens + 300,
+            outputReserve: 0,
+            safetyMargin: 0,
+            highWater: systemTokens + 200);
         var oversized = new string('a', 2000);
 
         await _service.SendMessageAsync(_caller, conversation.Id, oversized);
@@ -240,8 +245,6 @@ public class AiChatServiceTests
     [TestMethod]
     public async Task SendMessage_LongHistory_SelectsNewestMessagesThatFitTheTokenBudget()
     {
-        SetupContextBudget(contextWindow: 300, outputReserve: 0, safetyMargin: 0, highWater: 100);
-
         LlmRequest? captured = null;
         _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
             .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
@@ -253,6 +256,13 @@ public class AiChatServiceTests
             });
 
         var conversation = await _service.CreateConversationAsync(_caller, "History", null);
+        var systemTokens = AiTokenEstimator.EstimateTokens(
+            AiContextPromptBuilder.BuildSystemPrompt(conversation));
+        SetupContextBudget(
+            contextWindow: systemTokens + 300,
+            outputReserve: 0,
+            safetyMargin: 0,
+            highWater: systemTokens + 100);
         var oldest = new string('a', 380); // ~100 tokens
         var newer = new string('b', 190);  // ~50 tokens
         _db.ConversationMessages.Add(new ConversationMessage

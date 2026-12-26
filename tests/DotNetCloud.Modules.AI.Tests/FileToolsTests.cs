@@ -540,6 +540,37 @@ public class FileToolsTests
     }
 
     [TestMethod]
+    public void SystemPrompt_RegularUser_IncludesFileToolsKnowledge()
+    {
+        var prompt = AiContextPromptBuilder.BuildSystemPrompt(
+            new DotNetCloud.Modules.AI.Models.Conversation
+            {
+                Id = Guid.CreateVersion7(),
+                Title = "Test",
+                Model = "gpt-4o"
+            });
+
+        StringAssert.Contains(prompt, AiContextPromptBuilder.FileToolsKnowledge);
+        StringAssert.Contains(prompt, "files.read_document");
+        Assert.IsFalse(prompt.Contains("DOTNETCLOUD ADMIN CLI", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void SystemPrompt_Administrator_IncludesFileToolsKnowledge()
+    {
+        var prompt = AiContextPromptBuilder.BuildSystemPrompt(
+            new DotNetCloud.Modules.AI.Models.Conversation
+            {
+                Id = Guid.CreateVersion7(),
+                Title = "Test",
+                Model = "gpt-4o"
+            },
+            isAdministrator: true);
+
+        StringAssert.Contains(prompt, AiContextPromptBuilder.FileToolsKnowledge);
+    }
+
+    [TestMethod]
     public void AiFileText_Decode_HandlesUtf8BomAndLatin1Fallback()
     {
         var bom = new byte[] { 0xEF, 0xBB, 0xBF, (byte)'h', (byte)'i' };
