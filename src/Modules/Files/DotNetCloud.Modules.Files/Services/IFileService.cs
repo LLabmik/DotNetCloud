@@ -21,6 +21,11 @@ public interface IFileService
     /// Lists the nodes visible to the caller for a scope: <c>own</c>, <c>shared</c> (user, team and
     /// group shares, folder inheritance, non-expired) or <c>visible</c> (own plus shared).
     /// </summary>
+    /// <remarks>
+    /// <c>shared</c> at the root lists the roots of shared subtrees and <c>shared</c> with a
+    /// <c>parentId</c> browses inside an accessible shared folder; a folder the caller owns is
+    /// rejected under <c>shared</c> (use <c>own</c> or <c>visible</c>).
+    /// </remarks>
     Task<PagedResult<FileNodeDto>> ListVisibleAsync(
         CallerContext caller,
         Guid? parentId,

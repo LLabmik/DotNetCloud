@@ -112,7 +112,7 @@ Settings are located in the AI module's host configuration file:
 | `AI:ApiBaseUrl` | (per provider) | API endpoint for cloud providers. Change for compatible proxies. |
 | `AI:ApiKey` | (empty) | API key for OpenAI or Anthropic. Not required for Ollama. Stored encrypted in the database when set via the admin UI. |
 | `AI:OrganizationId` | (empty) | Optional OpenAI organization ID for billing |
-| `AI:DefaultModel` | `gpt-oss:20b` | Default model for new conversations when the user doesn't specify one |
+| `AI:DefaultModel` | `gemma4:12b` | Default model for new conversations when the user doesn't specify one |
 | `AI:MaxTokens` | `0` (provider default) | Max tokens per response. `0` uses the provider's default limit. |
 | `AI:RequestTimeoutSeconds` | `300` (5 min) | HTTP timeout for LLM requests. Increase for large models or long prompts. |
 | `AI:Context:ContextWindowTokens` | `65536` | Context window in tokens. Must match the Ollama window; also read as module setting `ContextWindowTokens`. |

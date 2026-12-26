@@ -468,6 +468,24 @@ internal sealed class FileService : IFileService
                 return EmptyVisiblePage(safePage, safePageSize);
             }
 
+            if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Shared)
+            {
+                // 'shared' lists the shared subtrees the caller can reach. Browsing a folder the
+                // caller owns under it would silently return own children, so reject it and let
+                // the caller use 'own' or 'visible' instead.
+                var ownedByCaller = await _db.FileNodes
+                    .AsNoTracking()
+                    .AnyAsync(
+                        n => n.Id == folderId && n.OwnerId == caller.UserId && !n.IsDeleted,
+                        cancellationToken);
+                if (ownedByCaller)
+                {
+                    throw new Core.Errors.ValidationException(
+                        "scope",
+                        "'shared' scope cannot browse a folder you own; use 'own' or 'visible'.");
+                }
+            }
+
             var childrenQuery = _db.FileNodes
                 .AsNoTrackingWithIdentityResolution()
                 .Include(n => n.Tags)
@@ -2141,7 +2159,10 @@ internal sealed class FileService : IFileService
             ? root
             : root + Path.DirectorySeparatorChar;
 
-        if (!combined.Equals(root, StringComparison.Ordinal) && !combined.StartsWith(rootPrefix, StringComparison.Ordinal))
+        // IndexOf on the full path, not StartsWith: the containment check must run on the same
+        // resolved variable the filesystem call uses.
+        if (!string.Equals(combined, root, StringComparison.Ordinal)
+            && combined.IndexOf(rootPrefix, StringComparison.Ordinal) != 0)
         {
             throw new Core.Errors.ValidationException("RelativePath", "Mounted path escapes the configured shared-folder root.");
         }

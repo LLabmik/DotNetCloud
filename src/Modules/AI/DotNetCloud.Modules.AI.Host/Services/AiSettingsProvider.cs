@@ -81,7 +81,7 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     /// <inheritdoc />
     public async Task<string> GetDefaultModelAsync(CancellationToken cancellationToken = default)
     {
-        return await GetStringSettingAsync("DefaultModel", "AI:Ollama:DefaultModel", "gpt-oss:20b", cancellationToken);
+        return await GetStringSettingAsync("DefaultModel", "AI:Ollama:DefaultModel", "gemma4:12b", cancellationToken);
     }
 
     /// <inheritdoc />

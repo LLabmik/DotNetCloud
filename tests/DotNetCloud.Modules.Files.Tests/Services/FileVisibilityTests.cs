@@ -103,6 +103,32 @@ public class FileVisibilityTests
     }
 
     [TestMethod]
+    public async Task ListVisibleAsync_SharedScope_WithOwnFolder_IsRejected()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var folder = await AddNodeAsync(db, ownerId, "own-folder", FileNodeType.Folder);
+        await AddNodeAsync(db, ownerId, "child.txt", FileNodeType.File, folder);
+
+        await Assert.ThrowsExactlyAsync<DotNetCloud.Core.Errors.ValidationException>(() =>
+            CreateService(db).ListVisibleAsync(UserCaller(ownerId), folder.Id, "shared", 1, 100));
+    }
+
+    [TestMethod]
+    public async Task ListVisibleAsync_VisibleScope_WithOwnFolder_ReturnsChildren()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var folder = await AddNodeAsync(db, ownerId, "own-folder", FileNodeType.Folder);
+        var child = await AddNodeAsync(db, ownerId, "child.txt", FileNodeType.File, folder);
+
+        var page = await CreateService(db).ListVisibleAsync(UserCaller(ownerId), folder.Id, "visible", 1, 100);
+
+        Assert.AreEqual(1, page.TotalCount);
+        Assert.AreEqual(child.Id, page.Items.Single().Id);
+    }
+
+    [TestMethod]
     public async Task ListVisibleAsync_SharedScope_DirectUserShare_IsVisibleToShareeOnly()
     {
         using var db = CreateContext();

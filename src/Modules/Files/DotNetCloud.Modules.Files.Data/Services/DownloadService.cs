@@ -412,7 +412,10 @@ internal sealed class DownloadService : IDownloadService
             ? root
             : root + Path.DirectorySeparatorChar;
 
-        if (!combined.Equals(root, StringComparison.Ordinal) && !combined.StartsWith(rootPrefix, StringComparison.Ordinal))
+        // IndexOf on the full path, not StartsWith: the containment check must run on the same
+        // resolved variable the filesystem call uses.
+        if (!string.Equals(combined, root, StringComparison.Ordinal)
+            && combined.IndexOf(rootPrefix, StringComparison.Ordinal) != 0)
         {
             throw new Core.Errors.ValidationException("RelativePath", "Mounted path escapes the configured shared-folder root.");
         }

@@ -28,9 +28,13 @@ Use ☐ / ✓ to track the implementation (see §6 for the suggested order).
   client attaches the ambient user assertion and routes `UpdateModuleFile` through the error pipeline.
 - ✓ Most §5 nits implemented; ☐ items left: dead `AdminOperationOutputGuard.Tail`, and malformed
   `parentId` handling outside the REST upload path.
-- ☐ **Pre-existing issues surfaced** (separate follow-up per §6 row 11): media-folder authorization,
-  `CreateFolder` path, `MoveNode`/`RenameNode` delegation, `ListVisibleAsync` parent-scope semantics,
-  `StartsWith` containment guards.
+- ✓ **Pre-existing issues surfaced** fixed: media-folder authorization (`ScanMediaFolders` checks
+  `IsEnabled` + group grants via `IShareAccessMembershipResolver`), `CreateFolder` delegates to
+  `IFileService` (path/uniqueness/sync/events), `MoveNode`/`RenameNode` delegate to `IFileService`
+  (descendant `MaterializedPath` rewritten), `ListVisibleAsync` rejects `shared` scope on an owned
+  folder, and `StartsWith` path guards replaced with `IndexOf` in `FileService`, `DownloadService`
+  and `DefaultUserContentStore`. Regression tests added in `FilesGrpcServiceSecurityTests` and
+  `FileVisibilityTests`.
 - ✓ `dotnet build DotNetCloud.CI.slnf`, the AI/Files/Core/SDK test suites pass. ☐ Live admin chat
   flow (plan D6) and the Part A warm-reload measurement are still pending — no live run was done.
 
@@ -329,18 +333,18 @@ Implements Parts B–D of `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`:
 
 ### Pre-existing issues surfaced (not introduced by this branch, but the branch widens their reach)
 
-- **`FilesGrpcService.ScanMediaFolders`** loads `AdminSharedFolders` by id with no `IsEnabled`/grant
-  check for the acting user (`FilesGrpcService.cs:2272-2365`) — a media source can point at an
-  unauthorized admin folder and enumerate it.
-- **`FilesGrpcService.CreateFolder`** builds `MaterializedPath` as `{parent.MaterializedPath}/{parent.Id}`
-  (double parent) and bypasses uniqueness/sync-sequence/events (`:124-162`).
-- **`FilesGrpcService.MoveNode`/`RenameNode`** re-implement instead of delegating to `IFileService`;
-  descendants keep stale `MaterializedPath` so moving out of a shared folder doesn't revoke inherited
-  access (`:695-806`).
-- `FileService.ListVisibleAsync` for `shared`/`visible` with a `parentId` owned by the caller returns
-  own children (scope only affects root listings) — document or reject.
-- `FileService`/`DownloadService` path checks use `StartsWith` as a containment guard (security rule
-  requires `IndexOf`/`string.Equals`).
+- ✓ **`FilesGrpcService.ScanMediaFolders`** now authorizes a `SharedMount` source against the
+  folder's `IsEnabled` flag and the acting user's group grants (fail closed when the resolver is
+  missing or the user has no matching group).
+- ✓ **`FilesGrpcService.CreateFolder`** delegates to `IFileService.CreateFolderAsync`; the fallback
+  builds `MaterializedPath` from the parent's own path (no double parent) and rejects a duplicate
+  sibling name.
+- ✓ **`FilesGrpcService.MoveNode`/`RenameNode`** delegate to `IFileService.MoveAsync`/`RenameAsync`;
+  the fallback rewrites descendant `MaterializedPath` values on a subtree move.
+- ✓ **`FileService.ListVisibleAsync`** rejects `shared` scope with a `parentId` the caller owns
+  (`ValidationException`); documented on `IFileService`.
+- ✓ **`FileService`/`DownloadService`** (and `DefaultUserContentStore`) path containment checks use
+  `IndexOf` on the resolved full path instead of `StartsWith`.
 
 ---
 

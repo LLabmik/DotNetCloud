@@ -87,6 +87,16 @@ public class AiSettingsProviderTests
     }
 
     [TestMethod]
+    public async Task GetDefaultModel_NoSetting_ReturnsGemma4()
+    {
+        var provider = CreateProvider(new InMemoryDncModuleApi());
+
+        var value = await provider.GetDefaultModelAsync();
+
+        Assert.AreEqual("gemma4:12b", value);
+    }
+
+    [TestMethod]
     public async Task GetContextWindowTokens_EmptyConfigurationValue_ReturnsDefault()
     {
         var provider = CreateProvider(new InMemoryDncModuleApi(), new Dictionary<string, string?>
