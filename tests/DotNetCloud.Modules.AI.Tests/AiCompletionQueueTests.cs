@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DotNetCloud.Core.AI;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Data.Services;
 using DotNetCloud.Modules.AI.Services;
 
@@ -323,6 +324,53 @@ public class AiCompletionQueueTests
         release.TrySetResult();
         await DrainAsync(e1);
     }
+    [TestMethod]
+    public async Task EnqueueStreaming_RunsUnderTheEnqueuingAssertion()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+        var observed = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        AiQueuedStream entry;
+        using (ModuleUserAssertionContext.Set("assertion-A"))
+        {
+            entry = queue.EnqueueStreaming(
+                ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+        }
+
+        // The request's flow has moved on; queued work must still see its assertion.
+        Assert.IsNull(ModuleUserAssertionContext.Current);
+
+        await DrainAsync(entry);
+        Assert.AreEqual(
+            "assertion-A",
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [TestMethod]
+    public async Task QueueCreatedInsideAnAssertionFlow_DoesNotLeakItToLaterItems()
+    {
+        AiCompletionQueue queue;
+        using (ModuleUserAssertionContext.Set("request-that-created-the-queue"))
+        {
+            queue = new AiCompletionQueue(TimeSpan.Zero);
+        }
+
+        using (queue)
+        {
+            var observed = new TaskCompletionSource<string?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var entry = queue.EnqueueStreaming(
+                ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+
+            await DrainAsync(entry);
+
+            // An item enqueued with no ambient assertion must run as the module, not under the
+            // stale assertion of whichever request happened to construct the singleton queue.
+            Assert.IsNull(await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────
 
     [TestMethod]
@@ -348,6 +396,16 @@ public class AiCompletionQueueTests
         await DrainAsync(e1);
         await DrainAsync(e2);
         await background.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> CaptureAssertionChunks(
+        TaskCompletionSource<string?> observed,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        observed.TrySetResult(ModuleUserAssertionContext.Current);
+        yield return new LlmResponseChunk { Model = "m", Content = "x", Done = false };
+        yield return new LlmResponseChunk { Model = "m", Content = "", Done = true };
+        await Task.CompletedTask;
     }
 
     private static async IAsyncEnumerable<LlmResponseChunk> GatedChunks(
