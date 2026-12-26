@@ -366,6 +366,7 @@ public sealed class AiChatService : IAiChatService
         var fileWriteConfirmations = new List<AiToolExecutionResult>();
         var assistantPersisted = false;
         var partialContent = string.Empty;
+        var consecutiveErrorRounds = 0;
 
         try
         {
@@ -383,13 +384,19 @@ public sealed class AiChatService : IAiChatService
                     conversation.ContextTokens = response.PromptEvalCount;
 
                 var toolCalls = response.Message.ToolCalls ?? [];
-                if (toolCalls.Count > 0 && round < AiToolDefaults.MaxToolRounds)
+                if (toolCalls.Count > 0
+                    && round < AiToolDefaults.MaxToolRounds
+                    && consecutiveErrorRounds < AiToolDefaults.MaxConsecutiveErrorRounds)
                 {
                     AddToolCallMessage(conversation, response, toolCalls);
                     await _db.SaveChangesAsync(cancellationToken);
 
                     var toolBatch = await ExecuteToolCallsAsync(
                         conversation, toolContext, toolCalls, cancellationToken);
+                    consecutiveErrorRounds = toolBatch.ErrorCount > 0
+                        && toolBatch.ErrorCount == toolBatch.ResultCount
+                            ? consecutiveErrorRounds + 1
+                            : 0;
                     foreach (var scope in toolBatch.RequiredScopes)
                     {
                         requiredScopes.Add(scope);
@@ -407,7 +414,11 @@ public sealed class AiChatService : IAiChatService
                 var content = response.Message.Content;
                 if (toolCalls.Count > 0)
                 {
-                    content = AppendToolRoundLimitNotice(content);
+                    content = AppendNotice(
+                        content,
+                        consecutiveErrorRounds >= AiToolDefaults.MaxConsecutiveErrorRounds
+                            ? ToolFailureLimitNotice
+                            : ToolRoundLimitNotice);
                     response = response with
                     {
                         Message = new LlmMessage("assistant", content) { ToolCalls = toolCalls }
@@ -579,6 +590,7 @@ public sealed class AiChatService : IAiChatService
         int? activePromptEvalCount = null;
         ConversationMessage? lastAssistantMsg = null;
         var currentRoundPersisted = false;
+        var consecutiveErrorRounds = 0;
 
         try
         {
@@ -711,7 +723,9 @@ public sealed class AiChatService : IAiChatService
                 if (activePromptEvalCount.HasValue)
                     conversation.ContextTokens = activePromptEvalCount;
 
-                if (activeToolCalls.Count > 0 && round < AiToolDefaults.MaxToolRounds)
+                if (activeToolCalls.Count > 0
+                    && round < AiToolDefaults.MaxToolRounds
+                    && consecutiveErrorRounds < AiToolDefaults.MaxConsecutiveErrorRounds)
                 {
                     var toolCalls = activeToolCalls.ToList();
                     var toolResponse = new LlmResponse
@@ -742,6 +756,10 @@ public sealed class AiChatService : IAiChatService
 
                     var toolBatch = await ExecuteToolCallsAsync(
                         conversation, toolContext, toolCalls, cancellationToken);
+                    consecutiveErrorRounds = toolBatch.ErrorCount > 0
+                        && toolBatch.ErrorCount == toolBatch.ResultCount
+                            ? consecutiveErrorRounds + 1
+                            : 0;
                     if (toolBatch.RequiredScopes.Count > 0)
                     {
                         yield return new LlmResponseChunk
@@ -807,7 +825,9 @@ public sealed class AiChatService : IAiChatService
                 var notice = string.Empty;
                 if (hitToolLimit)
                 {
-                    notice = ToolRoundLimitNotice;
+                    notice = consecutiveErrorRounds >= AiToolDefaults.MaxConsecutiveErrorRounds
+                        ? ToolFailureLimitNotice
+                        : ToolRoundLimitNotice;
                 }
                 else if (contextLimitExhausted)
                 {
@@ -1144,6 +1164,8 @@ public sealed class AiChatService : IAiChatService
         var requiredScopes = new HashSet<string>(StringComparer.Ordinal);
         var adminConfirmations = new List<AiToolExecutionResult>();
         var fileWriteConfirmations = new List<AiToolExecutionResult>();
+        var resultCount = 0;
+        var errorCount = 0;
         for (var callIndex = 0; callIndex < toolCalls.Count; callIndex++)
         {
             var call = toolCalls[callIndex];
@@ -1177,6 +1199,12 @@ public sealed class AiChatService : IAiChatService
             else
             {
                 result = await _toolExecutor.ExecuteAsync(call, toolContext, cancellationToken);
+            }
+
+            resultCount++;
+            if (result.IsError)
+            {
+                errorCount++;
             }
 
             foreach (var scope in result.RequiredScopes)
@@ -1218,17 +1246,24 @@ public sealed class AiChatService : IAiChatService
             lastResultMessage ?? throw new InvalidOperationException("At least one tool call is required."),
             requiredScopes.ToList(),
             adminConfirmations,
-            fileWriteConfirmations);
+            fileWriteConfirmations,
+            resultCount,
+            errorCount);
     }
 
     private sealed record AiToolExecutionBatch(
         ConversationMessage LastResultMessage,
         IReadOnlyList<string> RequiredScopes,
         IReadOnlyList<AiToolExecutionResult> AdminConfirmations,
-        IReadOnlyList<AiToolExecutionResult> FileWriteConfirmations);
+        IReadOnlyList<AiToolExecutionResult> FileWriteConfirmations,
+        int ResultCount,
+        int ErrorCount);
 
     private static readonly string ToolRoundLimitNotice =
         $"(Stopped after {AiToolDefaults.MaxToolRounds} tool rounds.)";
+
+    private static readonly string ToolFailureLimitNotice =
+        $"(Stopped after {AiToolDefaults.MaxConsecutiveErrorRounds} failed tool rounds.)";
 
     private const string OutputTokenLimitNotice =
         "(The reply reached the output token limit and was cut short.)";
@@ -1238,9 +1273,6 @@ public sealed class AiChatService : IAiChatService
 
     private static string AppendNotice(string? content, string notice)
         => string.IsNullOrWhiteSpace(content) ? notice : content + "\n\n" + notice;
-
-    private static string AppendToolRoundLimitNotice(string? content)
-        => AppendNotice(content, ToolRoundLimitNotice);
 
     private AiToolExecutionContext CreateToolContext(
         CallerContext caller,

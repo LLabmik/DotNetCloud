@@ -14,6 +14,12 @@ public static class AiToolDefaults
     /// <summary>Maximum agent-loop model rounds before tool calling is stopped.</summary>
     public const int MaxToolRounds = 25;
 
+    /// <summary>
+    /// Maximum consecutive rounds in which every tool call failed before the loop stops calling
+    /// tools. The model still gets the round's error results to answer with.
+    /// </summary>
+    public const int MaxConsecutiveErrorRounds = 3;
+
     /// <summary>Maximum tool calls executed from one assistant message.</summary>
     public const int MaxToolCallsPerRound = 8;
 }

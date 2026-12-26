@@ -519,7 +519,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
                         await Bridge.RequestConsentAsync(scopes);
                     }
 
-                    _error = "The assistant needs permission to read your files. Grant the requested consent to continue.";
+                    _error = "The assistant is asking for permission — press Approve in the permission bar at the top of this page, then try again.";
                     StateHasChanged();
                 });
                 return;

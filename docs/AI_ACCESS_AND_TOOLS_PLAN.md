@@ -467,6 +467,30 @@ static `AiContextPromptBuilder.AdminCliKnowledge` paragraph to `BuildSystemPromp
 enable admin mode). It lists the CLI command groups and states that the assistant cannot run the
 binary or a shell, only the allowlisted `admin.*` operations via `admin.cli.help`.
 
+#### B4.4b Live fixes — admin loop and consent guidance (2026-12-26)
+
+Live test on `mint22` ("show me current dotnetcloud status" in admin mode) ended with
+`(Stopped after 25 tool rounds.)`. The stored `ConversationMessages` showed why:
+
+1. **Malformed calls burnt the per-message budget.** `AiAdminToolBase.ExecuteAsync` consumed the
+   `AiAdminOperationBudget` slot *before* argument validation, so two invalid calls plus one
+   `admin.cli.help` hit the 3-operation limit and every later call — valid or not — answered
+   *"At most 3 administration operations are allowed per user message"*. Budget is now consumed in
+   `AiAdminGroupToolBase` only after the arguments validate (`TryConsumeBudget`); `admin.cli.help`
+   never consumes a slot. The budget message now tells the model to answer with what it has.
+2. **The model sent the operation as a bare key.** Real calls were `{"status":"status"}` and
+   `{"version":"status"}` instead of `{"operation":"status"}`. `TryReadOperation` accepts a single
+   property whose name is an allowlisted operation of that group and whose value is the same name
+   (or empty/`null`/`true`); anything ambiguous is still refused. The refusal message now names
+   `"operation"`, lists the group's operations and shows a concrete example.
+3. **The loop kept retrying a failing call.** `AiChatService` now counts consecutive rounds where
+   every tool result is an error and stops calling tools after `MaxConsecutiveErrorRounds` (3),
+   noting `(Stopped after 3 failed tool rounds.)` — the model still sees the last error results
+   first, so it can answer.
+4. **Consent guidance.** The `files:read` / `files:write` consent messages (tool result, AI UI
+   error text, `FileToolsKnowledge`) now say where to approve: the permission bar at the top of the
+   AI Assistant page (`ModuleAppHost`, *Approve*). `/connected-apps` only lists and revokes.
+
 #### B4.5 Confirmation tiers
 
 | Risk | Behaviour |

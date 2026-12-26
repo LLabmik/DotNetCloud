@@ -126,6 +126,74 @@ public class AiAdminToolsTests
     }
 
     [TestMethod]
+    public async Task AdminReadTool_InvalidOperation_DoesNotConsumeBudget()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DncAdminOperationResult(true, "Succeeded", "ok", null));
+        var budget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage);
+        var tool = CreateModuleTool();
+        var context = Context(budget: budget);
+
+        var missing = await tool.ExecuteAsync(context, Parse("""{}"""));
+        var bareKey = await tool.ExecuteAsync(context, Parse("""{"status":"status"}"""));
+
+        Assert.IsTrue(missing.IsError);
+        Assert.IsTrue(bareKey.IsError);
+        Assert.AreEqual(0, budget.Used, "malformed calls must not use up the operation budget");
+
+        for (var i = 0; i < AdminOperationLimits.MaxOperationsPerMessage; i++)
+        {
+            var allowed = await tool.ExecuteAsync(context, Parse("""{"operation":"module.list"}"""));
+            Assert.IsFalse(allowed.IsError);
+        }
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_MissingOperation_NamesArgumentAndAllowedOperations()
+    {
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{}"""));
+
+        Assert.IsTrue(result.IsError);
+        StringAssert.Contains(result.Content, "\"operation\"");
+        StringAssert.Contains(result.Content, "module.list");
+        StringAssert.Contains(result.Content, "admin.cli.help");
+    }
+
+    [TestMethod]
+    public async Task AdminSystemTool_BareOperationKey_ResolvesOperation()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DncAdminOperationResult(true, "Succeeded", "Healthy", null));
+        var tool = new AiAdminSystemTool(
+            _api.Object,
+            _confirmations.Object,
+            NullLogger<AiAdminSystemTool>.Instance);
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"status":"status"}"""));
+
+        Assert.IsFalse(result.IsError);
+        _api.Verify(
+            a => a.ExecuteAdminOperationAsync(
+                It.Is<DncAdminOperationRequest>(r => r.Operation == AdminOperationNames.Status),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task AdminHelpTool_DoesNotConsumeBudget()
+    {
+        var budget = new AiAdminOperationBudget(AdminOperationLimits.MaxOperationsPerMessage);
+        var tool = new AdminCliHelpTool(_api.Object, NullLogger<AdminCliHelpTool>.Instance);
+
+        var result = await tool.ExecuteAsync(Context(budget: budget), Parse("""{}"""));
+
+        Assert.IsFalse(result.IsError);
+        Assert.AreEqual(0, budget.Used);
+    }
+
+    [TestMethod]
     public async Task AdminReadTool_CapabilityNotGranted_ReturnsClearMessage()
     {
         _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
