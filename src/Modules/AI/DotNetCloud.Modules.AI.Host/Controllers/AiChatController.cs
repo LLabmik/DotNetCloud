@@ -543,7 +543,8 @@ public sealed class AiChatController : ControllerBase
             status = result.Status,
             nodeId = result.NodeId,
             output = result.Output,
-            errorMessage = result.ErrorMessage
+            errorMessage = result.ErrorMessage,
+            requiredScopes = result.RequiredScopes ?? []
         });
     }
 

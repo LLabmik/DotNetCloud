@@ -2,6 +2,7 @@ using System.Text.Json;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
 using Grpc.Core;
@@ -215,14 +216,34 @@ internal abstract class AiAdminToolBase : IAiTool
         }
         catch (RpcException ex)
         {
+            if (IsCapabilityNotGranted(ex))
+            {
+                return Error(AiAdminToolDefinitions.CapabilityNotGrantedMessage);
+            }
+
             return Error(ex.StatusCode switch
             {
-                StatusCode.PermissionDenied => "Administrator role is required.",
-                StatusCode.Unauthenticated => "Administrator role is required.",
+                StatusCode.PermissionDenied or StatusCode.Unauthenticated => "Administrator role is required.",
                 _ => "The administration operation could not be completed."
             });
         }
     }
+
+    /// <summary>
+    /// Whether the core refused the RPC because the module lacks the <c>IAdminOperations</c>
+    /// capability (rather than because the acting user is not an administrator).
+    /// </summary>
+    /// <param name="exception">The refused RPC.</param>
+    /// <returns><see langword="true"/> when the capability is not granted.</returns>
+    private static bool IsCapabilityNotGranted(RpcException exception)
+        => exception.StatusCode == StatusCode.PermissionDenied
+            && (string.Equals(
+                    exception.Trailers?.GetValue("error-code"),
+                    ErrorCodes.CapabilityNotGranted,
+                    StringComparison.Ordinal)
+                || (exception.Status.Detail?.Contains(
+                    ErrorCodes.CapabilityNotGranted,
+                    StringComparison.Ordinal) ?? false));
 
     /// <summary>Creates an error result.</summary>
     protected static AiToolResult Error(string message) => new()

@@ -13,7 +13,9 @@ internal static class AiAdminToolDefinitions
 
     /// <summary>Message shown when the core does not grant IAdminOperations to the module.</summary>
     public const string CapabilityNotGrantedMessage =
-        "The assistant has not been granted the IAdminOperations capability.";
+        "The assistant has not been granted the `IAdminOperations` capability. An administrator must "
+        + "grant `IAdminOperations` to dotnetcloud.ai in Admin → Modules → AI Assistant → Capabilities "
+        + "(Grant capability), then try again.";
 
     /// <summary>Message shown when an operation is refused by the allowlist or role check.</summary>
     public const string OperationRefusedMessage =

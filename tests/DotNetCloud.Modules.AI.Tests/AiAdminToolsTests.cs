@@ -2,12 +2,14 @@ using System.Text.Json;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.AI.Data;
 using DotNetCloud.Modules.AI.Data.Services;
 using DotNetCloud.Modules.AI.Data.Services.Tools;
 using DotNetCloud.Modules.AI.Models;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -191,6 +193,37 @@ public class AiAdminToolsTests
 
         Assert.IsFalse(result.IsError);
         Assert.AreEqual(0, budget.Used);
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_CapabilityNotGrantedRpc_ReturnsCapabilityMessage()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RpcException(
+                new Status(
+                    StatusCode.PermissionDenied,
+                    "[CAP_NOT_GRANTED] Capability 'IAdminOperations' is not granted for module 'dotnetcloud.ai'."),
+                new Metadata { { "error-code", ErrorCodes.CapabilityNotGranted } }));
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
+
+        Assert.IsTrue(result.IsError);
+        Assert.AreEqual(AiAdminToolDefinitions.CapabilityNotGrantedMessage, result.Content);
+        StringAssert.Contains(result.Content, "IAdminOperations");
+    }
+
+    [TestMethod]
+    public async Task AdminReadTool_PermissionDeniedWithoutCapabilityCode_RequiresAdminRole()
+    {
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RpcException(new Status(StatusCode.PermissionDenied, "Administrator role is required.")));
+        var tool = CreateModuleTool();
+
+        var result = await tool.ExecuteAsync(Context(), Parse("""{"operation":"module.list"}"""));
+
+        Assert.IsTrue(result.IsError);
+        StringAssert.Contains(result.Content, "Administrator role");
     }
 
     [TestMethod]

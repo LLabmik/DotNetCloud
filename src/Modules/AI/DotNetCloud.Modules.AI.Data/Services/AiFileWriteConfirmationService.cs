@@ -288,6 +288,7 @@ public sealed class AiFileWriteConfirmationService : IAiFileWriteConfirmationSer
 
         AiFileWriteResult? written = null;
         string? failureMessage = null;
+        var requiredScopes = new List<string>();
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ExecutionTimeout);
@@ -302,10 +303,18 @@ public sealed class AiFileWriteConfirmationService : IAiFileWriteConfirmationSer
         catch (RpcException ex)
         {
             failureMessage = TranslateRpcFailure(ex);
+            if (IsConsentRequired(ex))
+            {
+                requiredScopes.Add(ModuleScopes.FilesWrite);
+            }
         }
         catch (DncModuleApiException ex)
         {
             failureMessage = TranslateApiFailure(ex);
+            if (string.Equals(ex.Code, ErrorCodes.ModuleConsentRequired, StringComparison.Ordinal))
+            {
+                requiredScopes.Add(ModuleScopes.FilesWrite);
+            }
         }
         catch (AiFileWriteValidationException ex)
         {
@@ -359,7 +368,13 @@ public sealed class AiFileWriteConfirmationService : IAiFileWriteConfirmationSer
 
         return written is not null
             ? new AiFileWriteConfirmationResult(true, "confirmed", written.NodeId.ToString("D"), output, null)
-            : new AiFileWriteConfirmationResult(false, "failed", null, null, failureMessage);
+            : new AiFileWriteConfirmationResult(
+                false,
+                "failed",
+                null,
+                null,
+                failureMessage,
+                requiredScopes.Count > 0 ? requiredScopes : null);
     }
 
     /// <inheritdoc />
@@ -518,13 +533,16 @@ public sealed class AiFileWriteConfirmationService : IAiFileWriteConfirmationSer
         await _db.SaveChangesAsync(CancellationToken.None);
     }
 
+    private static bool IsConsentRequired(RpcException ex)
+        => string.Equals(ex.Trailers?.GetValue("error-code"), ErrorCodes.ModuleConsentRequired, StringComparison.Ordinal)
+            || (ex.Status.Detail?.Contains(ErrorCodes.ModuleConsentRequired, StringComparison.Ordinal) ?? false);
+
     private static string TranslateRpcFailure(RpcException ex)
     {
         var code = ex.Trailers?.GetValue("error-code");
-        if (string.Equals(code, "MODULE_CONSENT_REQUIRED", StringComparison.Ordinal)
-            || (ex.Status.Detail?.Contains("MODULE_CONSENT_REQUIRED", StringComparison.Ordinal) ?? false))
+        if (IsConsentRequired(ex))
         {
-            return $"The AI Assistant needs permission to change your files ({ModuleScopes.FilesWrite}).";
+            return AiFileWriteDefaults.ConsentRequiredMessage;
         }
 
         if (string.Equals(code, "CAP_NOT_GRANTED", StringComparison.Ordinal)
@@ -553,7 +571,7 @@ public sealed class AiFileWriteConfirmationService : IAiFileWriteConfirmationSer
     {
         if (string.Equals(ex.Code, ErrorCodes.ModuleConsentRequired, StringComparison.Ordinal))
         {
-            return $"The AI Assistant needs permission to change your files ({ModuleScopes.FilesWrite}).";
+            return AiFileWriteDefaults.ConsentRequiredMessage;
         }
 
         if (string.Equals(ex.Code, ErrorCodes.CapabilityNotGranted, StringComparison.Ordinal)

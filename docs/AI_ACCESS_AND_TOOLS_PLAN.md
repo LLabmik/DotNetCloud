@@ -490,6 +490,20 @@ Live test on `mint22` ("show me current dotnetcloud status" in admin mode) ended
 4. **Consent guidance.** The `files:read` / `files:write` consent messages (tool result, AI UI
    error text, `FileToolsKnowledge`) now say where to approve: the permission bar at the top of the
    AI Assistant page (`ModuleAppHost`, *Approve*). `/connected-apps` only lists and revokes.
+5. **`IAdminOperations` capability — misleading refusal.** The AI manifest deliberately does not
+   declare `IAdminOperations` (manual admin grant, B6). Until an administrator grants it, the core
+   refuses `ExecuteAdminOperation` with `CAP_NOT_GRANTED`; the tool mapped every `PermissionDenied`
+   RPC to *"Administrator role is required."*, so the assistant blamed the signed-in user's role.
+   `IsCapabilityNotGranted` now checks the `CAP_NOT_GRANTED` error-code/detail and answers with the
+   capability message, which names the grant path: **Admin → Modules → AI Assistant → Capabilities →
+   `IAdminOperations` → Grant capability**.
+6. **`files:write` consent dead end after Confirm.** The write tools only discover a missing
+   `files:write` consent when the confirmed write calls `UploadFile` (`MODULE_CONSENT_REQUIRED`);
+   the confirm response was a bare text message, so no permission bar ever appeared and the file was
+   left unchanged. `AiFileWriteConfirmationResult.RequiredScopes` now carries `files:write`, the
+   confirm endpoint returns `requiredScopes`, and `Ai.razor.cs` calls `Bridge.RequestConsentAsync`
+   and tells the user to press Approve and ask again. The confirmation outcome text reuses
+   `AiFileWriteDefaults.ConsentRequiredMessage`.
 
 #### B4.5 Confirmation tiers
 

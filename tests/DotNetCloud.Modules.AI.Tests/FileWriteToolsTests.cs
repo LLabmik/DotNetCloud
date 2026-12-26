@@ -4,6 +4,7 @@ using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Errors;
+using DotNetCloud.Core.Modules;
 using DotNetCloud.Modules.AI.Data;
 using DotNetCloud.Modules.AI.Data.Services;
 using DotNetCloud.Modules.AI.Data.Services.Tools;
@@ -562,6 +563,33 @@ public class FileWriteToolsTests
             .SingleAsync(m => m.ToolCallId == "call-1");
         StringAssert.Contains(toolMessage.Content, "Wrote notes.md");
         Assert.IsTrue(_auditEntries.Any(e => e.Action == AuditAction.Create));
+    }
+
+    [TestMethod]
+    public async Task ConfirmationService_ConsentRequired_SurfacesWriteScope()
+    {
+        using var db = CreateDb();
+        _api.Setup(a => a.UploadFileAsync(
+                It.IsAny<string?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Stream>(),
+                It.IsAny<long>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(ConsentRequiredRpc());
+        var service = CreateConfirmationService(db);
+        await service.ProposeAsync(_conversationId, _caller.UserId, "call-1", CreateProposal());
+        await SeedToolMessageAsync(db, "call-1");
+
+        var result = await service.ConfirmAsync(_caller, _conversationId, "call-1");
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual("failed", result.Status);
+        Assert.IsTrue(result.ConsentRequired);
+        CollectionAssert.AreEqual(
+            new[] { ModuleScopes.FilesWrite },
+            result.RequiredScopes!.ToArray());
+        StringAssert.Contains(result.ErrorMessage, "files:write");
     }
 
     [TestMethod]
