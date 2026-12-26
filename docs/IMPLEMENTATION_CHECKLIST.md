@@ -6666,12 +6666,12 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ **Dark mode:** module frames now follow the shell's `dark-mode` class (the host read a `data-theme` attribute the shell never sets) and a `MutationObserver` pushes `dnc:theme` live; documented in `MODULE_UI_HOSTING.md` §4 with a drift-guard test.
 - ✓ **Full-bleed module pages:** `app.css` no longer caps the module iframe at the 1400px reading width (the opt-out only matched in-core layouts, which are invisible from the shell); guarded by `ModuleAppPageLayoutTests`.
 
-### Step 9.10 — Context management, file access and admin operations (planned — `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`, 2026-12-25)
+### Step 9.10 — Context management, file access and admin operations (in progress — `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`, 2026-12-25)
 
 - ☐ Ollama settings applied (q8_0 KV cache, fit target 512 MiB, keep-alive 30m, explicit parallel / loaded-model limits) and verified
-- ☐ Token-based context budget replacing the 48 000-char truncation; `prompt_eval_count` persisted per message
-- ☐ `IAiContextManager`: four compaction trigger points, session-state block, rolling summary, watermark; background queue lane
-- ☐ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
+- ✓ Token-based context budget replacing the 48 000-char truncation; `prompt_eval_count` persisted per message
+- ✓ `IAiContextManager`: four compaction trigger points, session-state block, rolling summary, watermark; background queue lane
+- ✓ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
 - ☐ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
 - ☐ Tool-calling plumbing (Core DTOs, proto, entities, `OllamaChatRequest.tools`, executor caps)
 - ☐ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted wrapping and audit

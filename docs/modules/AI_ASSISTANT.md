@@ -25,7 +25,9 @@ The AI Assistant module provides LLM-powered conversational AI within DotNetClou
 | **Copy Support** | Copy responses as raw Markdown or rich formatted text |
 | **System Prompts** | Optional per-conversation behavior customization via API |
 | **Soft Delete** | Conversations are soft-deleted for recovery by administrators |
-| **Token Counting** | Optional storage of token counts per message for usage tracking |
+| **Token Accounting** | Provider `prompt_eval_count` / `eval_count` persisted per assistant message; conversation context baseline; token-based prompt budget with newest-message truncation notice |
+| **Context Compaction** | Four compaction trigger points, code-assembled session-state block, rolling summary with durable watermark, background queue lane and hard-drop fallback |
+| **Context Visibility** | Chat-header usage indicator with high-water tick and 70 % colour shift, live SSE `context` frames, compacted chip, "Compacting conversation context…" progress and the **Compact now** button (`POST /conversations/{id}/compact`) |
 | **Admin Settings** | Provider, model and limit configuration in the core's module settings plane (module admin page); the API key is encrypted at rest |
 | **Health Monitoring** | Built-in Ollama health check endpoint |
 | **Own UI** | The module serves its own app (framed at `/apps/dotnetcloud.ai/`) and a Home-page widget |
@@ -63,9 +65,9 @@ opens the core database.
 | Type | Purpose |
 |---|---|
 | `LlmMessage` | Single message in an LLM conversation (role + content) |
-| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt |
-| `LlmResponse` | Full completion response with token counts and duration |
-| `LlmResponseChunk` | Streaming chunk with partial content and done flag |
+| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt, optional thinking override |
+| `LlmResponse` | Full completion response with prompt/eval token counts and duration |
+| `LlmResponseChunk` | Streaming chunk with partial content, done flag and final prompt/eval token counts |
 | `LlmModelInfo` | Available model metadata: ID, name, provider, size, parameter count |
 
 ### Capability Interface
@@ -82,7 +84,9 @@ Base route: `/api/v1/ai`
 |---|---|---|
 | `POST` | `/api/v1/ai/conversations` | Create a new conversation (title, model, system prompt) |
 | `GET` | `/api/v1/ai/conversations` | List all conversations for the authenticated user |
-| `GET` | `/api/v1/ai/conversations/{id}` | Get a conversation with all messages |
+| `GET` | `/api/v1/ai/conversations/{id}` | Get a conversation with all messages and context usage (`contextTokens`, `contextWindowTokens`, `highWaterTokens`, `compactionState`, `summaryThroughMessageId`, `canCompact`) |
+| `GET` | `/api/v1/ai/conversations/stats` | Conversation count/last activity; pass `?conversationId={id}` to include that conversation's context usage |
+| `POST` | `/api/v1/ai/conversations/{id}/compact` | Queue a manual context compaction (returns the queue position; 409 when busy or nothing to compact) |
 | `DELETE` | `/api/v1/ai/conversations/{id}` | Soft-delete a conversation |
 | `POST` | `/api/v1/ai/conversations/{id}/messages` | Send a message and get a full response |
 | `POST` | `/api/v1/ai/conversations/{id}/messages/stream` | Send a message and get a streaming SSE response |
@@ -102,6 +106,14 @@ data: {"content":"!","done":true,"evalCount":42}
 
 data: [DONE]
 ```
+
+Two non-content status frames are emitted alongside the stream:
+
+- `{"status":"context","contextTokens":…,"contextWindowTokens":…,"highWaterTokens":…,"compactionState":"idle|queued|running","summaryThroughMessageId":…,"canCompact":true|false}` — sent before generation starts and again after it ends.
+- `{"status":"compacting"}` — emitted when a compaction is queued or running for the conversation.
+- `{"status":"queued","position":1,"total":2}` — emitted while the request waits for the inference queue.
+
+Context values are computed server-side only; the browser never derives them from text length.
 
 ## Events
 
@@ -133,8 +145,8 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 
 | Table | Purpose |
 |---|---|
-| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, soft-delete flag |
-| `ConversationMessages` | Messages: role (system/user/assistant), content, token count, timestamp |
+| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete flag |
+| `ConversationMessages` | Messages: role (system/user/assistant), content, token count, prompt token count, timestamp |
 
 ## Documentation
 
@@ -149,5 +161,10 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 | Test File | Coverage |
 |---|---|
 | `AiModuleTests.cs` | Module lifecycle, manifest, event subscriptions |
-| `OllamaClientTests.cs` | HTTP client: health check, chat requests, error handling |
-| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, message persistence |
+| `OllamaClientTests.cs` | HTTP client: health check, chat requests, thinking/window options, streaming prompt counts, error handling |
+| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, token accounting, prompt budget and truncation, message persistence |
+| `AiTokenEstimatorTests.cs` | Planning token estimator for prose and structured output |
+| `AiSettingsProviderTests.cs` | Context settings resolution (module plane, configuration, defaults) |
+| `AiContextManagerTests.cs` | Compaction triggers, summary/watermark durability, hard-drop fallback, atomic message pairs and session state |
+| `AiCompletionQueueTests.cs` | FIFO serialization, queue positions, cancellation, background compaction lane and background position reporting |
+| `AiChatControllerContextTests.cs` | Context usage fields on conversation/stats payloads, `/compact` queue position and 409 responses |

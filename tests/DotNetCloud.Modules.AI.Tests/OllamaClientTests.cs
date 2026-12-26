@@ -105,6 +105,8 @@ public class OllamaClientTests
         Assert.AreEqual("Hello there!", response.Message.Content);
         Assert.AreEqual("assistant", response.Message.Role);
         Assert.IsTrue(response.Done);
+        Assert.AreEqual(10, response.PromptEvalCount);
+        Assert.AreEqual(5, response.EvalCount);
     }
 
     [TestMethod]
@@ -178,6 +180,159 @@ public class OllamaClientTests
 
         Assert.IsNotNull(capturedBody);
         Assert.IsTrue(capturedBody.Contains("coding assistant"));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_DefaultOptions_SendsThinkFalseAndOmitsNumCtx()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        };
+
+        await _client.ChatAsync(request);
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        var root = document.RootElement;
+
+        Assert.IsTrue(root.TryGetProperty("think", out var think), "requests must explicitly disable thinking");
+        Assert.IsFalse(think.GetBoolean());
+        Assert.IsFalse(root.TryGetProperty("num_ctx", out _), "num_ctx is a runner property and must not be sent");
+        Assert.IsFalse(root.TryGetProperty("keep_alive", out _), "keep_alive is a server setting and must not be sent");
+
+        var message = root.GetProperty("messages")[0];
+        Assert.IsFalse(message.TryGetProperty("thinking", out _), "thinking must never be replayed");
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_ThinkOverride_SendsTrue()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") },
+            Think = true
+        };
+
+        await _client.ChatAsync(request);
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        Assert.IsTrue(document.RootElement.GetProperty("think").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task ChatStreaming_FinalChunk_ReportsPromptEvalCount()
+    {
+        var lines =
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-oss:20b",
+                message = new { role = "assistant", content = "Hi" },
+                done = false
+            }) + "\n" +
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-oss:20b",
+                message = new { role = "assistant", content = string.Empty },
+                done = true,
+                eval_count = 2,
+                prompt_eval_count = 11
+            }) + "\n";
+
+        SetupResponse(HttpStatusCode.OK, lines, "/api/chat");
+
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _client.ChatStreamingAsync(new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        }))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.HasCount(2, chunks);
+        Assert.IsNull(chunks[0].PromptEvalCount);
+        Assert.AreEqual(11, chunks[1].PromptEvalCount);
+        Assert.AreEqual(2, chunks[1].EvalCount);
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_HttpContextLengthError_ThrowsAiContextLimitException()
+    {
+        SetupResponse(
+            HttpStatusCode.BadRequest,
+            "{\"error\":\"the prompt is longer than the context length currently available\"}",
+            "/api/chat");
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        };
+
+        await Assert.ThrowsExactlyAsync<DotNetCloud.Modules.AI.Services.AiContextLimitException>(
+            () => _client.ChatAsync(request));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_DoneReasonLength_ThrowsAiContextLimitException()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new { role = "assistant", content = "partial" },
+            done = true,
+            done_reason = "length"
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        };
+
+        await Assert.ThrowsExactlyAsync<DotNetCloud.Modules.AI.Services.AiContextLimitException>(
+            () => _client.ChatAsync(request));
+    }
+
+    private CapturedBody CaptureRequestBody()
+    {
+        var captured = new CapturedBody();
+
+        _handlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((req, _) =>
+                captured.Value = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(new
+                    {
+                        model = "gpt-oss:20b",
+                        message = new { role = "assistant", content = "ok" },
+                        done = true
+                    }),
+                    Encoding.UTF8, "application/json")
+            });
+
+        return captured;
+    }
+
+    private sealed class CapturedBody
+    {
+        public string? Value { get; set; }
     }
 
     private void SetupResponse(HttpStatusCode statusCode, string content, string expectedPath)

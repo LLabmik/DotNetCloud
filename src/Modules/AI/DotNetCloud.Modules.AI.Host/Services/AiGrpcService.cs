@@ -221,10 +221,17 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 Content = chunk.Content,
                 Done = chunk.Done,
                 EvalCount = chunk.EvalCount ?? 0,
+                PromptEvalCount = chunk.PromptEvalCount ?? 0,
                 Thinking = chunk.Thinking,
                 Status = (AiStreamStatus)(int)chunk.Status,
                 QueuedPosition = chunk.QueuedPosition ?? 0,
-                QueueTotal = chunk.QueueTotal ?? 0
+                QueueTotal = chunk.QueueTotal ?? 0,
+                ContextTokens = chunk.ContextTokens ?? 0,
+                ContextWindowTokens = chunk.ContextWindowTokens ?? 0,
+                HighWaterTokens = chunk.HighWaterTokens ?? 0,
+                CompactionState = chunk.CompactionState ?? string.Empty,
+                SummaryThroughMessageId = chunk.SummaryThroughMessageId?.ToString("D") ?? string.Empty,
+                CanCompact = chunk.CanCompact ?? false
             });
         }
     }
@@ -323,7 +330,8 @@ public sealed class AiGrpcService : AiService.AiServiceBase
             Model = c.Model,
             SystemPrompt = c.SystemPrompt ?? "",
             CreatedAt = c.CreatedAt.ToString("O"),
-            UpdatedAt = c.UpdatedAt.ToString("O")
+            UpdatedAt = c.UpdatedAt.ToString("O"),
+            ContextTokens = c.ContextTokens ?? 0
         };
 
     private static ConversationMessage MapConversationWithMessages(Models.Conversation c)
@@ -334,7 +342,9 @@ public sealed class AiGrpcService : AiService.AiServiceBase
             Id = x.Id.ToString(),
             Role = x.Role,
             Content = x.Content,
-            CreatedAt = x.CreatedAt.ToString("O")
+            CreatedAt = x.CreatedAt.ToString("O"),
+            TokenCount = x.TokenCount ?? 0,
+            PromptTokens = x.PromptTokens ?? 0
         }));
         return msg;
     }

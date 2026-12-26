@@ -68,10 +68,24 @@ public sealed class OllamaClient : IOllamaClient
         using var httpRequest = await CreateRequestAsync(
             HttpMethod.Post, "api/chat", JsonContent.Create(ollamaRequest, options: JsonOptions), timeoutCts.Token);
         using var response = await _httpClient.SendAsync(httpRequest, timeoutCts.Token);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (IsContextLengthError(errorBody))
+            {
+                throw new AiContextLimitException("The prompt exceeds the model's context length.");
+            }
+
+            response.EnsureSuccessStatusCode();
+        }
 
         var ollamaResponse = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidOperationException("Ollama returned null response");
+
+        if (string.Equals(ollamaResponse.DoneReason, "length", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AiContextLimitException("The model stopped because the context length was reached.");
+        }
 
         return new LlmResponse
         {
@@ -102,7 +116,16 @@ public sealed class OllamaClient : IOllamaClient
             HttpMethod.Post, "api/chat", JsonContent.Create(ollamaRequest, options: JsonOptions), effectiveToken);
 
         using var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (IsContextLengthError(errorBody))
+            {
+                throw new AiContextLimitException("The prompt exceeds the model's context length.");
+            }
+
+            response.EnsureSuccessStatusCode();
+        }
 
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream);
@@ -143,7 +166,8 @@ public sealed class OllamaClient : IOllamaClient
                 Thinking = chunk.Message?.Thinking ?? string.Empty,
                 Done = chunk.Done,
                 TotalDurationNs = chunk.Done ? chunk.TotalDuration : null,
-                EvalCount = chunk.Done ? chunk.EvalCount : null
+                EvalCount = chunk.Done ? chunk.EvalCount : null,
+                PromptEvalCount = chunk.Done ? chunk.PromptEvalCount : null
             };
         }
     }
@@ -196,7 +220,10 @@ public sealed class OllamaClient : IOllamaClient
         {
             Model = request.Model,
             Messages = messages,
-            Stream = stream
+            Stream = stream,
+            // Thinking is off by default (gemma4 enables it by default when omitted). The window
+            // (`num_ctx`) is deliberately never sent: it is a runner property, not a request one.
+            Think = request.Think ?? false
         };
 
         if (request.Temperature.HasValue || request.MaxTokens.HasValue)
@@ -210,6 +237,11 @@ public sealed class OllamaClient : IOllamaClient
 
         return chatRequest;
     }
+
+    private static bool IsContextLengthError(string body)
+        => body.Contains("context length", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("context window", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("maximum context", StringComparison.OrdinalIgnoreCase);
 
     private async Task<Uri> GetBaseUrlAsync(CancellationToken cancellationToken)
     {
@@ -252,6 +284,7 @@ public sealed class OllamaClient : IOllamaClient
         public string Model { get; set; } = string.Empty;
         public List<OllamaChatMessage> Messages { get; set; } = [];
         public bool Stream { get; set; }
+        public bool? Think { get; set; }
         public OllamaOptions? Options { get; set; }
     }
 
@@ -259,7 +292,7 @@ public sealed class OllamaClient : IOllamaClient
     {
         public string Role { get; set; } = string.Empty;
         public string Content { get; set; } = string.Empty;
-        public string Thinking { get; set; } = string.Empty;
+        public string? Thinking { get; set; }
     }
 
     private sealed class OllamaOptions
@@ -277,6 +310,7 @@ public sealed class OllamaClient : IOllamaClient
         public long? LoadDuration { get; set; }
         public int? PromptEvalCount { get; set; }
         public int? EvalCount { get; set; }
+        public string? DoneReason { get; set; }
     }
 
     private sealed class OllamaTagsResponse

@@ -1,6 +1,6 @@
 # AI Assistant Module — Admin Configuration Guide
 
-> **Last Updated:** 2026-04-09  
+> **Last Updated:** 2026-12-25  
 > **Module ID:** `dotnetcloud.ai`
 
 ---
@@ -105,6 +105,18 @@ Settings are located in the AI module's host configuration file:
 | `AI:DefaultModel` | `gpt-oss:20b` | Default model for new conversations when the user doesn't specify one |
 | `AI:MaxTokens` | `0` (provider default) | Max tokens per response. `0` uses the provider's default limit. |
 | `AI:RequestTimeoutSeconds` | `300` (5 min) | HTTP timeout for LLM requests. Increase for large models or long prompts. |
+| `AI:Context:ContextWindowTokens` | `65536` | Context window in tokens. Must match the Ollama window; also read as module setting `ContextWindowTokens`. |
+| `AI:Context:OutputReserveTokens` | `4096` | Tokens reserved for the model's reply. |
+| `AI:Context:SafetyMarginTokens` | `2048` | Estimator-error allowance subtracted from the window. |
+| `AI:Context:HighWaterTokens` | `45000` | Prompt size at which compaction becomes due (~70% of the window). |
+| `AI:Context:LowWaterTokens` | `30000` | Target prompt size after compaction. |
+| `AI:Context:MinGrowthSinceCompaction` | `4000` | Minimum growth before another compaction is due. |
+| `AI:Context:ToolResultMaxTokens` | `1500` | Maximum tokens returned by a single tool call. |
+| `AI:Context:FileExcerptMaxChars` | `8000` | Default size of a file excerpt read by a tool. |
+
+For Ollama requests the module sends `think=false` by default (overridable per request) and never
+sends `num_ctx`: the context window is an Ollama runner setting, and changing it per request would
+reload the model. `keep_alive` is likewise left to the server.
 
 ### Settings Resolution Order
 
@@ -122,8 +134,10 @@ Module settings take precedence, so a provider or model change applies on the mo
 
 Open **Admin → Modules → AI Assistant**. The **Module settings** panel stores key/value settings for the
 module (`Provider`, `ApiBaseUrl`, `ApiKey`, `OrganizationId`, `DefaultModel`, `MaxTokens`,
-`RequestTimeoutSeconds`). Tick **Secret** for the API key: the value is encrypted with the core
-DataProtection key ring and the listing shows only `Secret (set)`.
+`RequestTimeoutSeconds`, and the `ContextWindowTokens`, `OutputReserveTokens`, `SafetyMarginTokens`,
+`HighWaterTokens`, `LowWaterTokens`, `MinGrowthSinceCompaction`, `ToolResultMaxTokens`,
+`FileExcerptMaxChars` context settings). Tick **Secret** for the API key: the value is encrypted with
+the core DataProtection key ring and the listing shows only `Secret (set)`.
 
 The same page has a **Capabilities** panel. A module installed from a store package is never granted
 its capabilities automatically, so the settings panel only takes effect once **`IModuleSettings`** is
@@ -136,6 +150,65 @@ granted there; the grant is audited. A bundled module is granted it from its man
 > deletes the stale rows, so the values you configured before the upgrade keep working.
 
 Changes take effect immediately after clicking **Save Settings**. Use **Reset to Defaults** to restore built-in values.
+
+---
+
+## Context Management
+
+The prompt is budgeted in **tokens**, not characters. Before each model call the module reserves
+`OutputReserveTokens` for the reply and `SafetyMarginTokens` for estimator error, then fits the
+conversation history into whichever is smaller: `HighWaterTokens` or the remaining window. Older
+messages are dropped first; if the newest message alone exceeds the budget it is truncated and a
+notice is appended to its content.
+
+Token usage reported by the provider is persisted per assistant message (`PromptTokens`, from
+Ollama's `prompt_eval_count`; `TokenCount`, from `eval_count`) and the conversation keeps the last
+prompt count as `ContextTokens` for the next turn's projection. User messages store an estimated
+`TokenCount` until the next request re-baselines the conversation.
+
+The remaining context settings (`LowWaterTokens`, `MinGrowthSinceCompaction`, `ToolResultMaxTokens`,
+`FileExcerptMaxChars`) are the thresholds used by compaction and tools.
+
+### Compaction
+
+When the projected next prompt exceeds `HighWaterTokens`, old exchanges are compacted into a
+rolling summary (at most 1 000 tokens) and a code-assembled session-state block (at most 600 tokens),
+keeping the newest exchanges verbatim up to `LowWaterTokens`. A durable watermark
+(`SummaryThroughMessageId`) records the last summarised message; when the context is rebuilt, messages
+at or before that watermark are replaced by the summary and session-state block.
+
+Compaction is only triggered at four allowed points:
+
+1. **Task boundary** after the answer is delivered — enqueued on the background queue lane (60 s cap)
+   so it never delays the streaming answer.
+2. **Top of an agent-loop iteration** — before the next model call, never between a tool call and its
+   result.
+3. **Natural task completion** — compacts to `LowWaterTokens` when the goal is reached or abandoned.
+4. **Ollama context-length fallback** — hard-drops the oldest exchanges to `LowWaterTokens` and retries
+   the model call once.
+
+Compaction is skipped when growth since the last compaction is below `MinGrowthSinceCompaction`. If a
+summary does not reduce the context by at least 20 %, the module hard-drops the oldest exchanges
+instead and logs a warning. The summary is produced with `think=false`, temperature 0.2 and a
+1 000-token output cap; it is never appended to the conversation history.
+
+### Context visibility
+
+The chat header always shows the server-computed usage against the window, for example
+`Context: 12,480 / 65,536 tokens (19 %)`, with a slim bar and a tick at `HighWaterTokens`; the bar
+changes colour at 70 % of the window. After compaction the number drops and a small **compacted**
+chip shows the new size; once a rolling summary exists the indicator explains itself on hover
+("older turns are summarised to keep the chat fast"). `GET api/v1/ai/conversations/{id}` and
+`GET api/v1/ai/conversations/stats?conversationId={id}` return `contextTokens`,
+`contextWindowTokens`, `highWaterTokens`, `compactionState` (`idle` | `queued` | `running`),
+`summaryThroughMessageId` and `canCompact`; a `status: "context"` SSE frame is sent before and
+after generation so the indicator updates live. While a compaction runs the chat shows
+"Compacting conversation context…" and the user's next message simply queues.
+
+**Compact now** (`POST api/v1/ai/conversations/{id}/compact`) queues the same background job
+regardless of the high-water threshold, returns its queue position and is disabled while a
+compaction is queued/running or when there is nothing to compact (409 `COMPACTION_IN_PROGRESS` or
+`NOTHING_TO_COMPACT`).
 
 ---
 
@@ -203,8 +276,8 @@ or default schema (SQL Server) decides where the tables and `__EFMigrationsHisto
 
 | Table | Purpose |
 |---|---|
-| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, soft-delete |
-| `ConversationMessages` | Messages within conversations: role, content, token count, timestamp |
+| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete |
+| `ConversationMessages` | Messages within conversations: role, content, token count, prompt token count, timestamp |
 
 ### Migrations
 

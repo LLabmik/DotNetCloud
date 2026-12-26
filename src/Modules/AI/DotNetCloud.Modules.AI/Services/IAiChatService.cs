@@ -29,6 +29,14 @@ public interface IAiChatService
     Task<bool> RenameConversationAsync(CallerContext caller, Guid conversationId, string newTitle, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Queues a manual context compaction for a conversation owned by the caller. Returns
+    /// <see cref="AiCompactionRequestOutcome.NotFound"/> when the conversation is not the caller's,
+    /// <see cref="AiCompactionRequestOutcome.AlreadyBusy"/> when one is queued/running, and
+    /// <see cref="AiCompactionRequestOutcome.NothingToCompact"/> when there is too little history.
+    /// </summary>
+    Task<AiCompactionRequestResult> RequestCompactionAsync(CallerContext caller, Guid conversationId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Sends a user message to the conversation and returns the full assistant response.
     /// The message and response are persisted to the conversation history.
     /// </summary>

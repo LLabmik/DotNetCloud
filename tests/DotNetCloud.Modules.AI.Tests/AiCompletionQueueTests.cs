@@ -191,8 +191,125 @@ public class AiCompletionQueueTests
         await DrainAsync(e1);
         await DrainAsync(e2);
     }
+    [TestMethod]
+    public async Task EnqueueBackgroundAsync_RunsWhenQueueIsIdle()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+        var ran = false;
 
+        await queue.EnqueueBackgroundAsync(_ =>
+        {
+            ran = true;
+            return Task.CompletedTask;
+        }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsTrue(ran);
+    }
+
+    [TestMethod]
+    public async Task EnqueueBackgroundAsync_NeverJumpsAnInteractiveItem()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backgroundStarted = false;
+
+        var e1 = queue.EnqueueStreaming(ct => GatedChunks(firstStarted, firstRelease, ct), CancellationToken.None);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var background = queue.EnqueueBackgroundAsync(_ =>
+        {
+            backgroundStarted = true;
+            return Task.CompletedTask;
+        });
+        var e2 = queue.EnqueueStreaming(ct => TrackingChunks(secondStarted, "two"), CancellationToken.None);
+
+        firstRelease.TrySetResult();
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsFalse(backgroundStarted, "A queued background item must not jump an interactive item.");
+
+        await DrainAsync(e1);
+        await DrainAsync(e2);
+        await background.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(backgroundStarted);
+    }
+
+    [TestMethod]
+    public async Task EnqueueBackgroundAsync_IsNotCountedInInteractivePositions()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var e1 = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var background = queue.EnqueueBackgroundAsync(_ => Task.CompletedTask);
+        var e2 = queue.EnqueueStreaming(ct => EmptyChunks(), CancellationToken.None);
+        var e3 = queue.EnqueueStreaming(ct => EmptyChunks(), CancellationToken.None);
+
+        Assert.AreEqual(1, e2.Position);
+        Assert.AreEqual(2, e3.Position);
+        Assert.AreEqual(2, e2.Total);
+
+        release.TrySetResult();
+        await DrainAsync(e1);
+        await DrainAsync(e2);
+        await DrainAsync(e3);
+        await background.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task EnqueueBackgroundAsync_CancelledWhileQueued_IsCancelled()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var e1 = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var background = queue.EnqueueBackgroundAsync(_ => Task.CompletedTask, cts.Token);
+
+        cts.Cancel();
+
+        await Assert.ThrowsExactlyAsync<TaskCanceledException>(() => background);
+
+        release.TrySetResult();
+        await DrainAsync(e1);
+    }
     // ── Helpers ───────────────────────────────────────────────────────
+
+    [TestMethod]
+    public async Task EnqueueBackground_ReportsPositionAfterInteractiveItems()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var e1 = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var background = queue.EnqueueBackground(_ => Task.CompletedTask);
+        var e2 = queue.EnqueueStreaming(ct => EmptyChunks(), CancellationToken.None);
+
+        Assert.AreEqual(2, background.Position);
+        Assert.AreEqual(2, background.Total);
+        Assert.AreEqual(1, e2.Position);
+        Assert.AreEqual(1, e2.Total);
+
+        release.TrySetResult();
+        await DrainAsync(e1);
+        await DrainAsync(e2);
+        await background.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    }
 
     private static async IAsyncEnumerable<LlmResponseChunk> GatedChunks(
         TaskCompletionSource started,

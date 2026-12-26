@@ -29,6 +29,8 @@ public static class AiServiceRegistration
             client.Timeout = TimeSpan.FromMinutes(5); // LLM responses can be slow
         });
 
+        services.AddSingleton<AiCompactionTracker>();
+        services.AddScoped<IAiContextManager, AiContextManager>();
         services.AddScoped<IAiChatService, AiChatService>();
 
         return services;

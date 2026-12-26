@@ -20,6 +20,9 @@ public sealed record LlmResponseChunk
     /// <summary>Number of tokens generated (only present on the final chunk).</summary>
     public int? EvalCount { get; init; }
 
+    /// <summary>Number of prompt tokens evaluated (only present on the final chunk, when reported).</summary>
+    public int? PromptEvalCount { get; init; }
+
     /// <summary>The model's reasoning text (present on chunks produced during the thinking phase).</summary>
     public string Thinking { get; init; } = string.Empty;
 
@@ -31,4 +34,22 @@ public sealed record LlmResponseChunk
 
     /// <summary>Total items in the queue (only on Queued status chunks).</summary>
     public int? QueueTotal { get; init; }
+
+    /// <summary>Current conversation context usage in tokens (only on Context status chunks).</summary>
+    public int? ContextTokens { get; init; }
+
+    /// <summary>The model's context window size in tokens (only on Context status chunks).</summary>
+    public int? ContextWindowTokens { get; init; }
+
+    /// <summary>The high-water mark that triggers compaction (only on Context status chunks).</summary>
+    public int? HighWaterTokens { get; init; }
+
+    /// <summary>Compaction state: idle, queued or running (only on Context status chunks).</summary>
+    public string? CompactionState { get; init; }
+
+    /// <summary>Identifier of the last message covered by the rolling summary (only on Context status chunks).</summary>
+    public Guid? SummaryThroughMessageId { get; init; }
+
+    /// <summary>Whether the user can request a manual compaction (only on Context status chunks).</summary>
+    public bool? CanCompact { get; init; }
 }

@@ -24,6 +24,49 @@ public interface IAiCompletionQueue
     Task<TResult> EnqueueTaskAsync<TResult>(
         Func<CancellationToken, Task<TResult>> work,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Enqueues background work (such as context compaction) that runs only when no interactive
+    /// request is waiting. The background lane never jumps an interactive item, and interactive
+    /// items never wait behind a queued background item.
+    /// </summary>
+    Task EnqueueBackgroundAsync(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Enqueues background work and returns a handle exposing its live queue position and the
+    /// overall queue size (interactive items plus background jobs).
+    /// </summary>
+    AiQueuedBackground EnqueueBackground(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Handle returned by <see cref="IAiCompletionQueue.EnqueueBackground"/>.
+/// </summary>
+public sealed class AiQueuedBackground
+{
+    private readonly Func<int> _position;
+    private readonly Func<int> _total;
+
+    /// <summary>Initializes a new instance of the <see cref="AiQueuedBackground"/> class.</summary>
+    public AiQueuedBackground(Task completion, Func<int> position, Func<int> total)
+    {
+        Completion = completion;
+        _position = position;
+        _total = total;
+    }
+
+    /// <summary>Completes when the background job finishes, faults or is cancelled.</summary>
+    public Task Completion { get; }
+
+    /// <summary>Current 1-based queue position, after any interactive items.</summary>
+    public int Position => _position();
+
+    /// <summary>Current total queue length (interactive items plus background jobs).</summary>
+    public int Total => _total();
 }
 
 /// <summary>

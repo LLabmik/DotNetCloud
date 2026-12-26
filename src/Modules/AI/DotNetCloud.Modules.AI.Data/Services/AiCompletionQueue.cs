@@ -80,6 +80,42 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         return tcs.Task;
     }
 
+    /// <inheritdoc />
+    public Task EnqueueBackgroundAsync(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default)
+        => EnqueueBackground(work, cancellationToken).Completion;
+
+    /// <inheritdoc />
+    public AiQueuedBackground EnqueueBackground(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new QueueItem
+        {
+            IsBackground = true,
+            Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            TaskWork = async token =>
+            {
+                try
+                {
+                    await work(token).ConfigureAwait(false);
+                    tcs.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }
+        };
+
+        item.Cts.Token.Register(() => tcs.TrySetCanceled(item.Cts.Token));
+
+        Enqueue(item);
+        return new AiQueuedBackground(tcs.Task, () => item.Position, () => item.Total);
+    }
+
     private void Enqueue(QueueItem item)
     {
         lock (_gate)
@@ -104,11 +140,70 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
 
     private void RecomputeLocked()
     {
-        for (var i = 0; i < _queue.Count; i++)
+        var position = 1;
+        foreach (var item in _queue)
         {
-            _queue[i].Position = i + 1;
-            _queue[i].Total = _queue.Count;
+            if (!item.IsBackground)
+            {
+                item.Position = position++;
+            }
         }
+
+        var interactiveTotal = position - 1;
+        var backgroundTotal = 0;
+        foreach (var item in _queue)
+        {
+            if (item.IsBackground)
+            {
+                backgroundTotal++;
+            }
+        }
+
+        var total = interactiveTotal + backgroundTotal;
+        var backgroundPosition = interactiveTotal + 1;
+        foreach (var item in _queue)
+        {
+            if (item.IsBackground)
+            {
+                item.Position = backgroundPosition++;
+                item.Total = total;
+            }
+            else
+            {
+                item.Total = interactiveTotal;
+            }
+        }
+    }
+
+    private QueueItem? TakeNextLocked()
+    {
+        // Drop any item that was cancelled before it could start.
+        for (var i = _queue.Count - 1; i >= 0; i--)
+        {
+            if (!_queue[i].Started && _queue[i].Cts.IsCancellationRequested)
+            {
+                _queue.RemoveAt(i);
+            }
+        }
+
+        if (_queue.Count == 0)
+        {
+            return null;
+        }
+
+        // Interactive work always wins over a queued background item. A background item runs
+        // only when it is the only thing left in the queue.
+        var index = _queue.FindIndex(item => !item.IsBackground);
+        if (index < 0)
+        {
+            index = 0;
+        }
+
+        var next = _queue[index];
+        _queue.RemoveAt(index);
+        next.Started = true;
+        RecomputeLocked();
+        return next;
     }
 
     private async Task ProcessLoopAsync()
@@ -127,21 +222,11 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             QueueItem? item;
             lock (_gate)
             {
-                // Skip already-cancelled items at the head.
-                while (_queue.Count > 0 && !_queue[0].Started && _queue[0].Cts.IsCancellationRequested)
-                {
-                    _queue.RemoveAt(0);
-                }
-
-                if (_queue.Count == 0)
+                item = TakeNextLocked();
+                if (item is null)
                 {
                     continue;
                 }
-
-                item = _queue[0];
-                _queue.RemoveAt(0);
-                item.Started = true;
-                RecomputeLocked();
             }
 
             try
@@ -207,6 +292,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
     {
         public CancellationTokenSource Cts { get; init; } = null!;
         public bool Started;
+        public bool IsBackground;
         public int Position = 1;
         public int Total = 1;
         public Channel<LlmResponseChunk>? Out;

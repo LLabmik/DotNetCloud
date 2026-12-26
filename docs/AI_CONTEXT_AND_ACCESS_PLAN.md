@@ -1,6 +1,6 @@
 # AI Assistant — context management, file access and admin operations
 
-> **Status:** Planned — no implementation yet (2026-12-25).
+> **Status:** In progress (2026-12-25) — Phases 1–3 code implemented (token settings, token budget/truncation, `PromptTokens`/`ContextTokens`, `IAiContextManager` compaction triggers, session state, rolling summary/watermark, background queue lane + migrations, context usage indicator, SSE `context` frames and **Compact now**); Part A Ollama host settings pending on monolith.
 > **Module:** `dotnetcloud.ai` 2.0.4 (`src\Modules\AI`) · sandboxed, isolated data store, process-isolated host.
 > **Host:** Windows, Xeon W-2135 (6C/12T), 128 GB RAM, GTX 1080 Ti 11 GB (Pascal, compute 6.1, CUDA 12 libs).
 > **Model:** `gemma4:12b` (gemma4 11.9B, Q4_K_M, native context 262 144, vision+audio, tools, thinking default on).

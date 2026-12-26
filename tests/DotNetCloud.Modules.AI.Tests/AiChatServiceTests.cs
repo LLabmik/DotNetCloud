@@ -3,6 +3,7 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Modules.AI.Data;
 using DotNetCloud.Modules.AI.Data.Services;
+using DotNetCloud.Modules.AI.Models;
 using DotNetCloud.Modules.AI.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -20,6 +21,7 @@ public class AiChatServiceTests
     private AiChatService _service;
     private Mock<IOllamaClient> _ollamaMock;
     private Mock<IAiSettingsProvider> _settingsMock;
+    private Mock<IAiContextManager> _contextManagerMock;
     private AiCompletionQueue _queue;
     private CallerContext _caller;
 
@@ -34,8 +36,35 @@ public class AiChatServiceTests
         _settingsMock = new Mock<IAiSettingsProvider>();
         _settingsMock.Setup(s => s.GetDefaultModelAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync("gpt-oss:20b");
+        _contextManagerMock = new Mock<IAiContextManager>();
+        _contextManagerMock
+            .Setup(m => m.EnsureFitsAsync(
+                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult());
+        _contextManagerMock
+            .Setup(m => m.OnTurnCompletedAsync(
+                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<ConversationMessage>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult());
+        _contextManagerMock
+            .Setup(m => m.GetCompactionState(It.IsAny<Guid>()))
+            .Returns(AiCompactionState.Idle);
+        _contextManagerMock
+            .Setup(m => m.GetUsageAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextUsage
+            {
+                ContextTokens = 10,
+                ContextWindowTokens = 65536,
+                HighWaterTokens = 45000
+            });
         _queue = new AiCompletionQueue();
-        _service = new AiChatService(_db, _ollamaMock.Object, _queue, _settingsMock.Object, Mock.Of<IAuditLogger>(), NullLogger<AiChatService>.Instance);
+        _service = new AiChatService(
+            _db,
+            _ollamaMock.Object,
+            _queue,
+            _settingsMock.Object,
+            _contextManagerMock.Object,
+            Mock.Of<IAuditLogger>(),
+            NullLogger<AiChatService>.Instance);
         _caller = new CallerContext(Guid.CreateVersion7(), new[] { "user" }, CallerType.User);
     }
 
@@ -163,6 +192,225 @@ public class AiChatServiceTests
         var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
         Assert.IsNotNull(loaded);
         Assert.AreEqual(2, loaded.Messages.Count); // user + assistant
+
+        var user = loaded.Messages.Single(m => m.Role == "user");
+        var assistant = loaded.Messages.Single(m => m.Role == "assistant");
+        Assert.IsTrue(user.TokenCount is > 0, "user messages are persisted with an estimated token count");
+        Assert.AreEqual(10, assistant.TokenCount);
+        Assert.AreEqual(5, assistant.PromptTokens);
+        Assert.AreEqual(5, loaded.ContextTokens);
+    }
+
+    [TestMethod]
+    public async Task SendMessage_OversizedNewestMessage_IsTruncatedToTokenBudget()
+    {
+        SetupContextBudget(contextWindow: 300, outputReserve: 0, safetyMargin: 0, highWater: 200);
+
+        LlmRequest? captured = null;
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
+            .ReturnsAsync(new LlmResponse
+            {
+                Model = "gpt-oss:20b",
+                Message = new LlmMessage("assistant", "ok"),
+                Done = true
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Budget", null);
+        var oversized = new string('a', 2000);
+
+        await _service.SendMessageAsync(_caller, conversation.Id, oversized);
+
+        Assert.IsNotNull(captured);
+        Assert.AreEqual(1, captured.Messages.Count);
+        var content = captured.Messages[0].Content;
+        Assert.IsTrue(content.Length < oversized.Length, "the oversized message must be shortened");
+        StringAssert.Contains(content, "truncated");
+        Assert.IsTrue(
+            AiTokenEstimator.EstimateTokens(content) <= 200,
+            "truncated content must fit the prompt budget");
+    }
+
+    [TestMethod]
+    public async Task SendMessage_LongHistory_SelectsNewestMessagesThatFitTheTokenBudget()
+    {
+        SetupContextBudget(contextWindow: 300, outputReserve: 0, safetyMargin: 0, highWater: 100);
+
+        LlmRequest? captured = null;
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
+            .ReturnsAsync(new LlmResponse
+            {
+                Model = "gpt-oss:20b",
+                Message = new LlmMessage("assistant", "ok"),
+                Done = true
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "History", null);
+        var oldest = new string('a', 380); // ~100 tokens
+        var newer = new string('b', 190);  // ~50 tokens
+        _db.ConversationMessages.Add(new ConversationMessage
+        {
+            Id = Guid.CreateVersion7(),
+            ConversationId = conversation.Id,
+            Role = "user",
+            Content = oldest,
+            CreatedAt = DateTime.UtcNow.AddMinutes(-2)
+        });
+        _db.ConversationMessages.Add(new ConversationMessage
+        {
+            Id = Guid.CreateVersion7(),
+            ConversationId = conversation.Id,
+            Role = "assistant",
+            Content = newer,
+            CreatedAt = DateTime.UtcNow.AddMinutes(-1)
+        });
+        await _db.SaveChangesAsync();
+
+        await _service.SendMessageAsync(_caller, conversation.Id, "Hello");
+
+        Assert.IsNotNull(captured);
+        Assert.AreEqual(2, captured.Messages.Count);
+        Assert.AreEqual(newer, captured.Messages[0].Content);
+        Assert.AreEqual("Hello", captured.Messages[1].Content);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_PersistsPromptTokensAndContextTokens()
+    {
+        _ollamaMock.Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Stream", null);
+
+        await foreach (var _ in _service.SendMessageStreamingAsync(_caller, conversation.Id, "Hi"))
+        {
+        }
+
+        var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
+        Assert.IsNotNull(loaded);
+        var assistant = loaded.Messages.Single(m => m.Role == "assistant");
+        Assert.AreEqual(11, assistant.PromptTokens);
+        Assert.AreEqual(2, assistant.TokenCount);
+        Assert.AreEqual("Hi!", assistant.Content);
+        Assert.AreEqual(11, loaded.ContextTokens);
+    }
+
+    [TestMethod]
+    public async Task SendMessage_ContextLimitError_RecoversAndRetriesOnce()
+    {
+        var calls = 0;
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                calls++;
+                if (calls == 1)
+                {
+                    throw new AiContextLimitException("The prompt exceeds the model's context length.");
+                }
+
+                return Task.FromResult(new LlmResponse
+                {
+                    Model = "gpt-oss:20b",
+                    Message = new LlmMessage("assistant", "recovered"),
+                    Done = true,
+                    PromptEvalCount = 20,
+                    EvalCount = 3
+                });
+            });
+        _contextManagerMock
+            .Setup(m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult { Decision = AiContextDecision.HardDrop });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Recover", null);
+
+        var response = await _service.SendMessageAsync(_caller, conversation.Id, "too long");
+
+        Assert.AreEqual("recovered", response.Message.Content);
+        Assert.AreEqual(2, calls);
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_CompactionRunning_EmitsCompactingStatus()
+    {
+        _contextManagerMock
+            .Setup(m => m.GetCompactionState(It.IsAny<Guid>()))
+            .Returns(AiCompactionState.Running);
+        _ollamaMock.Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Compacting", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "Hi"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.IsNotEmpty(chunks);
+        Assert.AreEqual(LlmStreamStatus.Context, chunks[0].Status);
+        Assert.IsTrue(chunks.Any(chunk => chunk.Status == LlmStreamStatus.Compacting));
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_EmitsContextFramesBeforeAndAfterGeneration()
+    {
+        _ollamaMock.Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Context frames", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "Hi"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.IsTrue(chunks.Count >= 3);
+        Assert.AreEqual(LlmStreamStatus.Context, chunks[0].Status);
+        Assert.AreEqual(65536, chunks[0].ContextWindowTokens);
+        Assert.AreEqual(45000, chunks[0].HighWaterTokens);
+        Assert.AreEqual("idle", chunks[0].CompactionState);
+        Assert.AreEqual(LlmStreamStatus.Context, chunks[^1].Status);
+    }
+
+    [TestMethod]
+    public async Task RequestCompactionAsync_OwnedConversation_DelegatesToContextManager()
+    {
+        _contextManagerMock
+            .Setup(m => m.RequestManualCompactionAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiCompactionRequestResult
+            {
+                Outcome = AiCompactionRequestOutcome.Queued,
+                QueuedPosition = 1,
+                QueueTotal = 2
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Compact", null);
+
+        var result = await _service.RequestCompactionAsync(_caller, conversation.Id);
+
+        Assert.AreEqual(AiCompactionRequestOutcome.Queued, result.Outcome);
+        Assert.AreEqual(1, result.QueuedPosition);
+        Assert.AreEqual(2, result.QueueTotal);
+        _contextManagerMock.Verify(
+            m => m.RequestManualCompactionAsync(conversation.Id, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task RequestCompactionAsync_OtherUsersConversation_ReturnsNotFound()
+    {
+        var conversation = await _service.CreateConversationAsync(_caller, "Private", null);
+        var otherCaller = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+
+        var result = await _service.RequestCompactionAsync(otherCaller, conversation.Id);
+
+        Assert.AreEqual(AiCompactionRequestOutcome.NotFound, result.Outcome);
+        _contextManagerMock.Verify(
+            m => m.RequestManualCompactionAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [TestMethod]
@@ -170,6 +418,37 @@ public class AiChatServiceTests
     {
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => _service.SendMessageAsync(_caller, Guid.CreateVersion7(), "Hello"));
+    }
+
+    private void SetupContextBudget(int contextWindow, int outputReserve, int safetyMargin, int highWater)
+    {
+        _settingsMock.Setup(s => s.GetContextWindowTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(contextWindow);
+        _settingsMock.Setup(s => s.GetOutputReserveTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(outputReserve);
+        _settingsMock.Setup(s => s.GetSafetyMarginTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safetyMargin);
+        _settingsMock.Setup(s => s.GetHighWaterTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(highWater);
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-oss:20b",
+            Content = "Hi",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-oss:20b",
+            Content = "!",
+            Done = true,
+            EvalCount = 2,
+            PromptEvalCount = 11
+        };
     }
 
     [TestMethod]

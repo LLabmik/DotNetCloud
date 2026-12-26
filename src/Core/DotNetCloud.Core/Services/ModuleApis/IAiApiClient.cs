@@ -60,6 +60,8 @@ public record ConversationDto
     public DateTime CreatedAt { get; init; }
     /// <summary>Last update timestamp.</summary>
     public DateTime UpdatedAt { get; init; }
+    /// <summary>Prompt tokens reported for the most recent model call, if known.</summary>
+    public int? ContextTokens { get; init; }
 }
 
 /// <summary>Conversation detail DTO with messages.</summary>
@@ -93,6 +95,10 @@ public sealed record MessageDto
     public string Role { get; init; } = "";
     /// <summary>Message content.</summary>
     public string Content { get; init; } = "";
+    /// <summary>Token count for the message, if known.</summary>
+    public int? TokenCount { get; init; }
+    /// <summary>Prompt tokens reported when this assistant message was generated, if known.</summary>
+    public int? PromptTokens { get; init; }
     /// <summary>Creation timestamp.</summary>
     public DateTime CreatedAt { get; init; }
 }
@@ -121,6 +127,8 @@ public sealed record MessageChunkDto
     public bool Done { get; init; }
     /// <summary>Evaluation count.</summary>
     public int EvalCount { get; init; }
+    /// <summary>Prompt evaluation count (only on the final chunk, when reported).</summary>
+    public int? PromptEvalCount { get; init; }
     /// <summary>The model's reasoning text (present during the thinking phase).</summary>
     public string Thinking { get; init; } = "";
     /// <summary>Stream lifecycle status (Queued / Generating / Done).</summary>
@@ -129,6 +137,18 @@ public sealed record MessageChunkDto
     public int? QueuedPosition { get; init; }
     /// <summary>Total items in the queue (only on Queued status chunks).</summary>
     public int? QueueTotal { get; init; }
+    /// <summary>Current conversation context usage in tokens (only on Context status chunks).</summary>
+    public int? ContextTokens { get; init; }
+    /// <summary>The model's context window size in tokens (only on Context status chunks).</summary>
+    public int? ContextWindowTokens { get; init; }
+    /// <summary>The high-water mark that triggers compaction (only on Context status chunks).</summary>
+    public int? HighWaterTokens { get; init; }
+    /// <summary>Compaction state: idle, queued or running (only on Context status chunks).</summary>
+    public string? CompactionState { get; init; }
+    /// <summary>Identifier of the last message covered by the rolling summary (only on Context status chunks).</summary>
+    public Guid? SummaryThroughMessageId { get; init; }
+    /// <summary>Whether the user can request a manual compaction (only on Context status chunks).</summary>
+    public bool CanCompact { get; init; }
 }
 
 /// <summary>Model info DTO.</summary>

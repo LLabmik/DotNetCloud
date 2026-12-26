@@ -21,6 +21,7 @@ public sealed class AiChatService : IAiChatService
     private readonly IOllamaClient _ollamaClient;
     private readonly IAiCompletionQueue _queue;
     private readonly IAiSettingsProvider _settingsProvider;
+    private readonly IAiContextManager _contextManager;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<AiChatService> _logger;
 
@@ -32,6 +33,7 @@ public sealed class AiChatService : IAiChatService
         IOllamaClient ollamaClient,
         IAiCompletionQueue queue,
         IAiSettingsProvider settingsProvider,
+        IAiContextManager contextManager,
         IAuditLogger auditLogger,
         ILogger<AiChatService> logger)
     {
@@ -39,6 +41,7 @@ public sealed class AiChatService : IAiChatService
         _ollamaClient = ollamaClient;
         _queue = queue;
         _settingsProvider = settingsProvider;
+        _contextManager = contextManager;
         _auditLogger = auditLogger;
         _logger = logger;
     }
@@ -174,6 +177,23 @@ public sealed class AiChatService : IAiChatService
     }
 
     /// <inheritdoc />
+    public async Task<AiCompactionRequestResult> RequestCompactionAsync(
+        CallerContext caller,
+        Guid conversationId,
+        CancellationToken cancellationToken = default)
+    {
+        var owned = await _db.Conversations
+            .AnyAsync(c => c.Id == conversationId && c.OwnerId == caller.UserId, cancellationToken);
+
+        if (!owned)
+        {
+            return new AiCompactionRequestResult { Outcome = AiCompactionRequestOutcome.NotFound };
+        }
+
+        return await _contextManager.RequestManualCompactionAsync(conversationId, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public async Task<LlmResponse> SendMessageAsync(
         CallerContext caller,
         Guid conversationId,
@@ -190,17 +210,39 @@ public sealed class AiChatService : IAiChatService
             ConversationId = conversationId,
             Role = "user",
             Content = userMessage,
+            TokenCount = AiTokenEstimator.EstimateTokens(userMessage),
             CreatedAt = DateTime.UtcNow
         };
         _db.ConversationMessages.Add(userMsg);
 
+        var fit = await _contextManager.EnsureFitsAsync(
+            conversation, userMsg, AiContextCallSite.ChatTurn, cancellationToken);
+
         // Build LLM request from conversation history
-        var llmRequest = await BuildLlmRequestAsync(conversation, cancellationToken);
+        var llmRequest = await BuildLlmRequestAsync(conversation, userMsg, cancellationToken);
 
         // Call Ollama through the FIFO queue so only one inference runs at a time.
-        var response = await _queue.EnqueueTaskAsync(
-            ct => _ollamaClient.ChatAsync(llmRequest, ct),
-            cancellationToken);
+        var decision = fit.Decision;
+        LlmResponse response;
+        try
+        {
+            response = await _queue.EnqueueTaskAsync(
+                ct => _ollamaClient.ChatAsync(llmRequest, ct),
+                cancellationToken);
+        }
+        catch (AiContextLimitException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Provider reported a context-limit error for conversation {ConversationId}; hard-dropping and retrying once",
+                conversationId);
+            var recovery = await _contextManager.RecoverFromProviderErrorAsync(conversation, cancellationToken);
+            decision = recovery.Decision;
+            llmRequest = await BuildLlmRequestAsync(conversation, userMsg, cancellationToken);
+            response = await _queue.EnqueueTaskAsync(
+                ct => _ollamaClient.ChatAsync(llmRequest, ct),
+                cancellationToken);
+        }
 
         // Persist the assistant response
         var assistantMsg = new ConversationMessage
@@ -210,9 +252,13 @@ public sealed class AiChatService : IAiChatService
             Role = "assistant",
             Content = response.Message.Content,
             TokenCount = response.EvalCount,
+            PromptTokens = response.PromptEvalCount,
             CreatedAt = DateTime.UtcNow
         };
         _db.ConversationMessages.Add(assistantMsg);
+
+        if (response.PromptEvalCount.HasValue)
+            conversation.ContextTokens = response.PromptEvalCount;
 
         // Auto-title from first user message if still default
         UpdateTitleFromFirstMessage(conversation, userMessage);
@@ -225,6 +271,11 @@ public sealed class AiChatService : IAiChatService
         _logger.LogInformation(
             "Chat completion for conversation {ConversationId}: {PromptTokens} prompt tokens, {EvalTokens} eval tokens",
             conversationId, response.PromptEvalCount, response.EvalCount);
+        _logger.LogInformation(
+            "AI model call for conversation {ConversationId}: projected={ProjectedTokens} actual={PromptTokens} decision={Decision}",
+            conversationId, fit.ProjectedTokens, response.PromptEvalCount, decision);
+
+        await NotifyTurnCompletedSafelyAsync(conversation, userMsg, assistantMsg, cancellationToken);
 
         return response;
     }
@@ -246,13 +297,31 @@ public sealed class AiChatService : IAiChatService
             ConversationId = conversationId,
             Role = "user",
             Content = userMessage,
+            TokenCount = AiTokenEstimator.EstimateTokens(userMessage),
             CreatedAt = DateTime.UtcNow
         };
         _db.ConversationMessages.Add(userMsg);
         await _db.SaveChangesAsync(cancellationToken);
 
+        var fit = await _contextManager.EnsureFitsAsync(
+            conversation, userMsg, AiContextCallSite.ChatTurn, cancellationToken);
+        var contextBefore = await _contextManager.GetUsageAsync(conversation, cancellationToken);
+        yield return BuildContextChunk(conversation.Model, contextBefore);
+        if (fit.Decision == AiContextDecision.Compact
+            || contextBefore.CompactionState != AiCompactionState.Idle
+            || _contextManager.GetCompactionState(conversationId) != AiCompactionState.Idle)
+        {
+            yield return new LlmResponseChunk
+            {
+                Model = conversation.Model,
+                Content = string.Empty,
+                Status = LlmStreamStatus.Compacting,
+                Done = false
+            };
+        }
+
         // Build LLM request from conversation history
-        var llmRequest = await BuildLlmRequestAsync(conversation, cancellationToken);
+        var llmRequest = await BuildLlmRequestAsync(conversation, userMsg, cancellationToken);
 
         // Enqueue the Ollama streaming call through the FIFO queue. The queue serializes
         // inference and emits a Generating marker once this request reaches the front.
@@ -263,6 +332,7 @@ public sealed class AiChatService : IAiChatService
         var reader = entry.Reader;
         var fullContent = new System.Text.StringBuilder();
         int? evalCount = null;
+        int? promptEvalCount = null;
         var startedGenerating = false;
 
         try
@@ -300,6 +370,7 @@ public sealed class AiChatService : IAiChatService
                     if (chunk.Done)
                     {
                         evalCount = chunk.EvalCount;
+                        promptEvalCount = chunk.PromptEvalCount;
                     }
 
                     yield return chunk;
@@ -334,15 +405,47 @@ public sealed class AiChatService : IAiChatService
                 Role = "assistant",
                 Content = fullContent.ToString(),
                 TokenCount = evalCount,
+                PromptTokens = promptEvalCount,
                 CreatedAt = DateTime.UtcNow
             };
             _db.ConversationMessages.Add(assistantMsg);
+
+            if (promptEvalCount.HasValue)
+                conversation.ContextTokens = promptEvalCount;
 
             UpdateTitleFromFirstMessage(conversation, userMessage);
             conversation.UpdatedAt = DateTime.UtcNow;
 
             await _db.SaveChangesAsync(CancellationToken.None);
+
+            _logger.LogInformation(
+                "AI model call for conversation {ConversationId}: projected={ProjectedTokens} actual={PromptTokens} decision={Decision}",
+                conversationId, fit.ProjectedTokens, promptEvalCount, fit.Decision);
+
+            try
+            {
+                var completion = await _contextManager.OnTurnCompletedAsync(
+                    conversation, userMsg, assistantMsg, CancellationToken.None);
+                if (completion.QueuedBackgroundCompaction)
+                {
+                    _logger.LogInformation(
+                        "Queued background context compaction for conversation {ConversationId}",
+                        conversationId);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Context turn-completion handling failed for conversation {ConversationId}",
+                    conversationId);
+            }
         }
+
+        // The final context frame lets the chat header update the measured prompt size (and any
+        // compaction queued by OnTurnCompletedAsync) without waiting for the next turn.
+        var contextAfter = await _contextManager.GetUsageAsync(conversation, CancellationToken.None);
+        yield return BuildContextChunk(conversation.Model, contextAfter);
     }
 
     /// <inheritdoc />
@@ -353,45 +456,127 @@ public sealed class AiChatService : IAiChatService
         return await _ollamaClient.ListModelsAsync(cancellationToken);
     }
 
-    // Roughly 12k tokens. Keeping the newest turns means a long conversation still works instead
-    // of permanently failing once it exceeds the model's context window.
-    private const int MaxPromptCharacters = 48_000;
+    // Appended to an oversized newest message that had to be shortened to fit the context budget.
+    private const string TruncationNotice = "\n\n[… message truncated to fit the context window]";
 
-    private async Task<LlmRequest> BuildLlmRequestAsync(Conversation conversation, CancellationToken cancellationToken)
+    private static LlmResponseChunk BuildContextChunk(string model, AiContextUsage usage) => new()
     {
-        var ordered = conversation.Messages
-            .OrderBy(m => m.CreatedAt)
-            .ToList();
+        Model = model,
+        Content = string.Empty,
+        Status = LlmStreamStatus.Context,
+        Done = false,
+        ContextTokens = usage.ContextTokens,
+        ContextWindowTokens = usage.ContextWindowTokens,
+        HighWaterTokens = usage.HighWaterTokens,
+        CompactionState = usage.CompactionState.ToString().ToLowerInvariant(),
+        SummaryThroughMessageId = usage.SummaryThroughMessageId,
+        CanCompact = usage.CanCompact
+    };
 
-        var selected = new List<ConversationMessage>();
-        var characters = 0;
+    private async Task<LlmRequest> BuildLlmRequestAsync(
+        Conversation conversation,
+        ConversationMessage pendingMessage,
+        CancellationToken cancellationToken)
+    {
+        var contextWindow = await _settingsProvider.GetContextWindowTokensAsync(cancellationToken);
+        if (contextWindow <= 0)
+            contextWindow = AiContextDefaults.ContextWindowTokens;
+
+        var outputReserve = await _settingsProvider.GetOutputReserveTokensAsync(cancellationToken);
+        if (outputReserve < 0)
+            outputReserve = AiContextDefaults.OutputReserveTokens;
+
+        var safetyMargin = await _settingsProvider.GetSafetyMarginTokensAsync(cancellationToken);
+        if (safetyMargin < 0)
+            safetyMargin = AiContextDefaults.SafetyMarginTokens;
+
+        var highWater = await _settingsProvider.GetHighWaterTokensAsync(cancellationToken);
+        if (highWater <= 0)
+            highWater = AiContextDefaults.HighWaterTokens;
+
+        // Never exceed either the behavioural high-water mark or the space left in the window
+        // after reserving the reply and the estimator margin.
+        var windowBudget = contextWindow - outputReserve - safetyMargin;
+        if (windowBudget < 1)
+            windowBudget = Math.Max(1, contextWindow - outputReserve);
+
+        var promptBudget = Math.Min(highWater, windowBudget);
+        if (promptBudget < 1)
+            promptBudget = Math.Max(1, contextWindow);
+
+        var systemPrompt = AiContextPromptBuilder.BuildSystemPrompt(conversation);
+        var systemTokens = AiTokenEstimator.EstimateTokens(systemPrompt);
+        var historyBudget = Math.Max(1, promptBudget - systemTokens);
+
+        // Active context: messages after the rolling-summary watermark plus the pending user
+        // message (whether it was already attached to the navigation collection or only added to
+        // the change tracker).
+        var ordered = AiContextPromptBuilder.GetActiveMessages(conversation, pendingMessage);
+
+        var selected = new List<LlmMessage>();
+        var usedTokens = 0;
         for (var i = ordered.Count - 1; i >= 0; i--)
         {
             var message = ordered[i];
-            var length = message.Content.Length;
+            var content = message.Content ?? string.Empty;
+            var tokens = AiTokenEstimator.EstimateTokens(content);
 
-            if (selected.Count > 0 && characters + length > MaxPromptCharacters)
+            if (selected.Count == 0 && tokens > historyBudget)
+            {
+                // The previous character walk kept an oversized newest message whole, which
+                // permanently overflowed the window. Truncate it and say so in the content.
+                content = AiTokenEstimator.TruncateToTokenBudget(content, historyBudget, TruncationNotice);
+                tokens = AiTokenEstimator.EstimateTokens(content);
+                _logger.LogInformation(
+                    "Truncated newest message in conversation {ConversationId} to fit the context budget ({Budget} tokens)",
+                    conversation.Id, historyBudget);
+            }
+            else if (usedTokens + tokens > historyBudget)
+            {
                 break;
+            }
 
-            selected.Add(message);
-            characters += length;
+            selected.Add(new LlmMessage(message.Role, content));
+            usedTokens += tokens;
         }
 
         selected.Reverse();
-
-        var messages = selected
-            .Select(m => new LlmMessage(m.Role, m.Content))
-            .ToList();
 
         var maxTokens = await _settingsProvider.GetMaxTokensAsync(cancellationToken);
 
         return new LlmRequest
         {
             Model = conversation.Model,
-            Messages = messages,
-            SystemPrompt = conversation.SystemPrompt,
+            Messages = selected,
+            SystemPrompt = systemPrompt,
             MaxTokens = maxTokens > 0 ? maxTokens : null
         };
+    }
+
+    private async Task NotifyTurnCompletedSafelyAsync(
+        Conversation conversation,
+        ConversationMessage userMsg,
+        ConversationMessage assistantMsg,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var completion = await _contextManager.OnTurnCompletedAsync(
+                conversation, userMsg, assistantMsg, cancellationToken);
+            if (completion.QueuedBackgroundCompaction)
+            {
+                _logger.LogInformation(
+                    "Queued background context compaction for conversation {ConversationId}",
+                    conversation.Id);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex,
+                "Context turn-completion handling failed for conversation {ConversationId}",
+                conversation.Id);
+        }
     }
 
     /// <summary>

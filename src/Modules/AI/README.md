@@ -22,6 +22,12 @@ its own web UI and Home-page widget.
   in the core's **module settings plane** (`dotnetcloud.ai` namespace), written by an administrator
   from the module's admin page and read through `GetSetting` on the module API. Secret values are
   encrypted at rest by the core and are never returned to a browser.
+- **Context management.** Prompts are budgeted in tokens; when the next prompt would cross the
+  high-water mark, old exchanges are compacted into a rolling summary and a code-assembled
+  session-state block, with a durable watermark. Compaction runs on the queue's background lane
+  after a turn and falls back to a hard drop if the provider reports a context-length error. The
+  chat header shows server-computed usage with a high-water tick and **Compact now**, and SSE
+  `context` frames keep it current before and after each answer.
 - **No capability over-request.** The module declares only `IAuditLogger` and `IModuleSettings` — audit,
   and the settings plane it reads its configuration through. Conversations never leave the module's
   schema, and the module publishes no cross-module events.
@@ -49,6 +55,14 @@ its own web UI and Home-page widget.
 | `DefaultModel` | Model new conversations use | no |
 | `MaxTokens` | Maximum tokens per response (`0` = provider default) | no |
 | `RequestTimeoutSeconds` | LLM request timeout | no |
+| `ContextWindowTokens` | Context window in tokens (default 65536; must match the Ollama window) | no |
+| `OutputReserveTokens` | Tokens reserved for the model's reply (default 4096) | no |
+| `SafetyMarginTokens` | Estimator-error allowance (default 2048) | no |
+| `HighWaterTokens` | Prompt size at which compaction becomes due (default 45000) | no |
+| `LowWaterTokens` | Target prompt size after compaction (default 30000) | no |
+| `MinGrowthSinceCompaction` | Minimum growth before another compaction is due (default 4000) | no |
+| `ToolResultMaxTokens` | Maximum tokens returned by a single tool call (default 1500) | no |
+| `FileExcerptMaxChars` | Default file excerpt read size (default 8000) | no |
 
 Every key falls back to this host's `appsettings.json` (`AI:*`) so a standalone development host
 still runs.

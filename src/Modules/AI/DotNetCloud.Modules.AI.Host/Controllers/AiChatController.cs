@@ -24,14 +24,19 @@ public sealed class AiChatController : ControllerBase
 {
     private readonly IAiChatService _chatService;
     private readonly IAiSettingsProvider _settingsProvider;
+    private readonly IAiContextManager _contextManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiChatController"/> class.
     /// </summary>
-    public AiChatController(IAiChatService chatService, IAiSettingsProvider settingsProvider)
+    public AiChatController(
+        IAiChatService chatService,
+        IAiSettingsProvider settingsProvider,
+        IAiContextManager contextManager)
     {
         _chatService = chatService;
         _settingsProvider = settingsProvider;
+        _contextManager = contextManager;
     }
 
     /// <summary>Creates a new conversation.</summary>
@@ -44,8 +49,9 @@ public sealed class AiChatController : ControllerBase
 
         var conversation = await _chatService.CreateConversationAsync(
             caller, request.Title, request.SystemPrompt, cancellationToken);
+        var usage = await _contextManager.GetUsageAsync(conversation, cancellationToken);
 
-        return Ok(new ConversationDto
+        return Ok(ApplyUsage(new ConversationDto
         {
             Id = conversation.Id,
             Title = conversation.Title,
@@ -53,7 +59,7 @@ public sealed class AiChatController : ControllerBase
             SystemPrompt = conversation.SystemPrompt,
             CreatedAt = conversation.CreatedAt,
             UpdatedAt = conversation.UpdatedAt
-        });
+        }, usage));
     }
 
     /// <summary>Gets a conversation by ID with its messages.</summary>
@@ -68,7 +74,9 @@ public sealed class AiChatController : ControllerBase
             return NotFound();
         }
 
-        return Ok(new ConversationDto
+        var usage = await _contextManager.GetUsageAsync(conversation, cancellationToken);
+
+        return Ok(ApplyUsage(new ConversationDto
         {
             Id = conversation.Id,
             Title = conversation.Title,
@@ -81,9 +89,11 @@ public sealed class AiChatController : ControllerBase
                 Id = m.Id,
                 Role = m.Role,
                 Content = m.Content,
+                TokenCount = m.TokenCount,
+                PromptTokens = m.PromptTokens,
                 CreatedAt = m.CreatedAt
             }).ToList()
-        });
+        }, usage));
     }
 
     /// <summary>Lists all conversations for the current user.</summary>
@@ -99,7 +109,8 @@ public sealed class AiChatController : ControllerBase
             Title = c.Title,
             Model = c.Model,
             CreatedAt = c.CreatedAt,
-            UpdatedAt = c.UpdatedAt
+            UpdatedAt = c.UpdatedAt,
+            ContextTokens = c.ContextTokens
         }));
     }
 
@@ -111,16 +122,79 @@ public sealed class AiChatController : ControllerBase
     /// took a user id from the payload, which a module UI must not be able to choose.
     /// </remarks>
     [HttpGet("conversations/stats")]
-    public async Task<IActionResult> GetConversationStats(CancellationToken cancellationToken)
+    public async Task<IActionResult> GetConversationStats(
+        [FromQuery] Guid? conversationId,
+        CancellationToken cancellationToken)
     {
         var caller = GetCallerContext();
         var stats = await _chatService.GetConversationStatsAsync(caller.UserId, cancellationToken);
 
+        AiContextUsage? usage = null;
+        if (conversationId is { } id)
+        {
+            var conversation = await _chatService.GetConversationAsync(caller, id, cancellationToken);
+            if (conversation is null)
+            {
+                return NotFound();
+            }
+
+            usage = await _contextManager.GetUsageAsync(conversation, cancellationToken);
+        }
+
         return Ok(new
         {
             totalConversations = stats.TotalConversations,
-            lastActivityUtc = stats.LastActivityAt
+            lastActivityUtc = stats.LastActivityAt,
+            contextTokens = usage?.ContextTokens,
+            contextWindowTokens = usage?.ContextWindowTokens
+                ?? await _settingsProvider.GetContextWindowTokensAsync(cancellationToken),
+            highWaterTokens = usage?.HighWaterTokens
+                ?? await _settingsProvider.GetHighWaterTokensAsync(cancellationToken),
+            compactionState = usage?.CompactionState.ToString().ToLowerInvariant() ?? "idle",
+            summaryThroughMessageId = usage?.SummaryThroughMessageId,
+            canCompact = usage?.CanCompact ?? false
         });
+    }
+
+    /// <summary>
+    /// Queues a manual context compaction for a conversation. Always allowed regardless of the
+    /// high-water threshold; returns the queue position so the existing queue UI can show it.
+    /// </summary>
+    [HttpPost("conversations/{conversationId:guid}/compact")]
+    public async Task<IActionResult> CompactConversation(Guid conversationId, CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        var result = await _chatService.RequestCompactionAsync(caller, conversationId, cancellationToken);
+
+        return result.Outcome switch
+        {
+            AiCompactionRequestOutcome.NotFound => NotFound(),
+            AiCompactionRequestOutcome.NothingToCompact => Conflict(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "NOTHING_TO_COMPACT",
+                    message = "There is nothing to compact in this conversation."
+                }
+            }),
+            AiCompactionRequestOutcome.AlreadyBusy => Conflict(new
+            {
+                success = false,
+                error = new
+                {
+                    code = "COMPACTION_IN_PROGRESS",
+                    message = "A compaction is already queued or running."
+                }
+            }),
+            _ => Ok(new
+            {
+                status = "queued",
+                position = result.QueuedPosition,
+                total = result.QueueTotal,
+                compactionState = "queued"
+            })
+        };
     }
 
     /// <summary>Deletes a conversation (soft-delete).</summary>
@@ -184,6 +258,8 @@ public sealed class AiChatController : ControllerBase
                     status = chunk.Status switch
                     {
                         LlmStreamStatus.Queued => "queued",
+                        LlmStreamStatus.Compacting => "compacting",
+                        LlmStreamStatus.Context => "context",
                         LlmStreamStatus.Done => "done",
                         _ => "generating"
                     },
@@ -192,7 +268,14 @@ public sealed class AiChatController : ControllerBase
                     content = chunk.Content,
                     thinking = chunk.Thinking,
                     done = chunk.Done,
-                    evalCount = chunk.EvalCount
+                    evalCount = chunk.EvalCount,
+                    promptEvalCount = chunk.PromptEvalCount,
+                    contextTokens = chunk.ContextTokens,
+                    contextWindowTokens = chunk.ContextWindowTokens,
+                    highWaterTokens = chunk.HighWaterTokens,
+                    compactionState = chunk.CompactionState,
+                    summaryThroughMessageId = chunk.SummaryThroughMessageId,
+                    canCompact = chunk.CanCompact
                 });
 
                 await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
@@ -251,6 +334,17 @@ public sealed class AiChatController : ControllerBase
         var renamed = await _chatService.RenameConversationAsync(
             caller, conversationId, request.Title, cancellationToken);
         return renamed ? Ok(new { success = true }) : NotFound();
+    }
+
+    private static ConversationDto ApplyUsage(ConversationDto dto, AiContextUsage usage)
+    {
+        dto.ContextTokens = usage.ContextTokens;
+        dto.ContextWindowTokens = usage.ContextWindowTokens;
+        dto.HighWaterTokens = usage.HighWaterTokens;
+        dto.CompactionState = usage.CompactionState.ToString().ToLowerInvariant();
+        dto.SummaryThroughMessageId = usage.SummaryThroughMessageId;
+        dto.CanCompact = usage.CanCompact;
+        return dto;
     }
 
     private CallerContext GetCallerContext()
@@ -312,6 +406,24 @@ public sealed class ConversationDto
     /// <summary>When last updated.</summary>
     public DateTime UpdatedAt { get; set; }
 
+    /// <summary>Prompt tokens reported by the provider for the most recent model call.</summary>
+    public int? ContextTokens { get; set; }
+
+    /// <summary>The model's context window size in tokens.</summary>
+    public int? ContextWindowTokens { get; set; }
+
+    /// <summary>The high-water mark that triggers compaction.</summary>
+    public int? HighWaterTokens { get; set; }
+
+    /// <summary>Compaction state: idle, queued or running.</summary>
+    public string CompactionState { get; set; } = "idle";
+
+    /// <summary>Identifier of the last message covered by the rolling summary, if any.</summary>
+    public Guid? SummaryThroughMessageId { get; set; }
+
+    /// <summary>Whether a manual compaction is available for this conversation.</summary>
+    public bool CanCompact { get; set; }
+
     /// <summary>Messages in the conversation (when retrieved with detail).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<MessageDto>? Messages { get; set; }
@@ -328,6 +440,12 @@ public sealed class MessageDto
 
     /// <summary>Message content.</summary>
     public string Content { get; set; } = string.Empty;
+
+    /// <summary>Number of tokens in this message, if known (generated tokens for assistant messages).</summary>
+    public int? TokenCount { get; set; }
+
+    /// <summary>Number of prompt tokens reported when this assistant message was generated.</summary>
+    public int? PromptTokens { get; set; }
 
     /// <summary>When created.</summary>
     public DateTime CreatedAt { get; set; }

@@ -15,5 +15,11 @@ public enum LlmStreamStatus
     Generating = 2,
 
     /// <summary>Generation finished.</summary>
-    Done = 3
+    Done = 3,
+
+    /// <summary>The assistant is compacting the conversation context; content is not being generated yet.</summary>
+    Compacting = 4,
+
+    /// <summary>Context-usage metadata frame (not model output); sent before and after generation.</summary>
+    Context = 5
 }

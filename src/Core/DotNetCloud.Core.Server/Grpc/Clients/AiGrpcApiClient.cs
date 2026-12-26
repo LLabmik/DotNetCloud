@@ -190,10 +190,17 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 Content = chunk.Content,
                 Done = chunk.Done,
                 EvalCount = chunk.EvalCount,
+                PromptEvalCount = chunk.PromptEvalCount > 0 ? chunk.PromptEvalCount : null,
                 Thinking = chunk.Thinking,
                 Status = (LlmStreamStatus)(int)chunk.Status,
                 QueuedPosition = chunk.QueuedPosition > 0 ? chunk.QueuedPosition : null,
-                QueueTotal = chunk.QueueTotal > 0 ? chunk.QueueTotal : null
+                QueueTotal = chunk.QueueTotal > 0 ? chunk.QueueTotal : null,
+                ContextTokens = chunk.ContextTokens > 0 ? chunk.ContextTokens : null,
+                ContextWindowTokens = chunk.ContextWindowTokens > 0 ? chunk.ContextWindowTokens : null,
+                HighWaterTokens = chunk.HighWaterTokens > 0 ? chunk.HighWaterTokens : null,
+                CompactionState = string.IsNullOrEmpty(chunk.CompactionState) ? null : chunk.CompactionState,
+                SummaryThroughMessageId = Guid.TryParse(chunk.SummaryThroughMessageId, out var watermark) ? watermark : null,
+                CanCompact = chunk.CanCompact
             };
         }
     }
@@ -270,7 +277,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
             Model = c.Model,
             SystemPrompt = string.IsNullOrEmpty(c.SystemPrompt) ? null : c.SystemPrompt,
             CreatedAt = DateTime.Parse(c.CreatedAt),
-            UpdatedAt = DateTime.Parse(c.UpdatedAt)
+            UpdatedAt = DateTime.Parse(c.UpdatedAt),
+            ContextTokens = c.ContextTokens > 0 ? c.ContextTokens : null
         };
 
     private static ConversationDetailDto ToConversationDetail(ConversationMessage c)
@@ -282,11 +290,14 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
             SystemPrompt = string.IsNullOrEmpty(c.SystemPrompt) ? null : c.SystemPrompt,
             CreatedAt = DateTime.Parse(c.CreatedAt),
             UpdatedAt = DateTime.Parse(c.UpdatedAt),
+            ContextTokens = c.ContextTokens > 0 ? c.ContextTokens : null,
             Messages = c.Messages.Select(m => new MessageDto
             {
                 Id = Guid.Parse(m.Id),
                 Role = m.Role,
                 Content = m.Content,
+                TokenCount = m.TokenCount > 0 ? m.TokenCount : null,
+                PromptTokens = m.PromptTokens > 0 ? m.PromptTokens : null,
                 CreatedAt = DateTime.Parse(m.CreatedAt)
             }).ToList()
         };

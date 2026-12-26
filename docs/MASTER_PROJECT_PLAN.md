@@ -662,7 +662,7 @@ Content Security Policy directive` (logged as `ERR Error downloading album … J
 | Phase 6 (Email & Bookmarks)          | 9       | 9         | 0           | 0       |
 | Phase 7 (Video Calling)              | 11      | 11        | 0           | 0       |
 | Phase 8 (Full-Text Search)           | 19      | 19        | 0           | 0       |
-| Phase 9                              | 9       | 7         | 1           | 1       |
+| Phase 9                              | 10      | 7         | 2           | 1       |
 | Phase 11 (Auto-Updates)              | 16      | 13        | 0           | 3       |
 | DM & Host Calls — Phase A            | 3       | 3         | 0           | 0       |
 | DM & Host Calls — Phase B            | 2       | 0         | 0           | 2       |
@@ -4962,6 +4962,24 @@ The sync engine follows junction contents transparently. Caveat: deleting the ju
 
 ---
 
+### Section: Phase 9.10 — Context management, file access and admin operations
+
+**Status:** in-progress 🔄 (2026-12-25)
+**Deliverables:**
+
+- ✓ Phase 1: `AI:Context:*` settings, `ConversationMessage.PromptTokens` / `Conversation.ContextTokens` (+ PostgreSQL and SQL Server migrations), token estimator/budget with oversized-newest truncation notice, `think=false` default and no `num_ctx`, plus tests
+- ☐ Part A: Ollama host settings and GPU/VRAM verification on monolith
+- ✓ `IAiContextManager`: compaction triggers, session state, summary watermark, background queue lane
+- ✓ Context visibility UI, SSE `context` frames, **Compact now** button
+- ☐ Files permission-based module-facing list/download + `IFileDirectory` / `files:read` consent
+- ☐ Tool-calling plumbing and AI file tools
+- ☐ `AiGrpcService` onto the assertion accessor
+- ☐ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability
+
+**Notes:** Code work is on `fix/ai-health-probe-timeout`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`.
+
+---
+
 ## Phase 11: Auto-Updates
 
 ### Section: Phase 11 — Phase A: Core Update Infrastructure (Server-Side)
@@ -6145,8 +6163,8 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 - ✓ Profile shows the TOTP state and a **Set up** or **Disable** button
 - ✓ Controls hidden ("Required by your administrator") while `MfaRequiredForAllUsers` is on
 - ✓ **Disable** asks for confirmation and reports policy/API errors
-- ✓ Re-enabling when a previous authenticator exists asks: *Use existing authenticator* or
-  *Start fresh* (→ `/auth/mfa-setup?regenerate=true`)
+- ✓ Re-enabling when a previous authenticator exists asks: _Use existing authenticator_ or
+  _Start fresh_ (→ `/auth/mfa-setup?regenerate=true`)
 
 **File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor`
 **File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor.cs`

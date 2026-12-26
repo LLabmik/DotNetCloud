@@ -56,6 +56,18 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private Guid? _confirmDeleteId;
     private string? _copiedKey;
 
+    private int _contextTokens;
+    private int _contextWindowTokens;
+    private int _highWaterTokens;
+    private string _compactionState = "idle";
+    private Guid? _summaryThroughMessageId;
+    private bool _canCompact;
+    private bool _compactedChip;
+    private int _compactedChipTokens;
+    private int? _compactionPosition;
+    private int? _compactionTotal;
+    private CancellationTokenSource? _compactionPoll;
+
     private DotNetObjectReference<Ai>? _self;
 
     [Inject]
@@ -76,6 +88,22 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool ShowWelcome => !_helpOpen && _activeId is null;
 
     private bool ShowChat => !_helpOpen && _activeId is not null;
+
+    private bool CompactionBusy => !string.Equals(_compactionState, "idle", StringComparison.OrdinalIgnoreCase);
+
+    private bool CanCompactNow => !_loading && !CompactionBusy && _canCompact;
+
+    private int ContextPercent => _contextWindowTokens > 0
+        ? Math.Clamp((int)Math.Round(_contextTokens * 100.0 / _contextWindowTokens), 0, 100)
+        : 0;
+
+    private int HighWaterPercent => _contextWindowTokens > 0
+        ? Math.Clamp((int)Math.Round(_highWaterTokens * 100.0 / _contextWindowTokens), 0, 100)
+        : 0;
+
+    private string ContextTooltip => _summaryThroughMessageId is not null
+        ? "Older turns are summarised to keep the chat fast."
+        : "How much of the model's context window this conversation uses.";
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
@@ -134,6 +162,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         Stream.Completed -= OnStreamCompleted;
 
         StopWatchdog();
+        CancelCompactionPoll();
         await Stream.StopAsync();
         _self?.Dispose();
         _self = null;
@@ -168,6 +197,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _conversations.Insert(0, conversation with { Title = "New Conversation" });
             _activeId = conversation.Id;
             _messages.Clear();
+            ApplyContext(conversation);
+            _compactedChip = false;
+            CancelCompactionPoll();
             _scrollPending = true;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -202,6 +234,14 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _activeId = detail.Id;
             _messages.Clear();
             _messages.AddRange(detail.Messages.Select(ToChatMessage));
+            ApplyContext(detail);
+            _compactedChip = false;
+            CancelCompactionPoll();
+            if (CompactionBusy)
+            {
+                _ = StartCompactionPollingAsync();
+            }
+
             _scrollPending = true;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -342,6 +382,27 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             var status = GetString(root, "status");
 
+            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = InvokeAsync(() =>
+                {
+                    ApplyContextFrame(root);
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            if (string.Equals(status, "compacting", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = InvokeAsync(() =>
+                {
+                    _compactionState = "running";
+                    _ = StartCompactionPollingAsync();
+                    StateHasChanged();
+                });
+                return;
+            }
+
             if (string.Equals(status, "queued", StringComparison.OrdinalIgnoreCase))
             {
                 _queuePosition = GetInt(root, "position") ?? 1;
@@ -424,9 +485,188 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             }
         }
 
+        if (CompactionBusy)
+        {
+            _ = StartCompactionPollingAsync();
+        }
+
         _scrollPending = true;
         _ = InvokeAsync(StateHasChanged);
     }
+
+    // ── Context ─────────────────────────────────────────────
+
+    private async Task CompactNowAsync()
+    {
+        if (!CanCompactNow || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _error = null;
+        _compactedChip = false;
+        _compactionPosition = null;
+        _compactionTotal = null;
+        _compactionState = "queued";
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.CompactConversationAsync(conversationId);
+            _compactionState = NormalizeCompactionState(result?.CompactionState ?? "queued");
+            if (result is not null && result.Position > 0)
+            {
+                _compactionPosition = result.Position;
+                _compactionTotal = result.Total > 0 ? result.Total : 1;
+            }
+
+            await InvokeAsync(StateHasChanged);
+            _ = StartCompactionPollingAsync();
+        }
+        catch (ModuleApiException ex)
+        {
+            _compactionState = "idle";
+            _error = ex.Message;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (HttpRequestException)
+        {
+            _compactionState = "idle";
+            _error = "The assistant is unavailable right now.";
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ApplyContext(AiConversationDto conversation)
+    {
+        _contextTokens = conversation.ContextTokens ?? 0;
+        if (conversation.ContextWindowTokens is { } window)
+        {
+            _contextWindowTokens = window;
+        }
+
+        if (conversation.HighWaterTokens is { } highWater)
+        {
+            _highWaterTokens = highWater;
+        }
+
+        _compactionState = NormalizeCompactionState(conversation.CompactionState);
+        _summaryThroughMessageId = conversation.SummaryThroughMessageId;
+        _canCompact = conversation.CanCompact;
+
+        if (!CompactionBusy)
+        {
+            _compactionPosition = null;
+            _compactionTotal = null;
+        }
+    }
+
+    private void ApplyContextFrame(JsonElement root)
+    {
+        var wasBusy = CompactionBusy;
+        var beforeTokens = _contextTokens;
+        var beforeWatermark = _summaryThroughMessageId;
+
+        _contextTokens = GetInt(root, "contextTokens") ?? _contextTokens;
+        _contextWindowTokens = GetInt(root, "contextWindowTokens") ?? _contextWindowTokens;
+        _highWaterTokens = GetInt(root, "highWaterTokens") ?? _highWaterTokens;
+        _compactionState = NormalizeCompactionState(GetString(root, "compactionState") ?? _compactionState);
+        _summaryThroughMessageId = GetGuid(root, "summaryThroughMessageId") ?? _summaryThroughMessageId;
+        _canCompact = GetBool(root, "canCompact") ?? _canCompact;
+
+        if (wasBusy && !CompactionBusy
+            && (_summaryThroughMessageId != beforeWatermark || _contextTokens < beforeTokens))
+        {
+            _compactedChip = true;
+            _compactedChipTokens = _contextTokens;
+        }
+
+        if (!CompactionBusy)
+        {
+            _compactionPosition = null;
+            _compactionTotal = null;
+        }
+        else
+        {
+            _ = StartCompactionPollingAsync();
+        }
+    }
+
+    private Task StartCompactionPollingAsync()
+    {
+        CancelCompactionPoll();
+        var source = new CancellationTokenSource();
+        _compactionPoll = source;
+        return PollCompactionAsync(source.Token);
+    }
+
+    private void CancelCompactionPoll()
+    {
+        _compactionPoll?.Cancel();
+        _compactionPoll?.Dispose();
+        _compactionPoll = null;
+    }
+
+    private async Task PollCompactionAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 45; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+
+                if (_activeId is not { } conversationId)
+                {
+                    return;
+                }
+
+                var detail = await Api.GetConversationAsync(conversationId, cancellationToken);
+                if (detail is null)
+                {
+                    return;
+                }
+
+                var keepPolling = false;
+                await InvokeAsync(() =>
+                {
+                    var wasBusy = CompactionBusy;
+                    var beforeTokens = _contextTokens;
+                    var beforeWatermark = _summaryThroughMessageId;
+                    ApplyContext(detail);
+
+                    if (wasBusy && !CompactionBusy
+                        && (_summaryThroughMessageId != beforeWatermark || _contextTokens < beforeTokens))
+                    {
+                        _compactedChip = true;
+                        _compactedChipTokens = _contextTokens;
+                    }
+
+                    keepPolling = CompactionBusy;
+                    StateHasChanged();
+                });
+
+                if (!keepPolling)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled because the conversation changed, the component was disposed, or a new
+            // stream started.
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // A transient poll failure stops the loop; the next context frame will refresh it.
+        }
+    }
+
+    private static string NormalizeCompactionState(string? state) =>
+        string.IsNullOrWhiteSpace(state) ? "idle" : state.ToLowerInvariant();
+
+    private static string FormatTokens(int value) =>
+        value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
 
     private void StartWatchdog()
     {
@@ -576,6 +816,18 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
     private static int? GetInt(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
+
+    private static bool? GetBool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? value.GetBoolean()
+            : null;
+
+    private static Guid? GetGuid(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
+            && Guid.TryParse(value.GetString(), out var id)
+            ? id
+            : null;
 
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
 }

@@ -32,6 +32,11 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
             .IsRequired()
             .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+        builder.Property(c => c.ContextTokens);
+        builder.Property(c => c.Summary);
+        builder.Property(c => c.SummaryThroughMessageId);
+        builder.Property(c => c.SummaryUpdatedAt);
+
         // Soft-delete query filter
         builder.HasQueryFilter(c => !c.IsDeleted);
 

@@ -1,0 +1,92 @@
+using System.Text;
+using DotNetCloud.Modules.AI.Models;
+
+namespace DotNetCloud.Modules.AI.Services;
+
+/// <summary>
+/// Builds the code-assembled session-state block and the pinned system prompt that carries the
+/// system prompt, session state and rolling summary into every model call.
+/// </summary>
+public static class AiContextPromptBuilder
+{
+    /// <summary>Maximum estimated tokens allowed for the session-state block.</summary>
+    public const int SessionStateMaxTokens = 600;
+
+    /// <summary>
+    /// Builds the code-assembled session-state block (goal, task status, files/actions/decisions/
+    /// pending steps; capped at <see cref="SessionStateMaxTokens"/> tokens).
+    /// </summary>
+    public static string BuildSessionStateBlock(Conversation conversation)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+
+        var goal = string.IsNullOrWhiteSpace(conversation.Title) ? "(untitled)" : conversation.Title.Trim();
+        var builder = new StringBuilder();
+        builder.AppendLine("SESSION STATE");
+        builder.Append("Goal: ").AppendLine(goal);
+        builder.AppendLine("Task status: active");
+        builder.AppendLine("Files touched: none");
+        builder.AppendLine("Actions executed: none");
+        builder.AppendLine("Decisions: none");
+        builder.AppendLine("Pending steps: none");
+
+        var block = builder.ToString().TrimEnd();
+        return AiTokenEstimator.TruncateToTokenBudget(block, SessionStateMaxTokens);
+    }
+
+    /// <summary>
+    /// Gets the messages that participate in the active context, in chronological order: messages
+    /// after the rolling-summary watermark plus the pending user message (once).
+    /// </summary>
+    public static IReadOnlyList<ConversationMessage> GetActiveMessages(
+        Conversation conversation,
+        ConversationMessage? pendingMessage)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+
+        var ordered = conversation.Messages
+            .Where(m => pendingMessage is null || m.Id != pendingMessage.Id)
+            .OrderBy(m => m.CreatedAt)
+            .ToList();
+
+        if (conversation.SummaryThroughMessageId is { } watermark)
+        {
+            var watermarkIndex = ordered.FindIndex(m => m.Id == watermark);
+            if (watermarkIndex >= 0)
+            {
+                ordered = ordered.Skip(watermarkIndex + 1).ToList();
+            }
+        }
+
+        if (pendingMessage is not null)
+        {
+            ordered.Add(pendingMessage);
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// Composes the pinned system prompt: the conversation system prompt, the session-state block
+    /// and the rolling summary (when present).
+    /// </summary>
+    public static string BuildSystemPrompt(Conversation conversation)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+
+        var parts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(conversation.SystemPrompt))
+        {
+            parts.Add(conversation.SystemPrompt.Trim());
+        }
+
+        parts.Add(BuildSessionStateBlock(conversation));
+
+        if (!string.IsNullOrWhiteSpace(conversation.Summary))
+        {
+            parts.Add("ROLLING SUMMARY\n" + conversation.Summary.Trim());
+        }
+
+        return string.Join("\n\n", parts);
+    }
+}

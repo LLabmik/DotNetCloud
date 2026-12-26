@@ -23,8 +23,44 @@ public sealed record AiConversationDto
     /// <summary>Gets when the conversation was last changed.</summary>
     public DateTime UpdatedAt { get; init; }
 
+    /// <summary>Gets the current context usage in tokens (server-computed).</summary>
+    public int? ContextTokens { get; init; }
+
+    /// <summary>Gets the model's context window size in tokens.</summary>
+    public int? ContextWindowTokens { get; init; }
+
+    /// <summary>Gets the high-water mark that triggers compaction.</summary>
+    public int? HighWaterTokens { get; init; }
+
+    /// <summary>Gets the compaction state (<c>idle</c>, <c>queued</c> or <c>running</c>).</summary>
+    public string? CompactionState { get; init; }
+
+    /// <summary>Gets the last message covered by the rolling summary, if any.</summary>
+    public Guid? SummaryThroughMessageId { get; init; }
+
+    /// <summary>Gets a value indicating whether a manual compaction is available.</summary>
+    public bool CanCompact { get; init; }
+
     /// <summary>Gets the conversation's messages; empty for the list endpoint.</summary>
     public IReadOnlyList<AiMessageDto> Messages { get; init; } = [];
+}
+
+/// <summary>
+/// The result of a manual compaction request.
+/// </summary>
+public sealed record AiCompactionDto
+{
+    /// <summary>Gets the request status (<c>queued</c>).</summary>
+    public string? Status { get; init; }
+
+    /// <summary>Gets the 1-based position of the queued compaction job.</summary>
+    public int Position { get; init; }
+
+    /// <summary>Gets the total queue length when the job was queued.</summary>
+    public int Total { get; init; }
+
+    /// <summary>Gets the compaction state the server accepted (<c>queued</c>).</summary>
+    public string? CompactionState { get; init; }
 }
 
 /// <summary>
@@ -79,4 +115,22 @@ public sealed record AiStreamChunk
 
     /// <summary>Gets a value indicating whether the model reported completion.</summary>
     public bool Done { get; init; }
+
+    /// <summary>Gets the context usage on <c>context</c> frames.</summary>
+    public int? ContextTokens { get; init; }
+
+    /// <summary>Gets the context window on <c>context</c> frames.</summary>
+    public int? ContextWindowTokens { get; init; }
+
+    /// <summary>Gets the high-water mark on <c>context</c> frames.</summary>
+    public int? HighWaterTokens { get; init; }
+
+    /// <summary>Gets the compaction state on <c>context</c> frames.</summary>
+    public string? CompactionState { get; init; }
+
+    /// <summary>Gets the summary watermark on <c>context</c> frames.</summary>
+    public Guid? SummaryThroughMessageId { get; init; }
+
+    /// <summary>Gets whether a manual compaction is available on <c>context</c> frames.</summary>
+    public bool CanCompact { get; init; }
 }

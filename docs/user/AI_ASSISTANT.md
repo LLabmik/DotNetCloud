@@ -73,6 +73,17 @@ While the assistant is responding:
 - The send button shows a spinner
 - You cannot send another message until the response completes
 
+### Context Usage and Compact Now
+
+The header of a conversation shows how much of the model's context window is in use, for example
+`Context: 12,480 / 65,536 tokens (19 %)`, with a bar that changes colour near the high-water mark.
+
+- When the conversation grows large, older turns are summarised automatically in the background
+  (the chat shows "Compacting conversation context…" while this runs).
+- After a compaction the number drops and a small **compacted** chip shows the new size.
+- **Compact now** summarises older turns immediately. It is disabled while a compaction is already
+  queued or running, or when there is not enough history yet.
+
 ### Model Loading
 
 If the AI model isn't already loaded in memory (e.g., first request after a server restart), you'll see:

@@ -728,4 +728,132 @@ body {
   .ai-msg-body {
     max-width: 100%;
   }
+
+  .ai-chat-header {
+    flex-wrap: wrap;
+  }
+}
+
+/* ---------------------------------------------------------- context */
+
+.ai-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px clamp(16px, 6vw, 72px);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.ai-context {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 420px;
+}
+
+.ai-context-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 5px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ai-context-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-context-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.ai-context-fill {
+  height: 100%;
+  width: var(--context-pct, 0%);
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.ai-context-fill.is-high {
+  background: var(--warning);
+}
+
+.ai-context-tick {
+  position: absolute;
+  top: 0;
+  left: var(--high-water-pct, 70%);
+  width: 2px;
+  height: 100%;
+  background: var(--text-muted);
+  opacity: 0.6;
+}
+
+.ai-compact-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ai-compact-btn:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.ai-compact-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ai-compact-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.ai-compacted-chip {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.ai-compacting {
+  font-weight: 400;
+  font-style: italic;
+  color: var(--accent);
+  animation: ai-pulse 1.4s ease-in-out infinite;
+}
+
+.ai-compacting-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: center;
+  margin: 4px 16px 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
 }
