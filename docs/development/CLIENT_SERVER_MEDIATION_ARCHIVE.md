@@ -1,3 +1,58 @@
+## Archived: Server agent (`cloud.kimball.home`) — AI health-probe timeout race fixed; supervisor half deployed (2026-12-25)
+
+**Status:** core fix tested, deployed and live-verified ✅ · **Branch:** `fix/ai-health-probe-timeout` (commit `0a3899b8`, pushed to `origin`) · **Deploy:** `deploy.sh --force --verify` (10/10 targets, all assembly hashes verified)
+
+### Failure
+
+On 2026-12-25 07:51–07:59 Ollama (`http://monolith.kimball.home:11434`) was unreachable from `cloud`.
+The AI module's `ai_module` health check waited on Ollama for the supervisor's full 5 s gRPC probe
+deadline (`ProcessSupervisorOptions.HealthCheckTimeout`), finishing at ~5.01 s. The deadline cancelled
+the probe first, `ProbeHealthAsync` caught the cancellation and returned `Unhealthy` — the module
+never answered `Degraded`. After 3 ticks the supervisor force-killed and restarted the healthy host;
+five restarts inside the reset window exhausted `MaxRestartAttempts` (5):
+
+```
+2026-12-25 07:59:06 ERR Module dotnetcloud.ai exceeded max restart attempts (5). Entering failed state.
+```
+
+`Failed` is terminal (`CheckModuleHealthAsync` returns early), so the module stayed down even after
+Ollama recovered.
+
+### Fix (source)
+
+- `src/Core/DotNetCloud.Core.Server/Supervisor/ProcessSupervisor.cs` — `ProbeHealthAsync` returns
+  `ProbeOutcome { Healthy, Degraded, Unhealthy, TimedOut }`; `RpcException`
+  `DeadlineExceeded`/`Cancelled` (and OCE when the outer token isn't cancelled) → `TimedOut`;
+  `CheckModuleHealthAsync` treats `TimedOut` like `Degraded` (no restart, failure counter cleared);
+  `WaitForModuleHealthyAsync` keeps polling on `TimedOut`.
+- `src/Core/DotNetCloud.Core/Modules/Supervisor/ProcessSupervisorOptions.cs` — XML docs for
+  `HealthCheckTimeout` / `UnhealthyThreshold` updated.
+- `src/Modules/AI/DotNetCloud.Modules.AI.Host/Services/AiHealthCheck.cs` — Ollama probe bounded by
+  `DefaultOllamaProbeTimeout = 2s` (linked CTS; optional `ollamaProbeTimeout` ctor arg), so the
+  module answers `Degraded` inside the supervisor's deadline. **Ships only in the store package**
+  (`dotnetcloud.ai` 2.0.5).
+- `src/Modules/AI/manifest.json` → `2.0.5`; `src/Modules/AI/CHANGELOG.md` `## 2.0.5`.
+
+### Test
+
+- `tests/DotNetCloud.Modules.AI.Tests/AiHealthCheckTests.cs` (new): 4 pass.
+- `tests/DotNetCloud.Core.Server.Tests/Supervisor/ProcessSupervisorHealthTests.cs`:
+  `TimedOutHealthProbe_DoesNotCountAsFailureOrRestart` added — supervisor suite 165/165 pass;
+  full AI test project 69/69 pass.
+
+### Verification
+
+- `deploy.sh --force --verify` from `0a3899b8`: 10/10 targets, all assembly hashes verified; store
+  modules reported installed / left untouched (`dotnetcloud.ai: 2.0.4 — catalogue 2.0.4`).
+- `/health/ready` `Healthy` 15/15; `dotnetcloud.ai` `Running`/`Healthy` again (log:
+  `Module dotnetcloud.ai: created 0, skipped 7, still failing 0`, `AI database schema is up to date`).
+- No module-host restart-burn in the new boot.
+
+### Pending (`mint22`) — NOT yet done
+
+- Repack/sign/publish `dotnetcloud.ai` 2.0.5 (store repo + `store-2027`) and install it on
+  production — see the Active Handoff at the top of `CLIENT_SERVER_MEDIATION_HANDOFF.md`.
+
 ## Archived: Server agent — module-host flapping fixed (2026-12-14)
 
 **Status:** fixed, tested, deployed and live-verified ✅ · **Branch:** `fix/sync-client` · **Deploy:** `deploy.sh --force --verify` (10/10 targets, all assembly hashes verified)
