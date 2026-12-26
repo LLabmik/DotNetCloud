@@ -48,6 +48,10 @@ public partial class NotesPage : ComponentBase
     private NoteVersionDto? _viewingVersion;
     private List<DncShareEntry> _shareDialogShares = [];
     private bool _isLoadingShareDialogShares;
+    private readonly Dictionary<Guid, string> _pendingTaskToggles = [];
+    private bool _taskToggleSaveLoopRunning;
+    private bool _disposed;
+    private static readonly TimeSpan TaskToggleSaveDelay = TimeSpan.FromMilliseconds(350);
     private bool _showFolderForm;
     private string _folderName = string.Empty;
     private Guid? _editingFolderId;
@@ -351,6 +355,121 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Queues a task-list checkbox toggle made in the note viewer. Rapid clicks are coalesced per
+    /// note so one checklist pass produces one lightweight save without a version-history snapshot.
+    /// </summary>
+    private Task HandleNoteTaskToggledAsync(string content)
+    {
+        if (_selectedNote is null || !CanEdit(_selectedNote))
+        {
+            return Task.CompletedTask;
+        }
+
+        _pendingTaskToggles[_selectedNote.Id] = content;
+        if (!_taskToggleSaveLoopRunning)
+        {
+            _taskToggleSaveLoopRunning = true;
+            _ = RunTaskToggleSaveLoopAsync();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RunTaskToggleSaveLoopAsync()
+    {
+        try
+        {
+            while (_pendingTaskToggles.Count > 0)
+            {
+                await Task.Delay(TaskToggleSaveDelay);
+                var batch = _pendingTaskToggles.ToArray();
+                _pendingTaskToggles.Clear();
+
+                foreach (var (noteId, content) in batch)
+                {
+                    await SaveTaskToggleAsync(noteId, content);
+                }
+            }
+        }
+        finally
+        {
+            _taskToggleSaveLoopRunning = false;
+        }
+    }
+
+    private async Task SaveTaskToggleAsync(Guid noteId, string content)
+    {
+        try
+        {
+            var updated = await ApiClient.UpdateNoteAsync(noteId, new UpdateNoteDto
+            {
+                Content = content,
+                SkipVersionSnapshot = true
+            });
+            if (updated is null)
+            {
+                RequestRender();
+                return;
+            }
+
+            if (_pendingTaskToggles.ContainsKey(updated.Id))
+            {
+                // A newer click will save the latest content and refresh the view then.
+                return;
+            }
+
+            var index = _notes.FindIndex(n => n.Id == updated.Id);
+            if (index >= 0)
+            {
+                _notes[index] = updated;
+            }
+
+            if (_selectedNote?.Id == updated.Id)
+            {
+                _selectedNote = updated;
+            }
+
+            RequestRender();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save task toggle for note {NoteId}", noteId);
+            if (_pendingTaskToggles.ContainsKey(noteId))
+            {
+                return;
+            }
+
+            if (_selectedNote?.Id == noteId)
+            {
+                try
+                {
+                    _selectedNote = await ApiClient.GetNoteAsync(noteId) ?? _selectedNote;
+                }
+                catch (Exception)
+                {
+                    // Keep the current view when the note cannot be refreshed.
+                }
+            }
+
+            RequestRender();
+        }
+    }
+
+    private void RequestRender()
+    {
+        if (!_disposed)
+        {
+            StateHasChanged();
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _disposed = true;
     }
 
     private async Task SelectFolderAsync(Guid folderId)

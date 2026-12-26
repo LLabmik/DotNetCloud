@@ -237,6 +237,20 @@ public class NoteServiceTests
     }
 
     [TestMethod]
+    public async Task UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "Checklist", Content = "- [ ] task" }, _caller);
+
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Content = "- [x] task", SkipVersionSnapshot = true }, _caller);
+
+        var versions = await _service.GetVersionHistoryAsync(created.Id, _caller);
+
+        Assert.AreEqual(0, versions.Count);
+    }
+
+    [TestMethod]
     public async Task UpdateNote_VersionConflict_Throws()
     {
         var created = await _service.CreateNoteAsync(new CreateNoteDto { Title = "Original" }, _caller);

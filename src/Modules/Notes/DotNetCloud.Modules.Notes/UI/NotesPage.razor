@@ -1,4 +1,5 @@
 @namespace DotNetCloud.Modules.Notes.UI
+@implements IDisposable
 
 @using DotNetCloud.Core.DTOs
 @using DotNetCloud.Modules.Notes.Services
@@ -202,7 +203,7 @@
                     }
                 </div>
                 <MarkdownEditor Content="@_editingNote.Content" ContentChanged="HandleEditorChanged"
-                                Renderer="MarkdownRenderer" FillHeight="true" />
+                                Renderer="MarkdownRenderer" FillHeight="true" AllowTaskToggle="true" />
             </EditForm>
         }
         else if (_selectedNote is not null)
@@ -320,7 +321,9 @@
                     <div class="notes-cross-module-links">
                         <CrossModuleLinkList Requests="BuildNoteLinkRequests(_selectedNote)" />
                     </div>
-                    <MarkdownEditor Content="@_selectedNote.Content" Renderer="MarkdownRenderer" PreviewOnly="true" />
+                    <MarkdownEditor Content="@_selectedNote.Content" Renderer="MarkdownRenderer" PreviewOnly="true"
+                                    AllowTaskToggle="@CanEdit(_selectedNote)"
+                                    ContentChanged="HandleNoteTaskToggledAsync" />
                 </div>
             }
         else if (!_isLoading)

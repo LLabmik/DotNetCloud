@@ -44,6 +44,7 @@
          document and stylesheet. -->
     <None Include="..\..\src\Modules\Email\DotNetCloud.Modules.Email.Web\wwwroot\index.html" Link="ui\index.html" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\src\Modules\Email\DotNetCloud.Modules.Email.Web\wwwroot\css\app.css" Link="ui\css\app.css" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\Modules\Email\DotNetCloud.Modules.Email.Web\wwwroot\js\email-sound.js" Link="ui\js\email-sound.js" CopyToOutputDirectory="PreserveNewest" />
     <!-- The frame's service registrations are asserted directly: a missing one is a blank frame in the
          browser, which no other test would catch. -->
     <None Include="..\..\src\Modules\Email\DotNetCloud.Modules.Email.Web\Program.cs" Link="ui\Program.cs" CopyToOutputDirectory="PreserveNewest" />

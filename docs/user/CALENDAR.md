@@ -24,6 +24,15 @@ DotNetCloud Calendar lets you manage calendars and events, invite attendees, set
 
 You can have multiple calendars (e.g., "Work", "Personal", "Holidays").
 
+### Adding US Holidays & Observances
+
+The sidebar has a **Holidays** section with two toggles:
+
+- **US Federal Holidays** — New Year's Day, Martin Luther King Jr. Day, Washington's Birthday, Memorial Day, Juneteenth, Independence Day, Labor Day, Columbus Day, Veterans Day, Thanksgiving Day, and Christmas Day.
+- **National Observances** — Groundhog Day, Valentine's Day, St. Patrick's Day, Earth Day, Flag Day, Patriot Day, Halloween, and Pearl Harbor Remembrance Day.
+
+Enabled holidays appear as read-only all-day entries across Month, Week, Day, and Agenda views (including movable federal holidays such as "third Monday in January" and "last Monday in May"). Your choice is saved to your user settings and applies on every visit.
+
 ### Editing a Calendar
 
 1. Select the calendar

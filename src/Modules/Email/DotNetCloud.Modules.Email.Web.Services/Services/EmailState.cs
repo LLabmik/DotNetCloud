@@ -35,19 +35,30 @@ public sealed class EmailState
     /// <summary>The numeric mailbox flag for the Spam/Junk folder.</summary>
     public const int SpamFlag = 32;
 
+    /// <summary>The numeric mailbox flag for the archive folder.</summary>
+    public const int ArchiveFlag = 16;
+
     private readonly EmailApi _api;
     private readonly ModuleFrameBridge _bridge;
     private readonly NavigationManager _navigation;
+    private readonly IEmailSoundPlayer _sound;
+    private readonly Dictionary<Guid, Dictionary<Guid, int>> knownThreadCounts = new();
 
     private TaskCompletionSource<FileChoice?>? browserCompletion;
     private CancellationTokenSource? autoRefreshCancellation;
     private Task? autoRefreshLoop;
+    private bool syncInFlight;
 
     /// <summary>Initializes a new instance of the <see cref="EmailState"/> class.</summary>
     /// <param name="api">The module API client.</param>
     /// <param name="bridge">The frame bridge.</param>
     /// <param name="navigation">The frame's navigation manager, used to make URLs absolute.</param>
-    public EmailState(EmailApi api, ModuleFrameBridge bridge, NavigationManager navigation)
+    /// <param name="soundPlayer">Plays the new-mail chime; silent when not supplied.</param>
+    public EmailState(
+        EmailApi api,
+        ModuleFrameBridge bridge,
+        NavigationManager navigation,
+        IEmailSoundPlayer? soundPlayer = null)
     {
         ArgumentNullException.ThrowIfNull(api);
         ArgumentNullException.ThrowIfNull(bridge);
@@ -55,6 +66,7 @@ public sealed class EmailState
         _api = api;
         _bridge = bridge;
         _navigation = navigation;
+        _sound = soundPlayer ?? NullEmailSoundPlayer.Instance;
     }
 
     /// <summary>Raised whenever the state changed and the views should re-render.</summary>
@@ -118,17 +130,23 @@ public sealed class EmailState
     public FolderDraft? NewFolder { get; set; }
 
     /// <summary>
-    /// Gets or sets how often the visible folder is re-read while the frame is open. Polling is a
-    /// local query on the module host, so this stays cheap; it exists because the module has no push
-    /// channel yet.
+    /// Gets or sets how often the visible folder is re-read while the frame is open. This is a local
+    /// database query on the module host, not an IMAP poll: IDLE (or the core's poller) syncs new
+    /// mail into that database within seconds, so the frame re-reads it quickly to show it without
+    /// the user pressing <strong>Sync now</strong>.
     /// </summary>
-    public TimeSpan AutoRefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
+    public TimeSpan AutoRefreshInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Gets or sets how old an account's newest mailbox sync may be before opening the account starts
-    /// a background sync. This is what makes a just-opened app show mail that arrived seconds ago.
+    /// Gets or sets how old an account's newest mailbox sync may be before the UI starts a background
+    /// sync: when the account is opened and on every auto-refresh tick while it is open. This is what
+    /// makes a just-opened app show mail that arrived seconds ago and keeps the folder fresh without
+    /// the user pressing <strong>Sync now</strong>.
     /// </summary>
-    public TimeSpan SyncIfStaleAfter { get; set; } = TimeSpan.FromMinutes(2);
+    public TimeSpan SyncIfStaleAfter { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Gets the running Email module's version, when the host reported it.</summary>
+    public string? ModuleVersion { get; private set; }
 
     /// <summary>Gets the selected account.</summary>
     public EmailAccountDto? SelectedAccount =>
@@ -161,6 +179,16 @@ public sealed class EmailState
         }).ConfigureAwait(false);
 
         GmailConfigured = await _api.IsGmailConfiguredAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ModuleVersion = await _api.GetModuleVersionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // The help page falls back to "unknown"; a missing version must not break the app.
+        }
+
         NotifyChanged();
         StartStaleSyncIfNeeded();
     }
@@ -734,6 +762,8 @@ public sealed class EmailState
                 try
                 {
                     await RefreshVisibleFolderAsync(cancellationToken).ConfigureAwait(false);
+                    await PollInboxForNewMailAsync(cancellationToken).ConfigureAwait(false);
+                    await SyncIfStaleFromPollAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -777,9 +807,13 @@ public sealed class EmailState
                 changed = true;
             }
 
-            if (SelectedMailboxId is { } mailboxId && SelectedMailbox is not null)
+            var newMail = false;
+
+            if (SelectedMailboxId is { } mailboxId && SelectedMailbox is { } mailbox)
             {
                 var threads = await _api.ListThreadsAsync(account.Id, mailboxId, cancellationToken).ConfigureAwait(false);
+                newMail = NoteThreads(mailboxId, threads) && IsIncomingFolder(mailbox);
+
                 if (!ThreadsMatch(Threads, threads))
                 {
                     Threads.Clear();
@@ -791,6 +825,11 @@ public sealed class EmailState
             if (changed)
             {
                 NotifyChanged();
+            }
+
+            if (newMail)
+            {
+                await _sound.PlayNewMailAsync().ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -804,9 +843,86 @@ public sealed class EmailState
         }
     }
 
+    /// <summary>
+    /// Checks the inbox for mail that arrived while the visible folder (or an open thread, or a
+    /// compose) is on screen. When the inbox itself is the visible folder,
+    /// <see cref="RefreshVisibleFolderAsync"/> already did this check.
+    /// </summary>
+    private async Task PollInboxForNewMailAsync(CancellationToken cancellationToken)
+    {
+        var visibleInboxHandled = View == EmailView.Mailbox
+            && SelectedMailbox is { } visible
+            && (visible.SyncFlags & InboxFlag) != 0;
+
+        if (Busy || visibleInboxHandled || SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        var inbox = Mailboxes.FirstOrDefault(mailbox => (mailbox.SyncFlags & InboxFlag) != 0);
+        if (inbox is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var threads = await _api.ListThreadsAsync(account.Id, inbox.Id, cancellationToken).ConfigureAwait(false);
+            if (NoteThreads(inbox.Id, threads))
+            {
+                await _sound.PlayNewMailAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // A poll that cannot reach the host must stay silent: the next tick retries.
+        }
+        catch (OperationCanceledException)
+        {
+            // Frame disposed while a poll was in flight.
+        }
+    }
+
+    /// <summary>
+    /// Records the thread list of one mailbox and reports whether a message arrived since the last
+    /// look. The first look at a folder only sets the baseline, so opening a folder does not chime
+    /// for the mail that was already there.
+    /// </summary>
+    private bool NoteThreads(Guid mailboxId, IReadOnlyList<EmailThreadDto> threads)
+    {
+        var current = threads.ToDictionary(thread => thread.Id, thread => thread.MessageCount);
+
+        if (!knownThreadCounts.TryGetValue(mailboxId, out var previous))
+        {
+            knownThreadCounts[mailboxId] = current;
+            return false;
+        }
+
+        knownThreadCounts[mailboxId] = current;
+
+        foreach (var (threadId, messageCount) in current)
+        {
+            if (!previous.TryGetValue(threadId, out var seen) || messageCount > seen)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsIncomingFolder(EmailMailboxDto mailbox) =>
+        (mailbox.SyncFlags & (SentFlag | DraftsFlag | TrashFlag | SpamFlag | ArchiveFlag)) == 0;
+
     private void StartStaleSyncIfNeeded()
     {
         if (SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        // An IDLE-watched account is pushed by its server; only servers without IDLE are polled.
+        if (account.IsIdleWatched)
         {
             return;
         }
@@ -821,13 +937,58 @@ public sealed class EmailState
         }
     }
 
+    /// <summary>
+    /// Runs a background sync when the open account's newest mailbox sync is older than
+    /// <see cref="SyncIfStaleAfter"/>. Without this the frame only saw what the core's 5-minute
+    /// scheduler had pulled, so a newly arrived message waited for the next cycle unless the user
+    /// pressed <strong>Sync now</strong>.
+    /// </summary>
+    private async Task SyncIfStaleFromPollAsync(CancellationToken cancellationToken)
+    {
+        if (Busy || syncInFlight || SelectedAccount is not { } account)
+        {
+            return;
+        }
+
+        // An IDLE-watched account is pushed by its server; only servers without IDLE are polled.
+        if (account.IsIdleWatched)
+        {
+            return;
+        }
+
+        IReadOnlyList<EmailMailboxDto> mailboxes;
+        try
+        {
+            mailboxes = await _api.ListMailboxesAsync(account.Id, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            return;
+        }
+
+        var newest = mailboxes.Count == 0 ? (DateTime?)null : mailboxes.Max(mailbox => mailbox.LastSyncedAt);
+        if (newest is { } syncedAt
+            && DateTime.UtcNow - NormalizeUtc(syncedAt) < SyncIfStaleAfter)
+        {
+            return;
+        }
+
+        await SyncInBackgroundAsync(account.Id).ConfigureAwait(false);
+    }
+
     private async Task SyncInBackgroundAsync(Guid accountId)
     {
+        if (syncInFlight)
+        {
+            return;
+        }
+
+        syncInFlight = true;
         try
         {
             await _api.SyncAccountAsync(accountId).ConfigureAwait(false);
-            await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             await RefreshVisibleFolderAsync().ConfigureAwait(false);
+            await PollInboxForNewMailAsync(default).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
         {
@@ -836,6 +997,10 @@ public sealed class EmailState
         catch (OperationCanceledException)
         {
             // Frame disposed.
+        }
+        finally
+        {
+            syncInFlight = false;
         }
     }
 
@@ -1258,6 +1423,13 @@ public sealed class EmailState
 
         Threads.Clear();
         Threads.AddRange(await _api.ListThreadsAsync(account.Id, mailbox.Id, cancellationToken).ConfigureAwait(false));
+
+        // The first look at a folder sets the new-mail baseline; a later reload (manual or
+        // background sync, reopening the folder) chimes when it brings mail that was not there yet.
+        if (NoteThreads(mailbox.Id, Threads) && IsIncomingFolder(mailbox))
+        {
+            await _sound.PlayNewMailAsync().ConfigureAwait(false);
+        }
     }
 
     private async Task LoadRulesAsync(CancellationToken cancellationToken = default)

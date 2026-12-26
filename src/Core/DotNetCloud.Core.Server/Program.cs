@@ -11,6 +11,7 @@ using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Search;
 using DotNetCloud.Core.Security;
+using DotNetCloud.Core.Server.AdminCli;
 using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.Extensions;
 using DotNetCloud.Core.Server.Grpc.Services;
@@ -45,6 +46,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Options;
 using System.Net.Http;
 using System.Net.Security;
 using System.Reflection;
@@ -84,6 +86,20 @@ public class Program
                 builder.Configuration.AddJsonFile(configJsonPath, optional: true, reloadOnChange: false);
             }
         }
+
+        // Host filtering reads AllowedHosts from configuration. The shipped
+        // appsettings.json list is a generic default (localhost;*.dotnetcloud.net;*.local),
+        // so add the hostnames this instance is configured to serve — the public domain
+        // behind the reverse proxy (letsEncryptDomain) and the internal self-signed host
+        // (selfSignedTlsHost). Without them, reverse-proxy and LAN requests are rejected
+        // with HTTP 400 "Bad Request - Invalid Hostname".
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = AllowedHostsConfiguration.Merge(
+                builder.Configuration["AllowedHosts"],
+                builder.Configuration["letsEncryptDomain"],
+                builder.Configuration["selfSignedTlsHost"])
+        });
 
         ConfigureServices(builder);
 
@@ -505,6 +521,17 @@ public class Program
         // (e.g. a warning about an upcoming server reboot).
         builder.Services.AddScoped<DotNetCloud.Core.Services.IAdminBroadcastService, AdminBroadcastService>();
 
+        // Admin CLI web console (dncc): spawns the dotnetcloud CLI binary with an allowlist,
+        // streaming output via SSE; processes are owned by a singleton session manager.
+        var adminCliOptions = new AdminCliOptions();
+        builder.Configuration.GetSection(AdminCliOptions.SectionName).Bind(adminCliOptions);
+        builder.Services.AddSingleton(adminCliOptions);
+        builder.Services.AddSingleton<AdminCliConfirmationService>();
+        builder.Services.AddSingleton<AdminCliOutputLog>();
+        builder.Services.AddSingleton<AdminCliSessionManager>();
+        builder.Services.AddScoped<AdminCliHistoryService>();
+        builder.Services.AddHostedService<AdminCliHostedService>();
+
         // Notification fan-out channels
         builder.Services.AddScoped<INotificationChannel, RealtimeNotificationChannel>();
         builder.Services.AddScoped<INotificationChannel, PushNotificationChannel>();
@@ -719,19 +746,20 @@ public class Program
         // gRPC clients — Tracks and Email modules are process-isolated with full proto support
         builder.Services.AddScoped<DotNetCloud.Core.Services.ModuleApis.ITracksApiClient, DotNetCloud.Core.Server.Grpc.Clients.TracksGrpcApiClient>();
 
-        // Typed HttpClient for server prerendering of client components (NotificationBell, etc.).
-        // During static SSR, HttpClient from the .Client project has no BaseAddress.
-        // Uses HTTPS loopback with cert-validation bypass (cert is for cloud.dotnetcloud.net, not localhost).
-        // CookieForwardingHandler forwards the user's auth cookie so admin-protected
-        // endpoints (e.g. /api/v1/core/admin/health) don't return 401 on loopback calls.
+        // Loopback HttpClients for server-side Blazor components (NotificationBell, admin pages,
+        // Contacts/Calendar/Notes pages). During SSR, HttpClient from the .Client project has no
+        // BaseAddress, so these call the core's HTTPS loopback listener with cert-name-mismatch
+        // tolerance (the cert is for the public host, not localhost).
+        //
+        // These are registered scoped rather than with AddHttpClient<T>: IHttpClientFactory creates
+        // DelegatingHandlers in its own DI scope, so a CookieForwardingHandler built there received
+        // a fresh CookieCaptureStore (empty) rather than the Blazor circuit's. The loopback calls
+        // then went out without the auth cookie and every API call returned 401. Resolving the
+        // handler from the caller's scope keeps it on the circuit's CookieCaptureStore.
         var httpsPort = builder.Configuration!.GetValue<int>("httpsPort", 5443);
-        builder.Services.AddHttpClient<DotNetCloudApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloudApiClient>(sp =>
+            new DotNetCloudApiClient(CreateLoopbackApiHttpClient(sp, httpsPort)));
+        builder.Services.AddScoped<DotNetCloud.UI.Web.Client.Services.AdminCliStreamClient>();
 
         // Server-circuit SignalR listener for notification.created events. Scoped so it
         // shares the circuit's CookieCaptureStore and forwards the correct user's cookie.
@@ -740,31 +768,19 @@ public class Program
         // Contacts module HTTP client for the Blazor ContactsPage component.
         // The Contacts module is process-isolated, but the UI page renders in-process
         // and needs an HTTP client to call the module's REST API (proxied by Core.Server).
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Contacts.Services.IContactsApiClient, DotNetCloud.Modules.Contacts.Services.ContactsApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Contacts.Services.IContactsApiClient>(sp =>
+            new DotNetCloud.Modules.Contacts.Services.ContactsApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Calendar API client for the Blazor CalendarPage component.
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Calendar.Services.ICalendarApiClient, DotNetCloud.Modules.Calendar.Services.CalendarApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Calendar.Services.ICalendarApiClient>(sp =>
+            new DotNetCloud.Modules.Calendar.Services.CalendarApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Notes API client for the Blazor NotesPage component.
-        builder.Services.AddHttpClient<DotNetCloud.Modules.Notes.Services.INotesApiClient, DotNetCloud.Modules.Notes.Services.NotesApiClient>(client =>
-            client.BaseAddress = new Uri($"https://localhost:{httpsPort}"))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate
-            })
-            .AddHttpMessageHandler<DotNetCloud.Core.Server.Middleware.CookieForwardingHandler>();
+        builder.Services.AddScoped<DotNetCloud.Modules.Notes.Services.INotesApiClient>(sp =>
+            new DotNetCloud.Modules.Notes.Services.NotesApiClient(
+                CreateLoopbackApiHttpClient(sp, httpsPort)));
 
         // Add OpenAPI/Swagger with DotNetCloud configuration
         builder.Services.AddDotNetCloudOpenApi(builder.Configuration!);
@@ -810,7 +826,8 @@ public class Program
                 sp.GetRequiredService<Supervisor.GrpcChannelManager>(),
                 sp.GetRequiredService<DatabaseConnectivityState>(),
                 sp.GetRequiredService<IServiceScopeFactory>(),
-                sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>()));
+                sp.GetRequiredService<ILogger<ModulesAggregateHealthCheck>>(),
+                sp.GetRequiredService<IOptions<ProcessSupervisorOptions>>().Value));
 
         // The supervisor resolves this optionally and the development log endpoint resolves it too:
         // one ring, so what `module log` prints is what the supervisor buffered.
@@ -909,7 +926,12 @@ public class Program
         // Configure forwarded headers for reverse proxy support.
         // SECURITY: Only trust forwarded headers from known proxies to prevent IP spoofing.
         // By default, ASP.NET Core only trusts loopback (127.0.0.1, ::1).
-        // Add your reverse proxy IPs to KnownProxies in production.
+        // Reverse proxies on another host must be listed in ReverseProxy:KnownProxies
+        // (for example in /etc/dotnetcloud/config.json or ReverseProxy__KnownProxies__0).
+        var configuredKnownProxies = builder.Configuration
+            .GetSection("ReverseProxy:KnownProxies")
+            .Get<string[]>() ?? [];
+
         builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
         {
             options.ForwardedHeaders =
@@ -921,7 +943,60 @@ public class Program
 
             // Limit the number of proxy hops to prevent header injection chains.
             options.ForwardLimit = 2;
+
+            ApplyConfiguredKnownProxies(options, configuredKnownProxies);
         });
+    }
+
+    /// <summary>
+    /// Adds valid IP addresses from <c>ReverseProxy:KnownProxies</c> to the forwarded-headers
+    /// trust list. Malformed or blank entries are ignored so a bad config value cannot stop startup.
+    /// </summary>
+    /// <param name="options">The forwarded-headers options to update.</param>
+    /// <param name="configuredProxies">The configured proxy values.</param>
+    internal static void ApplyConfiguredKnownProxies(
+        Microsoft.AspNetCore.Builder.ForwardedHeadersOptions options,
+        IEnumerable<string?>? configuredProxies)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (configuredProxies is null)
+        {
+            return;
+        }
+
+        foreach (var entry in configuredProxies)
+        {
+            var candidate = entry?.Trim();
+            if (string.IsNullOrEmpty(candidate)
+                || !System.Net.IPAddress.TryParse(candidate, out var address))
+            {
+                continue;
+            }
+
+            if (!options.KnownProxies.Contains(address))
+            {
+                options.KnownProxies.Add(address);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Configures the Blazor Server endpoint options.
+    /// </summary>
+    /// <param name="options">The endpoint options to configure.</param>
+    internal static void ConfigureInteractiveServerEndpointOptions(
+        Microsoft.AspNetCore.Components.Server.ServerComponentsEndpointOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        // .NET 10 negotiates permessage-deflate for the Blazor SignalR WebSocket by default
+        // (WebSocketAcceptContext.DangerousEnableCompression). Reverse proxies that pass the
+        // negotiation through without handling compressed frames — notably IIS ARR — drop the
+        // connection with WebSocket status 1006 right after the SignalR init frame, so every
+        // InteractiveServer page stays as inert prerendered HTML (for example the MFA setup QR
+        // code is never rendered). Disable WebSocket compression so the circuit uses plain
+        // frames and works through such proxies.
+        options.DisableWebSocketCompression = true;
     }
 
     internal static DatabaseProvider ResolveConfiguredDatabaseProvider(IConfiguration configuration)
@@ -1148,7 +1223,7 @@ public class Program
 
         // Map Blazor components (InteractiveAuto = Server + WebAssembly)
         app.MapRazorComponents<DotNetCloud.UI.Web.Components.App>()
-            .AddInteractiveServerRenderMode()
+            .AddInteractiveServerRenderMode(ConfigureInteractiveServerEndpointOptions)
             .AddInteractiveWebAssemblyRenderMode()
             .AddAdditionalAssemblies(
                 typeof(DotNetCloud.UI.Web.Client._Imports).Assembly,
@@ -1604,6 +1679,29 @@ public class Program
                     httpContext.Request.Host.Port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
         }
+    }
+
+    /// <summary>
+    /// Creates a loopback HttpClient that forwards the current scope's auth cookie to the core's
+    /// HTTPS listener. The <see cref="CookieForwardingHandler"/> is resolved from the caller's
+    /// scope on purpose: it must share the Blazor circuit's <see cref="CookieCaptureStore"/>,
+    /// which an <c>IHttpClientFactory</c>-built handler does not.
+    /// </summary>
+    /// <param name="services">The caller's service provider (the Blazor circuit scope).</param>
+    /// <param name="httpsPort">The core HTTPS listener port.</param>
+    /// <returns>A loopback HttpClient with certificate-name-mismatch tolerance.</returns>
+    private static HttpClient CreateLoopbackApiHttpClient(IServiceProvider services, int httpsPort)
+    {
+        var cookieHandler = services.GetRequiredService<CookieForwardingHandler>();
+        cookieHandler.InnerHandler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = AcceptLoopbackCertificate,
+        };
+
+        return new HttpClient(cookieHandler)
+        {
+            BaseAddress = new Uri($"https://localhost:{httpsPort}"),
+        };
     }
 
     /// <summary>

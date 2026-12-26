@@ -4,7 +4,7 @@
 
 ## TL;DR
 
-Add a `DemoModeEnabled` system setting that, when active, makes self-registered accounts trial accounts: 750 MB storage, no email sending, auto-deleted after 5 days, with a days-remaining banner on every page. Requires building user-deletion cascade infrastructure as a prerequisite.
+Add a `DemoModeEnabled` system setting that, when active, makes self-registered accounts trial accounts: 10 MB storage, no email sending, auto-deleted after 5 days, with a days-remaining banner on every page. Requires building user-deletion cascade infrastructure as a prerequisite.
 
 ## Key Design Decisions
 
@@ -88,10 +88,10 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 - Add mutual exclusion validation: if BOTH `ClosedSystemEnabled` and `DemoModeEnabled` are `"true"`, throw (shouldn't happen due to admin validation, but defense in depth)
 - File: `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
 
-#### Step 2.2 — Set 750 MB quota for demo users
+#### Step 2.2 — Set 10 MB quota for demo users
 - After `UserManager.CreateAsync` succeeds, if `user.IsDemoUser`:
   - Resolve `IQuotaService` (may need to add as dependency or use service locator)
-  - Call `SetQuotaAsync(user.Id, 750 * 1024 * 1024)` — 786,432,000 bytes
+  - Call `SetQuotaAsync(user.Id, 10 * 1024 * 1024)` — 10,485,760 bytes
 - Note: `IQuotaService` lives in Files module. May need to access via gRPC or event-driven approach. Alternatives:
   - Publish `UserCreatedEvent` with `IsDemoUser` flag; Files module subscribes and sets quota
   - Direct DI reference if Files module is referenced (check project dependencies)
@@ -100,7 +100,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 #### Step 2.3 — Update registration UI for demo mode awareness
 - `Register.razor` already checks `ClosedSystemEnabled`
 - Add demo mode notice: when registering during demo mode, show informational text:
-  "🎉 You're creating a free 5-day trial account with 750 MB storage. Email sending is not available in trial mode."
+  "🎉 You're creating a free 5-day trial account with 10 MB storage. Email sending is not available in trial mode."
 - File: `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/Register.razor`
 
 ---
@@ -165,7 +165,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 - Visual design:
   - Prominent banner at top of content area
   - Warning/amber styling using existing `.alert-warning` CSS class
-  - Shows: "⏳ Demo Account — X days remaining. Your account and all data will be deleted on {expiry date}. Upgrade to keep your data."
+  - Shows: "⏳ Demo Account — X days remaining. Your account and all data will be deleted on {expiry date}." (No upgrade prompt — demo accounts cannot be upgraded.)
   - When 1 day remaining: switch to `.alert-danger` styling
   - When 0 days: "Your demo account has expired and will be deleted soon."
 
@@ -176,7 +176,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 
 #### Step 5.4 — Show storage usage on home page (bonus)
 - Fetch user's `FileQuota` via `GET /api/v1/files/quota`
-- Add a dashboard card on `Home.razor` showing: used / 750 MB with a progress bar
+- Add a dashboard card on `Home.razor` showing: used / 10 MB with a progress bar
 - File: `src/UI/DotNetCloud.UI.Web/Components/Pages/Home.razor`
 
 ---
@@ -224,7 +224,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 
 1. **Phase 0 verification:** Delete a test user → verify `UserDeletedEvent` is published → verify Files module cleans up FileQuota, SyncDevices, FileNodes, physical files
 2. **Phase 1 verification:** Migration applies cleanly → `IsDemoUser` column exists with default `false`
-3. **Phase 2 verification:** Enable Demo Mode → register a new user → verify `IsDemoUser=true` → verify quota is 750MB → admin-created user is NOT demo
+3. **Phase 2 verification:** Enable Demo Mode → register a new user → verify `IsDemoUser=true` → verify quota is 10 MB → admin-created user is NOT demo
 4. **Phase 3 verification:** Demo user tries to send email → gets clear error message → email module UI still visible and navigable
 5. **Phase 4 verification:** Create demo user with `CreatedAt` set to 6 days ago → run cleanup service → user and all their data are deleted
 6. **Phase 5 verification:** Demo user logs in → sees prominent amber banner with correct days remaining → 1 day left shows red → non-demo user sees no banner
@@ -237,6 +237,6 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 
 - **No "upgrade from demo" path** — users cannot convert a demo account to a full account within the trial period (can be added later)
 - **No email notification before deletion** — users aren't emailed "your account expires in X days" (the banner serves this purpose)
-- **No per-module demo restrictions beyond email** — other modules (Files, Calendar, Chat) remain fully functional within the 750MB constraint
+- **No per-module demo restrictions beyond email** — other modules (Files, Calendar, Chat) remain fully functional within the 10 MB constraint
 - **No admin UI dedicated toggle card** — the generic Settings page already supports toggling boolean flags
 - **No organization/team membership cleanup** in Phase 0.4 — handled as log-and-retry; demo users won't realistically be in orgs/teams

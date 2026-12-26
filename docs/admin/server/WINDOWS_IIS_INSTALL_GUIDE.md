@@ -39,6 +39,13 @@ This means:
 
 This mirrors the reverse-proxy recommendation on Linux.
 
+> **Blazor interactivity through IIS/ARR.** Interactive Blazor pages (Chat, Files, admin pages,
+> the MFA setup QR code) run over a WebSocket to `/_blazor`. DotNetCloud disables WebSocket
+> `permessage-deflate` compression (`ServerComponentsEndpointOptions.DisableWebSocketCompression`)
+> because IIS/ARR forwards the compression negotiation but drops the compressed frames, which
+> closes the circuit with WebSocket status 1006 and leaves the page as static prerendered HTML.
+> No extra IIS setting is needed — just keep the WebSocket Protocol feature enabled.
+
 ## What You Need Before Starting
 
 1. Windows Server 2022, Windows Server 2019, Windows 11, or Windows 10.

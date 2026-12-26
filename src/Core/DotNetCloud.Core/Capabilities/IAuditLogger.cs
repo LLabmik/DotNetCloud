@@ -209,6 +209,11 @@ public enum AuditAction
     ModuleSettingChanged,
 
     /// <summary>
+    /// An administrator ran (or attempted to run) a command through the Admin CLI web console.
+    /// </summary>
+    AdminCliCommand,
+
+    /// <summary>
     /// An allowlisted administration operation was executed through the
     /// <see cref="IAdminOperations"/> capability.
     /// </summary>

@@ -1308,39 +1308,99 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             return configuredPath;
         }
 
+        var userRoot = GetUserLocalDataRoot();
+
         if (OperatingSystem.IsWindows())
         {
             // MSIX-packaged processes run in a sandbox that cannot rely on write access
             // to ProgramData, so always use the per-user location for them.
             if (AppContext.BaseDirectory.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
             {
-                return GetUserLocalDataRoot();
+                return userRoot;
             }
 
-            // Prefer the machine-wide location, but only when the current user can actually
-            // create AND overwrite files there. If it is not usable (e.g. a previous elevated or
-            // SYSTEM run owns it, or the machine restricts user writes), fall back to the per-user
-            // location so token/state files stay owned by the current user. This prevents the
-            // "Access to ... .tok is denied" failure when the client later tries to save tokens.
-            return CanUseDirectory(GetMachineDataRoot())
-                ? GetMachineDataRoot()
-                : GetUserLocalDataRoot();
+            // Prefer the machine-wide location, but only when the current user can write it —
+            // including the state files that already exist there. See ResolveDataRoot.
+            return ResolveDataRoot(GetMachineDataRoot(), userRoot);
         }
 
         // Prefer the system-wide location when writable (service/root context).
-        var systemPath = "/var/lib/dotnetcloud/sync";
-        if (CanUseDirectory(systemPath))
+        return ResolveDataRoot("/var/lib/dotnetcloud/sync", userRoot);
+    }
+
+    /// <summary>
+    /// Chooses between the machine-wide state root (<paramref name="preferredRoot"/>) and the
+    /// per-user root (<paramref name="userRoot"/>).
+    /// </summary>
+    /// <remarks>
+    /// The machine-wide root is only usable when the current user can write it, including state
+    /// files that already exist there. Files created by an elevated run (for example the updater
+    /// relaunching SyncTray as Administrator) are owned by Administrators, so SQLite opens the
+    /// state database read-only and every write fails with SQLITE_READONLY ("attempt to write a
+    /// readonly database"). In that case the existing state is copied to the per-user root —
+    /// which the current user owns — so accounts, tokens and sync state survive without a full
+    /// resync. A per-user root that already holds state always wins, so a stale machine-wide copy
+    /// cannot take over again if its ACLs are repaired later.
+    /// </remarks>
+    /// <param name="preferredRoot">Machine-wide root (ProgramData on Windows).</param>
+    /// <param name="userRoot">Per-user root (%LOCALAPPDATA% on Windows).</param>
+    /// <returns>The root the current user can write.</returns>
+    internal static string ResolveDataRoot(string preferredRoot, string userRoot)
+    {
+        if (HasStateData(userRoot))
         {
-            return systemPath;
+            return userRoot;
+        }
+
+        if (CanUseDirectory(preferredRoot))
+        {
+            return preferredRoot;
+        }
+
+        // The machine-wide root holds state this user cannot overwrite. Copy it to the per-user
+        // root so the current user owns it and the account keeps working without a resync.
+        if (HasStateData(preferredRoot) && TryCopyStateData(preferredRoot, userRoot))
+        {
+            return userRoot;
         }
 
         // Fallback for non-root developer/runtime sessions.
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".local",
-            "share",
-            "DotNetCloud",
-            "Sync");
+        return userRoot;
+    }
+
+    private static bool HasStateData(string root) =>
+        File.Exists(Path.Combine(root, "contexts.json"));
+
+    /// <summary>
+    /// Copies the state files (context registry, tokens, per-context state databases and
+    /// settings) from the machine-wide root to the per-user root.
+    /// </summary>
+    /// <returns><see langword="true"/> when the target ends up with a usable registry.</returns>
+    private static bool TryCopyStateData(string sourceRoot, string targetRoot)
+    {
+        try
+        {
+            Directory.CreateDirectory(targetRoot);
+
+            foreach (var sourceFile in Directory.EnumerateFiles(sourceRoot, "*", SearchOption.AllDirectories))
+            {
+                // SQLite rebuilds its shared-memory index on open; copying a stale one can
+                // bring back pages the database no longer has.
+                if (sourceFile.EndsWith("-shm", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var relativePath = Path.GetRelativePath(sourceRoot, sourceFile);
+                var targetFile = Path.Combine(targetRoot, relativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
+                File.Copy(sourceFile, targetFile, overwrite: true);
+            }
+
+            return HasStateData(targetRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string GetMachineDataRoot() =>
@@ -1356,9 +1416,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             "Sync");
 
     /// <summary>
-    /// Verifies the current user can create, write, overwrite, and delete a probe file in
-    /// <paramref name="path"/> (creating the directory first when needed). Overwrite matters:
-    /// a folder may allow creating new files yet forbid replacing existing ones.
+    /// Verifies the current user can write under <paramref name="path"/>: every existing state
+    /// file must be openable for writing, and every directory must accept a new probe file that
+    /// can be written, overwritten and deleted. Existing-file and overwrite checks matter — a
+    /// folder can allow creating new files while refusing to replace files owned by another
+    /// user (e.g. written by an elevated run).
     /// </summary>
     private static bool CanUseDirectory(string path)
     {
@@ -1366,19 +1428,35 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         {
             Directory.CreateDirectory(path);
 
-            var probePath = Path.Combine(path, $".write-test-{Guid.CreateVersion7():N}");
-            using (var stream = File.Create(probePath))
+            // Files created by an elevated run are owned by Administrators: readable, but not
+            // writable by the current user. SQLite would open the state database read-only and
+            // fail every write with SQLITE_READONLY, so treat that root as unusable.
+            foreach (var existingFile in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
             {
-                stream.WriteByte(0x1);
+                using var stream = new FileStream(
+                    existingFile,
+                    FileMode.Open,
+                    FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete);
             }
 
-            // Re-open and overwrite to mirror how token/state files are updated in place.
-            using (var stream = File.Create(probePath))
+            foreach (var directory in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories).Prepend(path))
             {
-                stream.WriteByte(0x2);
+                var probePath = Path.Combine(directory, $".write-test-{Guid.CreateVersion7():N}");
+                using (var stream = File.Create(probePath))
+                {
+                    stream.WriteByte(0x1);
+                }
+
+                // Re-open and overwrite to mirror how token/state files are updated in place.
+                using (var stream = File.Create(probePath))
+                {
+                    stream.WriteByte(0x2);
+                }
+
+                File.Delete(probePath);
             }
 
-            File.Delete(probePath);
             return true;
         }
         catch
@@ -1388,17 +1466,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     }
 
     /// <summary>Flattens a start-up failure into a single, human-readable line for the UI.</summary>
-    private static string FormatStartFailure(Exception ex)
-    {
-        var message = ex.Message?.Trim();
-        if (string.IsNullOrWhiteSpace(message))
-        {
-            return ex.GetType().Name;
-        }
-
-        var firstLine = message.Split('\n')[0].Trim();
-        return firstLine.Length > 300 ? firstLine[..300] : firstLine;
-    }
+    private static string FormatStartFailure(Exception ex) => SyncExceptionFormatter.Describe(ex);
 
     /// <summary>
     /// Persists bandwidth limits to <c>sync-settings.json</c> so they survive service restarts.

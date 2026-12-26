@@ -26,6 +26,10 @@ builder.Services.AddScoped<EmailApi>();
 // "Cannot provide a value for property 'State' ... There is no registered service of type ...EmailState".
 builder.Services.AddScoped<EmailState>();
 
+// The new-mail ding: a browser Audio element driven by js/email-sound.js. Sound is best-effort —
+// the player swallows JS failures so a blocked device can never break the polling loop.
+builder.Services.AddSingleton<IEmailSoundPlayer, JsEmailSoundPlayer>();
+
 // Frame contract with the core shell: theme, title, toasts, consent prompts and external tabs.
 builder.Services.AddSingleton<ModuleFrameBridge>();
 

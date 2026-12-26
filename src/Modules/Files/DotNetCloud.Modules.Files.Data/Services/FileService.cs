@@ -143,7 +143,7 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation("Folder '{Name}' created by {UserId} under {ParentId}",
-            LogSanitizer.Sanitize(dto.Name), caller.UserId, dto.ParentId);
+            LogSanitizer.Sanitize(dto.Name), caller.UserId, LogSanitizer.Sanitize(dto.ParentId?.ToString()));
 
         await _eventBus.PublishAsync(new SearchIndexRequestEvent
         {
@@ -943,7 +943,7 @@ internal sealed class FileService : IFileService
         }, caller, cancellationToken);
 
         _logger.LogInformation("Node {NodeId} moved to parent {ParentId} by {UserId}",
-            nodeId, dto.TargetParentId, caller.UserId);
+            nodeId, LogSanitizer.Sanitize(dto.TargetParentId?.ToString()), caller.UserId);
 
         return ToDto(node);
     }
@@ -1040,7 +1040,7 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation("Node {SourceId} copied to {TargetParentId} as {CopyId} by {UserId}",
-            nodeId, targetParentId, copy.Id, caller.UserId);
+            nodeId, LogSanitizer.Sanitize(targetParentId?.ToString()), copy.Id, caller.UserId);
 
         return ToDto(copy);
     }

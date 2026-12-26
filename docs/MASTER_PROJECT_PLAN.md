@@ -12,6 +12,61 @@
 
 ---
 
+> **Recent fix (2026-12-24, branch `fix/email-sync`):** **Email syncs immediately when the module
+> starts again; Email 1.2.7 adds a new-mail chime.** `EmailSyncScheduler` counted a newly spawned
+> module process as ready, called `ListSyncCandidates` before the module's gRPC endpoint listened,
+> swallowed the Debug-level failure and waited a full 5-minute scan interval. Cycles now report
+> whether the module answered and the startup sync-all stays pending until it does (retry every
+> 2 s). `EmailSyncService.SyncAccountAsync` returns `false` on a missing provider or thrown sync
+> (`TriggerSync` generic error, REST `502 EMAIL_SYNC_FAILED`). The Email UI plays
+> `sounds/email_received.mp3` for new mail (new thread or higher message count in an incoming folder,
+> inbox polled from other views); `ModuleAppProxy.AnonymousAssetExtensions` gained the audio
+> extensions so `Audio` (which cannot send the frame ticket header) is not 401'd. Email **130** tests,
+> `Core.Server.Tests` proxy/scheduler **97**. Email **1.2.7** packed/signed with `store-2027`,
+> published to modules.dotnetcloud.net (live index/package/signature hashes verified) and installed
+> (`1.2.4 → 1.2.7`); core deployed (`--force --verify` 10/10) and live startup sync verified.
+> **Follow-up 1.2.8 (`fix/email-sync2`):** the UI's 30 s poll now starts a background sync when
+> the open account's newest mailbox sync is older than `SyncIfStaleAfter` (default 1 min), so new
+> mail arrives without pressing **Sync now**; a thread reload that brings new mail chimes too
+> (manual sync, poll-driven sync, reopening a folder); the Help page shows the module version
+> (`api/info` reads the manifest). Email **133** tests; 1.2.8 published and installed.
+> **IMAP IDLE, Email 1.2.9:** `ImapIdleWatcher` keeps an IDLE connection per IMAP account, watches
+> INBOX and pushes new-mail hints over the `WatchNewMail` gRPC stream; the core vouches for the
+> owner and runs the sync. IDLE-watched accounts are no longer polled (15-minute safety pass and a
+> pending-notification fallback only), the UI's poll-sync skips them, and servers without IDLE keep
+> polling (60 s cadence configured on the instance). Email **141** tests; 1.2.9 published and
+> installed; live IDLE listener confirmed.
+> **Email 1.2.10:** the open frame re-reads the local folder every 5 s instead of 30 s, so an
+> IDLE-synced message appears without pressing **Sync now**. Email **142** tests; 1.2.10
+> published and installed. **Email 1.2.11:** the new-mail chime now plays with no prior click in
+> the frame — `ModuleAppHost` delegates `allow="autoplay"` to the sandboxed iframe and
+> `email-sound.js` unlocks the audio element muted on the first pointer/key gesture. Email
+> **143** tests; 1.2.11 published and installed, core deployed.
+
+> **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **Admin module store page now lists the
+> published catalogue.** The live store, its signature (`store-2027`) and the server config were healthy;
+> server-side Blazor `DotNetCloudApiClient` (and the Contacts/Calendar/Notes loopback clients) used
+> `AddHttpClient<T>()`, whose `DelegatingHandler` is created in a separate DI scope and therefore never saw the
+> circuit's `CookieCaptureStore` — loopback calls got `401`, the API client swallowed it to `[]`, and the page
+> blamed the store. Registered the clients scoped with a loopback `HttpClient` built from the caller scope's
+> `CookieForwardingHandler`; `ListStorePackagesAsync` now surfaces errors and `Store.razor` displays them.
+> Build clean, `Core.Server.Tests` **2010 pass / 2 skip / 0 fail**; deployed and live-verified (`deploy.sh --force --verify` 10/10 targets).
+
+> **Recent fix (2026-12-20, branch `fix/ai-start-bookmarks-widget`):** **AI Assistant no longer gets
+> restarted into terminal `Failed` because Ollama was briefly unreachable; Bookmarks widget fix
+> shipped in 1.2.3.** `ProcessSupervisor` now maps gRPC health to `Healthy` / `Degraded` / `Unhealthy`:
+> `Degraded` (module alive, optional dependency down) clears failures and never counts toward
+> `UnhealthyThreshold` or restarts the process; only unreachable/`Unhealthy` probes do. Startup accepts
+> `Degraded` without waiting the full `StartupTimeout`, and terminal `Failed` modules are skipped by the
+> health monitor instead of logging every 15s. Tests: `ProcessSupervisorHealthTests` +
+> `ModuleProcessHandleTests` record degraded; `Core.Server.Tests` **2010 pass / 3 skip / 0 fail**. The
+> Bookmarks Home widget was still failing live because store package 1.2.2 (2026-11-30) shipped
+> `credentials: "include"` (opaque-origin CORS rejects it; source fix `33355376` was never republished);
+> bumped module to **1.2.3** asm/manifest/CHANGELOG and added widget credentialed-fetch guards
+> (`Sdk.Tests` 77/77, `Bookmarks.Tests` 73/73). Core fix deployed (`deploy.sh --force --verify`
+> 10/10, hashes verified) and `dotnetcloud.ai` is `Running`/`Healthy` live; Bookmarks 1.2.3
+> publish/install from the module store is still pending.
+
 > **Recent fix (2026-12-15, branch `fix/improve-whiteboard`):** **Phase E core drift findings D1–D8
 > resolved.** Added `GetNodeInfoAsync`/`GetFileInfo` metadata lookup across proto, capability catalog,
 > gRPC, REST (`GET /internal/moduleapi/v1/files/{nodeId}`), SDK clients and InMemory harness;
@@ -6311,13 +6366,13 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 **File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
 
-#### Step: demo-2.2 — Set 750 MB quota for demo users
+#### Step: demo-2.2 — Set 10 MB quota for demo users
 
 **Status:** completed
 **Deliverables:**
 
 - ✓ Runtime `IQuotaService` resolution via `IServiceProvider`
-- ✓ Sets `750 * 1024 * 1024` bytes quota
+- ✓ Sets `10 * 1024 * 1024` bytes quota
 - ✓ Best-effort — failures logged, registration not blocked
 
 **File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
@@ -6333,7 +6388,7 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 **File:** `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/Register.razor`
 
-**Notes:** Phase 2 complete. Self-registered users during demo mode are flagged and receive 750 MB quota.
+**Notes:** Phase 2 complete. Self-registered users during demo mode are flagged and receive 10 MB quota.
 
 ### Phase 3: Email Sending Block ✅
 
@@ -6469,7 +6524,7 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 
 ### Verification Status
 
-- ☐ Integration test: register demo user → verify `IsDemoUser=true`, quota 750MB
+- ☐ Integration test: register demo user → verify `IsDemoUser=true`, quota 10 MB
 - ☐ Integration test: demo user email blocked
 - ☐ Manual: demo banner displays correctly
 - ☐ Manual: admin mutual exclusion enforced
@@ -8471,3 +8526,15 @@ Not committed yet — awaiting approval. Live verification was not attempted; no
 The six smaller observations at the end of the audit report (rename-detection re-hashing, conflict
 resolver memory, chat display-name lookups, email temp-cleanup queries, unusable recovery codes,
 email addresses in logs) were not changed.
+
+## Notes Module — List Continuation & Clickable Viewer Tasks (2026-12-23)
+
+**Status:** completed ✅
+
+- ✓ `MarkdownTextFormatter.InsertNewLine` continues an active bullet, ordered, ordered-task, or task list on the next line (incrementing ordered numbers and writing a new unchecked task marker), preserves indentation, and removes the marker when Enter is pressed on an empty list item.
+- ✓ `ToggleLinePrefix` and `NumberLines` insert `- `, `1. `, or `- [ ] ` when the caret is on a zero-length line, so the Unordered list, Ordered list, and Task toolbar buttons work in an empty note or on a blank line.
+- ✓ Enter is intercepted by `markdown-editor.js` and handled by the component’s pure formatter so the continuation stays unit-tested; Enter calls are chained so rapid presses do not read stale text, and Shift/Enter modifiers keep browser defaults.
+- ✓ `MarkdownTextFormatter.SetTaskChecked` uses the Markdig task-list AST to toggle the clicked checkbox’s `[ ]`/`[x]` marker without disturbing other text or code fences.
+- ✓ `MarkdownEditor` gains `AllowTaskToggle`; the JS enhancement makes rendered task checkboxes clickable only when a viewer opts in, invokes `ContentChanged` with the updated Markdown, and disables/removes handlers again when the flag turns off. Read-only previews keep checkboxes disabled, and unchanged notes skip unnecessary interop calls.
+- ✓ Notes detail viewer enables task toggling for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot` (no history snapshot per click), and the edit form’s split preview toggles the draft.
+- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167 (including `UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory`, ordered-task continuation cases, and empty-line toolbar insertion cases); `DotNetCloud.UI.Web` and Notes module build clean.

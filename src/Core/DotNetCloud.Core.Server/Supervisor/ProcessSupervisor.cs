@@ -11,10 +11,12 @@ using DotNetCloud.Core.Grpc.Lifecycle;
 using DotNetCloud.Core;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
+using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -46,6 +48,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly ModuleEndpointAllocator _endpoints;
     private readonly ModuleOutputTail _outputTail;
     private readonly DatabaseConnectivityState? _dbState;
+    private readonly IReadOnlySet<string>? _enabledModuleSelection;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
 
@@ -104,7 +107,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         Quotas.ModuleQuotaResolver quotas,
         ModuleEndpointAllocator endpoints,
         ModuleOutputTail? outputTail = null,
-        DatabaseConnectivityState? dbState = null)
+        DatabaseConnectivityState? dbState = null,
+        IConfiguration? configuration = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -125,6 +129,9 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         _quotas = quotas;
         _endpoints = endpoints;
         _dbState = dbState;
+        // Optional so the existing tests that build a supervisor by hand keep working. The host
+        // registers IConfiguration, so the setup wizard's enabledModules selection is available.
+        _enabledModuleSelection = ModuleSelectionConfiguration.FromConfiguration(configuration);
     }
 
     // ---- IProcessSupervisor ----
@@ -606,11 +613,18 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        var healthy = await WaitForModuleHealthyAsync(moduleId, grpcEndpoint, cancellationToken);
-        if (!healthy)
+        var healthStatus = await WaitForModuleHealthyAsync(moduleId, grpcEndpoint, cancellationToken);
+        if (healthStatus == HealthStatus.Unhealthy)
         {
             _logger.LogWarning("Module {ModuleId} did not become healthy within startup timeout", SanitizeForLog(moduleId));
             handle.SetStatus(ModuleProcessStatus.Degraded, "Startup health check timed out");
+        }
+        else if (healthStatus == HealthStatus.Degraded)
+        {
+            _logger.LogWarning(
+                "Module {ModuleId} started in a degraded state (PID {Pid}); keeping the process running",
+                SanitizeForLog(moduleId), handle.ProcessId);
+            handle.RecordDegradedCheck("Startup health check reported degraded");
         }
         else
         {
@@ -955,8 +969,12 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                     if (stoppingToken.IsCancellationRequested)
                         break;
 
-                    if (handle.Status is ModuleProcessStatus.Stopped or ModuleProcessStatus.Stopping)
+                    if (handle.Status is ModuleProcessStatus.Stopped
+                        or ModuleProcessStatus.Stopping
+                        or ModuleProcessStatus.Failed)
+                    {
                         continue;
+                    }
 
                     // Run the probe off the loop. CheckModuleHealthAsync can await a restart backoff of
                     // up to five minutes; awaiting it here stopped every other module from being probed.
@@ -1213,6 +1231,13 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     {
         if (!handle.IsRunning)
         {
+            // A module the supervisor gave up on is terminal until an operator starts it again.
+            // Re-running the crash handler on it every health tick only floods the log.
+            if (handle.Status == ModuleProcessStatus.Failed)
+            {
+                return;
+            }
+
             _logger.LogWarning(
                 "Module {ModuleId} process has exited unexpectedly", SanitizeForLog(moduleId));
             handle.SetStatus(ModuleProcessStatus.Crashed, "Process exited unexpectedly");
@@ -1233,64 +1258,94 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             return;
         }
 
-        var healthy = await ProbeHealthAsync(moduleId, handle.GrpcEndpoint, cancellationToken);
-        if (healthy)
+        var probeStatus = await ProbeHealthAsync(moduleId, handle.GrpcEndpoint, cancellationToken);
+
+        if (probeStatus == HealthStatus.Healthy)
         {
             handle.RecordHealthCheck();
-
-            if (handle.StartedAt.HasValue &&
-                DateTime.UtcNow - handle.StartedAt.Value >= _options.RestartCounterResetPeriod)
-            {
-                handle.ResetRestartCount();
-                _restartAttempts.TryRemove(moduleId, out _);
-            }
+            ResetRestartBudgetIfStable(moduleId, handle);
+            return;
         }
-        else
+
+        if (probeStatus == HealthStatus.Degraded)
         {
-            // A database outage makes every module's health probe fail. Restarting the whole fleet
-            // on a database blip (the documented rule is to restart only on process exit) left
-            // nothing running and flooded the log; keep the process up and reap it later.
-            if (_dbState is not null && !_dbState.IsAvailable)
-            {
-                handle.ResetHealthFailures();
-                if (handle.Status != ModuleProcessStatus.Degraded)
-                {
-                    handle.SetStatus(ModuleProcessStatus.Degraded, "Database unavailable");
-                }
+            // The module is alive and answering; it only reports a degraded dependency (for
+            // example Ollama is unreachable). Restarting cannot fix that and repeated restarts
+            // burned the restart budget until the module was parked in Failed.
+            var wasDegraded = handle.Status == ModuleProcessStatus.Degraded;
+            handle.RecordDegradedCheck("Module reported degraded health");
+            ResetRestartBudgetIfStable(moduleId, handle);
 
+            if (wasDegraded)
+            {
                 _logger.LogDebug(
-                    "Skipping restart of module {ModuleId}: the database is unavailable",
+                    "Module {ModuleId} is still degraded; process is alive and not restarted",
                     SanitizeForLog(moduleId));
-                return;
             }
-
-            var failures = handle.RecordHealthFailure();
-            _logger.LogWarning(
-                "Health check failed for module {ModuleId} ({Failures}/{Threshold})",
-                moduleId, failures, _options.UnhealthyThreshold);
-
-            // Without this, a module that fails every probe is marked Degraded and never restarted.
-            if (_options.UnhealthyThreshold > 0
-                && failures >= _options.UnhealthyThreshold
-                && handle.IsRunning)
+            else
             {
-                _logger.LogError(
-                    "Module {ModuleId} failed {Failures} consecutive health checks; restarting it",
-                    moduleId, failures);
-
-                ForceKillProcess(handle);
-                await HandleCrashedModuleAsync(moduleId, handle, cancellationToken);
-                return;
+                _logger.LogWarning(
+                    "Module {ModuleId} reported degraded health; keeping the process running",
+                    SanitizeForLog(moduleId));
             }
 
+            return;
+        }
+
+        // Unhealthy (or a probe that failed to reach the module at all).
+        // A database outage makes every module's health probe fail. Restarting the whole fleet
+        // on a database blip (the documented rule is to restart only on process exit) left
+        // nothing running and flooded the log; keep the process up and reap it later.
+        if (_dbState is not null && !_dbState.IsAvailable)
+        {
+            handle.ResetHealthFailures();
             if (handle.Status != ModuleProcessStatus.Degraded)
             {
-                handle.SetStatus(ModuleProcessStatus.Degraded, "Health check failed");
+                handle.SetStatus(ModuleProcessStatus.Degraded, "Database unavailable");
             }
+
+            _logger.LogDebug(
+                "Skipping restart of module {ModuleId}: the database is unavailable",
+                SanitizeForLog(moduleId));
+            return;
+        }
+
+        var failures = handle.RecordHealthFailure();
+        _logger.LogWarning(
+            "Health check failed for module {ModuleId} ({Failures}/{Threshold})",
+            moduleId, failures, _options.UnhealthyThreshold);
+
+        // Without this, a module that fails every probe is marked Degraded and never restarted.
+        if (_options.UnhealthyThreshold > 0
+            && failures >= _options.UnhealthyThreshold
+            && handle.IsRunning)
+        {
+            _logger.LogError(
+                "Module {ModuleId} failed {Failures} consecutive health checks; restarting it",
+                moduleId, failures);
+
+            ForceKillProcess(handle);
+            await HandleCrashedModuleAsync(moduleId, handle, cancellationToken);
+            return;
+        }
+
+        if (handle.Status != ModuleProcessStatus.Degraded)
+        {
+            handle.SetStatus(ModuleProcessStatus.Degraded, "Health check failed");
         }
     }
 
-    private async Task<bool> ProbeHealthAsync(
+    private void ResetRestartBudgetIfStable(string moduleId, ModuleProcessHandle handle)
+    {
+        if (handle.StartedAt.HasValue &&
+            DateTime.UtcNow - handle.StartedAt.Value >= _options.RestartCounterResetPeriod)
+        {
+            handle.ResetRestartCount();
+            _restartAttempts.TryRemove(moduleId, out _);
+        }
+    }
+
+    private async Task<HealthStatus> ProbeHealthAsync(
         string moduleId, string endpoint, CancellationToken cancellationToken)
     {
         try
@@ -1300,16 +1355,21 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             var callOptions = _channelManager.GetCallOptions(_options.HealthCheckTimeout, cancellationToken);
 
             var response = await client.HealthCheckAsync(new HealthCheckRequest(), callOptions);
-            return response.Status == HealthStatus.Healthy;
+            return response.Status switch
+            {
+                HealthStatus.Healthy => HealthStatus.Healthy,
+                HealthStatus.Degraded => HealthStatus.Degraded,
+                _ => HealthStatus.Unhealthy,
+            };
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Health probe failed for module {ModuleId}", SanitizeForLog(moduleId));
-            return false;
+            return HealthStatus.Unhealthy;
         }
     }
 
-    private async Task<bool> WaitForModuleHealthyAsync(
+    private async Task<HealthStatus> WaitForModuleHealthyAsync(
         string moduleId, string endpoint, CancellationToken cancellationToken)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1327,13 +1387,16 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
                 break;
             }
 
-            if (await ProbeHealthAsync(moduleId, endpoint, timeoutCts.Token))
-                return true;
+            // Degraded means the host is initialized and serving; an optional dependency is just
+            // unavailable. Waiting the full startup timeout for it only delays every module start.
+            var probeStatus = await ProbeHealthAsync(moduleId, endpoint, timeoutCts.Token);
+            if (probeStatus != HealthStatus.Unhealthy)
+                return probeStatus;
 
             delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 1.5, 5000));
         }
 
-        return false;
+        return HealthStatus.Unhealthy;
     }
 
     /// <summary>
@@ -1950,7 +2013,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
             // CoreDbContext is NoTracking by default, and a detached read silently dropped every
             // update (version, trust tier, data-store mode) on SaveChanges.
             var (added, updated) = await ModuleRegistryReconciler.ReconcileAsync(
-                dbContext, entries, cancellationToken);
+                dbContext, entries, cancellationToken, _enabledModuleSelection);
 
             if (added > 0 || updated > 0)
             {

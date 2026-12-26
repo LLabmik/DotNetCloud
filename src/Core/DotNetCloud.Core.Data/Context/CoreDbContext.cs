@@ -227,6 +227,15 @@ public class CoreDbContext : IdentityDbContext<ApplicationUser, ApplicationRole,
     /// </remarks>
     public DbSet<AdminBroadcastDismissal> AdminBroadcastDismissals => Set<AdminBroadcastDismissal>();
 
+    /// <summary>
+    /// Gets or sets the AdminCliHistoryEntries DbSet.
+    /// </summary>
+    /// <remarks>
+    /// Per-administrator history of validated admin CLI commands (never interactive input).
+    /// Rows are cascade-deleted with the owning administrator.
+    /// </remarks>
+    public DbSet<AdminCliHistoryEntry> AdminCliHistoryEntries => Set<AdminCliHistoryEntry>();
+
     // Module Registry DbSets
     /// <summary>
     /// Gets or sets the InstalledModules DbSet.
@@ -508,6 +517,7 @@ public class CoreDbContext : IdentityDbContext<ApplicationUser, ApplicationRole,
     {
         modelBuilder.ApplyConfiguration(new AdminBroadcastConfiguration());
         modelBuilder.ApplyConfiguration(new AdminBroadcastDismissalConfiguration());
+        modelBuilder.ApplyConfiguration(new AdminCliHistoryEntryConfiguration());
     }
 
     /// <summary>

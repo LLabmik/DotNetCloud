@@ -136,6 +136,34 @@ and SQL Server.
 | `KeepAliveTimeoutSeconds`     | `120`                 | Keep-alive connection timeout                                                             |
 | `ListenAddresses`             | `[]` (all interfaces) | Empty binds every interface (`ListenAnyIP`). Set `["127.0.0.1"]` to restrict to loopback. |
 
+### Reverse Proxy Trust (Forwarded Headers)
+
+DotNetCloud honors `X-Forwarded-For` and `X-Forwarded-Proto` only from trusted proxy addresses.
+ASP.NET Core trusts loopback (`127.0.0.1`, `::1`) by default. When the reverse proxy runs on another
+host, list its IP address(es) in `ReverseProxy:KnownProxies` (in the config file, or as environment
+variables such as `ReverseProxy__KnownProxies__0` in `/etc/dotnetcloud/env`):
+
+```json
+{
+  "reverseProxy": {
+    "knownProxies": ["192.0.2.10"]
+  }
+}
+```
+
+- Entries must be valid IP addresses; blank or malformed entries are ignored.
+- Headers from an address that is not listed are ignored (the real client IP and scheme are kept).
+- `X-Forwarded-Host` is intentionally not trusted; configure the proxy to preserve the public
+  `Host` header instead.
+
+**Host filtering (`AllowedHosts`).** The shipped `appsettings.json` list is
+`localhost;*.dotnetcloud.net;*.local`. At startup the server also adds the configured public domain
+(`letsEncryptDomain`) and internal self-signed host (`selfSignedTlsHost`) from `config.json`, so
+proxied requests that preserve the public `Host` header and internal-hostname health checks are
+accepted. Add any other hostnames to `AllowedHosts` in `appsettings.json` or via the `AllowedHosts`
+environment variable. Requests with an unlisted `Host` — including raw-IP URLs unless the IP is
+listed — are rejected with `400 Bad Request - Invalid Hostname`.
+
 ### Restricting to Loopback
 
 By default, Kestrel listens on **all interfaces** (`ListenAnyIP`). To restrict it to loopback (for
@@ -632,7 +660,7 @@ When enabled, new self-registered accounts become **trial accounts** with the fo
 
 | Restriction          | Detail                                                      |
 | -------------------- | ----------------------------------------------------------- |
-| **Storage quota**    | 750 MB (786,432,000 bytes)                                  |
+| **Storage quota**    | 10 MB (10,485,760 bytes)                                    |
 | **Email sending**    | Blocked — demo users cannot send emails                     |
 | **Account lifetime** | 5 days from creation                                        |
 | **Auto-deletion**    | Expired accounts are permanently deleted with all data      |

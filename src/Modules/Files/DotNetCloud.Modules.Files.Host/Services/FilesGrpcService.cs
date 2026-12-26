@@ -1174,7 +1174,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             FileName = request.FileName,
             TargetParentId = parentId,
             TotalSize = request.TotalSize,
-            MimeType = request.MimeType,
+            // gRPC strings default to "", not null — a desktop upload for an extension the
+            // client does not map arrives as "". Fall back to the shared extension guesser so
+            // the node is never stored with an empty MIME type.
+            MimeType = string.IsNullOrWhiteSpace(request.MimeType)
+                ? MimeTypeGuesser.FromFileName(request.FileName)
+                : request.MimeType,
             TotalChunks = request.ChunkHashes.Count,
             ReceivedChunks = existingHashes.Count,
             ChunkManifest = System.Text.Json.JsonSerializer.Serialize(request.ChunkHashes.ToList()),

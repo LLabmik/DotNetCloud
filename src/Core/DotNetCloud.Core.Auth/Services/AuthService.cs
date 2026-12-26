@@ -23,6 +23,11 @@ namespace DotNetCloud.Core.Auth.Services;
 /// </remarks>
 public sealed class AuthService : IAuthService
 {
+    /// <summary>
+    /// Storage quota applied to self-registered demo users: 10 MB.
+    /// </summary>
+    internal const long DemoUserQuotaBytes = 10L * 1024 * 1024; // 10,485,760 bytes
+
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly SignInManager<ApplicationUser> _signInManager;
     private readonly IOpenIddictTokenManager _tokenManager;
@@ -142,7 +147,7 @@ public sealed class AuthService : IAuthService
             "User {UserId} registered with username {Username} (DemoUser={IsDemoUser})",
             user.Id, LogSanitizer.Sanitize(user.UserName!), isDemoUser);
 
-        // Set 750 MB quota for demo users
+        // Set 10 MB quota for demo users
         if (isDemoUser)
         {
             await SetDemoUserQuotaAsync(user.Id, caller);
@@ -234,14 +239,12 @@ public sealed class AuthService : IAuthService
     }
 
     /// <summary>
-    /// Sets a 750 MB storage quota for a newly registered demo user.
+    /// Sets a 10 MB storage quota for a newly registered demo user.
     /// Resolves <c>IQuotaService</c> from the Files module at runtime via
     /// <see cref="IServiceProvider"/> to avoid a compile-time project reference.
     /// </summary>
     private async Task SetDemoUserQuotaAsync(Guid userId, CallerContext caller)
     {
-        const long demoQuotaBytes = 750L * 1024 * 1024; // 786,432,000 bytes
-
         try
         {
             // Resolve IQuotaService at runtime (lives in Files module, not a
@@ -261,12 +264,12 @@ public sealed class AuthService : IAuthService
                     if (setQuotaMethod is not null)
                     {
                         var task = (Task)setQuotaMethod.Invoke(quotaService,
-                            [userId, demoQuotaBytes, caller, CancellationToken.None])!;
+                            [userId, DemoUserQuotaBytes, caller, CancellationToken.None])!;
                         await task;
 
                         _logger.LogInformation(
                             "Set {QuotaBytes} bytes demo quota for user {UserId}",
-                            demoQuotaBytes,
+                            DemoUserQuotaBytes,
                             userId);
                     }
                 }

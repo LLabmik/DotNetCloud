@@ -651,6 +651,8 @@ public class ModuleAppProxyTests
     [DataRow("/apps/vendor.receipts/assets/app.css", true)]
     [DataRow("/apps/vendor.receipts/assets/app.js", true)]
     [DataRow("/apps/vendor.receipts/fonts/inter.woff2", true)]
+    [DataRow("/apps/vendor.receipts/sounds/email_received.mp3", true)]
+    [DataRow("/apps/vendor.receipts/sounds/alert.wav", true)]
     [DataRow("/apps/vendor.receipts/", false)]
     [DataRow("/apps/vendor.receipts", false)]
     [DataRow("/apps/vendor.receipts/api/items", false)]

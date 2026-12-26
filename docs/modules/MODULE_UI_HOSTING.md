@@ -137,6 +137,9 @@ No npm, no Node.js toolchain, no bundler: it is a plain static asset.
 - **Modals are available.** `allow-modals` is granted, so `alert`/`confirm`/`prompt` and
   `<dialog>.showModal()` work. Prefer `<dialog>`: it does not freeze the page and cannot be
   suppressed by a browser setting.
+- **Autoplay is delegated.** The host sets `allow="autoplay"` on the sandboxed frame, so a
+  notification sound can play without a click. Still unlock your audio element on the first
+  interaction: some browsers ignore the delegation and require one gesture inside the frame.
 - **Downloads are not.** Use `dncModuleBridge.openExternal(url)` to hand a download or external link
   to the core, which opens it in a real tab.
 - **Never trust `event.origin`.** It is `"null"` for every sandboxed frame. The bridge already

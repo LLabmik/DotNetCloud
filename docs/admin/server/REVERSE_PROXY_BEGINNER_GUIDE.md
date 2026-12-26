@@ -47,6 +47,18 @@ curl -fsS http://localhost:5080/health/live
 
 If that local health check fails, fix DotNetCloud first before setting up Apache or Caddy.
 
+## Reverse Proxy on Another Machine
+
+If the proxy runs on a different host than DotNetCloud:
+
+- List the proxy's IP address(es) in `ReverseProxy:KnownProxies` so forwarded headers are trusted
+  (only loopback is trusted by default). See
+  [CONFIGURATION.md — Reverse Proxy Trust](CONFIGURATION.md#reverse-proxy-trust-forwarded-headers).
+- Configure the proxy to preserve the public `Host` header and send `X-Forwarded-Proto`.
+- If the internal origin uses DotNetCloud's self-signed certificate, the proxy host must trust the
+  DotNetCloud root CA (download it from `http://<internal-host>:5080/root-ca.crt`) and the proxy
+  target must use the hostname that matches the certificate.
+
 ## What The Reverse Proxy Does
 
 The reverse proxy accepts traffic from the internet and forwards it to DotNetCloud on the local machine.
@@ -253,6 +265,16 @@ Check:
 ```bash
 curl -fsS http://localhost:5080/health/live
 ```
+
+### Pages Load But Buttons And Forms Do Nothing (Blazor Not Interactive)
+
+Interactive Blazor pages (Chat, Files, admin pages, the MFA setup QR code) need the WebSocket
+to `/_blazor`. If the browser console shows `WebSocket closed with status code: 1006` and
+`Failed to start the circuit`, the proxy is breaking the WebSocket — the page you see is only
+the prerendered HTML. Make sure WebSocket forwarding is enabled and that the proxy passes
+WebSocket frames through unchanged. DotNetCloud disables `permessage-deflate` compression for
+Blazor WebSockets so proxies that mishandle compressed frames (such as IIS ARR) work without
+extra configuration.
 
 ### Apache Config Errors
 

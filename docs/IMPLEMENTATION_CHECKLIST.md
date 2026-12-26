@@ -3,8 +3,66 @@
 > **Document Version:** 1.0  
 > **Purpose:** Comprehensive task breakdown for implementing the DotNetCloud architecture  
 > **Scope:** All phases from Foundation (Phase 0) through Auto-Updates (Phase 11)  
-> **Last Updated:** 2026-12-25
+> **Last Updated:** 2026-12-26
 > **Audience:** Development team, project managers, technical leads
+
+---
+
+## Recent Fix — Admin module store page showed no packages while the store was reachable (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — server-side Blazor `DotNetCloudApiClient` was registered with `AddHttpClient<T>()`, so its
+  `CookieForwardingHandler` was built in `IHttpClientFactory`'s own DI scope with a fresh, empty
+  `CookieCaptureStore`. Admin pages run `InteractiveAuto(prerender: false)`; on the server circuit the loopback
+  call to `https://localhost:5443/api/v1/core/admin/modules/store` went out without the auth cookie → `401` →
+  `ListStorePackagesAsync` swallowed it into `[]` and the page blamed the store.
+- ✓ **Fix** — `DotNetCloudApiClient`, `IContactsApiClient`, `ICalendarApiClient` and `INotesApiClient` are now
+  registered scoped with a loopback `HttpClient` built by `CreateLoopbackApiHttpClient(sp, httpsPort)` using the
+  caller scope's `CookieForwardingHandler`, so the circuit's cookie is forwarded. `ListStorePackagesAsync` no
+  longer swallows errors; `Store.razor` shows the failure (`_catalogueError`) instead of the empty-store text.
+- ✓ **Tests** — `DotNetCloud.Core.Server` builds 0 warnings; `Core.Server.Tests` **2010 pass / 2 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, assembly hashes verified; the admin module store page lists the live catalogue.
+
+---
+
+## Recent Fix — AI Assistant parked in terminal `Failed` after a transient Ollama outage (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — `AiHealthCheck` reports `Degraded` when Ollama is unreachable (the module and its
+  database are healthy). `ProcessSupervisor.CheckModuleHealthAsync` treated any non-`Healthy` answer as
+  a failed probe, so it force-killed the AI host every 3 probes, exhausted the 5-restart budget, and
+  parked the module in terminal `Failed` even after Ollama recovered. Every 15s tick then logged
+  `process has exited unexpectedly` + `exceeded max restart attempts`, forever.
+- ✓ **Supervisor fix** — `ProbeHealthAsync` now returns the real tri-state health (`Healthy` /
+  `Degraded` / `Unhealthy`). `Degraded` records `RecordDegradedCheck` (clears failure count, keeps
+  status `Degraded`) and **never** restarts the process; only an unreachable host or `Unhealthy`
+  counts toward `UnhealthyThreshold`. Startup also accepts `Degraded` instead of waiting the full
+  60s `StartupTimeout`.
+- ✓ **Terminal `Failed` modules** are skipped by the health monitor and `CheckModuleHealthAsync`, so no
+  per-tick crash/log spam until an operator starts them.
+- ✓ **Tests** — `ProcessSupervisorHealthTests` (Degraded stays running across 4 probes; Unhealthy still
+  restarts at 3/3 and hands to its restart policy; Failed module is not re-probed) +
+  `ModuleProcessHandleTests.RecordDegradedCheck_ResetsFailuresAndLeavesStatusDegraded`.
+  `Core.Server.Tests` **2010 pass / 3 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, all assembly hashes
+  verified; after the restart `dotnetcloud.ai` is `Running` (PID 89142) and reports `Healthy` in
+  `/health/ready` (`modules-aggregate`), with no new restart/exit lines.
+
+---
+
+## Recent Fix — Bookmarks Home widget showed "Unable to load bookmarks." while the module app worked (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — the installed store package `dotnetcloud.bookmarks` 1.2.2 (built 2026-11-30)
+  still shipped `widget/widget.js` with `fetch(..., { credentials: "include" })`. The widget frame is
+  an opaque-origin sandbox and the module proxy deliberately answers `Access-Control-Allow-Origin:
+  null` without `Access-Control-Allow-Credentials`, so the browser rejected the response and the
+  widget fell back to its generic error text (no bookmark API request ever reached the module).
+- ✓ **Source** — `credentials: "include"` was already removed in commit `33355376` (2026-12-15), but
+  the store package version was never bumped. Bookmarks manifest/assembly version now **1.2.3**
+  (`src/Modules/Bookmarks/manifest.json`, `BookmarksModuleManifest.cs`) with a 1.2.3 CHANGELOG entry.
+- ✓ **Guards** — `Sdk.Tests.WidgetFrameAssetsTests.EveryWidgetScript_UsesNoCredentialedFetch` scans
+  every module widget script; `Bookmarks.Tests.BookmarksUiAssetsTests.WidgetScript_DoesNotUseCredentialedFetch`
+  stays module-local. `Sdk.Tests` **77/77**, `Bookmarks.Tests` **73/73**.
+- ☐ **Publish Bookmarks 1.2.3 and install from the store**, then verify the Home card renders
+  bookmarks (requires the module-store release flow — source change is on `fix/ai-start-bookmarks-widget`).
 
 ---
 
@@ -229,6 +287,65 @@ page and thumbnails rendered normally.
 - ✓ **Host verification** — deployed (`--force --verify`): 5 module directories re-owned; Email 1.2.4
   installed from the store, `.previous` slot owned by `dotnetcloud`, 15/15 modules healthy, Blazor
   asset 200; CLI `SystemdServiceHelperTests` 23/23.
+
+---
+
+## Recent Work — Email startup sync race, new-mail chime, Email 1.2.7 (2026-12-24, `fix/email-sync`)
+
+- ✓ **Startup sync no longer lost** — `EmailSyncScheduler` treated a just-spawned module process as
+  ready, so `ListSyncCandidates` hit a gRPC endpoint that was not listening yet, the Debug-level
+  failure was swallowed and `nextCycleAt` jumped a full 5 minutes. The cycle now reports whether the
+  module answered; the sync-all stays pending and retries every 2 s until it does. Live: module
+  started `15:17:59`, `ListSyncCandidates` `15:18:03`, cycle complete `15:18:09`.
+- ✓ **Sync failures propagate** — `EmailSyncService.SyncAccountAsync` returns `false` for a missing
+  provider or a thrown sync (was always `true`), `TriggerSync` replies generically and REST
+  `POST /accounts/{id}/sync` returns `502 EMAIL_SYNC_FAILED`.
+- ✓ **New-mail chime** — `sounds/email_received.mp3` + `js/email-sound.js` in the Email UI,
+  `IEmailSoundPlayer`/`JsEmailSoundPlayer`, and `EmailState` detection of new threads or higher
+  message counts in incoming folders (inbox polled from other views; baseline on folder open; no
+  chime for Sent/Drafts/Trash/Spam/Archive).
+- ✓ **Frame proxy audio assets** — `.mp3/.wav/.ogg/.m4a` added to
+  `ModuleAppProxy.AnonymousAssetExtensions`; `Audio` cannot attach the frame ticket header, so the
+  mp3 was 401ing while the JS loaded. Live: `sounds/email_received.mp3` 200 `audio/mpeg` 33,062 bytes.
+- ✓ **Tests** — Email **130**, `Core.Server.Tests` proxy + scheduler **97**.
+- ✓ **Store release 1.2.7** — packed and signed with `store-2027` (sha256 `b802aaed…`), catalogue
+  rebuilt (`index.json` `bf9cdbcb…`), pushed and uploaded; live index, package, signature and
+  `store.json` hashes verified; installed on the instance (`1.2.4 → 1.2.7`).
+- ✓ **Follow-up 1.2.8 (`fix/email-sync2`)** — a message still waited for the 5-minute core cycle
+  until the user pressed **Sync now**, and that manual reload reset the chime baseline. The 30 s
+  poll now starts a background sync when the account's newest mailbox sync is older than
+  `SyncIfStaleAfter` (default 2 min → 1 min), `LoadThreadsAsync` chimes when a reload brings new
+  mail, and the Help page shows the module version (`api/info` now reads the manifest instead of
+  the hard-coded `1.1.0`). Email tests **133**. Packed/signed (sha256 `563c0aee…`), published
+  (index `5c8e5e45…`, `all-hashes-ok`), installed (`1.2.7 → 1.2.8`); module healthy.
+- ✓ **IMAP IDLE, Email 1.2.9 (`fix/email-sync2`)** — `ImapIdleWatcher` keeps one IDLE connection per
+  IMAP account (MailKit `IdleAsync`, re-issued every 9 min, 5 s → 5 min reconnect backoff), watches
+  the INBOX count and pushes `NewMailSignal` over a new `WatchNewMail` gRPC stream. The core
+  validates the owner, mints an assertion and runs `TriggerSync` (shared `SyncAccountForUserAsync`);
+  IDLE-watched accounts are excluded from the poller (`ListSyncCandidatesAsync`: pending flag or
+  15-minute safety pass only) and the UI skips its poll-sync (`EmailAccount.IsIdleWatched`); servers
+  without IDLE stay on polling. Email tests **141**; `Core.Server` proxy/scheduler **97**. Packed/
+  signed (sha256 `f0cb8066…`), published (index `f5c3263c…`, `all-hashes-ok`), installed
+  (`1.2.8 → 1.2.9`); core deployed; live: `IMAP IDLE listener started` for the account and the
+  60-second poll returned no candidate (no `TriggerSync`).
+- ✓ **60-second poll cadence (runtime config)** — `Email:Sync.ScanIntervalSeconds = 60`,
+  `MinAgeSeconds = 30` in `/etc/dotnetcloud/config.json` for servers without IDLE (cycles ~60 s
+  apart verified).
+- ✓ **5-second UI refresh, Email 1.2.10 (`fix/email-sync2`)** — the IDLE sync reached the module
+  in seconds, but the open frame re-read its folder only every 30 s, so a new message waited for
+  the next tick (or **Sync now**). `EmailState.AutoRefreshInterval` lowered 30 s → 5 s (a local
+  database read; IMAP is not polled). Email tests **142**. Packed/signed (sha256 `367ec8a7…`),
+  published (index `5f8d35e5…`, `all-hashes-ok`), installed (`1.2.9 → 1.2.10`); live: the new
+  message appeared in the list on the next 5 s poll with no click.
+- ✓ **Chime without a prior click, Email 1.2.11 (`fix/email-sync2`)** — the chime is invoked, but
+  the module UI runs in a sandboxed iframe with an opaque origin, which gets no autoplay
+  permission: Chrome rejected `play()` with `NotAllowedError` unless the user had already clicked
+  inside the frame (which is why the chime worked after **Sync now** but not on the automatic
+  poll). `ModuleAppHost` now delegates `allow="autoplay"` to the iframe, and `email-sound.js`
+  unlocks the shared audio element (muted) on the first `pointerdown`/`keydown` for browsers that
+  ignore the delegation (Safari). Email tests **143**, `Core.Server` `ModuleAppHost` **11**.
+  Packed/signed (sha256 `1058edcf…`), published (index `2bd6ebda…`, `all-hashes-ok`), installed
+  (`1.2.10 → 1.2.11`); core deployed (`--force --verify` 10/10).
 
 ---
 
@@ -3019,7 +3136,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 
 ## Demo Mode — Restricted Trial Accounts
 
-**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 750 MB storage, no email sending, and auto-deletion after 5 days.
+**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 10 MB storage, no email sending, and auto-deletion after 5 days.
 
 ### Phase 0: User Deletion Cascade Infrastructure
 
@@ -3043,7 +3160,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 ### Phase 2: Registration Gate
 
 - ✓ Modify `AuthService.RegisterAsync` to set `IsDemoUser` for self-registered users when demo mode is active
-- ✓ Set 750 MB quota for demo users via runtime `IQuotaService` resolution
+- ✓ Set 10 MB quota for demo users via runtime `IQuotaService` resolution
 - ✓ Update `Register.razor` to show demo mode notice and set `IsDemoUser`
 - ✓ Defense-in-depth mutual exclusion validation (Demo Mode + Closed System)
 
@@ -3070,7 +3187,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 
 ### Verification
 
-- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 750MB
+- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 10 MB
 - ☐ Integration test: demo user sends email → blocked with clear error
 - ☐ Integration test: expired demo account auto-deleted by cleanup service
 - ☐ Manual test: demo banner displays with correct days remaining
@@ -9546,3 +9663,12 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (Track D).
 - ✓ **Tests** — `DotNetCloud.Modules.Email.Tests` 126/126 (new `EmailModuleManifestTests`); `DotNetCloud.Core.Packaging.Tests` 56/56; `DotNetCloud.CLI.Tests` pack tests 2/2.
 - ✓ **Store release 1.2.5 (published through the automated flow)** — `dotnetcloud.email` 1.2.5 (51,310,620 B, sha256 `c3a51a98…f9b373`, signed `store-2027`) approved and published by the Gitea `publish-module.yml` workflow; live in the catalogue since 2026-12-18T06:01Z. Review exceptions were recorded for the upload warnings (see 1.2.6).
 - ✓ **Store release 1.2.6 (warning-free prep)** — removed the unused `mail:read`/`mail:write` consent scopes (no declared service requires them), Gmail OAuth uses a named `IHttpClientFactory` client instead of `new HttpClient`, and attachment/DataProtection/temp directory operations use `DirectoryInfo`/`FileInfo` under the module data dir. Re-scan of the rebuilt package + source: no warnings (only info findings). Tests: Email 126/126.
+
+#### Notes Module — List Continuation & Clickable Viewer Tasks (2026-12-23)
+
+- ✓ **Markdown editor Enter continuation** — pressing Enter on a bullet, ordered, ordered-task, or task-list line inserts the next list marker (`- `, `* `, `+ `, incremented `N. ` / `N. [ ] `, or unchecked `- [ ] `) and preserves indentation; pressing Enter on an empty list item removes its marker instead. JS chains Enter edits so rapid key presses do not read stale text.
+- ✓ **Toolbar list buttons on empty lines** — clicking Unordered list, Ordered list, or Task while the caret is on an empty editor line (including a new/blank note) inserts `- `, `1. `, or `- [ ] ` and places the caret after it.
+- ✓ **Markdown viewer task toggling** — preview-only `MarkdownEditor` instances can opt in with `AllowTaskToggle`; clicking a rendered task checkbox toggles the matching Markdown task (`[ ]`/`[x]`) and invokes `ContentChanged`. Read-only previews keep checkboxes disabled, and the JS helper disables them again when the flag turns off.
+- ✓ **Notes page wiring** — the note detail viewer toggles tasks for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot`, and refreshes the note list; the edit form’s split preview also toggles tasks in the draft.
+- ✓ **Shared editor scope** — continuation and viewer enhancements live in `DotNetCloud.UI.Shared` (`MarkdownTextFormatter`, `MarkdownEditor`, `markdown-editor.js`), so every consumer can use them.
+- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167; `DotNetCloud.Modules.Notes` and `DotNetCloud.UI.Web` build clean.

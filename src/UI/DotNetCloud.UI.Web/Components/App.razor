@@ -13,14 +13,14 @@
     <link rel="icon" type="image/png" sizes="32x32" href="_content/DotNetCloud.UI.Web/favicon-32x32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="_content/DotNetCloud.UI.Web/apple-touch-icon.png" />
     <link rel="stylesheet" href="_content/DotNetCloud.UI.Web/css/material-icons.css" />
-    <link rel="stylesheet" href="_content/DotNetCloud.UI.Web/css/app.css?v=20261210-01" />
+    <link rel="stylesheet" href="_content/DotNetCloud.UI.Web/css/app.css?v=20261224-01" />
     <link rel="stylesheet" href="_content/DotNetCloud.UI.Web/css/widgets.variants.css?v=20260912-01" />
     <link rel="stylesheet" href="DotNetCloud.Core.Server.styles.css" />
     @* Scoped CSS for the WASM client project (src/UI/DotNetCloud.UI.Web.Client). The WASM SDK emits this
        bundle at the server wwwroot root, but it is NOT part of DotNetCloud.Core.Server.styles.css (the client
        project is not an RCL), so it must be linked explicitly or every .razor.css under Client/ stays inert. *@
     <link rel="stylesheet" href="DotNetCloud.UI.Web.Client.styles.css" />
-    <link rel="stylesheet" href="_content/DotNetCloud.UI.Shared/shared-components.css?v=20260908-01" />
+    <link rel="stylesheet" href="_content/DotNetCloud.UI.Shared/shared-components.css?v=20261224-01" />
     <link rel="stylesheet" href="_content/DotNetCloud.UI.Web/lib/highlightjs/github-dark-dimmed.min.css" />
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>
@@ -31,6 +31,7 @@
     <script src="_content/DotNetCloud.UI.Web/js/theme.js?v=20260306-02"></script>
     <!-- Module UI plane host bridge (sandboxed iframe + postMessage validation). -->
     <script src="_content/DotNetCloud.UI.Web/js/module-app-host.js?v=20261112-02"></script>
+    <script src="_content/DotNetCloud.UI.Web/js/admin-cli-stream.js?v=20261224-05"></script>
     <script src="_content/DotNetCloud.UI.Web/js/files-drop-bridge.js?v=20260829-01"></script>
     <script src="_content/DotNetCloud.UI.Web/js/context-menu.js?v=20260323-01"></script>
     <script src="_content/DotNetCloud.UI.Web/js/files-bulk.js?v=20260316-01"></script>
@@ -49,7 +50,7 @@
     <script src="_content/DotNetCloud.UI.Web/js/chat-scroll.js?v=20260911-01"></script>
     <script src="_content/DotNetCloud.UI.Web/js/chat-sound.js?v=20260907-01"></script>
     <script src="_content/DotNetCloud.UI.Web/js/presence-activity.js?v=20260909-01"></script>
-    <script src="_content/DotNetCloud.UI.Web/js/markdown-editor.js?v=20260917-01"></script>
+    <script src="_content/DotNetCloud.UI.Web/js/markdown-editor.js?v=20261223-02"></script>
     <script src="_content/DotNetCloud.UI.Web/js/dom-helpers.js?v=20261113-01"></script>
     <script src="_content/DotNetCloud.UI.Web/js/music-player.js?v=20261026-01"></script>
     <script src="_content/DotNetCloud.UI.Web/lib/butterchurn/isSupported.min.js"></script>

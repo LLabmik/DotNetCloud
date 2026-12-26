@@ -165,4 +165,65 @@ public class ModuleRegistryReconcilerTests
         Assert.AreEqual(ModuleSandboxStatus.Active, row.SandboxStatus);
         Assert.IsTrue(row.IsRequired);
     }
+
+    [TestMethod]
+    public async Task ReconcileAsync_NewOptionalModuleOutsideSelection_RegistersDisabled()
+    {
+        const string moduleId = "dotnetcloud.ai";
+        var selection = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "dotnetcloud.files" };
+
+        using var provider = CreateProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+
+        var (added, _) = await ModuleRegistryReconciler.ReconcileAsync(
+            db,
+            [new ModuleRegistryEntry(moduleId, V2Manifest(moduleId, "1.0.0", ModuleDataStoreMode.None), false)],
+            CancellationToken.None,
+            selection);
+
+        Assert.AreEqual(1, added);
+        Assert.AreEqual(ModuleInstallStatus.Disabled, ReadModule(moduleId).Status);
+    }
+
+    [TestMethod]
+    public async Task ReconcileAsync_NewRequiredModuleOutsideSelection_RegistersEnabled()
+    {
+        const string moduleId = "dotnetcloud.files";
+        var selection = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "dotnetcloud.tracks" };
+
+        using var provider = CreateProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+
+        await ModuleRegistryReconciler.ReconcileAsync(
+            db,
+            [new ModuleRegistryEntry(moduleId, V2Manifest(moduleId, "1.0.0", ModuleDataStoreMode.None), true)],
+            CancellationToken.None,
+            selection);
+
+        Assert.AreEqual(ModuleInstallStatus.Enabled, ReadModule(moduleId).Status);
+    }
+
+    [TestMethod]
+    public async Task ReconcileAsync_ExistingModuleOutsideSelection_KeepsOperatorStatus()
+    {
+        const string moduleId = "dotnetcloud.email";
+        SeedModule(moduleId);
+        var selection = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "dotnetcloud.files" };
+
+        using var provider = CreateProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+
+        await ModuleRegistryReconciler.ReconcileAsync(
+            db,
+            [new ModuleRegistryEntry(moduleId, V2Manifest(moduleId, "1.2.0", ModuleDataStoreMode.None), false)],
+            CancellationToken.None,
+            selection);
+
+        // The selection only decides the status of a *new* row; an existing row's status is the
+        // operator's decision and must survive restarts.
+        Assert.AreEqual(ModuleInstallStatus.Enabled, ReadModule(moduleId).Status);
+    }
 }

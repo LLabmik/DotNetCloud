@@ -63,6 +63,37 @@ public class ChunkedTransferClientTests
     }
 
     [TestMethod]
+    public async Task UploadAsync_OpenDocumentExtension_SendsMappedMimeType()
+    {
+        // gRPC sends "" for a null MIME, so an extension missing from the client map used to
+        // reach the server as an empty MimeType (which breaks WOPI GetFile in Collabora).
+        var sessionId = Guid.CreateVersion7();
+        string? capturedMime = null;
+        var apiMock = new Mock<IDotNetCloudApiClient>();
+        apiMock.SetupProperty(a => a.AccessToken);
+        apiMock.Setup(a => a.InitiateUploadAsync(
+                It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<long>(),
+                It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<IReadOnlyList<int>?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Callback<string, Guid?, long, string?, IReadOnlyList<string>, IReadOnlyList<int>?, int?, string?, string?, CancellationToken>(
+                (_, _, _, mime, _, _, _, _, _, _) => capturedMime = mime)
+            .ReturnsAsync(new UploadSessionResponse { SessionId = sessionId });
+
+        apiMock.Setup(a => a.CompleteUploadAsync(sessionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CompleteUploadResponse
+            {
+                Node = new FileNodeResponse { Id = Guid.CreateVersion7(), Name = "Checkbook.ods", NodeType = "File" },
+            });
+
+        var client = CreateClient(apiMock.Object);
+        using var data = new MemoryStream(new byte[512]);
+
+        await client.UploadAsync(null, "Checkbook.ods", data, null);
+
+        Assert.AreEqual("application/vnd.oasis.opendocument.spreadsheet", capturedMime);
+    }
+
+    [TestMethod]
     public async Task UploadAsync_ServerHasChunk_SkipsUpload()
     {
         var sessionId = Guid.CreateVersion7();

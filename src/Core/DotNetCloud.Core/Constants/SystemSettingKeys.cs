@@ -40,7 +40,7 @@ public static class SystemSettingKeys
 
     /// <summary>
     /// Setting key for demo/trial mode. When <c>"true"</c>, self-registered accounts
-    /// are created as trial accounts with 750 MB storage, no email sending, and
+    /// are created as trial accounts with 10 MB storage, no email sending, and
     /// auto-deletion after 5 days. Admin-created accounts are exempt.
     /// </summary>
     /// <remarks>

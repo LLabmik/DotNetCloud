@@ -26,7 +26,8 @@ public class EmailSyncServiceTests
     private static (EmailSyncService Service, ServiceProvider Provider) CreateService(
         string dbName,
         IEmailProvider? provider = null,
-        ILogger<EmailSyncService>? logger = null)
+        ILogger<EmailSyncService>? logger = null,
+        IIdleWatchRegistry? idleWatcher = null)
     {
         var services = new ServiceCollection();
         services.AddDbContext<EmailDbContext>(o => o.UseInMemoryDatabase(dbName));
@@ -36,9 +37,23 @@ public class EmailSyncServiceTests
 
         var service = new EmailSyncService(
             serviceProvider.GetRequiredService<IServiceScopeFactory>(),
-            logger ?? NullLogger<EmailSyncService>.Instance);
+            logger ?? NullLogger<EmailSyncService>.Instance,
+            idleWatcher: idleWatcher);
 
         return (service, serviceProvider);
+    }
+
+    private sealed class FakeIdleRegistry : IIdleWatchRegistry
+    {
+        public HashSet<Guid> Watching { get; } = [];
+
+        public HashSet<Guid> Pending { get; } = [];
+
+        public bool IsWatching(Guid accountId) => Watching.Contains(accountId);
+
+        public bool ConsumePending(Guid accountId) => Pending.Remove(accountId);
+
+        public void ClearPending(Guid accountId) => Pending.Remove(accountId);
     }
 
     private static EmailAccount CreateAccount(
@@ -160,6 +175,87 @@ public class EmailSyncServiceTests
     }
 
     [TestMethod]
+    public async Task ListSyncCandidatesAsync_IdleWatchedFreshAccount_IsNotPolled()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var account = CreateAccount(Guid.CreateVersion7(), updatedAt: DateTime.UtcNow);
+        await SeedAsync(dbName, account);
+
+        var idle = new FakeIdleRegistry();
+        idle.Watching.Add(account.Id);
+
+        var (service, services) = CreateService(dbName, idleWatcher: idle);
+        await using (services)
+        {
+            var candidates = await service.ListSyncCandidatesAsync(TimeSpan.FromSeconds(30));
+
+            Assert.AreEqual(0, candidates.Count, "an account pushed over IDLE must not be polled");
+        }
+    }
+
+    [TestMethod]
+    public async Task ListSyncCandidatesAsync_IdleWatchedPendingNotification_IsReportedAndConsumed()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var account = CreateAccount(Guid.CreateVersion7(), updatedAt: DateTime.UtcNow);
+        await SeedAsync(dbName, account);
+
+        var idle = new FakeIdleRegistry();
+        idle.Watching.Add(account.Id);
+        idle.Pending.Add(account.Id);
+
+        var (service, services) = CreateService(dbName, idleWatcher: idle);
+        await using (services)
+        {
+            var first = await service.ListSyncCandidatesAsync(TimeSpan.FromSeconds(30));
+            Assert.AreEqual(1, first.Count, "a pending IDLE notification must be picked up as a fallback");
+
+            var second = await service.ListSyncCandidatesAsync(TimeSpan.FromSeconds(30));
+            Assert.AreEqual(0, second.Count, "the pending notification is consumed once reported");
+        }
+    }
+
+    [TestMethod]
+    public async Task ListSyncCandidatesAsync_IdleWatchedAccountBeyondSafetyInterval_IsReported()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var account = CreateAccount(
+            Guid.CreateVersion7(),
+            updatedAt: DateTime.UtcNow - EmailSyncService.IdleSafetySyncInterval - TimeSpan.FromMinutes(1));
+        await SeedAsync(dbName, account);
+
+        var idle = new FakeIdleRegistry();
+        idle.Watching.Add(account.Id);
+
+        var (service, services) = CreateService(dbName, idleWatcher: idle);
+        await using (services)
+        {
+            var candidates = await service.ListSyncCandidatesAsync(TimeSpan.FromSeconds(30));
+
+            Assert.AreEqual(1, candidates.Count, "IDLE-watched accounts still get the slow safety pass");
+        }
+    }
+
+    [TestMethod]
+    public async Task ListSyncCandidatesAsync_ZeroMinAge_IncludesIdleWatchedAccount()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var account = CreateAccount(Guid.CreateVersion7(), updatedAt: DateTime.UtcNow);
+        await SeedAsync(dbName, account);
+
+        var idle = new FakeIdleRegistry();
+        idle.Watching.Add(account.Id);
+
+        var (service, services) = CreateService(dbName, idleWatcher: idle);
+        await using (services)
+        {
+            var candidates = await service.ListSyncCandidatesAsync(TimeSpan.Zero);
+
+            Assert.AreEqual(1, candidates.Count, "an explicit sync-all (module start) covers every account");
+        }
+    }
+
+    [TestMethod]
     public async Task ListSyncCandidatesAsync_ZeroMinAge_ReportsRecentlySyncedAccountsToo()
     {
         var dbName = Guid.CreateVersion7().ToString();
@@ -253,13 +349,37 @@ public class EmailSyncServiceTests
         var (service, services) = CreateService(dbName, provider.Object);
         await using (services)
         {
-            Assert.IsTrue(await service.SyncAccountAsync(account.Id, ownerId));
+            Assert.IsFalse(
+                await service.SyncAccountAsync(account.Id, ownerId),
+                "a failed sync must be reported so the core does not count it as synced");
+
+            var status = await service.GetSyncStatusAsync(account.Id);
+            Assert.IsNotNull(status);
+            Assert.AreEqual("Failed", status.Status);
+            Assert.IsFalse(
+                status.ErrorMessage?.Contains("IMAP", StringComparison.Ordinal) == true,
+                "the provider exception must not be echoed back");
         }
 
         await using var db = new EmailDbContext(
             new DbContextOptionsBuilder<EmailDbContext>().UseInMemoryDatabase(dbName).Options);
         var mailbox = await db.EmailMailboxes.SingleAsync();
         Assert.IsNull(mailbox.LastSyncedAt, "a failed sync must not look fresh");
+    }
+
+    [TestMethod]
+    public async Task SyncAccountAsync_NoRegisteredProvider_ReturnsFalse()
+    {
+        var dbName = Guid.CreateVersion7().ToString();
+        var ownerId = Guid.CreateVersion7();
+        var account = CreateAccount(ownerId);
+        await SeedAsync(dbName, account);
+
+        var (service, services) = CreateService(dbName, Mock.Of<IEmailProvider>());
+        await using (services)
+        {
+            Assert.IsFalse(await service.SyncAccountAsync(account.Id, ownerId));
+        }
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

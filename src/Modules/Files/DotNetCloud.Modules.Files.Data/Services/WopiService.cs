@@ -135,7 +135,12 @@ internal sealed class WopiService : IWopiService
         await _permissionService.RequirePermissionAsync(fileId, caller, SharePermission.Read, cancellationToken);
 
         var stream = await _downloadService.DownloadCurrentAsync(fileId, caller, cancellationToken);
-        var mimeType = node.MimeType ?? "application/octet-stream";
+
+        // An empty MIME type (a client that sent "" instead of null) must fall back too:
+        // ControllerBase.File parses the content type strictly, so "" throws FormatException
+        // and turns WOPI GetFile into a 500 — Collabora then closes the session and shows its
+        // generic "reverse proxy might be misconfigured" banner.
+        var mimeType = string.IsNullOrWhiteSpace(node.MimeType) ? "application/octet-stream" : node.MimeType;
 
         _logger.LogInformation("WOPI GetFile: {FileId} ({FileName}), user {UserId}", fileId, node.Name, caller.UserId);
 

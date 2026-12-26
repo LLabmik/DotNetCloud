@@ -448,6 +448,10 @@
   vertical-align: middle;
 }
 
+.markdown-body ::deep li input[type="checkbox"]:not(:disabled) {
+  cursor: pointer;
+}
+
 .markdown-body ::deep table {
   display: table;
   width: 100%;
