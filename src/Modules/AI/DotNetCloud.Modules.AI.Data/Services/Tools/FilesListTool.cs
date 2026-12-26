@@ -111,7 +111,7 @@ internal sealed class FilesListTool : AiFileToolBase
             $"ai-tool:files.list:conversation={context.ConversationId:D}:scope={normalizedScope}:page={page}:count={items.Count}",
             cancellationToken);
 
-        return JsonResult(new
+        return UntrustedJsonResult("files.list", new
         {
             items,
             page,

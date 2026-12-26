@@ -73,6 +73,6 @@ internal sealed class FilesGetMetaTool : AiFileToolBase
             $"ai-tool:files.get_meta:conversation={context.ConversationId:D}:file={fileId:D}:bytes=0",
             cancellationToken);
 
-        return JsonResult(ToSummary(node));
+        return UntrustedJsonResult("files.get_meta", ToSummary(node));
     }
 }

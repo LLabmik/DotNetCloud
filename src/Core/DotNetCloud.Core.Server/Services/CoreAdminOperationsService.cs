@@ -5,9 +5,11 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Identity;
+using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Store;
 using DotNetCloud.Core.Modules.Supervisor;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -62,12 +64,14 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
                 operation,
                 AdminOperationStatus.Forbidden,
                 "The Administrator role is required.");
-            await AuditAsync(null, request, anonymous, cancellationToken);
+            await AuditAsync(null, [], request, anonymous, CancellationToken.None);
             return anonymous;
         }
 
-        using (var scope = _scopeFactory.CreateScope())
+        IReadOnlyList<string> roles = [];
+        try
         {
+            using var scope = _scopeFactory.CreateScope();
             var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             var user = await userManager.FindByIdAsync(actingUserId.ToString());
 
@@ -77,19 +81,37 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
                     operation,
                     AdminOperationStatus.Forbidden,
                     "The Administrator role is required.");
-                await AuditAsync(actingUserId, request, inactive, cancellationToken);
+                await AuditAsync(actingUserId, [], request, inactive, CancellationToken.None);
                 return inactive;
             }
 
-            if (!await userManager.IsInRoleAsync(user, SystemRoleNames.Administrator))
+            roles = [.. await userManager.GetRolesAsync(user)];
+            if (!roles.Contains(SystemRoleNames.Administrator, StringComparer.OrdinalIgnoreCase))
             {
                 var forbidden = AdminOperationResult.Denied(
                     operation,
                     AdminOperationStatus.Forbidden,
                     "The Administrator role is required.");
-                await AuditAsync(actingUserId, request, forbidden, cancellationToken);
+                await AuditAsync(actingUserId, roles, request, forbidden, CancellationToken.None);
                 return forbidden;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // An identity-store failure must fail closed and still be audited.
+            _logger.LogWarning(
+                "Administration role check failed in the core host ({ExceptionType})",
+                ex.GetType().Name);
+            var denied = AdminOperationResult.Denied(
+                operation,
+                AdminOperationStatus.Forbidden,
+                "The Administrator role is required.");
+            await AuditAsync(actingUserId, [], request, denied, CancellationToken.None);
+            return denied;
         }
 
         AdminOperationResult result;
@@ -121,7 +143,7 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
                 operation,
                 AdminOperationStatus.Failed,
                 "The administration operation was cancelled.");
-            await AuditAsync(actingUserId, request, cancelled, CancellationToken.None);
+            await AuditAsync(actingUserId, roles, request, cancelled, CancellationToken.None);
             throw;
         }
         catch (Exception ex)
@@ -137,7 +159,8 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
                 "The administration operation failed.");
         }
 
-        await AuditAsync(actingUserId, request, result, cancellationToken);
+        // A disconnect after the mutation must not drop the audit row.
+        await AuditAsync(actingUserId, roles, request, result, CancellationToken.None);
         return result;
     }
 
@@ -166,7 +189,15 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
             version = version[..plusIndex];
         }
 
-        var enabledModules = _configuration.GetSection("Modules:Enabled").Get<string[]>() ?? [];
+        var dbContext = services.GetService<CoreDbContext>();
+        var enabledModules = dbContext is null
+            ? Array.Empty<string>()
+            : dbContext.InstalledModules
+                .AsNoTracking()
+                .Where(module => module.Status == ModuleInstallStatus.Enabled)
+                .OrderBy(module => module.ModuleId)
+                .Select(module => module.ModuleId)
+                .ToArray();
 
         return new AdminOperationsOptions
         {
@@ -192,6 +223,7 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
 
     private async Task AuditAsync(
         Guid? actingUserId,
+        IReadOnlyList<string> roles,
         AdminOperationRequest request,
         AdminOperationResult result,
         CancellationToken cancellationToken)
@@ -223,8 +255,10 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
 
             var entry = new AuditEntry
             {
+                // Record the caller's actual roles — a denied non-administrator must not be
+                // audited as an Administrator.
                 Caller = actingUserId is { } userId && userId != Guid.Empty
-                    ? new CallerContext(userId, [SystemRoleNames.Administrator], CallerType.User)
+                    ? new CallerContext(userId, roles, CallerType.User)
                     : CallerContext.CreateSystemContext(),
                 ModuleId = AuditModuleId,
                 Action = result.Succeeded
@@ -240,7 +274,7 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
 
             await audit.LogAsync(entry, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             _logger.LogWarning(
                 "Could not record the administration operation audit row ({ExceptionType})",

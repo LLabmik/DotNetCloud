@@ -40,4 +40,16 @@ public sealed record LlmResponse
 
     /// <summary>Short proposal summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Every mutating administration operation awaiting confirmation in this turn.</summary>
+    public IReadOnlyList<LlmAdminConfirmation> AdminConfirmations { get; init; } = [];
 }
+
+/// <summary>A mutating administration operation awaiting the user's explicit confirmation.</summary>
+/// <param name="ConfirmationId">The tool-call bound confirmation identifier.</param>
+/// <param name="Operation">The allowlisted operation name.</param>
+/// <param name="Summary">Short human-readable summary shown in the confirmation prompt.</param>
+public sealed record LlmAdminConfirmation(
+    string? ConfirmationId,
+    string? Operation,
+    string? Summary);

@@ -78,6 +78,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private int? _compactionPosition;
     private int? _compactionTotal;
     private CancellationTokenSource? _compactionPoll;
+    private int _openRequestVersion;
 
     private DotNetObjectReference<Ai>? _self;
 
@@ -240,10 +241,17 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
         _error = null;
         _helpOpen = false;
+        var requestVersion = ++_openRequestVersion;
 
         try
         {
             var detail = await Api.GetConversationAsync(conversationId);
+            if (requestVersion != _openRequestVersion)
+            {
+                // A newer open request superseded this one; its result must not overwrite the view.
+                return;
+            }
+
             if (detail is null)
             {
                 _error = "Failed to load the conversation.";
@@ -338,6 +346,10 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             {
                 _activeId = null;
                 _messages.Clear();
+                CancelCompactionPoll();
+                _compactionState = "idle";
+                _compactionPosition = null;
+                _compactionTotal = null;
             }
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -406,11 +418,28 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             var status = GetString(root, "status");
 
-            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
             {
+                var streamError = GetString(root, "error");
                 _ = InvokeAsync(() =>
                 {
-                    ApplyContextFrame(root);
+                    _error = string.IsNullOrWhiteSpace(streamError)
+                        ? "The assistant request failed."
+                        : streamError;
+                    FinishStreaming();
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            {
+                // The document is disposed when this method returns; clone the frame so the
+                // deferred render does not read a disposed JsonElement.
+                var contextFrame = root.Clone();
+                _ = InvokeAsync(() =>
+                {
+                    ApplyContextFrame(contextFrame);
                     StateHasChanged();
                 });
                 return;

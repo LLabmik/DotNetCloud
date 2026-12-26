@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
@@ -23,6 +25,9 @@ namespace DotNetCloud.Modules.AI.Host.Controllers;
 [Route("api/v1/ai")]
 public sealed class AiChatController : ControllerBase
 {
+    // Web defaults camelCase nested DTO members (for example LlmToolCall.Id) to match every other
+    // response the module emits.
+    private static readonly JsonSerializerOptions SseJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IAiChatService _chatService;
     private readonly IAiSettingsProvider _settingsProvider;
     private readonly IAiContextManager _contextManager;
@@ -245,7 +250,8 @@ public sealed class AiChatController : ControllerBase
                 AdminConfirmationRequired = response.AdminConfirmationRequired,
                 AdminConfirmationId = response.AdminConfirmationId,
                 AdminOperation = response.AdminOperation,
-                AdminOperationSummary = response.AdminOperationSummary
+                AdminOperationSummary = response.AdminOperationSummary,
+                AdminConfirmations = response.AdminConfirmations
             });
         }
         catch (InvalidOperationException)
@@ -263,6 +269,15 @@ public sealed class AiChatController : ControllerBase
     {
         var caller = GetCallerContext();
 
+        // Resolve the conversation before the SSE response starts so a missing conversation can
+        // still answer 404 instead of opening a stream that immediately fails.
+        var conversation = await _chatService.GetConversationAsync(caller, conversationId, cancellationToken);
+        if (conversation is null)
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
         Response.ContentType = "text/event-stream";
         Response.Headers.CacheControl = "no-cache";
         Response.Headers.Connection = "keep-alive";
@@ -272,7 +287,7 @@ public sealed class AiChatController : ControllerBase
             await foreach (var chunk in _chatService.SendMessageStreamingAsync(
                 caller, conversationId, request.Message, cancellationToken))
             {
-                var data = System.Text.Json.JsonSerializer.Serialize(new
+                var data = JsonSerializer.Serialize(new
                 {
                     status = chunk.Status switch
                     {
@@ -304,7 +319,7 @@ public sealed class AiChatController : ControllerBase
                     adminConfirmationId = chunk.AdminConfirmationId,
                     adminOperation = chunk.AdminOperation,
                     adminOperationSummary = chunk.AdminOperationSummary
-                });
+                }, SseJsonOptions);
 
                 await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
                 await Response.Body.FlushAsync(cancellationToken);
@@ -313,9 +328,31 @@ public sealed class AiChatController : ControllerBase
             await Response.WriteAsync("data: [DONE]\n\n", cancellationToken);
             await Response.Body.FlushAsync(cancellationToken);
         }
-        catch (InvalidOperationException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Response.StatusCode = 404;
+            // The client disconnected.
+        }
+        catch (Exception)
+        {
+            // The response has already started, so the status cannot change: emit an error frame
+            // the client understands instead of killing the stream silently.
+            await TryWriteSseErrorFrameAsync();
+        }
+    }
+
+    private async Task TryWriteSseErrorFrameAsync()
+    {
+        try
+        {
+            var data = JsonSerializer.Serialize(
+                new { status = "error", error = "The assistant request failed." },
+                SseJsonOptions);
+            await Response.WriteAsync($"data: {data}\n\n", CancellationToken.None);
+            await Response.Body.FlushAsync(CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The connection is already gone.
         }
     }
 
@@ -418,13 +455,18 @@ public sealed class AiChatController : ControllerBase
     {
         var result = await action(cancellationToken);
 
+        // Error responses use the module's standard { error: { code, message } } envelope so the
+        // Blazor client surfaces the real reason instead of a generic failure.
         if (result.IsNotFound)
         {
             return new NotFoundObjectResult(new
             {
                 success = false,
-                status = result.Status,
-                message = result.ErrorMessage
+                error = new
+                {
+                    code = "CONFIRMATION_NOT_FOUND",
+                    message = result.ErrorMessage ?? "The confirmation was not found."
+                }
             });
         }
 
@@ -433,8 +475,11 @@ public sealed class AiChatController : ControllerBase
             return new ObjectResult(new
             {
                 success = false,
-                status = result.Status,
-                message = result.ErrorMessage
+                error = new
+                {
+                    code = "FORBIDDEN",
+                    message = result.ErrorMessage ?? "This confirmation is not yours."
+                }
             })
             { StatusCode = StatusCodes.Status403Forbidden };
         }
@@ -534,9 +579,11 @@ public sealed class AiChatController : ControllerBase
 public sealed class CreateConversationRequest
 {
     /// <summary>Optional title for the conversation.</summary>
+    [MaxLength(500)]
     public string? Title { get; set; }
 
     /// <summary>Optional system prompt.</summary>
+    [MaxLength(32_000)]
     public string? SystemPrompt { get; set; }
 }
 
@@ -544,6 +591,8 @@ public sealed class CreateConversationRequest
 public sealed class SendMessageRequest
 {
     /// <summary>The user message text.</summary>
+    [Required]
+    [MaxLength(100_000)]
     public required string Message { get; set; }
 }
 
@@ -551,6 +600,8 @@ public sealed class SendMessageRequest
 public sealed class RenameConversationRequest
 {
     /// <summary>The new title.</summary>
+    [Required]
+    [MaxLength(500)]
     public required string Title { get; set; }
 }
 
@@ -667,6 +718,9 @@ public sealed class ChatResponseDto
 
     /// <summary>Short proposal summary shown in the confirmation prompt.</summary>
     public string? AdminOperationSummary { get; set; }
+
+    /// <summary>Every mutating administration operation awaiting confirmation in this turn.</summary>
+    public IReadOnlyList<LlmAdminConfirmation> AdminConfirmations { get; set; } = [];
 }
 
 /// <summary>Request to change a conversation's mode.</summary>

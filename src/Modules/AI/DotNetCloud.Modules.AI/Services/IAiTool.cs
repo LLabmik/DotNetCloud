@@ -87,6 +87,19 @@ public sealed record AiToolResult
     /// <summary>Name of the argument used to continue from an offset.</summary>
     public string ContinueParameter { get; init; } = "offset";
 
+    /// <summary>
+    /// Number of leading characters in <see cref="Content"/> that are wrapper framing (for
+    /// example an untrusted-document header) rather than payload. They do not advance the
+    /// continuation offset when a result is truncated.
+    /// </summary>
+    public int WrapperPrefixChars { get; init; }
+
+    /// <summary>
+    /// Closing wrapper framing appended before a truncation notice when the executor shortens
+    /// <see cref="Content"/>.
+    /// </summary>
+    public string WrapperSuffix { get; init; } = string.Empty;
+
     /// <summary>Whether a mutating administration operation needs user confirmation.</summary>
     public bool AdminConfirmationRequired { get; init; }
 

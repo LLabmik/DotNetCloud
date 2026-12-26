@@ -152,6 +152,13 @@ public class AdminOperationsCatalogTests
     }
 
     [TestMethod]
+    public void IsValidModuleId_TrailingNewline_IsRejected()
+    {
+        Assert.IsTrue(AdminOperationsCatalog.IsValidModuleId("dotnetcloud.files"));
+        Assert.IsFalse(AdminOperationsCatalog.IsValidModuleId("dotnetcloud.files\n"));
+    }
+
+    [TestMethod]
     public void OutputGuard_RedactsCredentials()
     {
         var raw =
@@ -167,6 +174,41 @@ public class AdminOperationsCatalogTests
         Assert.IsFalse(scrubbed.Contains("user:pass", StringComparison.Ordinal));
         Assert.IsFalse(scrubbed.Contains("topsecret", StringComparison.Ordinal));
         StringAssert.Contains(scrubbed, "[redacted]");
+    }
+
+    [TestMethod]
+    public void OutputGuard_RedactsQuotedAndCompoundCredentials()
+    {
+        var raw =
+            "{\"password\":\"hunter2\"}\n" +
+            "Password=\"x-secret-value\"\n" +
+            "dbPassword=dbpass99\n" +
+            "Authorization: Basic dXNlcjpwYXNz\n" +
+            "-----BEGIN RSA PRIVATE KEY-----\n" +
+            "MIIBOgIBAAJBAKj34GkxFhD90vcN\n" +
+            "-----END RSA PRIVATE KEY-----";
+
+        var scrubbed = AdminOperationOutputGuard.SanitizeAndLimit(raw, AdminOperationNames.LogsTail);
+
+        Assert.IsFalse(scrubbed.Contains("hunter2", StringComparison.Ordinal));
+        Assert.IsFalse(scrubbed.Contains("x-secret-value", StringComparison.Ordinal));
+        Assert.IsFalse(scrubbed.Contains("dbpass99", StringComparison.Ordinal));
+        Assert.IsFalse(scrubbed.Contains("dXNlcjpwYXNz", StringComparison.Ordinal));
+        Assert.IsFalse(scrubbed.Contains("MIIBOgIBAAJBAKj34GkxFhD90vcN", StringComparison.Ordinal));
+        StringAssert.Contains(scrubbed, "[redacted]");
+        StringAssert.Contains(scrubbed, "[private-key redacted]");
+    }
+
+    [TestMethod]
+    public void OutputGuard_LongOperationName_StillRespectsCap()
+    {
+        var operation = new string('o', 500);
+
+        var scrubbed = AdminOperationOutputGuard.SanitizeAndLimit(
+            new string('x', AdminOperationLimits.MaxOutputChars * 2),
+            operation);
+
+        Assert.IsTrue(scrubbed.Length <= AdminOperationLimits.MaxOutputChars);
     }
 
     [TestMethod]

@@ -432,7 +432,10 @@ internal sealed class FileService : IFileService
         }
 
         var safePage = page > 0 ? page : 1;
-        var safePageSize = pageSize > 0 ? pageSize : 200;
+        var safePageSize = pageSize > 0 ? Math.Min(pageSize, MaxVisiblePageSize) : 200;
+        // Computed in long: (page - 1) * pageSize overflows int for large page numbers.
+        var skip = (long)(safePage - 1) * safePageSize;
+        var skipCount = (int)Math.Min(skip, int.MaxValue);
 
         if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Own)
         {
@@ -445,7 +448,7 @@ internal sealed class FileService : IFileService
 
             var ownTotal = await ownQuery.CountAsync(cancellationToken);
             var ownNodes = await ownQuery
-                .Skip((safePage - 1) * safePageSize)
+                .Skip(skipCount)
                 .Take(safePageSize)
                 .ToListAsync(cancellationToken);
 
@@ -474,7 +477,7 @@ internal sealed class FileService : IFileService
 
             var total = await childrenQuery.CountAsync(cancellationToken);
             var children = await childrenQuery
-                .Skip((safePage - 1) * safePageSize)
+                .Skip(skipCount)
                 .Take(safePageSize)
                 .ToListAsync(cancellationToken);
 
@@ -528,7 +531,7 @@ internal sealed class FileService : IFileService
 
         var totalCount = nodes.Count;
         var pageItems = nodes
-            .Skip((safePage - 1) * safePageSize)
+            .Skip(skipCount)
             .Take(safePageSize)
             .Select(n => ToDto(n))
             .ToList();
@@ -541,6 +544,8 @@ internal sealed class FileService : IFileService
             PageSize = safePageSize
         };
     }
+
+    private const int MaxVisiblePageSize = 500;
 
     private static PagedResult<FileNodeDto> EmptyVisiblePage(int page, int pageSize) => new()
     {
@@ -1539,7 +1544,7 @@ internal sealed class FileService : IFileService
                 return null;
             }
             _logger.LogWarning("VIRTUAL_DEBUG: Recovery SUCCEEDED for {NodeId}: folder={Folder} path={Path}",
-                nodeId, desc.SharedFolderId, desc.RelativePath);
+                nodeId, desc.SharedFolderId, LogSanitizer.Sanitize(desc.RelativePath));
         }
 
         var definition = await GetAccessibleAdminSharedFolderByIdAsync(desc.SharedFolderId, caller, cancellationToken);
@@ -1574,7 +1579,7 @@ internal sealed class FileService : IFileService
                 RegisterMountedAncestorDescriptors(definition.Id, descriptor.RelativePath);
                 _logger.LogInformation(
                     "Recovered virtual mounted node descriptor {NodeId} for shared folder {SharedFolderId} at '{RelativePath}'",
-                    nodeId, definition.Id, descriptor.RelativePath);
+                    nodeId, definition.Id, LogSanitizer.Sanitize(descriptor.RelativePath));
                 return descriptor;
             }
         }

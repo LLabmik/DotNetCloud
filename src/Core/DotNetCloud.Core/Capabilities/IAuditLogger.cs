@@ -6,7 +6,7 @@ namespace DotNetCloud.Core.Capabilities;
 /// Records audit log entries for security-sensitive operations across modules.
 /// </summary>
 /// <remarks>
-/// <para><b>Capability tier:</b> Public — automatically granted to all modules.</para>
+/// <para><b>Capability tier:</b> Restricted — requires an administrator grant of the capability.</para>
 /// <para>
 /// Every module uses this capability to log create, update, delete, share, and access
 /// operations. Entries are associated with a <see cref="CallerContext"/> for attribution.

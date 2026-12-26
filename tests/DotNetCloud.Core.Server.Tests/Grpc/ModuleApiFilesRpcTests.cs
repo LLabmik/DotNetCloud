@@ -371,6 +371,25 @@ public class ModuleApiFilesRpcTests
     }
 
     [TestMethod]
+    public async Task CreateModuleFileShare_NumericPermissionValue_ThrowsInvalidArgument()
+    {
+        var harness = new Harness();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(() => harness.Service.CreateModuleFileShare(
+            new Api.CreateModuleFileShareRequest
+            {
+                NodeId = Guid.CreateVersion7().ToString(),
+                ShareType = "User",
+                SharedWithId = Guid.CreateVersion7().ToString(),
+                Permission = "99",
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateModuleFileShare")));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        harness.Files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
     public async Task DeleteModuleFileShares_ValidRequest_ReturnsRemovedCount()
     {
         var nodeId = Guid.CreateVersion7();

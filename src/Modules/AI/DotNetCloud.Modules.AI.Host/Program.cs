@@ -230,7 +230,7 @@ app.MapHealthChecks("/health");
 app.MapGet("/api/info", () => Results.Ok(new
 {
     module = "dotnetcloud.ai",
-    version = "2.0.0",
+    version = "2.0.5",
     status = "running"
 }));
 

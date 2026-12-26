@@ -32,7 +32,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Resolves metadata for one node in a user's Files tree.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The file or folder node id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The node, or a not-found/failure result.</returns>
@@ -75,7 +75,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Moves a node of a user's Files tree to that user's trash.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The node to remove.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The outcome, or why the node could not be removed.</returns>
@@ -101,7 +101,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Creates (or returns the existing) module-owned Files node referencing a module record.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="parentId">Parent folder; <see langword="null"/> creates at the root.</param>
     /// <param name="fileName">Display name.</param>
     /// <param name="contentType">MIME type.</param>
@@ -121,7 +121,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Updates a module-owned Files node owned by <paramref name="moduleId"/>.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The node id.</param>
     /// <param name="moduleId">The owning module id.</param>
     /// <param name="fileName">New display name, or <see langword="null"/>.</param>

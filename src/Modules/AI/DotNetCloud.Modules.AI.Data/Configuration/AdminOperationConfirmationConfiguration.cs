@@ -19,7 +19,10 @@ public sealed class AdminOperationConfirmationConfiguration : IEntityTypeConfigu
         builder.Property(c => c.ModuleId).HasMaxLength(200);
         builder.Property(c => c.Level).HasMaxLength(32);
         builder.Property(c => c.Summary).IsRequired().HasMaxLength(500);
-        builder.Property(c => c.Status).IsRequired().HasMaxLength(20);
+
+        // Concurrency token: claim/decline/expire transitions write with WHERE Status = original,
+        // so only one concurrent decision can win and a mutating operation executes at most once.
+        builder.Property(c => c.Status).IsRequired().HasMaxLength(20).IsConcurrencyToken();
         builder.Property(c => c.OutcomeStatus).HasMaxLength(32);
         builder.Property(c => c.OutcomeError).HasMaxLength(1000);
 

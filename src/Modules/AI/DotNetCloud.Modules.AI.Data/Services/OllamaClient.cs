@@ -82,9 +82,11 @@ public sealed class OllamaClient : IOllamaClient
         var ollamaResponse = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidOperationException("Ollama returned null response");
 
-        if (string.Equals(ollamaResponse.DoneReason, "length", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(ollamaResponse.DoneReason, "length", StringComparison.OrdinalIgnoreCase)
+            && await IsContextWindowExhaustedAsync(
+                ollamaResponse.PromptEvalCount, ollamaResponse.EvalCount, cancellationToken))
         {
-            throw new AiContextLimitException("The model stopped because the context length was reached.");
+            throw new AiContextLimitException("The model stopped because the context window was exhausted.");
         }
 
         var toolCalls = MapToolCalls(ollamaResponse.Message?.ToolCalls);
@@ -132,13 +134,13 @@ public sealed class OllamaClient : IOllamaClient
             response.EnsureSuccessStatusCode();
         }
 
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var stream = await response.Content.ReadAsStreamAsync(effectiveToken);
         using var reader = new StreamReader(stream);
 
         string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        while ((line = await reader.ReadLineAsync(effectiveToken)) is not null)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (effectiveToken.IsCancellationRequested)
             {
                 yield break;
             }
@@ -155,13 +157,28 @@ public sealed class OllamaClient : IOllamaClient
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Failed to deserialize Ollama streaming chunk: {Line}", line);
+                // Never log the raw provider line: it can carry prompt or user content.
+                _logger.LogWarning(
+                    "Failed to deserialize an Ollama streaming chunk ({ChunkLength} chars, {ExceptionType})",
+                    line.Length,
+                    ex.GetType().Name);
                 continue;
             }
 
             if (chunk is null)
             {
                 continue;
+            }
+
+            // A "length" finish means the generation ran out of room. Only treat it as context
+            // exhaustion when the prompt plus reply reached the configured window; otherwise the
+            // reply simply hit the output cap (num_predict) and the answer is truncated, not the
+            // history. The caller distinguishes the two when deciding to compact.
+            if (chunk.Done
+                && string.Equals(chunk.DoneReason, "length", StringComparison.OrdinalIgnoreCase)
+                && await IsContextWindowExhaustedAsync(chunk.PromptEvalCount, chunk.EvalCount, cancellationToken))
+            {
+                throw new AiContextLimitException("The model stopped because the context window was exhausted.");
             }
 
             yield return new LlmResponseChunk
@@ -349,6 +366,37 @@ public sealed class OllamaClient : IOllamaClient
         => body.Contains("context length", StringComparison.OrdinalIgnoreCase)
             || body.Contains("context window", StringComparison.OrdinalIgnoreCase)
             || body.Contains("maximum context", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a <c>length</c> finish reason was caused by the context window filling up rather
+    /// than by the requested output cap (<c>num_predict</c>). When the window or the token counts
+    /// are unknown it returns <see langword="false"/>: treating an output-truncated reply as a
+    /// prompt overflow would hard-drop conversation history for no reason.
+    /// </summary>
+    public static bool IsContextWindowExhausted(int? promptEvalCount, int? evalCount, int contextWindow)
+    {
+        if (contextWindow <= 0 || promptEvalCount is null)
+        {
+            return false;
+        }
+
+        var used = (long)promptEvalCount.Value + (evalCount ?? 0);
+        return used >= contextWindow;
+    }
+
+    private async Task<bool> IsContextWindowExhaustedAsync(
+        int? promptEvalCount,
+        int? evalCount,
+        CancellationToken cancellationToken)
+    {
+        if (promptEvalCount is null)
+        {
+            return false;
+        }
+
+        var contextWindow = await _settingsProvider.GetContextWindowTokensAsync(cancellationToken);
+        return IsContextWindowExhausted(promptEvalCount, evalCount, contextWindow);
+    }
 
     private async Task<Uri> GetBaseUrlAsync(CancellationToken cancellationToken)
     {

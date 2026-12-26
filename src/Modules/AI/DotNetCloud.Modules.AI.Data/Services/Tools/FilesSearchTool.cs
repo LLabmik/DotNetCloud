@@ -135,7 +135,7 @@ internal sealed class FilesSearchTool : AiFileToolBase
             $"ai-tool:files.search:conversation={context.ConversationId:D}:scanned={scanned}:matches={results.Count}",
             cancellationToken);
 
-        return JsonResult(new
+        return UntrustedJsonResult("files.search", new
         {
             items = results.Select(ToSummary).ToList(),
             scanned

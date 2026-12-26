@@ -183,17 +183,94 @@ internal sealed class ModuleFileAccessService
         using var scope = _scopeFactory.CreateScope();
         var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
 
+        // Enforced here so every path — gRPC streaming and the REST /files upload — shares one cap.
+        using var limited = new LimitedReadStream(content, MaxUploadBytes);
         var result = await files.UploadFileAsync(
             userId,
             parentId,
             safeName,
             string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
-            content,
+            limited,
             cancellationToken);
 
         ThrowIfFailed(result.Status, result.ErrorMessage, "save file");
 
         return result;
+    }
+
+    /// <summary>
+    /// Pass-through read stream that rejects content larger than the module upload cap instead of
+    /// buffering it.
+    /// </summary>
+    private sealed class LimitedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _limit;
+        private long _read;
+
+        public LimitedReadStream(Stream inner, long limit)
+        {
+            _inner = inner;
+            _limit = limit;
+        }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => _read;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            Track(read);
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.ReadAsync(buffer, cancellationToken);
+            Track(read);
+            return read;
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        private void Track(int read)
+        {
+            _read += read;
+            if (_read > _limit)
+            {
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    $"A module may store at most {_limit} bytes in one call."));
+            }
+        }
     }
 
     /// <summary>

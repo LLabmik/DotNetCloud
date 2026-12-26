@@ -173,6 +173,18 @@ internal abstract class AiFileToolBase : IAiTool
             IsError = false
         };
 
+    /// <summary>
+    /// Serializes a metadata result inside the untrusted document envelope. File and folder names
+    /// are user-controlled (and may come from other users' shared folders), so metadata is treated
+    /// as data exactly like file content.
+    /// </summary>
+    protected static AiToolResult UntrustedJsonResult(string source, object value)
+        => new()
+        {
+            Content = AiFileText.WrapUntrustedDocument(source, "metadata.json", JsonSerializer.Serialize(value, JsonOptions)),
+            IsError = false
+        };
+
     /// <summary>Creates a failed result with a caller-safe message.</summary>
     protected static AiToolResult ErrorResult(string message, bool isError = true)
         => new() { Content = message, IsError = isError };

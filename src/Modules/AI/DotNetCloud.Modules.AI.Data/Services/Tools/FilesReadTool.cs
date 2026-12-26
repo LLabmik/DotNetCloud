@@ -179,6 +179,7 @@ internal sealed class FilesReadTool : AiFileToolBase
         }
 
         var range = await AiFileText.ReadRangeAsync(stream, offset, length, cancellationToken);
+        var envelopeHeader = AiFileText.BuildUntrustedDocumentHeader(node.Id, node.Name);
         var content = AiFileText.WrapUntrustedDocument(node.Id, node.Name, range.Text);
         var bytes = Encoding.UTF8.GetByteCount(range.Text);
 
@@ -194,8 +195,12 @@ internal sealed class FilesReadTool : AiFileToolBase
             Content = content,
             IsError = false,
             StartOffset = offset,
-            ContinueOffset = range.HasMore ? offset + range.Text.Length : null,
-            ContinueParameter = "offset"
+            // Continue after the raw characters consumed (control-character stripping can make
+            // the visible text shorter, which would otherwise repeat the same offset forever).
+            ContinueOffset = range.HasMore ? offset + range.RawLength : null,
+            ContinueParameter = "offset",
+            WrapperPrefixChars = envelopeHeader.Length,
+            WrapperSuffix = AiFileText.UntrustedDocumentFooter
         };
     }
 }

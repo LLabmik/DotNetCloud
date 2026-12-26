@@ -40,7 +40,7 @@ public class AiChatServiceTests
         _contextManagerMock = new Mock<IAiContextManager>();
         _contextManagerMock
             .Setup(m => m.EnsureFitsAsync(
-                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AiContextFitResult());
         _contextManagerMock
             .Setup(m => m.OnTurnCompletedAsync(
@@ -303,6 +303,135 @@ public class AiChatServiceTests
     }
 
     [TestMethod]
+    public async Task SendMessageStreaming_ContextLimitBeforeContent_RecoversAndRetriesOnce()
+    {
+        var calls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                calls++;
+                return calls == 1
+                    ? ThrowingStream(new AiContextLimitException("The prompt exceeds the model's context length."))
+                    : StreamChunks();
+            });
+        _contextManagerMock
+            .Setup(m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult { Decision = AiContextDecision.HardDrop });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Recover stream", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "too long"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.AreEqual(2, calls);
+        Assert.IsTrue(chunks.Any(c => c.Done && c.Content == "!"));
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ContextLimitAfterContent_RecoversWithoutReplayingAnswer()
+    {
+        var calls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                calls++;
+                return StreamTextThenContextLimit();
+            });
+        _contextManagerMock
+            .Setup(m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult { Decision = AiContextDecision.HardDrop });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Recover mid-stream", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "too long"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.AreEqual(1, calls, "content was already streamed, so the answer must not be replayed");
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        var done = chunks.Last(c => c.Done);
+        StringAssert.Contains(done.Content, "context window was full");
+        Assert.IsFalse(done.Content.Contains("partial", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_OutputLengthTruncation_AppendsNoticeWithoutRecovery()
+    {
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamLengthTruncatedChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Truncated", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "write a lot"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var done = chunks.Last(c => c.Done);
+        Assert.AreEqual("length", done.DoneReason);
+        StringAssert.Contains(done.Content, "output token limit");
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        var persisted = await _service.GetConversationAsync(_caller, conversation.Id);
+        StringAssert.Contains(persisted!.Messages.Last(m => m.Role == "assistant").Content, "output token limit");
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ToolRoundLimit_DoneChunkCarriesOnlyTheNotice()
+    {
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([new LlmToolDefinition { Name = "files.list", Description = "List" }]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.list",
+                Content = "[]",
+                OriginalTokens = 1
+            });
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamTextWithToolCallChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Tool loop", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "loop"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var done = chunks.Last(c => c.Done);
+        StringAssert.Contains(done.Content, "Stopped after");
+        Assert.IsFalse(
+            done.Content.Contains("Checking.", StringComparison.Ordinal),
+            "the Done chunk must carry only the notice — the answer text was already streamed");
+
+        var persisted = await _service.GetConversationAsync(_caller, conversation.Id);
+        var assistant = persisted!.Messages.Last(m => m.Role == "assistant");
+        StringAssert.Contains(assistant.Content, "Checking.");
+        Assert.AreEqual(
+            1,
+            assistant.Content.Split("Stopped after", StringSplitOptions.None).Length - 1);
+    }
+
+    [TestMethod]
     public async Task SendMessage_ContextLimitError_RecoversAndRetriesOnce()
     {
         var calls = 0;
@@ -552,6 +681,7 @@ public class AiChatServiceTests
                 It.IsAny<Conversation>(),
                 It.IsAny<ConversationMessage>(),
                 AiContextCallSite.AgentLoopIteration,
+                It.IsAny<int>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -614,6 +744,7 @@ public class AiChatServiceTests
                 It.IsAny<Conversation>(),
                 It.IsAny<ConversationMessage>(),
                 AiContextCallSite.AgentLoopIteration,
+                It.IsAny<int>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -780,6 +911,83 @@ public class AiChatServiceTests
             .ReturnsAsync(safetyMargin);
         _settingsMock.Setup(s => s.GetHighWaterTokensAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(highWater);
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> ThrowingStream(Exception exception)
+    {
+        await Task.Yield();
+        if (exception is not null)
+        {
+            throw exception;
+        }
+
+        yield break;
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamTextThenContextLimit()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "partial answer",
+            Done = false
+        };
+        throw new AiContextLimitException("The model stopped because the context window was exhausted.");
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamLengthTruncatedChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "partial answer",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            Done = true,
+            DoneReason = "length",
+            EvalCount = 512,
+            PromptEvalCount = 40
+        };
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamTextWithToolCallChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "Checking. ",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            ToolCalls =
+            [
+                new LlmToolCall
+                {
+                    Id = "call-1",
+                    Name = "files.list",
+                    ArgumentsJson = """{"scope":"own"}"""
+                }
+            ],
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            Done = true,
+            EvalCount = 2,
+            PromptEvalCount = 20
+        };
     }
 
     private static async IAsyncEnumerable<LlmResponseChunk> StreamChunks()

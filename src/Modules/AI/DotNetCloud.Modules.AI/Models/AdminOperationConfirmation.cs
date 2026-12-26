@@ -33,7 +33,7 @@ public sealed class AdminOperationConfirmation
     /// <summary>Short human-readable proposal summary shown in the chat UI.</summary>
     public string Summary { get; set; } = string.Empty;
 
-    /// <summary>Decision state: <c>pending</c>, <c>confirmed</c>, <c>declined</c> or <c>expired</c>.</summary>
+    /// <summary>Decision state: <c>pending</c>, <c>running</c>, <c>confirmed</c>, <c>declined</c> or <c>expired</c>.</summary>
     public string Status { get; set; } = AdminOperationConfirmationStatus.Pending;
 
     /// <summary>The user who confirmed or declined the proposal.</summary>
@@ -63,6 +63,9 @@ public static class AdminOperationConfirmationStatus
 {
     /// <summary>The proposal is waiting for the user's confirmation.</summary>
     public const string Pending = "pending";
+
+    /// <summary>The proposal has been claimed by a confirmation and its operation is executing.</summary>
+    public const string Running = "running";
 
     /// <summary>The user confirmed the exact proposal and it was executed.</summary>
     public const string Confirmed = "confirmed";

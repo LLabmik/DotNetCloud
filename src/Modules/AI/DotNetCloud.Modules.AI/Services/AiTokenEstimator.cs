@@ -68,12 +68,13 @@ public static class AiTokenEstimator
         while (low <= high)
         {
             var mid = low + ((high - low) / 2);
-            if (mid > 0 && mid < content.Length && char.IsLowSurrogate(content[mid]))
+            var cut = mid;
+            if (cut > 0 && cut < content.Length && char.IsLowSurrogate(content[cut]))
             {
-                mid--;
+                cut--;
             }
 
-            var candidate = content[..mid].TrimEnd() + suffix;
+            var candidate = content[..cut].TrimEnd() + suffix;
             if (EstimateTokens(candidate) <= maxTokens)
             {
                 best = candidate;

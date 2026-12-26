@@ -14,7 +14,12 @@ public static partial class AdminOperationOutputGuard
     // NonBacktracking: matching stays linear-time on long unbroken tokens instead of
     // backtracking quadratically over a scheme-like prefix.
     private static readonly Regex CredentialAssignment = new(
-        @"\b(password|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|connection[_-]?string)\b\s*[=:]\s*[^\s;,""']+",
+        @"([\w.-]*(?:password|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|connection[_-]?string))\b[""']?\s*[=:]\s*[""']?[^\s;,}""']+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex BasicAuthorization = new(
+        @"\bBasic\s+[A-Za-z0-9+/=]{8,}",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(200));
 
@@ -51,6 +56,8 @@ public static partial class AdminOperationOutputGuard
         value = ConnectionString.Replace(value, "[connection-string redacted]");
         value = UrlCredentials.Replace(value, "$1[redacted]@");
         value = BearerToken.Replace(value, "Bearer [redacted]");
+        value = BasicAuthorization.Replace(value, "Basic [redacted]");
+        value = ScrubPrivateKeyBlocks(value);
         value = ScrubEnvironmentValues(value);
 
         if (value.Length <= AdminOperationLimits.MaxOutputChars)
@@ -58,9 +65,53 @@ public static partial class AdminOperationOutputGuard
             return value;
         }
 
-        var keep = Math.Max(0, AdminOperationLimits.MaxOutputChars - 96);
         var suffix = $"\n\n[truncated: {operation} output exceeded the {AdminOperationLimits.MaxOutputChars}-character cap]";
+        var keep = Math.Max(0, AdminOperationLimits.MaxOutputChars - suffix.Length);
         return value[..Math.Min(keep, value.Length)] + suffix;
+    }
+
+    private static string ScrubPrivateKeyBlocks(string value)
+    {
+        var cursor = 0;
+        StringBuilder? builder = null;
+        while (cursor < value.Length)
+        {
+            var begin = value.IndexOf("-----BEGIN ", cursor, StringComparison.Ordinal);
+            if (begin < 0)
+            {
+                break;
+            }
+
+            var headerEnd = value.IndexOf("-----", begin + 11, StringComparison.Ordinal);
+            if (headerEnd < 0)
+            {
+                break;
+            }
+
+            var header = value[(begin + 11)..headerEnd];
+            if (!header.Contains("PRIVATE KEY", StringComparison.Ordinal))
+            {
+                cursor = headerEnd + 5;
+                continue;
+            }
+
+            var endMarker = $"-----END {header}-----";
+            var end = value.IndexOf(endMarker, headerEnd, StringComparison.Ordinal);
+            var stop = end < 0 ? value.Length : end + endMarker.Length;
+
+            builder ??= new StringBuilder(value.Length);
+            builder.Append(value, cursor, begin - cursor);
+            builder.Append("[private-key redacted]");
+            cursor = stop;
+        }
+
+        if (builder is null)
+        {
+            return value;
+        }
+
+        builder.Append(value, cursor, value.Length - cursor);
+        return builder.ToString();
     }
 
     private static string ScrubEnvironmentValues(string value)
@@ -72,6 +123,14 @@ public static partial class AdminOperationOutputGuard
                 var key = entry.Key?.ToString();
                 var envValue = entry.Value?.ToString();
                 if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(envValue) || envValue.Length < 6)
+                {
+                    continue;
+                }
+
+                // On Unix PWD/OLDPWD are the working directory, not a password.
+                if (!OperatingSystem.IsWindows() &&
+                    (key.Equals("PWD", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("OLDPWD", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }

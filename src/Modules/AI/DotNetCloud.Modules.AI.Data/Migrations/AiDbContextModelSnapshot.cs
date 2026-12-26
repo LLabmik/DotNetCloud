@@ -73,7 +73,8 @@ namespace DotNetCloud.Modules.AI.Data.Migrations
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .HasColumnType("character varying(20)")
+                        .IsConcurrencyToken();
 
                     b.Property<string>("Summary")
                         .IsRequired()

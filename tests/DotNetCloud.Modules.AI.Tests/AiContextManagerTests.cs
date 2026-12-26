@@ -293,6 +293,59 @@ public class AiContextManagerTests
     }
 
     [TestMethod]
+    public async Task HardDrop_NothingDropped_KeepsExistingSummary()
+    {
+        var covered = MakeMessage("user", "covered by summary", offsetMinutes: -5);
+        var activeMessage = MakeMessage("user", "recent message", offsetMinutes: -1);
+        var conversation = await SeedConversationAsync("Single unit", covered, activeMessage);
+        conversation.Summary = "Goal: keep me";
+        conversation.SummaryThroughMessageId = covered.Id;
+        conversation.SummaryUpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        SetupSettings(highWater: 100, lowWater: 200, minGrowth: 0);
+
+        var result = await _manager.RecoverFromProviderErrorAsync(conversation);
+
+        Assert.AreEqual(AiContextDecision.HardDrop, result.Decision);
+        Assert.AreEqual("Goal: keep me", conversation.Summary,
+            "a hard drop that drops nothing must not erase the summary covering earlier messages");
+        Assert.AreEqual(covered.Id, conversation.SummaryThroughMessageId);
+    }
+
+    [TestMethod]
+    public async Task EnsureFitsAsync_ToolSchemaTokens_CountTowardProjection()
+    {
+        SetupSettings(highWater: 300, lowWater: 250, minGrowth: 0);
+        var conversation = await SeedConversationAsync("Schema", MakeMessage("user", "hello"));
+        var pending = MakeMessage("user", "hi");
+
+        var result = await _manager.EnsureFitsAsync(
+            conversation, pending, AiContextCallSite.ChatTurn, toolSchemaTokens: 400);
+
+        Assert.IsTrue(result.ProjectedTokens >= 400);
+        Assert.AreEqual(AiContextDecision.Trim, result.Decision);
+    }
+
+    [TestMethod]
+    public async Task EnsureFitsAsync_MeasuredPrompt_IncludesNewMessagesSinceMeasurement()
+    {
+        SetupSettings(highWater: 300, lowWater: 250, minGrowth: 0);
+        var assistant = MakeMessage("assistant", "answer", offsetMinutes: -2);
+        var toolResult = MakeMessage("tool", new string('t', 800), offsetMinutes: -1);
+        var conversation = await SeedConversationAsync("Measured", assistant, toolResult);
+        conversation.ContextTokens = 100;
+        conversation.SummaryThroughMessageId = null;
+        await _db.SaveChangesAsync();
+        var pending = MakeMessage("user", "next", offsetMinutes: 1);
+
+        var result = await _manager.EnsureFitsAsync(conversation, pending, AiContextCallSite.ChatTurn);
+
+        Assert.IsTrue(result.ProjectedTokens > 200,
+            "the tool result added after the measured prompt must be projected");
+        Assert.AreEqual(AiContextDecision.Trim, result.Decision);
+    }
+
+    [TestMethod]
     public void SessionStateBlock_IsBoundedAndIncludesGoal()
     {
         var conversation = new Conversation

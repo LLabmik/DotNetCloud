@@ -47,8 +47,8 @@ public class CoreAdminOperationsServiceTests
                 IsActive = true
             });
         _userManager
-            .Setup(m => m.IsInRoleAsync(It.IsAny<ApplicationUser>(), SystemRoleNames.Administrator))
-            .ReturnsAsync(false);
+            .Setup(m => m.GetRolesAsync(It.IsAny<ApplicationUser>()))
+            .ReturnsAsync(new List<string> { "User" });
 
         _auditEntries = [];
         _auditLogger = new Mock<IAuditLogger>();
@@ -110,6 +110,10 @@ public class CoreAdminOperationsServiceTests
         Assert.AreEqual(AdminOperationStatus.Forbidden, result.Status);
         Assert.AreEqual(1, _auditEntries.Count);
         Assert.AreEqual(AuditAction.AdminOperationDenied, _auditEntries[0].Action);
+        CollectionAssert.DoesNotContain(
+            _auditEntries[0].Caller.Roles.ToList(),
+            SystemRoleNames.Administrator,
+            "a denied non-administrator must not be audited as an Administrator");
         var description = _auditEntries[0].Description;
         StringAssert.Contains(description, "operation=module.restart");
         StringAssert.Contains(description, "module=dotnetcloud.files");
@@ -120,8 +124,8 @@ public class CoreAdminOperationsServiceTests
     public async Task ExecuteAsync_UnknownOperation_ByAdministrator_IsRefusedAndAudited()
     {
         _userManager
-            .Setup(m => m.IsInRoleAsync(It.IsAny<ApplicationUser>(), SystemRoleNames.Administrator))
-            .ReturnsAsync(true);
+            .Setup(m => m.GetRolesAsync(It.IsAny<ApplicationUser>()))
+            .ReturnsAsync(new List<string> { SystemRoleNames.Administrator });
 
         var result = await _service.ExecuteAsync(
             AdminUserId,
@@ -138,8 +142,8 @@ public class CoreAdminOperationsServiceTests
     public async Task ExecuteAsync_ReadOnlyVersion_ByAdministrator_SucceedsAndAudited()
     {
         _userManager
-            .Setup(m => m.IsInRoleAsync(It.IsAny<ApplicationUser>(), SystemRoleNames.Administrator))
-            .ReturnsAsync(true);
+            .Setup(m => m.GetRolesAsync(It.IsAny<ApplicationUser>()))
+            .ReturnsAsync(new List<string> { SystemRoleNames.Administrator });
 
         var result = await _service.ExecuteAsync(
             AdminUserId,

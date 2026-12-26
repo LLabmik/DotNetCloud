@@ -1,3 +1,4 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.Files.Models;
@@ -244,7 +245,7 @@ internal sealed class DownloadService : IDownloadService
                 RegisterMountedAncestorDescriptors(definition.Id, descriptor.RelativePath);
                 _logger.LogInformation(
                     "Recovered virtual mounted node descriptor {NodeId} for shared folder {SharedFolderId} at '{RelativePath}'",
-                    nodeId, definition.Id, descriptor.RelativePath);
+                    nodeId, definition.Id, LogSanitizer.Sanitize(descriptor.RelativePath));
                 return descriptor;
             }
         }

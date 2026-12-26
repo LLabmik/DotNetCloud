@@ -583,10 +583,21 @@ internal sealed class ModuleRestApiService
         {
             var (moduleId, userId) = RequireActingUser(context);
 
+            Guid? folderId = null;
+            if (!string.IsNullOrWhiteSpace(parentId))
+            {
+                if (!Guid.TryParse(parentId, out var parsedParent) || parsedParent == Guid.Empty)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "parentId must be a GUID."));
+                }
+
+                folderId = parsedParent;
+            }
+
             var saved = await _files.SaveAsync(
                 moduleId,
                 userId,
-                Guid.TryParse(parentId, out var folderId) && folderId != Guid.Empty ? folderId : null,
+                folderId,
                 fileName,
                 contentType ?? "application/octet-stream",
                 http.Request.Body,

@@ -102,6 +102,45 @@ public class AiCompletionQueueTests
     }
 
     [TestMethod]
+    public async Task EnqueueStreaming_CancelledWhileQueued_CompletesTheReader()
+    {
+        using var queue = new AiCompletionQueue();
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var queued = queue.EnqueueStreaming(ct => EmptyChunks(), cts.Token);
+
+        cts.Cancel();
+
+        // The reader must observe the cancellation instead of waiting forever for a writer that
+        // will never run.
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+            async () => await queued.Reader.WaitToReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+
+        release.TrySetResult();
+        await DrainAsync(first);
+    }
+
+    [TestMethod]
+    public async Task Dispose_WhileGenerationInFlight_DoesNotThrow()
+    {
+        var queue = new AiCompletionQueue();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entry = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Disposing while the worker is mid-generation must not dispose primitives it still uses.
+        queue.Dispose();
+        release.TrySetResult();
+        await DrainAsync(entry);
+    }
+
+    [TestMethod]
     public async Task EnqueueTaskAsync_ReturnsResult()
     {
         using var queue = new AiCompletionQueue();

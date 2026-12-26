@@ -216,31 +216,31 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
     }
 
     /// <inheritdoc />
-    public async Task<bool> IsOllamaHealthyAsync(CancellationToken ct = default)
+    public async Task<bool> IsOllamaHealthyAsync(Guid userId, CancellationToken ct = default)
         => (await SafeCall(async () =>
         {
             var resp = await _client.Value.GetOllamaHealthAsync(
-                new GetOllamaHealthRequest(), DeadlineHeaders(ct)).ResponseAsync;
+                new GetOllamaHealthRequest(), UserCallOptions(userId, "ai.health", ct)).ResponseAsync;
             return resp.Healthy;
         }, "GetOllamaHealth", false))!;
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<ModelInfoDto>> ListModelsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<ModelInfoDto>> ListModelsAsync(Guid userId, CancellationToken ct = default)
         => (await SafeCall<IReadOnlyList<ModelInfoDto>>(async () =>
         {
             var request = new ListModelsRequest();
-            var resp = await _client.Value.ListModelsAsync(request, DeadlineHeaders(ct)).ResponseAsync;
+            var resp = await _client.Value.ListModelsAsync(request, UserCallOptions(userId, "ai.models", ct)).ResponseAsync;
             if (!resp.Success)
                 return [];
             return resp.Models.Select(m => new ModelInfoDto { Name = m.Name, Provider = m.Provider }).ToList();
         }, "ListModels", []))!;
 
     /// <inheritdoc />
-    public async Task<SettingsDto?> GetSettingsAsync(CancellationToken ct = default)
+    public async Task<SettingsDto?> GetSettingsAsync(Guid userId, CancellationToken ct = default)
         => await SafeCall(async () =>
         {
             var request = new GetSettingsRequest();
-            var resp = await _client.Value.GetSettingsAsync(request, DeadlineHeaders(ct)).ResponseAsync;
+            var resp = await _client.Value.GetSettingsAsync(request, UserCallOptions(userId, "ai.settings", ct)).ResponseAsync;
             return resp.Success
                 ? new SettingsDto
                 {
@@ -254,7 +254,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         }, "GetSettings");
 
     /// <inheritdoc />
-    public async Task<SettingsDto?> UpdateSettingsAsync(SettingsDto dto, CancellationToken ct = default)
+    public async Task<SettingsDto?> UpdateSettingsAsync(Guid userId, SettingsDto dto, CancellationToken ct = default)
         => await SafeCall(async () =>
         {
             var request = new UpdateSettingsRequest
@@ -265,7 +265,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 MaxTokens = dto.MaxTokens,
                 RequestTimeoutSeconds = dto.RequestTimeoutSeconds
             };
-            var resp = await _client.Value.UpdateSettingsAsync(request, DeadlineHeaders(ct)).ResponseAsync;
+            var resp = await _client.Value.UpdateSettingsAsync(request, UserCallOptions(userId, "ai.settings.update", ct)).ResponseAsync;
             return resp.Success
                 ? new SettingsDto
                 {

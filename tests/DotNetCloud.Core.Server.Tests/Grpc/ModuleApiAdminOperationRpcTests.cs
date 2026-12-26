@@ -88,16 +88,14 @@ public class ModuleApiAdminOperationRpcTests
     }
 
     [TestMethod]
-    public async Task ExecuteAdminOperation_ModuleScopedCall_PassesEmptyActingUser()
+    public async Task ExecuteAdminOperation_ModuleScopedCall_IsRejectedAsUnauthenticated()
     {
         var harness = new Harness();
-        Guid? actingUser = null;
         harness.Admin
             .Setup(a => a.ExecuteAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<AdminOperationRequest>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<Guid, AdminOperationRequest, CancellationToken>((user, _, _) => actingUser = user)
             .ReturnsAsync(AdminOperationResult.Denied(
                 AdminOperationNames.ModuleList,
                 AdminOperationStatus.Forbidden,
@@ -105,12 +103,18 @@ public class ModuleApiAdminOperationRpcTests
         var context = UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation");
         context.UserState["CallerContext"] = CallerContext.CreateSystemContext();
 
-        var response = await harness.Service.ExecuteAdminOperation(
-            new Api.ExecuteAdminOperationRequest { Operation = AdminOperationNames.ModuleList },
-            context);
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => harness.Service.ExecuteAdminOperation(
+                new Api.ExecuteAdminOperationRequest { Operation = AdminOperationNames.ModuleList },
+                context));
 
-        Assert.AreEqual(Guid.Empty, actingUser);
-        Assert.AreEqual(Api.AdminOperationResultStatus.Forbidden, response.Status);
+        Assert.AreEqual(StatusCode.Unauthenticated, ex.StatusCode);
+        harness.Admin.Verify(
+            a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [TestMethod]

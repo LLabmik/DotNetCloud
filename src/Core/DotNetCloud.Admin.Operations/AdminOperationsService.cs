@@ -23,6 +23,7 @@ namespace DotNetCloud.Admin.Operations;
 /// </summary>
 public sealed class AdminOperationsService
 {
+    private const int MaxLogLineLength = 2000;
     private readonly CoreDbContext _dbContext;
     private readonly AdminOperationsOptions _options;
     private readonly IProcessSupervisor? _supervisor;
@@ -220,6 +221,10 @@ public sealed class AdminOperationsService
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             catalogue = await _store.ListPackagesAsync(timeout.Token);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex) when (ex is ModulePackageException or IOException
                                        or UnauthorizedAccessException or HttpRequestException
                                        or OperationCanceledException)
@@ -235,7 +240,7 @@ public sealed class AdminOperationsService
                 .ToList();
             var available = listed
                 .Where(package => !package.Yanked)
-                .OrderByDescending(package => package.Version, VersionStringComparer.Instance)
+                .OrderByDescending(package => package.Version, ModuleStoreVersionComparer.Instance)
                 .FirstOrDefault();
             var entry = listed.FirstOrDefault(package =>
                 string.Equals(package.Version, module.Version, StringComparison.Ordinal));
@@ -559,20 +564,32 @@ public sealed class AdminOperationsService
 
         var selected = logFiles[0];
         var fullPath = ResolveContainedPath(logRoot, selected.Name);
-        var matching = new List<string>();
-
-        await foreach (var line in File.ReadLinesAsync(fullPath, cancellationToken))
-        {
-            if (MatchesLevel(line, request.Level))
-            {
-                matching.Add(line);
-            }
-        }
-
         var lineCount = Math.Min(
             request.Lines ?? 50,
             AdminOperationLimits.MaxLogLines);
-        var content = string.Join('\n', matching.TakeLast(lineCount));
+
+        // Stream the file once and keep only the last N matching lines in a bounded ring, so a
+        // large log cannot be buffered in memory just to be truncated afterwards.
+        var tail = new Queue<string>(lineCount);
+        await foreach (var line in File.ReadLinesAsync(fullPath, cancellationToken))
+        {
+            if (!MatchesLevel(line, request.Level))
+            {
+                continue;
+            }
+
+            var bounded = line.Length > MaxLogLineLength
+                ? line[..MaxLogLineLength] + "…"
+                : line;
+            if (tail.Count == lineCount)
+            {
+                tail.Dequeue();
+            }
+
+            tail.Enqueue(bounded);
+        }
+
+        var content = string.Join('\n', tail);
 
         return AdminOperationResult.Success(
             request.Operation,
@@ -644,7 +661,8 @@ public sealed class AdminOperationsService
                             (DateTime.Now - process.StartTime).ToString(@"d\.hh\:mm\:ss"));
                     }
                 }
-                catch (ArgumentException)
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
+                                               or System.ComponentModel.Win32Exception)
                 {
                     output.AppendLine("Stopped");
                 }
@@ -854,6 +872,8 @@ public sealed class AdminOperationsService
         return false;
     }
 
+    // Serilog writes its level inside the timestamp bracket, e.g.
+    // "[2026-12-26 10:00:00.000 +00:00 INF] ..." (see SerilogConfiguration.OutputTemplate).
     private static bool MatchesLevel(string line, string? level)
     {
         if (string.IsNullOrWhiteSpace(level))
@@ -861,20 +881,23 @@ public sealed class AdminOperationsService
             return true;
         }
 
-        return level.Trim().ToUpperInvariant() switch
+        var token = level.Trim().ToUpperInvariant() switch
         {
-            "DEBUG" or "DBG" => line.Contains("[DBG]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Debug", StringComparison.OrdinalIgnoreCase),
-            "INFORMATION" or "INFO" or "INF" => line.Contains("[INF]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Information", StringComparison.OrdinalIgnoreCase),
-            "WARNING" or "WARN" or "WRN" => line.Contains("[WRN]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Warning", StringComparison.OrdinalIgnoreCase),
-            "ERROR" or "ERR" => line.Contains("[ERR]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Error", StringComparison.OrdinalIgnoreCase),
-            "FATAL" or "FTL" => line.Contains("[FTL]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Fatal", StringComparison.OrdinalIgnoreCase),
-            _ => true
+            "DEBUG" or "DBG" => "DBG",
+            "INFORMATION" or "INFO" or "INF" => "INF",
+            "WARNING" or "WARN" or "WRN" => "WRN",
+            "ERROR" or "ERR" => "ERR",
+            "FATAL" or "FTL" => "FTL",
+            _ => null
         };
+
+        if (token is null)
+        {
+            return true;
+        }
+
+        return line.Contains($" {token}]", StringComparison.Ordinal)
+            || line.Contains($"[{token}]", StringComparison.Ordinal);
     }
 
     private static async Task<bool> IsPortListeningAsync(int port, CancellationToken cancellationToken)
@@ -886,6 +909,10 @@ public sealed class AdminOperationsService
             timeout.CancelAfter(TimeSpan.FromSeconds(2));
             await tcp.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
             return tcp.Connected;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is SocketException or OperationCanceledException)
         {
@@ -900,7 +927,7 @@ public sealed class AdminOperationsService
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-            var response = await client.GetAsync($"http://127.0.0.1:{port}/health/live", timeout.Token);
+            using var response = await client.GetAsync($"http://127.0.0.1:{port}/health/live", timeout.Token);
             if (response.IsSuccessStatusCode)
             {
                 return HealthProbeResult.Healthy;
@@ -909,6 +936,10 @@ public sealed class AdminOperationsService
             return response.StatusCode == HttpStatusCode.ServiceUnavailable
                 ? HealthProbeResult.Unhealthy
                 : HealthProbeResult.Unreachable;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
@@ -942,30 +973,4 @@ public sealed class AdminOperationsService
         string? EntryPointSha256,
         bool Unverified);
 
-    private sealed class VersionStringComparer : IComparer<string>
-    {
-        public static readonly VersionStringComparer Instance = new();
-
-        public int Compare(string? x, string? y)
-        {
-            if (ReferenceEquals(x, y))
-            {
-                return 0;
-            }
-
-            if (x is null)
-            {
-                return -1;
-            }
-
-            if (y is null)
-            {
-                return 1;
-            }
-
-            return Version.TryParse(x, out var left) && Version.TryParse(y, out var right)
-                ? left.CompareTo(right)
-                : string.Compare(x, y, StringComparison.Ordinal);
-        }
-    }
 }

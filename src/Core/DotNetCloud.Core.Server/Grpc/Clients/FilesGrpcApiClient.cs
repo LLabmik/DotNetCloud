@@ -92,6 +92,17 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         string? scope = null,
         CancellationToken cancellationToken = default)
     {
+        if (scope is not null && !FileListScopes.TryNormalize(scope, out _))
+        {
+            return new FileListResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "scope must be 'own', 'shared' or 'visible'."
+            };
+        }
+
+        FileListScopes.TryNormalize(scope, out var normalizedScope);
+
         try
         {
             var client = new FilesService.FilesServiceClient(_channel.Value);
@@ -103,9 +114,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
                     ParentId = parentId?.ToString() ?? string.Empty,
                     Page = page > 0 ? page : 1,
                     PageSize = pageSize > 0 ? pageSize : 200,
-                    Scope = FileListScopes.TryNormalize(scope, out var normalizedScope)
-                        ? normalizedScope
-                        : FileListScopes.Own,
+                    Scope = normalizedScope,
                 },
                 UserHeaders(ownerId, "files.read"),
                 deadline: DateTime.UtcNow.Add(_options.Timeout),

@@ -771,12 +771,14 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
         }
 
-        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType)
+            || !Enum.IsDefined(shareType))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
         }
 
-        if (!Enum.TryParse<ModuleFileSharePermission>(request.Permission, ignoreCase: true, out var permission))
+        if (!Enum.TryParse<ModuleFileSharePermission>(request.Permission, ignoreCase: true, out var permission)
+            || !Enum.IsDefined(permission))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "permission must be Read, ReadWrite or Full."));
         }
@@ -832,7 +834,8 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             throw new RpcException(new Status(StatusCode.InvalidArgument, "shared_with_id must be a GUID."));
         }
 
-        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType))
+        if (!Enum.TryParse<ModuleFileShareType>(request.ShareType, ignoreCase: true, out var shareType)
+            || !Enum.IsDefined(shareType))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "share_type must be User, Team or Group."));
         }
@@ -1079,25 +1082,28 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     }
 
     /// <inheritdoc />
-    public override Task<Api.GetMediaLibraryScanStatusResponse> GetMediaLibraryScanStatus(
+    public override async Task<Api.GetMediaLibraryScanStatusResponse> GetMediaLibraryScanStatus(
         Api.GetMediaLibraryScanStatusRequest request,
         ServerCallContext context)
     {
         var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
         var userId = RequireActingUser(context);
+        // Every media RPC needs files:read consent; the status reports a file name.
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
 
         if (!Guid.TryParse(request.ScanId, out var scanId))
         {
-            return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse { Found = false });
+            return new Api.GetMediaLibraryScanStatusResponse { Found = false };
         }
 
-        var snapshot = media.GetScanStatus(GetModuleId(context), userId, scanId);
+        var snapshot = media.GetScanStatus(moduleId, userId, scanId);
         if (snapshot is null)
         {
-            return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse { Found = false });
+            return new Api.GetMediaLibraryScanStatusResponse { Found = false };
         }
 
-        return Task.FromResult(new Api.GetMediaLibraryScanStatusResponse
+        return new Api.GetMediaLibraryScanStatusResponse
         {
             Found = true,
             Running = snapshot.Running,
@@ -1115,24 +1121,26 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             TotalFound = snapshot.TotalFound,
             Skipped = snapshot.Skipped,
             PercentComplete = snapshot.PercentComplete,
-        });
+        };
     }
 
     /// <inheritdoc />
-    public override Task<Api.CancelMediaLibraryScanResponse> CancelMediaLibraryScan(
+    public override async Task<Api.CancelMediaLibraryScanResponse> CancelMediaLibraryScan(
         Api.CancelMediaLibraryScanRequest request,
         ServerCallContext context)
     {
         var media = RequireMediaBroker();
+        var moduleId = GetModuleId(context);
         var userId = RequireActingUser(context);
+        await media.RequireFileConsentAsync(moduleId, userId, context.CancellationToken);
 
         if (!Guid.TryParse(request.ScanId, out var scanId))
         {
-            return Task.FromResult(new Api.CancelMediaLibraryScanResponse { Success = false });
+            return new Api.CancelMediaLibraryScanResponse { Success = false };
         }
 
-        var canceled = media.CancelScan(GetModuleId(context), userId, scanId);
-        return Task.FromResult(new Api.CancelMediaLibraryScanResponse { Success = canceled });
+        var canceled = media.CancelScan(moduleId, userId, scanId);
+        return new Api.CancelMediaLibraryScanResponse { Success = canceled };
     }
 
     /// <inheritdoc />
@@ -1286,10 +1294,7 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             StatusCode.Unimplemented,
             "Administration operations are not wired in this host."));
 
-        var userId = context.UserState.TryGetValue("CallerContext", out var callerValue)
-                     && callerValue is CallerContext { Type: CallerType.User } caller
-            ? caller.UserId
-            : Guid.Empty;
+        var userId = RequireActingUser(context);
 
         var adminRequest = new AdminOperationRequest
         {

@@ -152,6 +152,89 @@ public class ModuleFileAccessServiceTests
     }
 
     [TestMethod]
+    public async Task SaveAsync_ContentAboveUploadCap_ThrowsInvalidArgument()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.UploadFileAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Stream>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<Guid, Guid?, string, string, Stream, CancellationToken>(async (_, _, _, _, stream, ct) =>
+            {
+                await stream.CopyToAsync(Stream.Null, ct);
+                return new FileWriteResult
+                {
+                    Status = FilesAccessStatus.Success,
+                    Node = new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "big.bin", NodeType = "File" },
+                };
+            });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead, ModuleScopes.FilesWrite]);
+        await using var content = new ZeroStream(ModuleFileAccessService.MaxUploadBytes + 1);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.SaveAsync(
+                ModuleId, UserId, null, "big.bin", "application/octet-stream", content, CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+    }
+
+    /// <summary>Generates <c>length</c> zero bytes without allocating them.</summary>
+    private sealed class ZeroStream : Stream
+    {
+        private long _remaining;
+
+        public ZeroStream(long length) => _remaining = length;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = (int)Math.Min(count, _remaining);
+            Array.Clear(buffer, offset, read);
+            _remaining -= read;
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => Task.FromResult(Read(buffer, offset, count));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = (int)Math.Min(buffer.Length, _remaining);
+            buffer.Span[..read].Clear();
+            _remaining -= read;
+            return ValueTask.FromResult(read);
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [TestMethod]
     public async Task SaveAsync_HostileFileName_IsReducedToOneSegment()
     {
         string? capturedName = null;

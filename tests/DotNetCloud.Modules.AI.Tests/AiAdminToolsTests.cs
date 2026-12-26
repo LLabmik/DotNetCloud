@@ -340,6 +340,183 @@ public class AiAdminToolsTests
     }
 
     [TestMethod]
+    public async Task ConfirmationService_ConversationSwitchedToChatMode_ConfirmIsForbidden()
+    {
+        using var db = CreateDb();
+        var confirmations = ConfirmationHarness(db);
+        await confirmations.ProposeAsync(
+            _conversationId,
+            _caller.UserId,
+            "call-1",
+            new AdminOperationRequest { Operation = AdminOperationNames.ModuleRestart, ModuleId = "dotnetcloud.files" },
+            "Restart module 'dotnetcloud.files'");
+        var conversation = await db.Conversations.SingleAsync(c => c.Id == _conversationId);
+        conversation.Mode = ConversationModes.Chat;
+        await db.SaveChangesAsync();
+
+        var result = await confirmations.ConfirmAsync(_caller, _conversationId, "call-1");
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual("forbidden", result.Status);
+        _api.Verify(
+            a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ConfirmationService_SecondConfirmWhileFirstIsExecuting_DoesNotExecuteTwice()
+    {
+        var options = new DbContextOptionsBuilder<AiDbContext>()
+            .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+            .Options;
+        using var db1 = new AiDbContext(options);
+        SeedAdminConversation(db1);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                started.TrySetResult();
+                await release.Task;
+                return new DncAdminOperationResult(true, "Succeeded", "restarted", null);
+            });
+        var harness1 = new AiAdminConfirmationService(
+            db1, _api.Object, _auditLogger.Object, NullLogger<AiAdminConfirmationService>.Instance);
+        await harness1.ProposeAsync(
+            _conversationId,
+            _caller.UserId,
+            "call-1",
+            new AdminOperationRequest { Operation = AdminOperationNames.ModuleRestart, ModuleId = "dotnetcloud.files" },
+            "Restart module 'dotnetcloud.files'");
+        await SeedToolMessageAsync(db1, "call-1");
+
+        using var db2 = new AiDbContext(options);
+        var harness2 = new AiAdminConfirmationService(
+            db2, _api.Object, _auditLogger.Object, NullLogger<AiAdminConfirmationService>.Instance);
+
+        var firstTask = harness1.ConfirmAsync(_caller, _conversationId, "call-1");
+        await started.Task;
+        var second = await harness2.ConfirmAsync(_caller, _conversationId, "call-1");
+        release.SetResult();
+        var first = await firstTask;
+
+        Assert.IsTrue(first.Success);
+        Assert.IsFalse(second.Success);
+        _api.Verify(
+            a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ConfirmationService_DeclineWhileConfirmIsExecuting_DoesNotOverwriteOutcome()
+    {
+        var options = new DbContextOptionsBuilder<AiDbContext>()
+            .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+            .Options;
+        using var db1 = new AiDbContext(options);
+        SeedAdminConversation(db1);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _api.Setup(a => a.ExecuteAdminOperationAsync(It.IsAny<DncAdminOperationRequest>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                started.TrySetResult();
+                await release.Task;
+                return new DncAdminOperationResult(true, "Succeeded", "restarted", null);
+            });
+        var harness1 = new AiAdminConfirmationService(
+            db1, _api.Object, _auditLogger.Object, NullLogger<AiAdminConfirmationService>.Instance);
+        await harness1.ProposeAsync(
+            _conversationId,
+            _caller.UserId,
+            "call-1",
+            new AdminOperationRequest { Operation = AdminOperationNames.ModuleRestart, ModuleId = "dotnetcloud.files" },
+            "Restart module 'dotnetcloud.files'");
+
+        using var db2 = new AiDbContext(options);
+        var harness2 = new AiAdminConfirmationService(
+            db2, _api.Object, _auditLogger.Object, NullLogger<AiAdminConfirmationService>.Instance);
+
+        var confirmTask = harness1.ConfirmAsync(_caller, _conversationId, "call-1");
+        await started.Task;
+        var decline = await harness2.DeclineAsync(_caller, _conversationId, "call-1");
+        release.SetResult();
+        var confirmed = await confirmTask;
+
+        Assert.IsTrue(confirmed.Success);
+        Assert.IsFalse(decline.Success);
+        var stored = await db1.AdminOperationConfirmations.AsNoTracking().SingleAsync();
+        Assert.AreEqual(AdminOperationConfirmationStatus.Confirmed, stored.Status);
+    }
+
+    [TestMethod]
+    public async Task ConfirmationService_ReusedToolCallIdAfterDecision_CreatesNewPendingProposal()
+    {
+        using var db = CreateDb();
+        var confirmations = ConfirmationHarness(db);
+        var first = await confirmations.ProposeAsync(
+            _conversationId,
+            _caller.UserId,
+            "call_0",
+            new AdminOperationRequest { Operation = AdminOperationNames.ModuleStop, ModuleId = "dotnetcloud.files" },
+            "Stop module 'dotnetcloud.files'");
+        await confirmations.DeclineAsync(_caller, _conversationId, "call_0");
+
+        var second = await confirmations.ProposeAsync(
+            _conversationId,
+            _caller.UserId,
+            "call_0",
+            new AdminOperationRequest { Operation = AdminOperationNames.ModuleRestart, ModuleId = "dotnetcloud.files" },
+            "Restart module 'dotnetcloud.files'");
+
+        Assert.AreNotEqual(first.Id, second.Id);
+        Assert.AreEqual("call_0", second.ToolCallId);
+        var confirmed = await confirmations.ConfirmAsync(_caller, _conversationId, "call_0");
+        Assert.IsTrue(confirmed.Success);
+        Assert.AreEqual("confirmed", confirmed.Status);
+    }
+
+    [TestMethod]
+    public async Task ChatService_SetConversationMode_ExpiresPendingConfirmations()
+    {
+        var moduleApi = new Mock<IDncModuleApi>();
+        moduleApi
+            .Setup(a => a.GetCurrentUserAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DncCurrentUser(
+                _caller.UserId.ToString(),
+                "Admin",
+                "admin@example.com",
+                "en-US",
+                "UTC",
+                [SystemRoleNames.Administrator]));
+        var (service, _, db, queue) = CreateChatService(moduleApi.Object);
+        using var _ = db;
+        using var __ = queue;
+        var conversation = await service.CreateConversationAsync(_caller, "Admin chat", null);
+        conversation.Mode = ConversationModes.Admin;
+        db.AdminOperationConfirmations.Add(new AdminOperationConfirmation
+        {
+            Id = Guid.CreateVersion7(),
+            ConversationId = conversation.Id,
+            ToolCallId = "call_1",
+            RequestedByUserId = _caller.UserId,
+            Operation = AdminOperationNames.ModuleRestart,
+            ModuleId = "dotnetcloud.files",
+            Summary = "Restart module 'dotnetcloud.files'",
+            Status = AdminOperationConfirmationStatus.Pending,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddMinutes(15)
+        });
+        await db.SaveChangesAsync();
+
+        var outcome = await service.SetConversationModeAsync(_caller, conversation.Id, ConversationModes.Chat);
+
+        Assert.AreEqual(AiConversationModeOutcome.Updated, outcome);
+        var stored = await db.AdminOperationConfirmations.AsNoTracking().SingleAsync();
+        Assert.AreEqual(AdminOperationConfirmationStatus.Expired, stored.Status);
+    }
+
+    [TestMethod]
     public async Task ChatService_AdminMode_ResolvesRolesAndPassesAdminContextToTools()
     {
         var moduleApi = new Mock<IDncModuleApi>();
@@ -368,7 +545,8 @@ public class AiAdminToolsTests
         await db.SaveChangesAsync();
         await service.SendMessageAsync(_caller, conversation.Id, "list modules");
 
-        var context = captured.Single();
+        // The executor is consulted once for tool-schema token projection and once per request.
+        var context = captured[0];
         Assert.AreEqual(ConversationModes.Admin, context.Mode);
         Assert.IsTrue(context.IsAdministrator);
         Assert.IsNotNull(context.AdminBudget);
@@ -561,17 +739,23 @@ public class AiAdminToolsTests
             .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
             .Options;
         var db = new AiDbContext(options);
+        SeedAdminConversation(db);
+        return db;
+    }
+
+    private void SeedAdminConversation(AiDbContext db)
+    {
         db.Conversations.Add(new Conversation
         {
             Id = _conversationId,
             OwnerId = _caller.UserId,
             Title = "Admin test",
             Model = "test-model",
+            Mode = ConversationModes.Admin,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         });
         db.SaveChanges();
-        return db;
     }
 
     private IAiAdminConfirmationService ConfirmationHarness(AiDbContext db, TimeProvider? clock = null)
@@ -619,7 +803,7 @@ public class AiAdminToolsTests
         var contextManager = new Mock<IAiContextManager>();
         contextManager
             .Setup(m => m.EnsureFitsAsync(
-                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AiContextFitResult());
         contextManager
             .Setup(m => m.OnTurnCompletedAsync(

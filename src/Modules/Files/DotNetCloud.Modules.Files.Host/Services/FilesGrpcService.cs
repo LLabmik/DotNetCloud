@@ -273,18 +273,22 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }
         catch (NotFoundException)
         {
-            return new UpdateModuleFileResponse
-            {
-                Success = false,
-                Found = false,
-                ErrorMessage = "Node not found.",
-            };
+            return UpdateModuleFileNotFound();
         }
-        catch (DotNetCloudException ex)
+        catch (DotNetCloudException)
         {
-            return new UpdateModuleFileResponse { Success = false, Found = true, ErrorMessage = ex.Message };
+            // "Not found" and "not permitted" answer identically so the caller cannot probe for
+            // the existence of a node it may not own.
+            return UpdateModuleFileNotFound();
         }
     }
+
+    private static UpdateModuleFileResponse UpdateModuleFileNotFound() => new()
+    {
+        Success = false,
+        Found = false,
+        ErrorMessage = "The module file node was not found or is not owned by this module.",
+    };
 
     /// <inheritdoc />
     public override async Task<CreateModuleFileShareResponse> CreateModuleFileShare(
@@ -732,7 +736,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         await _db.SaveChangesAsync(context.CancellationToken);
 
-        _logger.LogInformation("Node {NodeId} renamed to '{NewName}'", nodeId, request.NewName);
+        _logger.LogInformation("Node {NodeId} renamed to '{NewName}'", nodeId, LogSanitizer.Sanitize(request.NewName));
 
         return new RenameNodeResponse { Success = true };
     }
@@ -1208,7 +1212,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Upload session {SessionId} initiated for '{FileName}' ({TotalChunks} chunks, {Existing} existing)",
-            session.Id, request.FileName, request.ChunkHashes.Count, existingHashes.Count);
+            session.Id, LogSanitizer.Sanitize(request.FileName), request.ChunkHashes.Count, existingHashes.Count);
 
         var response = new InitiateUploadResponse
         {
@@ -1549,7 +1553,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Upload completed: {FileName} ({Size} bytes) -> node {NodeId}",
-            session.FileName, session.TotalSize, fileNode.Id);
+            LogSanitizer.Sanitize(session.FileName), session.TotalSize, fileNode.Id);
 
         // Publish event so thumbnail generation and other handlers can react
         var caller = new DotNetCloud.Core.Authorization.CallerContext(
@@ -2520,7 +2524,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Failed to walk filesystem path {Path}", currentPath);
+            _logger.LogWarning(ex, "Failed to walk filesystem path {Path}", LogSanitizer.Sanitize(currentPath));
         }
     }
 

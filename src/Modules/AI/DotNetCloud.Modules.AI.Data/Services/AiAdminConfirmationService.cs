@@ -19,6 +19,9 @@ namespace DotNetCloud.Modules.AI.Data.Services;
 public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
 {
     private static readonly TimeSpan ConfirmationLifetime = TimeSpan.FromMinutes(15);
+    private const int MaxToolCallIdLength = 128;
+    private const int MaxModuleIdLength = 200;
+    private const int MaxStoredToolCallIdLength = 200;
     private readonly AiDbContext _db;
     private readonly IDncModuleApi _moduleApi;
     private readonly IAuditLogger _auditLogger;
@@ -62,9 +65,29 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolCallId);
 
+        toolCallId = toolCallId.Trim();
+        if (toolCallId.Length > MaxToolCallIdLength)
+        {
+            throw new ArgumentException(
+                $"The tool-call id must not exceed {MaxToolCallIdLength} characters.",
+                nameof(toolCallId));
+        }
+
+        if (request.ModuleId is { Length: > MaxModuleIdLength })
+        {
+            throw new ArgumentException(
+                $"The module id must not exceed {MaxModuleIdLength} characters.",
+                nameof(request));
+        }
+
+        // Only an undecided proposal may be reused. Local models reuse short ids such as
+        // "call_0" across turns, so a decided row is history — retire its key before the new
+        // proposal claims the same tool-call id.
         var existing = await _db.AdminOperationConfirmations
             .FirstOrDefaultAsync(
-                c => c.ConversationId == conversationId && c.ToolCallId == toolCallId,
+                c => c.ConversationId == conversationId
+                     && c.ToolCallId == toolCallId
+                     && c.Status == AdminOperationConfirmationStatus.Pending,
                 cancellationToken);
 
         if (existing is not null)
@@ -74,6 +97,17 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
                 existing.ToolCallId,
                 existing.Operation,
                 existing.Summary);
+        }
+
+        var decided = await _db.AdminOperationConfirmations
+            .FirstOrDefaultAsync(
+                c => c.ConversationId == conversationId && c.ToolCallId == toolCallId,
+                cancellationToken);
+
+        if (decided is not null)
+        {
+            decided.ToolCallId = RetireToolCallId(toolCallId, decided.Id);
+            await _db.SaveChangesAsync(cancellationToken);
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -109,6 +143,14 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
             confirmation.ToolCallId,
             confirmation.Operation,
             confirmation.Summary);
+    }
+
+    private static string RetireToolCallId(string toolCallId, Guid confirmationId)
+    {
+        var suffix = $"#{confirmationId:N}";
+        var keep = Math.Max(1, MaxStoredToolCallIdLength - suffix.Length);
+        var prefix = toolCallId.Length > keep ? toolCallId[..keep] : toolCallId;
+        return prefix + suffix;
     }
 
     /// <inheritdoc />
@@ -150,6 +192,22 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
             return new AiAdminConfirmationResult(false, "forbidden", null, "This confirmation is not yours.");
         }
 
+        // Plan D4: the mode is re-checked on every use — a proposal made in admin mode must not
+        // execute after the conversation was switched back to chat mode.
+        if (!string.Equals(
+                ConversationModes.Normalize(conversation.Mode),
+                ConversationModes.Admin,
+                StringComparison.Ordinal))
+        {
+            await AuditDecisionAsync(caller, conversationId, toolCallId, confirmation.Operation, confirmation.ModuleId,
+                "forbidden", "conversation is not in admin mode", AuditAction.AdminOperationDenied, cancellationToken);
+            return new AiAdminConfirmationResult(
+                false,
+                "forbidden",
+                null,
+                "Administration operations require the conversation to be in admin mode.");
+        }
+
         if (!string.Equals(confirmation.Status, AdminOperationConfirmationStatus.Pending, StringComparison.Ordinal))
         {
             return new AiAdminConfirmationResult(
@@ -164,10 +222,34 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
         {
             confirmation.Status = AdminOperationConfirmationStatus.Expired;
             confirmation.DecidedAt = now;
-            await _db.SaveChangesAsync(cancellationToken);
+            confirmation.OutcomeStatus = "Expired";
+            if (!await TryTransitionAsync(confirmation, cancellationToken))
+            {
+                return new AiAdminConfirmationResult(
+                    false,
+                    confirmation.Status,
+                    null,
+                    "This confirmation has already been decided.");
+            }
+
             await AuditDecisionAsync(caller, conversationId, toolCallId, confirmation.Operation, confirmation.ModuleId,
                 "expired", "proposal expired", AuditAction.AdminOperationDenied, cancellationToken);
             return new AiAdminConfirmationResult(false, "expired", null, "This confirmation has expired.");
+        }
+
+        // Claim the proposal before executing it. Status is a concurrency token, so this save
+        // only succeeds while the row is still pending: concurrent confirms (double-click,
+        // retry, two tabs) and a concurrent decline lose the race and never execute twice.
+        confirmation.Status = AdminOperationConfirmationStatus.Running;
+        confirmation.DecidedByUserId = caller.UserId;
+        confirmation.DecidedAt = now;
+        if (!await TryTransitionAsync(confirmation, cancellationToken))
+        {
+            return new AiAdminConfirmationResult(
+                false,
+                confirmation.Status,
+                null,
+                "This confirmation has already been decided.");
         }
 
         var request = new DncAdminOperationRequest(
@@ -202,6 +284,16 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
         }
         catch (OperationCanceledException)
         {
+            // The caller went away while the operation was in flight. It may or may not have
+            // run, so leave the proposal in a terminal state that can never be claimed again.
+            confirmation.Status = AdminOperationConfirmationStatus.Confirmed;
+            confirmation.DecidedAt = _timeProvider.GetUtcNow().UtcDateTime;
+            confirmation.OutcomeStatus = "Cancelled";
+            confirmation.OutcomeError = "The request was cancelled before the outcome was known.";
+            await PersistOutcomeAsync(
+                conversationId,
+                toolCallId,
+                "The administration operation was interrupted; its outcome is unknown.");
             throw;
         }
         catch (Exception ex)
@@ -223,14 +315,12 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
         confirmation.OutcomeStatus = operationResult.Status;
         confirmation.OutcomeError = operationResult.Succeeded ? null : operationResult.ErrorMessage;
 
-        await UpdateToolResultMessageAsync(
+        await PersistOutcomeAsync(
             conversationId,
             toolCallId,
             operationResult.Succeeded
                 ? operationResult.Output ?? "The administration operation completed."
-                : operationResult.ErrorMessage ?? "The administration operation failed.",
-            cancellationToken);
-        await _db.SaveChangesAsync(cancellationToken);
+                : operationResult.ErrorMessage ?? "The administration operation failed.");
 
         await AuditDecisionAsync(
             caller,
@@ -300,17 +390,62 @@ public sealed class AiAdminConfirmationService : IAiAdminConfirmationService
         confirmation.DecidedAt = now;
         confirmation.OutcomeStatus = "Declined";
 
-        await UpdateToolResultMessageAsync(
+        if (!await TryTransitionAsync(confirmation, cancellationToken))
+        {
+            return new AiAdminConfirmationResult(
+                false,
+                confirmation.Status,
+                null,
+                "This confirmation has already been decided.");
+        }
+
+        await PersistOutcomeAsync(
             conversationId,
             toolCallId,
-            "The user declined this administration operation. Nothing was executed.",
-            cancellationToken);
-        await _db.SaveChangesAsync(cancellationToken);
+            "The user declined this administration operation. Nothing was executed.");
 
         await AuditDecisionAsync(caller, conversationId, toolCallId, confirmation.Operation, confirmation.ModuleId,
             "declined", null, AuditAction.AdminOperationDenied, cancellationToken);
 
         return new AiAdminConfirmationResult(true, "declined", null, null);
+    }
+
+    /// <summary>
+    /// Saves a status transition guarded by the <c>Status</c> concurrency token. Returns
+    /// <see langword="false"/> and reloads the row when another decision won the race.
+    /// </summary>
+    private async Task<bool> TryTransitionAsync(
+        AdminOperationConfirmation confirmation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await _db.Entry(confirmation).ReloadAsync(cancellationToken);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Records the terminal outcome and the tool-result text. Runs with
+    /// <see cref="CancellationToken.None"/> so a client disconnect cannot leave the claimed
+    /// proposal without an outcome.
+    /// </summary>
+    private async Task PersistOutcomeAsync(
+        Guid conversationId,
+        string toolCallId,
+        string toolResultContent)
+    {
+        await UpdateToolResultMessageAsync(
+            conversationId,
+            toolCallId,
+            toolResultContent,
+            CancellationToken.None);
+        await _db.SaveChangesAsync(CancellationToken.None);
     }
 
     private async Task UpdateToolResultMessageAsync(

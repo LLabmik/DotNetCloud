@@ -140,6 +140,31 @@ public class AiToolExecutorTests
     }
 
     [TestMethod]
+    public async Task ExecuteAsync_EmojiAtTruncationBoundary_TerminatesWithoutSplittingSurrogate()
+    {
+        var tool = new FakeAiTool
+        {
+            Definition = new LlmToolDefinition { Name = "files.read" },
+            Handler = (_, _, _) => Task.FromResult(new AiToolResult
+            {
+                Content = new string('a', 40) + "😀" + new string('b', 5_000),
+                StartOffset = 0,
+                ContinueOffset = 5_042,
+                ContinueParameter = "offset"
+            })
+        };
+        var executor = CreateExecutor(tool);
+
+        var result = await executor.ExecuteAsync(
+            new LlmToolCall { Id = "call-1", Name = "files.read", ArgumentsJson = "{}" },
+            _context);
+
+        Assert.IsTrue(result.Truncated);
+        Assert.IsTrue(AiTokenEstimator.EstimateTokens(result.Content) <= 200);
+        Assert.IsFalse(HasUnpairedSurrogate(result.Content));
+    }
+
+    [TestMethod]
     public async Task ExecuteAsync_SmallResult_IsNotTruncated()
     {
         var tool = new FakeAiTool
@@ -257,6 +282,28 @@ public class AiToolExecutorTests
             _context);
 
         Assert.IsTrue(result.IsError);
+    }
+
+    private static bool HasUnpairedSurrogate(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                {
+                    return true;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(value[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private AiToolExecutor CreateExecutor(params IAiTool[] tools)

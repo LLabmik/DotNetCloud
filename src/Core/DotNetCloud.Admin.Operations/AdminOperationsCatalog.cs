@@ -9,8 +9,9 @@ namespace DotNetCloud.Admin.Operations;
 /// </summary>
 public static class AdminOperationsCatalog
 {
+    // \A...\z (not ^...$): '$' also matches before a trailing newline.
     private static readonly Regex ModuleIdPattern = new(
-        "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$",
+        @"\A[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\z",
         RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(100));
 

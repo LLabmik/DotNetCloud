@@ -201,12 +201,13 @@ public sealed class AiToolExecutor : IAiToolExecutor
         while (low <= high)
         {
             var mid = low + ((high - low) / 2);
-            if (mid > 0 && mid < content.Length && char.IsLowSurrogate(content[mid]))
+            var cut = mid;
+            if (cut > 0 && cut < content.Length && char.IsLowSurrogate(content[cut]))
             {
-                mid--;
+                cut--;
             }
 
-            var prefix = content[..mid].TrimEnd();
+            var prefix = content[..cut].TrimEnd();
             var prefixTokens = AiTokenEstimator.EstimateTokens(prefix);
             var remaining = Math.Max(1, originalTokens - prefixTokens);
             var suffix = BuildTruncationSuffix(result, remaining, prefix.Length);
@@ -242,19 +243,24 @@ public sealed class AiToolExecutor : IAiToolExecutor
         int remainingTokens,
         int keptChars)
     {
+        // Close any wrapper (for example the untrusted-document envelope) before the notice so
+        // the model never sees a malformed document.
+        var close = result.WrapperSuffix;
         if (result.ContinueOffset is { } continueOffset)
         {
+            // Wrapper framing is not payload: only the payload characters advance the offset.
+            var consumed = Math.Max(0, keptChars - result.WrapperPrefixChars);
             var nextOffset = result.StartOffset is { } startOffset
-                ? startOffset + keptChars
+                ? startOffset + consumed
                 : continueOffset;
             return string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"\n\n… truncated, {remainingTokens} tokens remaining; call again with {result.ContinueParameter}={nextOffset}.");
+                $"{close}\n\n… truncated, {remainingTokens} tokens remaining; call again with {result.ContinueParameter}={nextOffset}.");
         }
 
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"\n\n… truncated, {remainingTokens} tokens remaining; narrow the request.");
+            $"{close}\n\n… truncated, {remainingTokens} tokens remaining; narrow the request.");
     }
 
     private static AiToolExecutionResult CreateError(LlmToolCall call, string message)

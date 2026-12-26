@@ -1467,12 +1467,7 @@ internal static class ModuleCommands
     /// Reverse-DNS module id: at least one dot, lowercase alphanumerics and hyphens per segment.
     /// </summary>
     private static bool IsValidModuleId(string moduleId) =>
-        ModuleIdPattern.IsMatch(moduleId);
-
-    private static readonly System.Text.RegularExpressions.Regex ModuleIdPattern = new(
-        "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(100));
+        AdminOperationsCatalog.IsValidModuleId(moduleId);
 
     private sealed record ModuleManifestInfo(
         string? Id,

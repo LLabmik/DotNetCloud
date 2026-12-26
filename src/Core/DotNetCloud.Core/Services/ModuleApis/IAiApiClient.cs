@@ -32,17 +32,17 @@ public interface IAiApiClient
     /// <summary>Sends a message and streams the response.</summary>
     IAsyncEnumerable<MessageChunkDto> SendMessageStreamingAsync(Guid userId, Guid conversationId, string message, CancellationToken ct = default);
 
-    /// <summary>Checks whether the configured Ollama backend is healthy.</summary>
-    Task<bool> IsOllamaHealthyAsync(CancellationToken ct = default);
+    /// <summary>Checks whether the configured Ollama backend is healthy on behalf of a user.</summary>
+    Task<bool> IsOllamaHealthyAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Lists available models.</summary>
-    Task<IReadOnlyList<ModelInfoDto>> ListModelsAsync(CancellationToken ct = default);
+    /// <summary>Lists available models on behalf of a user.</summary>
+    Task<IReadOnlyList<ModelInfoDto>> ListModelsAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Gets AI settings.</summary>
-    Task<SettingsDto?> GetSettingsAsync(CancellationToken ct = default);
+    /// <summary>Gets AI settings on behalf of a user.</summary>
+    Task<SettingsDto?> GetSettingsAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Updates AI settings.</summary>
-    Task<SettingsDto?> UpdateSettingsAsync(SettingsDto dto, CancellationToken ct = default);
+    /// <summary>Updates AI settings on behalf of a user.</summary>
+    Task<SettingsDto?> UpdateSettingsAsync(Guid userId, SettingsDto dto, CancellationToken ct = default);
 }
 
 /// <summary>Conversation DTO with messages.</summary>

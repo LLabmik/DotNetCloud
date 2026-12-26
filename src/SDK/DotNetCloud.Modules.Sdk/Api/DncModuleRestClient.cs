@@ -445,29 +445,28 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
 
-        using var message = new HttpRequestMessage(
-            HttpMethod.Patch,
-            $"files/module-files/{Uri.EscapeDataString(nodeId)}")
+        try
         {
-            Content = JsonContent.Create(
-                new
-                {
-                    fileName,
-                    mimeType = contentType,
-                    externalId,
-                },
-                options: Json),
-        };
+            using var response = await SendAsync(
+                HttpMethod.Patch,
+                $"files/module-files/{Uri.EscapeDataString(nodeId)}",
+                JsonContent.Create(
+                    new
+                    {
+                        fileName,
+                        mimeType = contentType,
+                        externalId,
+                    },
+                    options: Json),
+                cancellationToken);
 
-        using var response = await _http.SendAsync(message, cancellationToken);
-
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            var result = await ReadAsync<FolderDto>(response, cancellationToken);
+            return result.Node is null ? null : ToFileNode(result.Node);
+        }
+        catch (DncModuleApiException ex) when (ex.StatusCode == (int)System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
-
-        var result = await ReadAsync<FolderDto>(response, cancellationToken);
-        return result.Node is null ? null : ToFileNode(result.Node);
     }
 
     /// <inheritdoc />
@@ -789,9 +788,12 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
 
-        if (_userAssertion is not null)
+        // Prefer an explicitly captured assertion; otherwise attach the ambient one so a client
+        // created from the environment (CreateFromEnvironment) still carries the acting user.
+        var assertion = _userAssertion ?? ModuleUserAssertionContext.Current;
+        if (!string.IsNullOrEmpty(assertion))
         {
-            request.Headers.TryAddWithoutValidation(ModuleIdentityMetadata.UserAssertionHeader, _userAssertion);
+            request.Headers.TryAddWithoutValidation(ModuleIdentityMetadata.UserAssertionHeader, assertion);
         }
 
         var response = await _http.SendAsync(request, cancellationToken);

@@ -224,9 +224,17 @@ public sealed class AiChatService : IAiChatService
             }
         }
 
+        var modeChanged = !string.Equals(conversation.Mode, normalized, StringComparison.Ordinal);
         conversation.Mode = normalized;
         conversation.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (modeChanged)
+        {
+            // Pending proposals belong to the old mode; a mode switch invalidates them so they
+            // cannot be confirmed afterwards.
+            await ExpirePendingAdminConfirmationsAsync(conversationId, cancellationToken);
+        }
 
         await _auditLogger.LogAsync(new AuditEntry
         {
@@ -239,6 +247,39 @@ public sealed class AiChatService : IAiChatService
         }, cancellationToken);
 
         return AiConversationModeOutcome.Updated;
+    }
+
+    private async Task ExpirePendingAdminConfirmationsAsync(
+        Guid conversationId,
+        CancellationToken cancellationToken)
+    {
+        var pending = await _db.AdminOperationConfirmations
+            .Where(c => c.ConversationId == conversationId
+                        && c.Status == AdminOperationConfirmationStatus.Pending)
+            .ToListAsync(cancellationToken);
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var confirmation in pending)
+        {
+            confirmation.Status = AdminOperationConfirmationStatus.Expired;
+            confirmation.DecidedAt = now;
+            confirmation.OutcomeStatus = "ModeChanged";
+        }
+
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A concurrent confirm/decline already transitioned a row; the mode check in
+            // ConfirmAsync is the authoritative gate, so a lost expiry race is harmless.
+            _db.ChangeTracker.Clear();
+        }
     }
 
     /// <inheritdoc />
@@ -279,105 +320,155 @@ public sealed class AiChatService : IAiChatService
             CreatedAt = NextMessageTimestamp(conversation)
         };
         AddMessage(conversation, userMsg);
+        // Persist the user turn before calling the provider (matching the streaming path), so a
+        // failure or disconnect cannot leave the question unrecorded.
+        await _db.SaveChangesAsync(cancellationToken);
 
-        var fit = await _contextManager.EnsureFitsAsync(
-            conversation, userMsg, AiContextCallSite.ChatTurn, cancellationToken);
-        var decision = fit.Decision;
         var roles = await ResolveRolesAsync(cancellationToken);
         var toolContext = CreateToolContext(caller, conversation, roles);
+        var toolSchemaTokens = GetToolSchemaTokens(toolContext);
+        var fit = await _contextManager.EnsureFitsAsync(
+            conversation, userMsg, AiContextCallSite.ChatTurn, toolSchemaTokens, cancellationToken);
+        var decision = fit.Decision;
         var requiredScopes = new HashSet<string>(StringComparer.Ordinal);
-        AiToolExecutionResult? adminConfirmation = null;
+        var adminConfirmations = new List<AiToolExecutionResult>();
+        var assistantPersisted = false;
+        var partialContent = string.Empty;
 
-        LlmResponse response;
-        ConversationMessage assistantMsg;
-        for (var round = 0; ; round++)
+        try
         {
-            var completion = await CompleteNonStreamingRoundAsync(
-                conversation, toolContext, decision, cancellationToken);
-            response = completion.Response;
-            decision = completion.Decision;
-
-            if (response.PromptEvalCount.HasValue)
-                conversation.ContextTokens = response.PromptEvalCount;
-
-            var toolCalls = response.Message.ToolCalls ?? [];
-            if (toolCalls.Count > 0 && round < AiToolDefaults.MaxToolRounds)
+            LlmResponse response;
+            ConversationMessage assistantMsg;
+            for (var round = 0; ; round++)
             {
-                AddToolCallMessage(conversation, response, toolCalls);
-                await _db.SaveChangesAsync(cancellationToken);
+                var completion = await CompleteNonStreamingRoundAsync(
+                    conversation, toolContext, decision, cancellationToken);
+                response = completion.Response;
+                decision = completion.Decision;
+                partialContent = response.Message.Content ?? string.Empty;
 
-                var toolBatch = await ExecuteToolCallsAsync(
-                    conversation, toolContext, toolCalls, cancellationToken);
-                foreach (var scope in toolBatch.RequiredScopes)
+                if (response.PromptEvalCount.HasValue)
+                    conversation.ContextTokens = response.PromptEvalCount;
+
+                var toolCalls = response.Message.ToolCalls ?? [];
+                if (toolCalls.Count > 0 && round < AiToolDefaults.MaxToolRounds)
                 {
-                    requiredScopes.Add(scope);
+                    AddToolCallMessage(conversation, response, toolCalls);
+                    await _db.SaveChangesAsync(cancellationToken);
+
+                    var toolBatch = await ExecuteToolCallsAsync(
+                        conversation, toolContext, toolCalls, cancellationToken);
+                    foreach (var scope in toolBatch.RequiredScopes)
+                    {
+                        requiredScopes.Add(scope);
+                    }
+
+                    adminConfirmations.AddRange(toolBatch.AdminConfirmations);
+
+                    var nextFit = await _contextManager.EnsureFitsAsync(
+                        conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, toolSchemaTokens, cancellationToken);
+                    decision = nextFit.Decision;
+                    continue;
                 }
 
-                if (toolBatch.AdminConfirmations.Count > 0)
+                var content = response.Message.Content;
+                if (toolCalls.Count > 0)
                 {
-                    adminConfirmation = toolBatch.AdminConfirmations[^1];
+                    content = AppendToolRoundLimitNotice(content);
+                    response = response with
+                    {
+                        Message = new LlmMessage("assistant", content) { ToolCalls = toolCalls }
+                    };
+                    // The calls were never executed, so the persisted assistant message must not
+                    // carry tool_calls without matching tool results.
+                    toolCalls = [];
+                }
+                else if (string.Equals(response.DoneReason, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Output truncated by num_predict (not a prompt overflow): keep the answer and say so.
+                    content = AppendNotice(content, OutputTokenLimitNotice);
+                    response = response with
+                    {
+                        Message = new LlmMessage("assistant", content) { ToolCalls = toolCalls }
+                    };
                 }
 
-                var nextFit = await _contextManager.EnsureFitsAsync(
-                    conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, cancellationToken);
-                decision = nextFit.Decision;
-                continue;
+                content ??= string.Empty;
+                partialContent = content;
+                assistantMsg = new ConversationMessage
+                {
+                    Id = Guid.CreateVersion7(),
+                    ConversationId = conversationId,
+                    Role = "assistant",
+                    Content = content,
+                    ToolCallsJson = toolCalls.Count > 0 ? SerializeToolCalls(toolCalls) : null,
+                    TokenCount = response.EvalCount,
+                    PromptTokens = response.PromptEvalCount,
+                    CreatedAt = NextMessageTimestamp(conversation)
+                };
+                AddMessage(conversation, assistantMsg);
+                assistantPersisted = true;
+                break;
             }
 
-            var content = response.Message.Content;
-            if (toolCalls.Count > 0)
+            // Auto-title from first user message if still default
+            UpdateTitleFromFirstMessage(conversation, userMessage);
+
+            // Update conversation timestamp
+            conversation.UpdatedAt = DateTime.UtcNow;
+
+            await _db.SaveChangesAsync(CancellationToken.None);
+
+            _logger.LogInformation(
+                "Chat completion for conversation {ConversationId}: {PromptTokens} prompt tokens, {EvalTokens} eval tokens",
+                conversationId, response.PromptEvalCount, response.EvalCount);
+            _logger.LogInformation(
+                "AI model call for conversation {ConversationId}: projected={ProjectedTokens} actual={PromptTokens} decision={Decision}",
+                conversationId, fit.ProjectedTokens, response.PromptEvalCount, decision);
+
+            await NotifyTurnCompletedSafelyAsync(conversation, userMsg, assistantMsg, cancellationToken);
+
+            if (adminConfirmations.Count > 0)
             {
-                content = AppendToolRoundLimitNotice(content);
-                response = response with
+                var last = adminConfirmations[^1];
+                return response with
                 {
-                    Message = new LlmMessage("assistant", content) { ToolCalls = toolCalls }
+                    RequiredScopes = requiredScopes.ToList(),
+                    AdminConfirmationRequired = true,
+                    AdminConfirmationId = last.AdminConfirmationId,
+                    AdminOperation = last.AdminOperation,
+                    AdminOperationSummary = last.AdminOperationSummary,
+                    AdminConfirmations = adminConfirmations
+                        .Select(c => new LlmAdminConfirmation(
+                            c.AdminConfirmationId,
+                            c.AdminOperation,
+                            c.AdminOperationSummary))
+                        .ToList()
                 };
             }
 
-            assistantMsg = new ConversationMessage
-            {
-                Id = Guid.CreateVersion7(),
-                ConversationId = conversationId,
-                Role = "assistant",
-                Content = content,
-                ToolCallsJson = toolCalls.Count > 0 ? SerializeToolCalls(toolCalls) : null,
-                TokenCount = response.EvalCount,
-                PromptTokens = response.PromptEvalCount,
-                CreatedAt = NextMessageTimestamp(conversation)
-            };
-            AddMessage(conversation, assistantMsg);
-            break;
-        }
-
-        // Auto-title from first user message if still default
-        UpdateTitleFromFirstMessage(conversation, userMessage);
-
-        // Update conversation timestamp
-        conversation.UpdatedAt = DateTime.UtcNow;
-
-        await _db.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Chat completion for conversation {ConversationId}: {PromptTokens} prompt tokens, {EvalTokens} eval tokens",
-            conversationId, response.PromptEvalCount, response.EvalCount);
-        _logger.LogInformation(
-            "AI model call for conversation {ConversationId}: projected={ProjectedTokens} actual={PromptTokens} decision={Decision}",
-            conversationId, fit.ProjectedTokens, response.PromptEvalCount, decision);
-
-        await NotifyTurnCompletedSafelyAsync(conversation, userMsg, assistantMsg, cancellationToken);
-
-        return adminConfirmation is not null
-            ? response with
-            {
-                RequiredScopes = requiredScopes.ToList(),
-                AdminConfirmationRequired = true,
-                AdminConfirmationId = adminConfirmation.AdminConfirmationId,
-                AdminOperation = adminConfirmation.AdminOperation,
-                AdminOperationSummary = adminConfirmation.AdminOperationSummary
-            }
-            : requiredScopes.Count > 0
+            return requiredScopes.Count > 0
                 ? response with { RequiredScopes = requiredScopes.ToList() }
                 : response;
+        }
+        finally
+        {
+            // Persist the partial turn even when the provider failed or the client disconnected.
+            if (!assistantPersisted)
+            {
+                AddMessage(conversation, new ConversationMessage
+                {
+                    Id = Guid.CreateVersion7(),
+                    ConversationId = conversationId,
+                    Role = "assistant",
+                    Content = partialContent,
+                    TokenCount = AiTokenEstimator.EstimateTokens(partialContent),
+                    CreatedAt = NextMessageTimestamp(conversation)
+                });
+                conversation.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync(CancellationToken.None);
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -403,8 +494,11 @@ public sealed class AiChatService : IAiChatService
         AddMessage(conversation, userMsg);
         await _db.SaveChangesAsync(cancellationToken);
 
+        var roles = await ResolveRolesAsync(cancellationToken);
+        var toolContext = CreateToolContext(caller, conversation, roles);
+        var toolSchemaTokens = GetToolSchemaTokens(toolContext);
         var fit = await _contextManager.EnsureFitsAsync(
-            conversation, userMsg, AiContextCallSite.ChatTurn, cancellationToken);
+            conversation, userMsg, AiContextCallSite.ChatTurn, toolSchemaTokens, cancellationToken);
         var contextBefore = await _contextManager.GetUsageAsync(conversation, cancellationToken);
         yield return BuildContextChunk(conversation.Model, contextBefore);
         if (fit.Decision == AiContextDecision.Compact
@@ -420,8 +514,6 @@ public sealed class AiChatService : IAiChatService
             };
         }
 
-        var roles = await ResolveRolesAsync(cancellationToken);
-        var toolContext = CreateToolContext(caller, conversation, roles);
         var decision = fit.Decision;
         var activeContent = new StringBuilder();
         var activeToolCalls = new List<LlmToolCall>();
@@ -450,23 +542,70 @@ public sealed class AiChatService : IAiChatService
                 var reader = entry.Reader;
                 var startedGenerating = false;
                 LlmResponseChunk? finalChunk = null;
+                var contextLimitRetried = false;
+                var contextLimitExhausted = false;
+                var pollDelay = Task.Delay(500, cancellationToken);
 
                 // Interleave live queue-position updates while waiting for the turn, then
                 // forward the streamed content once generation begins.
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     var readTask = reader.WaitToReadAsync(cancellationToken).AsTask();
-                    var delayTask = Task.Delay(500, cancellationToken);
-                    var completed = await Task.WhenAny(readTask, delayTask);
+                    var completed = await Task.WhenAny(readTask, pollDelay);
+                    pollDelay = Task.Delay(500, cancellationToken);
 
                     if (completed == readTask)
                     {
-                        // Channel completed with no more data — done.
-                        if (!await readTask)
+                        bool hasMore;
+                        try
                         {
-                            // Surface any error that terminated generation instead of silently
-                            // ending the stream (the queue worker completes the channel with it).
-                            await reader.Completion;
+                            hasMore = await readTask;
+                            if (!hasMore)
+                            {
+                                // Surface any error that terminated generation instead of silently
+                                // ending the stream (the queue worker completes the channel with it).
+                                await reader.Completion;
+                            }
+                        }
+                        catch (AiContextLimitException ex) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            _logger.LogWarning(
+                                ex,
+                                "Provider reported a context-limit error while streaming conversation {ConversationId}",
+                                conversationId);
+
+                            if (activeContent.Length == 0 && !contextLimitRetried)
+                            {
+                                // Nothing reached the client yet: hard-drop the oldest history and
+                                // retry the round once with a rebuilt request.
+                                contextLimitRetried = true;
+                                var recovery = await _contextManager.RecoverFromProviderErrorAsync(
+                                    conversation, cancellationToken);
+                                decision = recovery.Decision;
+                                llmRequest = await BuildLlmRequestAsync(conversation, toolContext, cancellationToken);
+                                entry = _queue.EnqueueStreaming(
+                                    ct => _ollamaClient.ChatStreamingAsync(llmRequest, ct),
+                                    cancellationToken);
+                                reader = entry.Reader;
+                                startedGenerating = false;
+                                finalChunk = null;
+                                activeContent.Clear();
+                                activeToolCalls.Clear();
+                                activeEvalCount = null;
+                                activePromptEvalCount = null;
+                                continue;
+                            }
+
+                            // Content is already on the client (or the retry also overflowed):
+                            // reclaim the context so the next turn fits, and finish this answer
+                            // with a truncation notice instead of replaying it.
+                            await _contextManager.RecoverFromProviderErrorAsync(conversation, cancellationToken);
+                            contextLimitExhausted = true;
+                            break;
+                        }
+
+                        if (!hasMore)
+                        {
                             break;
                         }
 
@@ -573,7 +712,7 @@ public sealed class AiChatService : IAiChatService
                     }
 
                     var nextFit = await _contextManager.EnsureFitsAsync(
-                        conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, cancellationToken);
+                        conversation, toolBatch.LastResultMessage, AiContextCallSite.AgentLoopIteration, toolSchemaTokens, cancellationToken);
                     decision = nextFit.Decision;
                     if (decision == AiContextDecision.Compact)
                     {
@@ -591,9 +730,24 @@ public sealed class AiChatService : IAiChatService
 
                 var finalContent = activeContent.ToString();
                 var hitToolLimit = activeToolCalls.Count > 0;
+                var notice = string.Empty;
                 if (hitToolLimit)
                 {
-                    finalContent = AppendToolRoundLimitNotice(finalContent);
+                    notice = ToolRoundLimitNotice;
+                }
+                else if (contextLimitExhausted)
+                {
+                    notice = ContextLimitNotice;
+                }
+                else if (finalChunk is not null
+                         && string.Equals(finalChunk.DoneReason, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    notice = OutputTokenLimitNotice;
+                }
+
+                if (notice.Length > 0)
+                {
+                    finalContent = AppendNotice(finalContent, notice);
                 }
 
                 var assistantMsg = new ConversationMessage
@@ -602,7 +756,9 @@ public sealed class AiChatService : IAiChatService
                     ConversationId = conversationId,
                     Role = "assistant",
                     Content = finalContent,
-                    ToolCallsJson = hitToolLimit ? SerializeToolCalls(activeToolCalls) : null,
+                    // Calls past the round limit were never executed: persisting them would leave
+                    // an assistant tool_calls message with no matching tool results.
+                    ToolCallsJson = null,
                     TokenCount = activeEvalCount,
                     PromptTokens = activePromptEvalCount,
                     CreatedAt = NextMessageTimestamp(conversation)
@@ -611,7 +767,7 @@ public sealed class AiChatService : IAiChatService
                 lastAssistantMsg = assistantMsg;
                 currentRoundPersisted = true;
 
-                if (finalChunk is not null && !hitToolLimit)
+                if (finalChunk is not null && notice.Length == 0)
                 {
                     yield return finalChunk;
                 }
@@ -620,7 +776,9 @@ public sealed class AiChatService : IAiChatService
                     yield return new LlmResponseChunk
                     {
                         Model = llmRequest.Model,
-                        Content = hitToolLimit ? finalContent : string.Empty,
+                        // The answer text was already streamed chunk by chunk: send only the
+                        // trailing notice so the client does not concatenate the answer twice.
+                        Content = notice,
                         Done = true,
                         EvalCount = activeEvalCount,
                         PromptEvalCount = activePromptEvalCount,
@@ -794,6 +952,11 @@ public sealed class AiChatService : IAiChatService
 
         selected.Reverse();
 
+        // Trimming by budget can cut between an assistant tool-call message and its tool results.
+        // Providers reject a tool result without its matching call (and vice versa), so drop
+        // whichever half ended up orphaned.
+        selected = TrimOrphanToolMessages(selected);
+
         var maxTokens = await _settingsProvider.GetMaxTokensAsync(cancellationToken);
 
         return new LlmRequest
@@ -805,6 +968,45 @@ public sealed class AiChatService : IAiChatService
             Think = false,
             Tools = toolDefinitions.Count > 0 ? toolDefinitions : null
         };
+    }
+
+    private static List<LlmMessage> TrimOrphanToolMessages(List<LlmMessage> messages)
+    {
+        var kept = new List<LlmMessage>(messages.Count);
+        HashSet<string>? pendingToolCallIds = null;
+
+        foreach (var message in messages)
+        {
+            if (string.Equals(message.Role, "tool", StringComparison.OrdinalIgnoreCase))
+            {
+                if (pendingToolCallIds is null
+                    || message.ToolCallId is null
+                    || !pendingToolCallIds.Contains(message.ToolCallId))
+                {
+                    // Orphan tool result: its assistant tool-call message was trimmed away.
+                    continue;
+                }
+
+                kept.Add(message);
+                continue;
+            }
+
+            pendingToolCallIds = string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
+                                   && message.ToolCalls is { Count: > 0 }
+                ? new HashSet<string>(message.ToolCalls.Select(call => call.Id), StringComparer.Ordinal)
+                : null;
+            kept.Add(message);
+        }
+
+        // A trailing assistant tool-call message without results is equally invalid.
+        while (kept.Count > 0
+               && string.Equals(kept[^1].Role, "assistant", StringComparison.OrdinalIgnoreCase)
+               && kept[^1].ToolCalls is { Count: > 0 })
+        {
+            kept.RemoveAt(kept.Count - 1);
+        }
+
+        return kept;
     }
 
     private async Task<(LlmResponse Response, AiContextDecision Decision)> CompleteNonStreamingRoundAsync(
@@ -865,10 +1067,25 @@ public sealed class AiChatService : IAiChatService
         ConversationMessage? lastResultMessage = null;
         var requiredScopes = new HashSet<string>(StringComparer.Ordinal);
         var adminConfirmations = new List<AiToolExecutionResult>();
-        foreach (var call in toolCalls)
+        for (var callIndex = 0; callIndex < toolCalls.Count; callIndex++)
         {
+            var call = toolCalls[callIndex];
             AiToolExecutionResult result;
-            if (_toolExecutor is null)
+            if (callIndex >= AiToolDefaults.MaxToolCallsPerRound)
+            {
+                var limitMessage =
+                    $"Too many tool calls in one assistant message (limit {AiToolDefaults.MaxToolCallsPerRound}); this call was not executed.";
+                result = new AiToolExecutionResult
+                {
+                    CallId = call.Id,
+                    ToolName = call.Name,
+                    Content = limitMessage,
+                    IsError = true,
+                    Truncated = false,
+                    OriginalTokens = AiTokenEstimator.EstimateTokens(limitMessage)
+                };
+            }
+            else if (_toolExecutor is null)
             {
                 result = new AiToolExecutionResult
                 {
@@ -926,11 +1143,20 @@ public sealed class AiChatService : IAiChatService
         IReadOnlyList<string> RequiredScopes,
         IReadOnlyList<AiToolExecutionResult> AdminConfirmations);
 
+    private static readonly string ToolRoundLimitNotice =
+        $"(Stopped after {AiToolDefaults.MaxToolRounds} tool rounds.)";
+
+    private const string OutputTokenLimitNotice =
+        "(The reply reached the output token limit and was cut short.)";
+
+    private const string ContextLimitNotice =
+        "(The reply was interrupted because the context window was full; older history was dropped for the next turn.)";
+
+    private static string AppendNotice(string? content, string notice)
+        => string.IsNullOrWhiteSpace(content) ? notice : content + "\n\n" + notice;
+
     private static string AppendToolRoundLimitNotice(string? content)
-    {
-        var notice = $"(Stopped after {AiToolDefaults.MaxToolRounds} tool rounds.)";
-        return string.IsNullOrWhiteSpace(content) ? notice : content + "\n\n" + notice;
-    }
+        => AppendNotice(content, ToolRoundLimitNotice);
 
     private AiToolExecutionContext CreateToolContext(
         CallerContext caller,
@@ -1010,6 +1236,21 @@ public sealed class AiChatService : IAiChatService
         => AiTokenEstimator.EstimateTokens(message.Content)
             + AiTokenEstimator.EstimateTokens(message.ToolCallsJson)
             + AiTokenEstimator.EstimateTokens(message.ToolName);
+
+    /// <summary>
+    /// Estimated tokens the tool schemas add to every prompt in this turn, so the context
+    /// projection accounts for them instead of under-counting.
+    /// </summary>
+    private int GetToolSchemaTokens(AiToolExecutionContext? toolContext)
+    {
+        if (toolContext is null || _toolExecutor is null)
+        {
+            return 0;
+        }
+
+        var definitions = _toolExecutor.GetToolDefinitions(toolContext) ?? [];
+        return definitions.Sum(EstimateToolDefinitionTokens);
+    }
 
     private static int EstimateToolDefinitionTokens(LlmToolDefinition definition)
         => AiTokenEstimator.EstimateTokens(

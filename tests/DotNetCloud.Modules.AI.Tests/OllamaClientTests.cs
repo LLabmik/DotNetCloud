@@ -33,6 +33,8 @@ public class OllamaClientTests
         var settingsProvider = new Mock<IAiSettingsProvider>();
         settingsProvider.Setup(s => s.GetApiBaseUrlAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync("http://localhost:11434/");
+        settingsProvider.Setup(s => s.GetContextWindowTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(65_536);
 
         _client = new OllamaClient(_httpClient, settingsProvider.Object, NullLogger<OllamaClient>.Instance);
     }
@@ -283,14 +285,16 @@ public class OllamaClientTests
     }
 
     [TestMethod]
-    public async Task ChatAsync_DoneReasonLength_ThrowsAiContextLimitException()
+    public async Task ChatAsync_DoneReasonLengthAtContextWindow_ThrowsAiContextLimitException()
     {
         var responseJson = JsonSerializer.Serialize(new
         {
             model = "gpt-4o",
             message = new { role = "assistant", content = "partial" },
             done = true,
-            done_reason = "length"
+            done_reason = "length",
+            prompt_eval_count = 65_000,
+            eval_count = 600
         });
         SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
 
@@ -302,6 +306,32 @@ public class OllamaClientTests
 
         await Assert.ThrowsExactlyAsync<DotNetCloud.Modules.AI.Services.AiContextLimitException>(
             () => _client.ChatAsync(request));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_DoneReasonLengthOutputCap_ReturnsTruncatedResponse()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new { role = "assistant", content = "partial" },
+            done = true,
+            done_reason = "length",
+            prompt_eval_count = 1_000,
+            eval_count = 4_096
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        };
+
+        var response = await _client.ChatAsync(request);
+
+        Assert.AreEqual("length", response.DoneReason);
+        Assert.AreEqual("partial", response.Message.Content);
     }
 
     [TestMethod]

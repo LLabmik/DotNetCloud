@@ -381,14 +381,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
             });
         }
 
+        // Settings live in the core's module-settings plane (encrypted at rest); this module has
+        // no writable store for them, so reporting success without saving would mislead callers.
         return Task.FromResult(new SettingsResponse
         {
-            Success = true,
-            Provider = request.Provider,
-            ApiBaseUrl = request.ApiBaseUrl,
-            DefaultModel = request.DefaultModel,
-            MaxTokens = request.MaxTokens,
-            RequestTimeoutSeconds = request.RequestTimeoutSeconds
+            Success = false,
+            ErrorMessage =
+                "AI settings are managed by the core module settings API and cannot be updated through this endpoint."
         });
     }
 

@@ -170,7 +170,7 @@ internal static class AiFileText
             var read = await reader.ReadAsync(buffer.AsMemory(0, toRead), cancellationToken);
             if (read == 0)
             {
-                return new AiTextRange(string.Empty, HasMore: false);
+                return new AiTextRange(string.Empty, HasMore: false, RawLength: 0);
             }
 
             remainingSkip -= read;
@@ -191,11 +191,13 @@ internal static class AiFileText
         }
 
         var hasMore = collected.Length > length;
-        var text = collected.Length > length
+        var raw = collected.Length > length
             ? collected.ToString(0, length)
             : collected.ToString();
 
-        return new AiTextRange(StripControlCharacters(text), hasMore);
+        // RawLength counts the characters actually consumed from the file before control-character
+        // stripping; continuation offsets are in raw character positions.
+        return new AiTextRange(StripControlCharacters(raw), hasMore, raw.Length);
     }
 
     /// <summary>
@@ -225,12 +227,21 @@ internal static class AiFileText
     }
 
     /// <summary>
+    /// Builds the opening tag and newline of the untrusted document envelope.
+    /// </summary>
+    public static string BuildUntrustedDocumentHeader(string fileId, string fileName)
+        => $"<document file_id=\"{EscapeAttribute(fileId)}\" name=\"{EscapeAttribute(fileName)}\" untrusted=\"true\">\n";
+
+    /// <summary>The closing tag of the untrusted document envelope.</summary>
+    public const string UntrustedDocumentFooter = "\n</document>";
+
+    /// <summary>
     /// Wraps file content in the untrusted document envelope and neutralizes closing-tag breakouts.
     /// </summary>
     public static string WrapUntrustedDocument(string fileId, string fileName, string excerpt)
     {
         var body = NeutralizeClosingTag(excerpt);
-        return $"<document file_id=\"{EscapeAttribute(fileId)}\" name=\"{EscapeAttribute(fileName)}\" untrusted=\"true\">\n{body}\n</document>";
+        return BuildUntrustedDocumentHeader(fileId, fileName) + body + UntrustedDocumentFooter;
     }
 
     private static async Task<Encoding> DetectEncodingAsync(Stream stream, CancellationToken cancellationToken)
@@ -351,4 +362,4 @@ internal static class AiFileText
 }
 
 /// <summary>A decoded text range and whether more characters follow it.</summary>
-internal sealed record AiTextRange(string Text, bool HasMore);
+internal sealed record AiTextRange(string Text, bool HasMore, int RawLength);
