@@ -69,15 +69,19 @@ public sealed class ProcessSupervisorOptions
             : StatusReconcileInterval;
 
     /// <summary>
-    /// Maximum time to wait for a health check response before considering it failed.
+    /// Maximum time to wait for a health check response before treating the probe as timed out.
+    /// A timed-out probe leaves the process running and does not count toward
+    /// <see cref="UnhealthyThreshold"/>; only an <c>Unhealthy</c> answer or an unreachable host
+    /// does. Health checks that probe slow dependencies must therefore answer inside this budget
+    /// (for example the AI module's Ollama probe is capped below it).
     /// Default: 5 seconds.
     /// </summary>
     public TimeSpan HealthCheckTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Number of consecutive failed health probes (unreachable or reported <c>Unhealthy</c>)
-    /// before restarting a module. A module that reports <c>Degraded</c> is alive and never counts
-    /// toward this threshold.
+    /// before restarting a module. A module that reports <c>Degraded</c> or whose probe times out
+    /// is alive and never counts toward this threshold.
     /// Default: 3.
     /// </summary>
     public int UnhealthyThreshold { get; set; } = 3;
