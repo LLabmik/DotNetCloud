@@ -406,6 +406,7 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md](SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md) | Real-time indexing bridge |
 | [AI_REQUEST_QUEUEING_PLAN.md](AI_REQUEST_QUEUEING_PLAN.md) | AI request queueing |
 | [AI_CONTEXT_AND_ACCESS_PLAN.md](AI_CONTEXT_AND_ACCESS_PLAN.md) | AI context budget/compaction, file access and admin operations |
+| [AI_ACCESS_AND_TOOLS_PLAN.md](AI_ACCESS_AND_TOOLS_PLAN.md) | AI access and tools expansion: file write tools, admin CLI access, user-assertion renewal, document/spreadsheet extraction and content search — proposed |
 
 ### Code quality and testing
 
