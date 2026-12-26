@@ -6,7 +6,7 @@ namespace DotNetCloud.Core.Capabilities;
 /// Records audit log entries for security-sensitive operations across modules.
 /// </summary>
 /// <remarks>
-/// <para><b>Capability tier:</b> Public — automatically granted to all modules.</para>
+/// <para><b>Capability tier:</b> Restricted — requires an administrator grant of the capability.</para>
 /// <para>
 /// Every module uses this capability to log create, update, delete, share, and access
 /// operations. Entries are associated with a <see cref="CallerContext"/> for attribution.
@@ -211,5 +211,17 @@ public enum AuditAction
     /// <summary>
     /// An administrator ran (or attempted to run) a command through the Admin CLI web console.
     /// </summary>
-    AdminCliCommand
+    AdminCliCommand,
+
+    /// <summary>
+    /// An allowlisted administration operation was executed through the
+    /// <see cref="IAdminOperations"/> capability.
+    /// </summary>
+    AdminOperationExecuted,
+
+    /// <summary>
+    /// An administration operation request was refused or denied (unknown operation,
+    /// malformed arguments, missing Administrator role, or missing capability).
+    /// </summary>
+    AdminOperationDenied
 }

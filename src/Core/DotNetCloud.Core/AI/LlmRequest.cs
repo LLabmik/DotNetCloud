@@ -22,4 +22,16 @@ public sealed record LlmRequest
 
     /// <summary>Optional system prompt prepended to the conversation.</summary>
     public string? SystemPrompt { get; init; }
+
+    /// <summary>
+    /// Optional reasoning/thinking toggle. When <see langword="null"/> the provider default is used
+    /// (Ollama requests explicitly disable thinking with <c>think=false</c>).
+    /// </summary>
+    public bool? Think { get; init; }
+
+    /// <summary>
+    /// Tools the model is allowed to call during this request. When <see langword="null"/> or empty,
+    /// no tool schema is sent.
+    /// </summary>
+    public IReadOnlyList<LlmToolDefinition>? Tools { get; init; }
 }

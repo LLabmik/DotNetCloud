@@ -255,6 +255,7 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
         var path = $"files?page={page}&pageSize={pageSize}";
@@ -262,6 +263,11 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         if (!string.IsNullOrEmpty(parentId))
         {
             path += $"&parentId={Uri.EscapeDataString(parentId)}";
+        }
+
+        if (!string.IsNullOrEmpty(scope))
+        {
+            path += $"&scope={Uri.EscapeDataString(scope)}";
         }
 
         using var response = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
@@ -439,29 +445,28 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
 
-        using var message = new HttpRequestMessage(
-            HttpMethod.Patch,
-            $"files/module-files/{Uri.EscapeDataString(nodeId)}")
+        try
         {
-            Content = JsonContent.Create(
-                new
-                {
-                    fileName,
-                    mimeType = contentType,
-                    externalId,
-                },
-                options: Json),
-        };
+            using var response = await SendAsync(
+                HttpMethod.Patch,
+                $"files/module-files/{Uri.EscapeDataString(nodeId)}",
+                JsonContent.Create(
+                    new
+                    {
+                        fileName,
+                        mimeType = contentType,
+                        externalId,
+                    },
+                    options: Json),
+                cancellationToken);
 
-        using var response = await _http.SendAsync(message, cancellationToken);
-
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            var result = await ReadAsync<FolderDto>(response, cancellationToken);
+            return result.Node is null ? null : ToFileNode(result.Node);
+        }
+        catch (DncModuleApiException ex) when (ex.StatusCode == (int)System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
-
-        var result = await ReadAsync<FolderDto>(response, cancellationToken);
-        return result.Node is null ? null : ToFileNode(result.Node);
     }
 
     /// <inheritdoc />
@@ -747,6 +752,34 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         return new DncMediaLibraryOperationResult(result.Success, result.Removed, result.ErrorMessage);
     }
 
+    /// <inheritdoc />
+    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            "admin/operations",
+            JsonContent.Create(new
+            {
+                operation = request.Operation,
+                moduleId = request.ModuleId,
+                lines = request.Lines,
+                level = request.Level,
+                conversationId = request.ConversationId,
+            }, options: Json),
+            cancellationToken);
+
+        var result = await ReadAsync<AdminOperationDto>(response, cancellationToken);
+        return new DncAdminOperationResult(
+            result.Succeeded,
+            result.Status ?? string.Empty,
+            string.IsNullOrEmpty(result.Output) ? null : result.Output,
+            string.IsNullOrEmpty(result.ErrorMessage) ? null : result.ErrorMessage);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         string path,
@@ -755,9 +788,12 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
 
-        if (_userAssertion is not null)
+        // Prefer an explicitly captured assertion; otherwise attach the ambient one so a client
+        // created from the environment (CreateFromEnvironment) still carries the acting user.
+        var assertion = _userAssertion ?? ModuleUserAssertionContext.Current;
+        if (!string.IsNullOrEmpty(assertion))
         {
-            request.Headers.TryAddWithoutValidation(ModuleIdentityMetadata.UserAssertionHeader, _userAssertion);
+            request.Headers.TryAddWithoutValidation(ModuleIdentityMetadata.UserAssertionHeader, assertion);
         }
 
         var response = await _http.SendAsync(request, cancellationToken);
@@ -985,6 +1021,12 @@ public sealed class DncModuleRestClient : IDncModuleApi, IDisposable
         int PercentComplete);
 
     private sealed record MediaOperationDto(bool Success, int Count, int Removed, string? ErrorMessage);
+
+    private sealed record AdminOperationDto(
+        bool Succeeded,
+        string? Status,
+        string? Output,
+        string? ErrorMessage);
 
     private sealed record FileNodeDto(
         string? Id,

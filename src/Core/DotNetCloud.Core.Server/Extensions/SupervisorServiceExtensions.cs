@@ -1,3 +1,4 @@
+using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Store;
@@ -209,6 +210,9 @@ internal static class SupervisorServiceExtensions
         services.AddSingleton<TracingInterceptor>();
         services.AddSingleton<ErrorHandlingInterceptor>();
         services.AddSingleton<LoggingInterceptor>();
+
+        // Register allowlisted administration operations behind the privileged capability.
+        services.AddSingleton<IAdminOperations, Services.CoreAdminOperationsService>();
 
         // Register gRPC services
         services.AddSingleton<CoreCapabilitiesServiceImpl>();

@@ -38,6 +38,7 @@ public class AiChatServiceGetConversationStatsTests
             new Mock<IOllamaClient>().Object,
             _queue,
             settingsMock.Object,
+            Mock.Of<IAiContextManager>(),
             Mock.Of<IAuditLogger>(),
             NullLogger<AiChatService>.Instance);
     }

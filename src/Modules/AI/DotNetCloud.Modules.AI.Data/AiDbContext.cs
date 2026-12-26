@@ -37,6 +37,9 @@ public class AiDbContext : DbContext
     /// <summary>Gets or sets the conversation messages.</summary>
     public DbSet<ConversationMessage> ConversationMessages => Set<ConversationMessage>();
 
+    /// <summary>Gets or sets pending/decided administration-operation confirmations.</summary>
+    public DbSet<AdminOperationConfirmation> AdminOperationConfirmations => Set<AdminOperationConfirmation>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -48,6 +51,7 @@ public class AiDbContext : DbContext
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfiguration(new ConversationConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new AdminOperationConfirmationConfiguration());
 
         SequentialGuidConfigurationExtensions.ApplySequentialGuidDefaults(modelBuilder, _namingStrategy.Provider);
     }

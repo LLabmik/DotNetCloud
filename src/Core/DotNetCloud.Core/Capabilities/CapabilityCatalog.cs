@@ -76,7 +76,12 @@ public static class CapabilityCatalog
     [
         nameof(IUserManager),
         nameof(IBackupProvider),
-        nameof(IAdminSharedFolderCleanup)
+        nameof(IAdminSharedFolderCleanup),
+
+        // Allowlisted DotNetCloud administration (module lifecycle, logs, status).
+        // The capability grant is in addition to the acting user's Administrator role,
+        // which is checked on the core side for every call.
+        nameof(IAdminOperations)
     ];
 
     /// <summary>Interfaces a module may never be granted.</summary>
@@ -136,6 +141,9 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "BroadcastRealtimeEvent")] = nameof(IRealtimeBroadcaster),
         [Rpc(ModuleApiService, "LogAudit")] = nameof(IAuditLogger),
         [Rpc(ModuleApiService, "SubmitSearchIndex")] = nameof(ISearchProvider),
+
+        // Allowlisted administration operations; privileged grant plus per-call admin role.
+        [Rpc(ModuleApiService, "ExecuteAdminOperation")] = nameof(IAdminOperations),
 
         // Files: reading and writing the acting user's files are separate capabilities so a module
         // that only exports can be granted read-only access. Both are brokered to the Files module

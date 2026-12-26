@@ -78,6 +78,59 @@ public sealed class AiApi
     public Task DeleteConversationAsync(Guid conversationId, CancellationToken cancellationToken = default) =>
         _api.SendAsync(HttpMethod.Delete, $"{BasePath}/conversations/{conversationId}", cancellationToken: cancellationToken);
 
+    /// <summary>Requests a manual context compaction for a conversation.</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The queued position, or <see langword="null"/> when the host answered with no body.</returns>
+    public Task<AiCompactionDto?> CompactConversationAsync(Guid conversationId, CancellationToken cancellationToken = default) =>
+        _api.SendAsync<AiCompactionDto>(
+            HttpMethod.Post,
+            $"{BasePath}/conversations/{conversationId}/compact",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Changes a conversation's mode (<c>chat</c> or <c>admin</c>).</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="mode">The requested mode.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The accepted mode.</returns>
+    public Task<AiConversationModeDto?> SetConversationModeAsync(
+        Guid conversationId,
+        string mode,
+        CancellationToken cancellationToken = default) =>
+        _api.SendContentAsync<AiConversationModeDto>(
+            HttpMethod.Patch,
+            $"{BasePath}/conversations/{conversationId}/mode",
+            JsonContent.Create(new { mode }),
+            cancellationToken);
+
+    /// <summary>Confirms and executes a pending administration operation.</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="toolCallId">The tool-call bound confirmation id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The decision outcome.</returns>
+    public Task<AiAdminDecisionDto?> ConfirmAdminOperationAsync(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<AiAdminDecisionDto>(
+            HttpMethod.Post,
+            $"{BasePath}/conversations/{conversationId}/admin-confirmations/{Uri.EscapeDataString(toolCallId)}/confirm",
+            cancellationToken: cancellationToken);
+
+    /// <summary>Declines a pending administration operation without executing it.</summary>
+    /// <param name="conversationId">The conversation id.</param>
+    /// <param name="toolCallId">The tool-call bound confirmation id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The decision outcome.</returns>
+    public Task<AiAdminDecisionDto?> DeclineAdminOperationAsync(
+        Guid conversationId,
+        string toolCallId,
+        CancellationToken cancellationToken = default) =>
+        _api.SendAsync<AiAdminDecisionDto>(
+            HttpMethod.Post,
+            $"{BasePath}/conversations/{conversationId}/admin-confirmations/{Uri.EscapeDataString(toolCallId)}/decline",
+            cancellationToken: cancellationToken);
+
     /// <summary>Gets the resolved AI settings.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The settings, or <see langword="null"/> when the host could not resolve them.</returns>

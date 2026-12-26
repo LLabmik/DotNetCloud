@@ -29,6 +29,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan CopiedResetDelay = TimeSpan.FromSeconds(2);
+    private const string ChatMode = "chat";
+    private const string AdminMode = "admin";
+    private const int AdminOutputDisplayLimit = 4_000;
 
     private readonly List<AiConversationDto> _conversations = [];
     private readonly List<ChatMessage> _messages = [];
@@ -39,6 +42,14 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool _loading;
     private bool _helpOpen;
     private string? _error;
+
+    private bool _isAdministrator;
+    private string _conversationMode = ChatMode;
+    private bool _adminModeBusy;
+    private AdminConfirmationPrompt? _adminPrompt;
+    private bool _adminDecisionBusy;
+    private string? _adminDecisionNotice;
+    private string? _adminDecisionOutput;
 
     private bool _streaming;
     private string _pendingText = string.Empty;
@@ -55,6 +66,19 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private string _renameTitle = string.Empty;
     private Guid? _confirmDeleteId;
     private string? _copiedKey;
+
+    private int _contextTokens;
+    private int _contextWindowTokens;
+    private int _highWaterTokens;
+    private string _compactionState = "idle";
+    private Guid? _summaryThroughMessageId;
+    private bool _canCompact;
+    private bool _compactedChip;
+    private int _compactedChipTokens;
+    private int? _compactionPosition;
+    private int? _compactionTotal;
+    private CancellationTokenSource? _compactionPoll;
+    private int _openRequestVersion;
 
     private DotNetObjectReference<Ai>? _self;
 
@@ -76,6 +100,27 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool ShowWelcome => !_helpOpen && _activeId is null;
 
     private bool ShowChat => !_helpOpen && _activeId is not null;
+
+    private bool CompactionBusy => !string.Equals(_compactionState, "idle", StringComparison.OrdinalIgnoreCase);
+
+    private bool CanCompactNow => !_loading && !CompactionBusy && _canCompact;
+
+    private bool IsAdminMode => string.Equals(_conversationMode, AdminMode, StringComparison.OrdinalIgnoreCase);
+
+    private bool CanToggleAdminMode =>
+        _isAdministrator && _activeId is not null && !_streaming && !_loading && !_adminModeBusy;
+
+    private int ContextPercent => _contextWindowTokens > 0
+        ? Math.Clamp((int)Math.Round(_contextTokens * 100.0 / _contextWindowTokens), 0, 100)
+        : 0;
+
+    private int HighWaterPercent => _contextWindowTokens > 0
+        ? Math.Clamp((int)Math.Round(_highWaterTokens * 100.0 / _contextWindowTokens), 0, 100)
+        : 0;
+
+    private string ContextTooltip => _summaryThroughMessageId is not null
+        ? "Older turns are summarised to keep the chat fast."
+        : "How much of the model's context window this conversation uses.";
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
@@ -99,10 +144,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         {
             var settings = await Api.GetSettingsAsync();
             _defaultModel = settings?.DefaultModel ?? string.Empty;
+            _isAdministrator = settings?.IsAdministrator ?? false;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
         {
-            // A missing settings read only costs the model label.
+            // A missing settings read only costs the model label and the admin-mode button.
         }
 
         _modelHealthy = await Api.IsModelHealthyAsync();
@@ -134,6 +180,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         Stream.Completed -= OnStreamCompleted;
 
         StopWatchdog();
+        CancelCompactionPoll();
         await Stream.StopAsync();
         _self?.Dispose();
         _self = null;
@@ -168,6 +215,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _conversations.Insert(0, conversation with { Title = "New Conversation" });
             _activeId = conversation.Id;
             _messages.Clear();
+            ApplyContext(conversation);
+            ApplyMode(conversation.Mode);
+            ClearAdminPrompt();
+            _compactedChip = false;
+            CancelCompactionPoll();
             _scrollPending = true;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -189,10 +241,17 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
         _error = null;
         _helpOpen = false;
+        var requestVersion = ++_openRequestVersion;
 
         try
         {
             var detail = await Api.GetConversationAsync(conversationId);
+            if (requestVersion != _openRequestVersion)
+            {
+                // A newer open request superseded this one; its result must not overwrite the view.
+                return;
+            }
+
             if (detail is null)
             {
                 _error = "Failed to load the conversation.";
@@ -201,7 +260,20 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             _activeId = detail.Id;
             _messages.Clear();
-            _messages.AddRange(detail.Messages.Select(ToChatMessage));
+            _messages.AddRange(detail.Messages
+                .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
+                .Where(m => !string.IsNullOrWhiteSpace(m.Content))
+                .Select(ToChatMessage));
+            ApplyContext(detail);
+            ApplyMode(detail.Mode);
+            ClearAdminPrompt();
+            _compactedChip = false;
+            CancelCompactionPoll();
+            if (CompactionBusy)
+            {
+                _ = StartCompactionPollingAsync();
+            }
+
             _scrollPending = true;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -274,6 +346,10 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             {
                 _activeId = null;
                 _messages.Clear();
+                CancelCompactionPoll();
+                _compactionState = "idle";
+                _compactionPosition = null;
+                _compactionTotal = null;
             }
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -342,12 +418,85 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             var status = GetString(root, "status");
 
+            if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                var streamError = GetString(root, "error");
+                _ = InvokeAsync(() =>
+                {
+                    _error = string.IsNullOrWhiteSpace(streamError)
+                        ? "The assistant request failed."
+                        : streamError;
+                    FinishStreaming();
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            {
+                // The document is disposed when this method returns; clone the frame so the
+                // deferred render does not read a disposed JsonElement.
+                var contextFrame = root.Clone();
+                _ = InvokeAsync(() =>
+                {
+                    ApplyContextFrame(contextFrame);
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            if (string.Equals(status, "compacting", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = InvokeAsync(() =>
+                {
+                    _compactionState = "running";
+                    _ = StartCompactionPollingAsync();
+                    StateHasChanged();
+                });
+                return;
+            }
+
             if (string.Equals(status, "queued", StringComparison.OrdinalIgnoreCase))
             {
                 _queuePosition = GetInt(root, "position") ?? 1;
                 _queueTotal = GetInt(root, "total") ?? 1;
                 _lastChunkAt = DateTimeOffset.UtcNow;
                 _ = InvokeAsync(StateHasChanged);
+                return;
+            }
+
+            if (string.Equals(status, "admin_confirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                var confirmationId = GetString(root, "adminConfirmationId");
+                var operation = GetString(root, "adminOperation") ?? string.Empty;
+                var summary = GetString(root, "adminOperationSummary") ?? operation;
+                if (!string.IsNullOrWhiteSpace(confirmationId))
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        _adminPrompt = new AdminConfirmationPrompt(confirmationId, operation, summary);
+                        _adminDecisionNotice = null;
+                        _adminDecisionOutput = null;
+                        StateHasChanged();
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(status, "consent_required", StringComparison.OrdinalIgnoreCase))
+            {
+                var scopes = GetStringArray(root, "requiredScopes");
+                _ = InvokeAsync(async () =>
+                {
+                    if (scopes.Length > 0)
+                    {
+                        await Bridge.RequestConsentAsync(scopes);
+                    }
+
+                    _error = "The assistant needs permission to read your files. Grant the requested consent to continue.";
+                    StateHasChanged();
+                });
                 return;
             }
 
@@ -424,9 +573,343 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             }
         }
 
+        if (CompactionBusy)
+        {
+            _ = StartCompactionPollingAsync();
+        }
+
         _scrollPending = true;
         _ = InvokeAsync(StateHasChanged);
     }
+
+    // ── Administration ───────────────────────────────────────
+
+    private async Task ToggleAdminModeAsync()
+    {
+        if (!CanToggleAdminMode || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        var next = IsAdminMode ? ChatMode : AdminMode;
+        _adminModeBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await Api.SetConversationModeAsync(conversationId, next);
+            _conversationMode = next;
+            ClearAdminPrompt();
+            _adminDecisionNotice = next == AdminMode
+                ? "Admin mode enabled. Mutating administration operations still require your confirmation."
+                : "Admin mode disabled. The assistant is back to normal chat mode.";
+            ReplaceConversation(conversationId, item => item with { Mode = next });
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminModeBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ConfirmAdminOperationAsync()
+    {
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _adminDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.ConfirmAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = TruncateAdminOutput(result?.Output);
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation confirmed and executed."
+                : DescribeAdminDecision(result, "The administration operation could not be confirmed.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeclineAdminOperationAsync()
+    {
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _adminDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.DeclineAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = null;
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation declined. Nothing was executed."
+                : DescribeAdminDecision(result, "The administration operation could not be declined.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ApplyMode(string? mode) => _conversationMode = NormalizeMode(mode);
+
+    private void ClearAdminPrompt()
+    {
+        _adminPrompt = null;
+        _adminDecisionNotice = null;
+        _adminDecisionOutput = null;
+    }
+
+    private static string NormalizeMode(string? mode) =>
+        string.Equals(mode, AdminMode, StringComparison.OrdinalIgnoreCase) ? AdminMode : ChatMode;
+
+    private static string? TruncateAdminOutput(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        return output.Length <= AdminOutputDisplayLimit
+            ? output
+            : output[..AdminOutputDisplayLimit] + "\n…";
+    }
+
+    private static string DescribeAdminDecision(AiAdminDecisionDto? result, string fallback)
+    {
+        if (result is null)
+        {
+            return fallback;
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            return result.ErrorMessage;
+        }
+
+        return result.Status switch
+        {
+            "expired" => "This confirmation has expired. Nothing was executed.",
+            "confirmed" or "declined" => "This confirmation was already decided.",
+            "not_found" => "This confirmation is no longer available.",
+            "forbidden" => "Only the administrator who proposed this operation can confirm it.",
+            _ => fallback
+        };
+    }
+
+    // ── Context ─────────────────────────────────────────────
+
+    private async Task CompactNowAsync()
+    {
+        if (!CanCompactNow || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _error = null;
+        _compactedChip = false;
+        _compactionPosition = null;
+        _compactionTotal = null;
+        _compactionState = "queued";
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.CompactConversationAsync(conversationId);
+            _compactionState = NormalizeCompactionState(result?.CompactionState ?? "queued");
+            if (result is not null && result.Position > 0)
+            {
+                _compactionPosition = result.Position;
+                _compactionTotal = result.Total > 0 ? result.Total : 1;
+            }
+
+            await InvokeAsync(StateHasChanged);
+            _ = StartCompactionPollingAsync();
+        }
+        catch (ModuleApiException ex)
+        {
+            _compactionState = "idle";
+            _error = ex.Message;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (HttpRequestException)
+        {
+            _compactionState = "idle";
+            _error = "The assistant is unavailable right now.";
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ApplyContext(AiConversationDto conversation)
+    {
+        _contextTokens = conversation.ContextTokens ?? 0;
+        if (conversation.ContextWindowTokens is { } window)
+        {
+            _contextWindowTokens = window;
+        }
+
+        if (conversation.HighWaterTokens is { } highWater)
+        {
+            _highWaterTokens = highWater;
+        }
+
+        _compactionState = NormalizeCompactionState(conversation.CompactionState);
+        _summaryThroughMessageId = conversation.SummaryThroughMessageId;
+        _canCompact = conversation.CanCompact;
+
+        if (!CompactionBusy)
+        {
+            _compactionPosition = null;
+            _compactionTotal = null;
+        }
+    }
+
+    private void ApplyContextFrame(JsonElement root)
+    {
+        var wasBusy = CompactionBusy;
+        var beforeTokens = _contextTokens;
+        var beforeWatermark = _summaryThroughMessageId;
+
+        _contextTokens = GetInt(root, "contextTokens") ?? _contextTokens;
+        _contextWindowTokens = GetInt(root, "contextWindowTokens") ?? _contextWindowTokens;
+        _highWaterTokens = GetInt(root, "highWaterTokens") ?? _highWaterTokens;
+        _compactionState = NormalizeCompactionState(GetString(root, "compactionState") ?? _compactionState);
+        _summaryThroughMessageId = GetGuid(root, "summaryThroughMessageId") ?? _summaryThroughMessageId;
+        _canCompact = GetBool(root, "canCompact") ?? _canCompact;
+
+        if (wasBusy && !CompactionBusy
+            && (_summaryThroughMessageId != beforeWatermark || _contextTokens < beforeTokens))
+        {
+            _compactedChip = true;
+            _compactedChipTokens = _contextTokens;
+        }
+
+        if (!CompactionBusy)
+        {
+            _compactionPosition = null;
+            _compactionTotal = null;
+        }
+        else
+        {
+            _ = StartCompactionPollingAsync();
+        }
+    }
+
+    private Task StartCompactionPollingAsync()
+    {
+        CancelCompactionPoll();
+        var source = new CancellationTokenSource();
+        _compactionPoll = source;
+        return PollCompactionAsync(source.Token);
+    }
+
+    private void CancelCompactionPoll()
+    {
+        _compactionPoll?.Cancel();
+        _compactionPoll?.Dispose();
+        _compactionPoll = null;
+    }
+
+    private async Task PollCompactionAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 45; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+
+                if (_activeId is not { } conversationId)
+                {
+                    return;
+                }
+
+                var detail = await Api.GetConversationAsync(conversationId, cancellationToken);
+                if (detail is null)
+                {
+                    return;
+                }
+
+                var keepPolling = false;
+                await InvokeAsync(() =>
+                {
+                    var wasBusy = CompactionBusy;
+                    var beforeTokens = _contextTokens;
+                    var beforeWatermark = _summaryThroughMessageId;
+                    ApplyContext(detail);
+
+                    if (wasBusy && !CompactionBusy
+                        && (_summaryThroughMessageId != beforeWatermark || _contextTokens < beforeTokens))
+                    {
+                        _compactedChip = true;
+                        _compactedChipTokens = _contextTokens;
+                    }
+
+                    keepPolling = CompactionBusy;
+                    StateHasChanged();
+                });
+
+                if (!keepPolling)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled because the conversation changed, the component was disposed, or a new
+            // stream started.
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // A transient poll failure stops the loop; the next context frame will refresh it.
+        }
+    }
+
+    private static string NormalizeCompactionState(string? state) =>
+        string.IsNullOrWhiteSpace(state) ? "idle" : state.ToLowerInvariant();
+
+    private static string FormatTokens(int value) =>
+        value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
 
     private void StartWatchdog()
     {
@@ -574,8 +1057,32 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             ? value.GetString()
             : null;
 
+    private static string[] GetStringArray(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString())
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .Select(item => item!)
+                .ToArray()
+            : [];
+
     private static int? GetInt(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
 
+    private static bool? GetBool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? value.GetBoolean()
+            : null;
+
+    private static Guid? GetGuid(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
+            && Guid.TryParse(value.GetString(), out var id)
+            ? id
+            : null;
+
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
+
+    private sealed record AdminConfirmationPrompt(string ToolCallId, string Operation, string Summary);
 }

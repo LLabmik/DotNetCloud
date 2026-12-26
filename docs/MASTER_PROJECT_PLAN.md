@@ -717,7 +717,7 @@ Content Security Policy directive` (logged as `ERR Error downloading album … J
 | Phase 6 (Email & Bookmarks)          | 9       | 9         | 0           | 0       |
 | Phase 7 (Video Calling)              | 11      | 11        | 0           | 0       |
 | Phase 8 (Full-Text Search)           | 19      | 19        | 0           | 0       |
-| Phase 9                              | 9       | 7         | 1           | 1       |
+| Phase 9                              | 10      | 7         | 2           | 1       |
 | Phase 11 (Auto-Updates)              | 16      | 13        | 0           | 3       |
 | DM & Host Calls — Phase A            | 3       | 3         | 0           | 0       |
 | DM & Host Calls — Phase B            | 2       | 0         | 0           | 2       |
@@ -5017,6 +5017,25 @@ The sync engine follows junction contents transparently. Caveat: deleting the ju
 
 ---
 
+### Section: Phase 9.10 — Context management, file access and admin operations
+
+**Status:** in-progress 🔄 (2026-12-25)
+**Deliverables:**
+
+- ✓ Phase 1: `AI:Context:*` settings, `ConversationMessage.PromptTokens` / `Conversation.ContextTokens` (+ PostgreSQL and SQL Server migrations), token estimator/budget with oversized-newest truncation notice, `think=false` default and no `num_ctx`, plus tests
+- ☐ Part A: Ollama host settings and GPU/VRAM verification on monolith
+- ✓ `IAiContextManager`: compaction triggers, session state, summary watermark, background queue lane
+- ✓ Context visibility UI, SSE `context` frames, **Compact now** button
+- ✓ Files prerequisite: permission-based module-facing list/download and `IFileDirectory` scope `own`/`shared`/`visible`; AI module `IFileDirectory` + `files:read` consent lands with the file-tools phase
+- ✓ Tool-calling plumbing: Core DTOs (`LlmToolDefinition`, `LlmToolCall`, message/request/response tool fields), `ai_service.proto` tool fields, `ConversationMessage.ToolCallsJson`/`ToolCallId`/`ToolName` with PostgreSQL + SQL Server migrations, `OllamaChatRequest.tools` round-trip, `AiToolExecutor` schema caps + result trimming, and the `AiChatService` non-streaming/streaming agent loop
+- ✓ AI file tools (`files.search` / `files.list` / `files.get_meta` / `files.read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, bounded text-only reads, per-access audit and the consent-required SSE frame; manifest declares `IFileDirectory` and `files:read`
+- ✓ `AiGrpcService` onto the assertion accessor
+- ✓ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability: shared operation engine (`AdminOperationsCatalog` allowlist + typed validation, `AdminOperationOutputGuard` linear-time scrub/cap) reused by the CLI and the core capability; per-call Administrator role check, privileged `ExecuteAdminOperation` RPC (gRPC + REST), audit rows for executions and refusals, ten allowlisted admin tools, three-per-message budget, two-phase confirmation (`AdminOperationConfirmations`, 15 min expiry, confirm/decline endpoints + UI), `Conversation.Mode` and admin-mode toggle, `admin_confirmation` SSE/gRPC frames, PostgreSQL + SQL Server migrations, AI + core tests
+
+**Notes:** Code work is on `docs/ai-context-and-access-plan`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`. Phases 1–8 code is implemented (context budgeting/compaction/visibility, tool-calling plumbing, read-only file tools with consent/audit/untrusted wrapping, gRPC assertion move with payload `user_id` removed, and the admin operations library/capability with confirmation + admin mode). Remaining: the live end-to-end admin chat verification and the Part A warm-reload measurement.
+
+---
+
 ## Phase 11: Auto-Updates
 
 ### Section: Phase 11 — Phase A: Core Update Infrastructure (Server-Side)
@@ -6200,8 +6219,8 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 - ✓ Profile shows the TOTP state and a **Set up** or **Disable** button
 - ✓ Controls hidden ("Required by your administrator") while `MfaRequiredForAllUsers` is on
 - ✓ **Disable** asks for confirmation and reports policy/API errors
-- ✓ Re-enabling when a previous authenticator exists asks: *Use existing authenticator* or
-  *Start fresh* (→ `/auth/mfa-setup?regenerate=true`)
+- ✓ Re-enabling when a previous authenticator exists asks: _Use existing authenticator_ or
+  _Start fresh_ (→ `/auth/mfa-setup?regenerate=true`)
 
 **File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor`
 **File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Profile.razor.cs`

@@ -22,6 +22,11 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
             .IsRequired()
             .HasMaxLength(200);
 
+        builder.Property(c => c.Mode)
+            .IsRequired()
+            .HasMaxLength(20)
+            .HasDefaultValue("chat");
+
         builder.Property(c => c.SystemPrompt);
 
         builder.Property(c => c.CreatedAt)
@@ -31,6 +36,11 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
         builder.Property(c => c.UpdatedAt)
             .IsRequired()
             .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        builder.Property(c => c.ContextTokens);
+        builder.Property(c => c.Summary);
+        builder.Property(c => c.SummaryThroughMessageId);
+        builder.Property(c => c.SummaryUpdatedAt);
 
         // Soft-delete query filter
         builder.HasQueryFilter(c => !c.IsDeleted);

@@ -61,6 +61,9 @@ internal static class ModuleRestEndpointExtensions
         group.MapPost("/audit",
             (HttpContext http, ModuleRestApiService api, ModuleRestContracts.AuditRequest request) =>
                 api.LogAuditAsync(http, request));
+        group.MapPost("/admin/operations",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.AdminOperationRequest request) =>
+                api.ExecuteAdminOperationAsync(http, request));
 
         group.MapGet("/settings/{key}", (HttpContext http, ModuleRestApiService api, string key) =>
             api.GetSettingAsync(http, key));
@@ -75,8 +78,8 @@ internal static class ModuleRestEndpointExtensions
 
         // Files (IFileDirectory / IFileWriter). The request body is the file content on POST, and the
         // response body is the file content on GET, so neither side needs a base64 envelope.
-        group.MapGet("/files", (HttpContext http, ModuleRestApiService api, string? parentId, int? page, int? pageSize) =>
-            api.ListFilesAsync(http, parentId, page, pageSize));
+        group.MapGet("/files", (HttpContext http, ModuleRestApiService api, string? parentId, int? page, int? pageSize, string? scope) =>
+            api.ListFilesAsync(http, parentId, page, pageSize, scope));
         group.MapGet("/files/{nodeId}", (HttpContext http, ModuleRestApiService api, string nodeId) =>
             api.GetFileInfoAsync(http, nodeId));
         group.MapGet("/files/{nodeId}/content", (HttpContext http, ModuleRestApiService api, string nodeId) =>

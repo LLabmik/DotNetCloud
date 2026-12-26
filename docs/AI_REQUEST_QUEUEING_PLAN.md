@@ -1263,3 +1263,18 @@ Manual verification:
   conversations would be shared across users.
 - **Queue is per-process (module host).** Blazor must go through the module host gRPC client —
   which this plan enforces — otherwise the two processes could still hit Ollama concurrently.
+
+---
+
+## 15. Background lane (context compaction, 2026-12-25)
+
+`IAiCompletionQueue` also exposes `EnqueueBackgroundAsync(...)` for work that must not delay user
+requests (context compaction jobs use it with a 60 s timeout):
+
+- A background item runs only when no interactive item is waiting.
+- An interactive item never waits behind a queued background item.
+- Background items do not count toward interactive queue positions (`position` / `total`).
+- The worker still serializes all inference and keeps the cooldown between items.
+
+When an interactive streaming request arrives while a compaction is queued or running, it emits a
+`status: "compacting"` SSE frame first and then queues normally.

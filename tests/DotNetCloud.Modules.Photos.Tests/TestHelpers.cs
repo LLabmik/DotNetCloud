@@ -213,7 +213,7 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
         throw new NotSupportedException();
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<DncFileNode>> ListFilesAsync(string? parentId = null, int page = 1, int pageSize = 200, CancellationToken cancellationToken = default) =>
+    public Task<IReadOnlyList<DncFileNode>> ListFilesAsync(string? parentId = null, int page = 1, int pageSize = 200, string? scope = null, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     /// <inheritdoc />
@@ -321,5 +321,11 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
 
     /// <inheritdoc />
     public Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(IReadOnlyList<DncMediaLibrarySource> sources, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 }

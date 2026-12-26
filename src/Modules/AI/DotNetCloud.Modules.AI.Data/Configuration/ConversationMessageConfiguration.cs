@@ -25,6 +25,16 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
             .IsRequired()
             .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+        builder.Property(m => m.TokenCount);
+        builder.Property(m => m.PromptTokens);
+        builder.Property(m => m.ToolCallsJson);
+
+        builder.Property(m => m.ToolCallId)
+            .HasMaxLength(128);
+
+        builder.Property(m => m.ToolName)
+            .HasMaxLength(128);
+
         // Indexes
         builder.HasIndex(m => m.ConversationId)
             .HasDatabaseName("ix_ai_messages_conversation_id");

@@ -58,7 +58,7 @@ public class EmailFilesControllerTests
         var nodeId = Guid.CreateVersion7();
         var coreApi = new Mock<IDncModuleApi>();
         coreApi
-            .Setup(api => api.ListFilesAsync(null, 1, 200, It.IsAny<CancellationToken>()))
+            .Setup(api => api.ListFilesAsync(null, 1, 200, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([
                 new DncFileNode(nodeId.ToString(), "Report.pdf", "File", "application/pdf", 2048, string.Empty, string.Empty),
             ]);

@@ -161,7 +161,7 @@ public class DncModuleRestClientTests
 
         using var client = CreateClient(handler);
 
-        var nodes = await client.ListFilesAsync(folderId.ToString(), page: 2, pageSize: 50);
+        var nodes = await client.ListFilesAsync(folderId.ToString(), page: 2, pageSize: 50, scope: "shared");
 
         Assert.HasCount(1, nodes);
         Assert.AreEqual("Report.pdf", nodes[0].Name);
@@ -169,6 +169,7 @@ public class DncModuleRestClientTests
         StringAssert.Contains(handler.LastRequest!.RequestUri!.Query, "page=2");
         StringAssert.Contains(handler.LastRequest.RequestUri.Query, "pageSize=50");
         StringAssert.Contains(handler.LastRequest.RequestUri.Query, "parentId=" + folderId);
+        StringAssert.Contains(handler.LastRequest.RequestUri.Query, "scope=shared");
     }
 
     [TestMethod]

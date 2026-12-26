@@ -18,6 +18,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly TimeSpan _cooldown;
     private readonly Task _worker;
+    private int _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiCompletionQueue"/> class
@@ -73,11 +74,50 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         };
 
         // If the caller cancels while queued, the item is removed and never runs —
-        // complete the returned task with cancellation so the caller doesn't hang.
-        item.Cts.Token.Register(() => tcs.TrySetCanceled(item.Cts.Token));
+        // complete the returned task with cancellation so the caller doesn't hang. Capture the
+        // token so the callback survives the item's CTS being disposed afterwards.
+        var cancelToken = item.Cts.Token;
+        cancelToken.Register(() => tcs.TrySetCanceled(cancelToken));
 
         Enqueue(item);
         return tcs.Task;
+    }
+
+    /// <inheritdoc />
+    public Task EnqueueBackgroundAsync(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default)
+        => EnqueueBackground(work, cancellationToken).Completion;
+
+    /// <inheritdoc />
+    public AiQueuedBackground EnqueueBackground(
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new QueueItem
+        {
+            IsBackground = true,
+            Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            TaskWork = async token =>
+            {
+                try
+                {
+                    await work(token).ConfigureAwait(false);
+                    tcs.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }
+        };
+
+        var cancelToken = item.Cts.Token;
+        cancelToken.Register(() => tcs.TrySetCanceled(cancelToken));
+
+        Enqueue(item);
+        return new AiQueuedBackground(tcs.Task, () => item.Position, () => item.Total);
     }
 
     private void Enqueue(QueueItem item)
@@ -89,26 +129,98 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             _signal.Release();
         }
 
-        // Remove from the queue if the caller cancels before its turn.
-        item.Cts.Token.Register(() =>
+        // Remove from the queue if the caller cancels before its turn, and complete the
+        // streaming reader so a waiting consumer cannot hang on a channel nobody will write to.
+        var token = item.Cts.Token;
+        token.Register(() =>
         {
+            var removed = false;
             lock (_gate)
             {
                 if (!item.Started && _queue.Remove(item))
                 {
                     RecomputeLocked();
+                    removed = true;
                 }
+            }
+
+            if (removed)
+            {
+                item.Out?.Writer.TryComplete(new OperationCanceledException(token));
+                DisposeItem(item);
             }
         });
     }
 
     private void RecomputeLocked()
     {
-        for (var i = 0; i < _queue.Count; i++)
+        var position = 1;
+        foreach (var item in _queue)
         {
-            _queue[i].Position = i + 1;
-            _queue[i].Total = _queue.Count;
+            if (!item.IsBackground)
+            {
+                item.Position = position++;
+            }
         }
+
+        var interactiveTotal = position - 1;
+        var backgroundTotal = 0;
+        foreach (var item in _queue)
+        {
+            if (item.IsBackground)
+            {
+                backgroundTotal++;
+            }
+        }
+
+        var total = interactiveTotal + backgroundTotal;
+        var backgroundPosition = interactiveTotal + 1;
+        foreach (var item in _queue)
+        {
+            if (item.IsBackground)
+            {
+                item.Position = backgroundPosition++;
+                item.Total = total;
+            }
+            else
+            {
+                item.Total = interactiveTotal;
+            }
+        }
+    }
+
+    private QueueItem? TakeNextLocked()
+    {
+        // Drop any item that was cancelled before it could start.
+        for (var i = _queue.Count - 1; i >= 0; i--)
+        {
+            if (!_queue[i].Started && _queue[i].Cts.IsCancellationRequested)
+            {
+                var dropped = _queue[i];
+                _queue.RemoveAt(i);
+                dropped.Out?.Writer.TryComplete(new OperationCanceledException(dropped.Cts.Token));
+                DisposeItem(dropped);
+            }
+        }
+
+        if (_queue.Count == 0)
+        {
+            return null;
+        }
+
+        // Interactive work always wins over a queued background item. A background item runs
+        // only when it is the only thing left in the queue.
+        var index = _queue.FindIndex(item => !item.IsBackground);
+        if (index < 0)
+        {
+            index = 0;
+        }
+
+        var next = _queue[index];
+        _queue.RemoveAt(index);
+        next.Started = true;
+        RecomputeLocked();
+        return next;
     }
 
     private async Task ProcessLoopAsync()
@@ -127,21 +239,11 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             QueueItem? item;
             lock (_gate)
             {
-                // Skip already-cancelled items at the head.
-                while (_queue.Count > 0 && !_queue[0].Started && _queue[0].Cts.IsCancellationRequested)
-                {
-                    _queue.RemoveAt(0);
-                }
-
-                if (_queue.Count == 0)
+                item = TakeNextLocked();
+                if (item is null)
                 {
                     continue;
                 }
-
-                item = _queue[0];
-                _queue.RemoveAt(0);
-                item.Started = true;
-                RecomputeLocked();
             }
 
             try
@@ -179,6 +281,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             finally
             {
                 item.Out?.Writer.TryComplete();
+                DisposeItem(item);
             }
 
             // Small cooldown between requests so the LLM provider fully releases the
@@ -195,18 +298,48 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         }
     }
 
+    /// <summary>Disposes an item's cancellation source once nothing can use it any more.</summary>
+    private static void DisposeItem(QueueItem item)
+    {
+        try
+        {
+            item.Cts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed by the other cancellation path.
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _shutdown.Cancel();
-        _shutdown.Dispose();
-        _signal.Dispose();
+
+        // Wait for the worker to observe the shutdown before releasing its primitives. An in-flight
+        // generation is not cancelled by shutdown, so the release is deferred until it exits rather
+        // than disposing a semaphore the worker may still be waiting on.
+        _ = _worker.ContinueWith(
+            _ =>
+            {
+                _shutdown.Dispose();
+                _signal.Dispose();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private sealed class QueueItem
     {
         public CancellationTokenSource Cts { get; init; } = null!;
         public bool Started;
+        public bool IsBackground;
         public int Position = 1;
         public int Total = 1;
         public Channel<LlmResponseChunk>? Out;

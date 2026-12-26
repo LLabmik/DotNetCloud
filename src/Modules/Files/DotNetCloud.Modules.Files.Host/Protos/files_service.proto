@@ -259,6 +259,7 @@ message ListNodesRequest {
   int32 page_size = 4;
   string sort_by = 5;      // name, size, updated_at, created_at
   bool sort_desc = 6;
+  string scope = 7;        // own (default), shared or visible
 }
 
 message ListNodesResponse {

@@ -17,6 +17,12 @@ public sealed class Conversation
     /// <summary>The model used for this conversation (e.g., "gpt-oss:20b").</summary>
     public string Model { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Conversation mode: <c>chat</c> (file tools) or <c>admin</c> (administration tools).
+    /// Only an explicit administrator action can switch a conversation to admin mode.
+    /// </summary>
+    public string Mode { get; set; } = "chat";
+
     /// <summary>System prompt for the conversation, if any.</summary>
     public string? SystemPrompt { get; set; }
 
@@ -25,6 +31,24 @@ public sealed class Conversation
 
     /// <summary>When the last message was added.</summary>
     public DateTime UpdatedAt { get; set; }
+
+    /// <summary>
+    /// Prompt token count reported by the provider for the last completed model call; the baseline
+    /// for the next turn's context projection.
+    /// </summary>
+    public int? ContextTokens { get; set; }
+
+    /// <summary>
+    /// Rolling summary written by the model during compaction. Replaces the messages at or before
+    /// <see cref="SummaryThroughMessageId"/> when the context is rebuilt.
+    /// </summary>
+    public string? Summary { get; set; }
+
+    /// <summary>Identifier of the last message covered by the rolling <see cref="Summary"/>.</summary>
+    public Guid? SummaryThroughMessageId { get; set; }
+
+    /// <summary>When the rolling summary (or a hard-drop watermark) was last updated.</summary>
+    public DateTime? SummaryUpdatedAt { get; set; }
 
     /// <summary>Whether this conversation has been soft-deleted.</summary>
     public bool IsDeleted { get; set; }

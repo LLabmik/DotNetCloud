@@ -36,7 +36,7 @@ public class ModuleRestApiTests
         harness.Identity.UserId = userId;
 
         harness.Files
-            .Setup(client => client.ListChildrenAsync(userId, null, 1, 200, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(userId, null, 1, 200, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DotNetCloud.Core.Services.ModuleApis.FileListResult
             {
                 Status = DotNetCloud.Core.Services.ModuleApis.FilesAccessStatus.Success,
@@ -64,6 +64,29 @@ public class ModuleRestApiTests
         Assert.AreEqual(
             "Report.pdf",
             json.RootElement.GetProperty("nodes")[0].GetProperty("name").GetString());
+    }
+
+    [TestMethod]
+    public async Task ListFiles_SharedScope_ForwardsScopeToFiles()
+    {
+        var harness = CreateHarness();
+        var userId = Guid.CreateVersion7();
+        harness.Identity.UserId = userId;
+        harness.Files
+            .Setup(client => client.ListChildrenAsync(userId, null, 1, 200, "shared", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DotNetCloud.Core.Services.ModuleApis.FileListResult
+            {
+                Status = DotNetCloud.Core.Services.ModuleApis.FilesAccessStatus.Success,
+                TotalCount = 0,
+            });
+        var http = CreateAuthenticatedHttp(harness, harness.KeyRing.Mint(userId, ModuleId));
+
+        var (status, _) = await ExecuteAsync(await harness.Api.ListFilesAsync(http, null, null, null, "shared"), http);
+
+        Assert.AreEqual(StatusCodes.Status200OK, status);
+        harness.Files.Verify(
+            client => client.ListChildrenAsync(userId, null, 1, 200, "shared", It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [TestMethod]

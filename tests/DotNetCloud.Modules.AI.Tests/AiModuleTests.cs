@@ -61,11 +61,19 @@ public class AiModuleTests
     [TestMethod]
     public void Manifest_DeclaresOnlyTheCapabilitiesTheModuleUses()
     {
-        // Conversations live in the module's own schema and provider settings are read through the
-        // settings plane, so audit logging and IModuleSettings are the only core capabilities used.
-        CollectionAssert.AreEqual(
-            new[] { "IAuditLogger", "IModuleSettings" },
+        // Conversations live in the module's own schema, provider settings are read through the
+        // settings plane, file tools read through IFileDirectory with files:read consent, and audit
+        // logging is the remaining capability.
+        CollectionAssert.AreEquivalent(
+            new[] { "IAuditLogger", "IModuleSettings", "IFileDirectory" },
             _module.Manifest.RequiredCapabilities.ToArray());
+    }
+
+    [TestMethod]
+    public void Manifest_DeclaresFilesReadConsentForFileTools()
+    {
+        var manifest = new AiModuleManifest();
+        CollectionAssert.AreEqual(new[] { "files:read" }, manifest.UserConsentScopes.ToArray());
     }
 
     [TestMethod]

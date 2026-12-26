@@ -31,7 +31,7 @@ public class ModuleFileAccessServiceTests
         var service = CreateService(files, grantedScopes: []);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, scope: null, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
         Assert.AreEqual("MODULE_CONSENT_REQUIRED", ex.Trailers.GetValue("error-code"));
@@ -46,7 +46,7 @@ public class ModuleFileAccessServiceTests
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, Guid.Empty, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, Guid.Empty, parentId: null, page: 1, pageSize: 50, scope: null, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.Unauthenticated, ex.StatusCode);
         files.VerifyNoOtherCalls();
@@ -62,12 +62,12 @@ public class ModuleFileAccessServiceTests
 
         var files = new Mock<IFilesApiClient>();
         files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 50, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 50, FileListScopes.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Success, Nodes = nodes, TotalCount = 1 });
 
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
-        var result = await service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None);
+        var result = await service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, scope: null, CancellationToken.None);
 
         Assert.AreEqual(1, result.TotalCount);
         Assert.AreEqual("Report.pdf", result.Nodes[0].Name);
@@ -78,15 +78,45 @@ public class ModuleFileAccessServiceTests
     {
         var files = new Mock<IFilesApiClient>();
         files
-            .Setup(client => client.ListChildrenAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Unavailable, ErrorMessage = "not running" });
 
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, scope: null, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.Unavailable, ex.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task ListAsync_SharedScope_ForwardsNormalizedScopeToFiles()
+    {
+        string? capturedScope = null;
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 50, FileListScopes.Shared, It.IsAny<CancellationToken>()))
+            .Callback<Guid, Guid?, int, int, string?, CancellationToken>((_, _, _, _, scope, _) => capturedScope = scope)
+            .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Success, TotalCount = 0 });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        await service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, scope: " Shared ", CancellationToken.None);
+
+        Assert.AreEqual(FileListScopes.Shared, capturedScope);
+    }
+
+    [TestMethod]
+    public async Task ListAsync_InvalidScope_ThrowsInvalidArgumentAndDoesNotCallFiles()
+    {
+        var files = new Mock<IFilesApiClient>(MockBehavior.Strict);
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, scope: "everything", CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        files.VerifyNoOtherCalls();
     }
 
     [TestMethod]
@@ -119,6 +149,89 @@ public class ModuleFileAccessServiceTests
         Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
         StringAssert.Contains(ex.Trailers.GetValue("consent-scopes"), "files:write");
         files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task SaveAsync_ContentAboveUploadCap_ThrowsInvalidArgument()
+    {
+        var files = new Mock<IFilesApiClient>();
+        files
+            .Setup(client => client.UploadFileAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Stream>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<Guid, Guid?, string, string, Stream, CancellationToken>(async (_, _, _, _, stream, ct) =>
+            {
+                await stream.CopyToAsync(Stream.Null, ct);
+                return new FileWriteResult
+                {
+                    Status = FilesAccessStatus.Success,
+                    Node = new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "big.bin", NodeType = "File" },
+                };
+            });
+
+        var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead, ModuleScopes.FilesWrite]);
+        await using var content = new ZeroStream(ModuleFileAccessService.MaxUploadBytes + 1);
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => service.SaveAsync(
+                ModuleId, UserId, null, "big.bin", "application/octet-stream", content, CancellationToken.None));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+    }
+
+    /// <summary>Generates <c>length</c> zero bytes without allocating them.</summary>
+    private sealed class ZeroStream : Stream
+    {
+        private long _remaining;
+
+        public ZeroStream(long length) => _remaining = length;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = (int)Math.Min(count, _remaining);
+            Array.Clear(buffer, offset, read);
+            _remaining -= read;
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => Task.FromResult(Read(buffer, offset, count));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = (int)Math.Min(buffer.Length, _remaining);
+            buffer.Span[..read].Clear();
+            _remaining -= read;
+            return ValueTask.FromResult(read);
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [TestMethod]

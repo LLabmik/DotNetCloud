@@ -311,12 +311,17 @@ public interface IDncModuleApi
     /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Requested page size (the core caps it).</param>
+    /// <param name="scope">
+    /// Which nodes to list: <c>own</c> (default), <c>shared</c> or <c>visible</c>. Shared access
+    /// includes user, team and group shares, folder inheritance and excludes expired shares.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder's children.</returns>
     Task<IReadOnlyList<DncFileNode>> ListFilesAsync(
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        string? scope = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -551,4 +556,43 @@ public interface IDncModuleApi
     Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
         IReadOnlyList<DncMediaLibrarySource> sources,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes one allowlisted administration operation for the acting user. Requires the
+    /// privileged <c>IAdminOperations</c> capability and the acting user's Administrator role.
+    /// </summary>
+    /// <param name="request">The named operation and typed arguments.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The outcome, including a caller-safe error when not successful.</returns>
+    Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// A named, typed administration operation request sent to the core.
+/// </summary>
+/// <param name="Operation">One of the allowlisted operation names.</param>
+/// <param name="ModuleId">Optional target module id.</param>
+/// <param name="Lines">Optional log line count.</param>
+/// <param name="Level">Optional log level filter.</param>
+/// <param name="ConversationId">Optional conversation id for audit correlation.</param>
+public sealed record DncAdminOperationRequest(
+    string Operation,
+    string? ModuleId = null,
+    int? Lines = null,
+    string? Level = null,
+    string? ConversationId = null);
+
+/// <summary>
+/// The core's outcome for an administration operation.
+/// </summary>
+/// <param name="Succeeded">Whether the operation completed successfully.</param>
+/// <param name="Status">The outcome status name.</param>
+/// <param name="Output">Model-facing output when successful.</param>
+/// <param name="ErrorMessage">Caller-safe error message otherwise.</param>
+public sealed record DncAdminOperationResult(
+    bool Succeeded,
+    string Status,
+    string? Output,
+    string? ErrorMessage);

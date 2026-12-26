@@ -2,6 +2,9 @@ using System.Security.Claims;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Modules.Files.Data;
+using DotNetCloud.Modules.Files.Data.Services;
+using DotNetCloud.Modules.Files.DTOs;
+using FileShare = DotNetCloud.Modules.Files.Models.FileShare;
 using DotNetCloud.Modules.Files.Host.Protos;
 using DotNetCloud.Modules.Files.Host.Services;
 using DotNetCloud.Modules.Files.Models;
@@ -29,9 +32,23 @@ public class FilesGrpcServiceSecurityTests
         FilesDbContext db,
         IDownloadService? downloadService = null,
         ITrashService? trashService = null,
-        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<FilesGrpcService>? logger = null,
+        IPermissionService? permissionService = null,
+        IFileService? fileService = null,
+        IShareAccessMembershipResolver? membershipResolver = null)
     {
-        return new FilesGrpcService(db, new Mock<IEventBus>().Object, new Mock<IFileStorageEngine>().Object, Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(), logger ?? NullLogger<FilesGrpcService>.Instance, TestFileVersioningSettings.Default, downloadService: downloadService, trashService: trashService);
+        return new FilesGrpcService(
+            db,
+            new Mock<IEventBus>().Object,
+            new Mock<IFileStorageEngine>().Object,
+            Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(),
+            logger ?? NullLogger<FilesGrpcService>.Instance,
+            TestFileVersioningSettings.Default,
+            downloadService: downloadService,
+            trashService: trashService,
+            permissionService: permissionService ?? new PermissionService(db),
+            fileService: fileService,
+            shareAccessMembershipResolver: membershipResolver);
     }
 
     [TestMethod]
@@ -125,6 +142,142 @@ public class FilesGrpcServiceSecurityTests
         }, CreateContextWithAuthenticatedUser(attackerId));
 
         Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task GetNode_SharedWithCaller_ReturnsNode()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "shared.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = shareeId.ToString()
+        }, CreateContextWithAuthenticatedUser(shareeId));
+
+        Assert.IsTrue(response.Found);
+        Assert.AreEqual("shared.txt", response.Node.Name);
+    }
+
+    [TestMethod]
+    public async Task GetNode_ThirdUserOnSharedFile_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var thirdId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "shared.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = thirdId.ToString()
+        }, CreateContextWithAuthenticatedUser(thirdId));
+
+        Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task GetNode_ExpiredShare_ReturnsNotFound()
+    {
+        using var db = CreateContext();
+        var ownerId = Guid.CreateVersion7();
+        var shareeId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "expired.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = ownerId
+        };
+        db.FileNodes.Add(node);
+        db.FileShares.Add(new FileShare
+        {
+            FileNodeId = node.Id,
+            ShareType = ShareType.User,
+            SharedWithUserId = shareeId,
+            Permission = SharePermission.Read,
+            ExpiresAt = DateTime.UtcNow.AddMinutes(-1),
+            CreatedByUserId = ownerId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.GetNode(new GetNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            UserId = shareeId.ToString()
+        }, CreateContextWithAuthenticatedUser(shareeId));
+
+        Assert.IsFalse(response.Found);
+    }
+
+    [TestMethod]
+    public async Task ListNodes_SharedScope_ForwardsScopeToFileService()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var fileService = new Mock<IFileService>();
+        fileService
+            .Setup(s => s.ListVisibleAsync(It.IsAny<CallerContext>(), null, "shared", 1, 50, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedResult<FileNodeDto>
+            {
+                Items =
+                [
+                    new FileNodeDto
+                    {
+                        Id = Guid.CreateVersion7(),
+                        Name = "shared.txt",
+                        NodeType = "File",
+                        OwnerId = Guid.CreateVersion7()
+                    }
+                ],
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 50
+            });
+        var service = CreateService(db, fileService: fileService.Object);
+
+        var response = await service.ListNodes(
+            new ListNodesRequest { UserId = userId.ToString(), Scope = "shared" },
+            CreateContextWithAuthenticatedUser(userId));
+
+        Assert.AreEqual(1, response.TotalCount);
+        Assert.AreEqual("shared.txt", response.Nodes[0].Name);
     }
 
     [TestMethod]
@@ -645,6 +798,276 @@ public class FilesGrpcServiceSecurityTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [TestMethod]
+    public async Task ScanMediaFolders_SharedFolderNotGrantedToCaller_ReturnsNoCandidates()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var otherGroupId = Guid.CreateVersion7();
+
+        var root = Path.Combine(Path.GetTempPath(), $"dnc-scan-{Guid.CreateVersion7():N}");
+        var shared = Directory.CreateDirectory(Path.Combine(root, "shared")).FullName;
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(shared, "photo.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]);
+
+            var folder = new AdminSharedFolderDefinition
+            {
+                DisplayName = "media",
+                SourcePath = shared,
+                Grants = [new AdminSharedFolderGrant { GroupId = otherGroupId }]
+            };
+            db.AdminSharedFolders.Add(folder);
+            await db.SaveChangesAsync();
+
+            var resolver = new Mock<IShareAccessMembershipResolver>();
+            resolver
+                .Setup(r => r.ResolveAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ShareAccessMembership { GroupIds = [Guid.CreateVersion7()] });
+
+            var sourcesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    sourceKind = "SharedMount",
+                    sharedFolderId = folder.Id,
+                    relativePath = string.Empty,
+                    enabled = true,
+                    displayName = "media"
+                }
+            });
+
+            var service = CreateService(db, membershipResolver: resolver.Object);
+            var response = await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "photos",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.IsTrue(response.Success);
+            Assert.AreEqual(0, response.TotalFound, "an ungranted shared folder must not be enumerated");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task ScanMediaFolders_SharedFolderGrantedToCaller_ReturnsCandidates()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var groupId = Guid.CreateVersion7();
+
+        var root = Path.Combine(Path.GetTempPath(), $"dnc-scan-{Guid.CreateVersion7():N}");
+        var shared = Directory.CreateDirectory(Path.Combine(root, "shared")).FullName;
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(shared, "photo.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]);
+
+            var folder = new AdminSharedFolderDefinition
+            {
+                DisplayName = "media",
+                SourcePath = shared,
+                Grants = [new AdminSharedFolderGrant { GroupId = groupId }]
+            };
+            db.AdminSharedFolders.Add(folder);
+            await db.SaveChangesAsync();
+
+            var resolver = new Mock<IShareAccessMembershipResolver>();
+            resolver
+                .Setup(r => r.ResolveAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ShareAccessMembership { GroupIds = [groupId] });
+
+            var sourcesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    sourceKind = "SharedMount",
+                    sharedFolderId = folder.Id,
+                    relativePath = string.Empty,
+                    enabled = true,
+                    displayName = "media"
+                }
+            });
+
+            var service = CreateService(db, membershipResolver: resolver.Object);
+            var response = await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "photos",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.IsTrue(response.Success);
+            Assert.AreEqual(1, response.TotalFound);
+            Assert.AreEqual("photo.jpg", response.Candidates[0].Name);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_Nested_DoesNotDoubleParentInMaterializedPath()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var parent = new FileNode
+        {
+            Name = "parent",
+            NodeType = FileNodeType.Folder,
+            OwnerId = userId
+        };
+        parent.MaterializedPath = $"/{parent.Id}";
+        db.FileNodes.Add(parent);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var response = await service.CreateFolder(new CreateFolderRequest
+        {
+            Name = "child",
+            ParentId = parent.Id.ToString(),
+            UserId = userId.ToString()
+        }, CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        var child = await db.FileNodes.AsNoTracking().SingleAsync(n => n.Name == "child");
+        Assert.AreEqual($"{parent.MaterializedPath}/{child.Id}", child.MaterializedPath,
+            "the materialized path must not repeat the parent id");
+    }
+
+    [TestMethod]
+    public async Task CreateFolder_WithFileService_DelegatesAndReturnsCreatedNode()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "delegated",
+            NodeType = FileNodeType.Folder,
+            OwnerId = userId
+        };
+        node.MaterializedPath = $"/{node.Id}";
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var fileService = new Mock<IFileService>();
+        fileService
+            .Setup(s => s.CreateFolderAsync(It.IsAny<CreateFolderDto>(), It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeDto
+            {
+                Id = node.Id,
+                Name = node.Name,
+                NodeType = "Folder",
+                OwnerId = userId
+            });
+        var service = CreateService(db, fileService: fileService.Object);
+
+        var response = await service.CreateFolder(new CreateFolderRequest
+        {
+            Name = "delegated",
+            UserId = userId.ToString()
+        }, CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        Assert.AreEqual(node.Id.ToString(), response.Node.Id);
+        fileService.Verify(
+            s => s.CreateFolderAsync(
+                It.Is<CreateFolderDto>(d => d.Name == "delegated"),
+                It.IsAny<CallerContext>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task MoveNode_WithFileService_DelegatesAndRewritesDescendants()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "move-me.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = userId
+        };
+        node.MaterializedPath = $"/{node.Id}";
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+        var targetParentId = Guid.CreateVersion7();
+
+        var fileService = new Mock<IFileService>();
+        fileService
+            .Setup(s => s.MoveAsync(node.Id, It.IsAny<MoveNodeDto>(), It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeDto { Id = node.Id, Name = node.Name, NodeType = "File", OwnerId = userId });
+        var service = CreateService(db, fileService: fileService.Object);
+
+        var response = await service.MoveNode(new MoveNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            TargetParentId = targetParentId.ToString(),
+            UserId = userId.ToString()
+        }, CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        fileService.Verify(
+            s => s.MoveAsync(
+                node.Id,
+                It.Is<MoveNodeDto>(d => d.TargetParentId == targetParentId),
+                It.IsAny<CallerContext>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task RenameNode_WithFileService_DelegatesToService()
+    {
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode
+        {
+            Name = "before.txt",
+            NodeType = FileNodeType.File,
+            OwnerId = userId
+        };
+        node.MaterializedPath = $"/{node.Id}";
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var fileService = new Mock<IFileService>();
+        fileService
+            .Setup(s => s.RenameAsync(node.Id, It.IsAny<RenameNodeDto>(), It.IsAny<CallerContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeDto { Id = node.Id, Name = "after.txt", NodeType = "File", OwnerId = userId });
+        var service = CreateService(db, fileService: fileService.Object);
+
+        var response = await service.RenameNode(new RenameNodeRequest
+        {
+            NodeId = node.Id.ToString(),
+            NewName = "after.txt",
+            UserId = userId.ToString()
+        }, CreateContextWithAuthenticatedUser(userId));
+
+        Assert.IsTrue(response.Success);
+        fileService.Verify(
+            s => s.RenameAsync(
+                node.Id,
+                It.Is<RenameNodeDto>(d => d.Name == "after.txt"),
+                It.IsAny<CallerContext>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     private static ServerCallContext CreateContextWithAuthenticatedUser(Guid userId)

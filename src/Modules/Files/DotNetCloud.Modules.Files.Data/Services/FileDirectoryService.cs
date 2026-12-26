@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Modules.Files.DTOs;
 using DotNetCloud.Modules.Files.Models;
 using DotNetCloud.Modules.Files.Services;
 using Microsoft.EntityFrameworkCore;
@@ -14,20 +15,46 @@ public sealed class FileDirectoryService : IFileDirectory
 {
     private readonly FilesDbContext _db;
     private readonly IDownloadService _downloadService;
+    private readonly IPermissionService? _permissions;
+    private readonly IFileService? _fileService;
 
     /// <summary>
     /// Initializes a new instance of <see cref="FileDirectoryService"/>.
     /// </summary>
-    public FileDirectoryService(FilesDbContext db, IDownloadService downloadService)
+    public FileDirectoryService(
+        FilesDbContext db,
+        IDownloadService downloadService,
+        IPermissionService? permissions = null,
+        IFileService? fileService = null)
     {
         _db = db;
         _downloadService = downloadService;
+        _permissions = permissions;
+        _fileService = fileService;
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<FileNodeInfo>> ListChildrenAsync(
-        Guid userId, Guid? parentId, CancellationToken cancellationToken = default)
+        Guid userId, Guid? parentId, string? scope = null, CancellationToken cancellationToken = default)
     {
+        if (!FileListScopes.TryNormalize(scope, out var normalizedScope))
+        {
+            return [];
+        }
+
+        if (normalizedScope != FileListScopes.Own)
+        {
+            if (_fileService is null)
+            {
+                return [];
+            }
+
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            var page = await _fileService.ListVisibleAsync(
+                caller, parentId, normalizedScope, 1, 500, cancellationToken);
+            return page.Items.Select(ToInfo).ToList();
+        }
+
         // Virtual root: return the synthetic DotNetCloudRoot folder
         if (parentId is null)
         {
@@ -100,9 +127,25 @@ public sealed class FileDirectoryService : IFileDirectory
             };
         }
 
-        return await _db.FileNodes
+        if (_permissions is not null)
+        {
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            if (await _permissions.GetEffectivePermissionAsync(fileNodeId, caller, cancellationToken) is null)
+            {
+                return null;
+            }
+        }
+
+        var query = _db.FileNodes
             .AsNoTracking()
-            .Where(n => n.Id == fileNodeId && n.OwnerId == userId && !n.IsDeleted)
+            .Where(n => n.Id == fileNodeId && !n.IsDeleted);
+
+        if (_permissions is null)
+        {
+            query = query.Where(n => n.OwnerId == userId);
+        }
+
+        return await query
             .Select(n => new FileNodeInfo
             {
                 Id = n.Id,
@@ -129,7 +172,7 @@ public sealed class FileDirectoryService : IFileDirectory
 
         var node = await _db.FileNodes
             .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == fileNodeId && n.OwnerId == userId
+            .FirstOrDefaultAsync(n => n.Id == fileNodeId
                 && !n.IsDeleted && n.NodeType == FileNodeType.File, cancellationToken);
 
         if (node is null || node.IsModuleOwned)
@@ -145,4 +188,17 @@ public sealed class FileDirectoryService : IFileDirectory
             return null;
         }
     }
+
+    private static FileNodeInfo ToInfo(FileNodeDto node) => new()
+    {
+        Id = node.Id,
+        Name = node.Name,
+        NodeType = node.NodeType,
+        MimeType = node.MimeType,
+        ModuleId = node.ModuleId,
+        ExternalId = node.ExternalId,
+        Size = node.Size,
+        ParentId = node.ParentId,
+        UpdatedAt = node.UpdatedAt == default ? null : node.UpdatedAt
+    };
 }

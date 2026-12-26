@@ -244,8 +244,8 @@ rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFi
 rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse); // IFileWriter, files:write
 ```
 
-REST facade: `GET /internal/moduleapi/v1/files?parentId=`,
-`GET /internal/moduleapi/v1/files/{nodeId}` (node metadata; `found = false` for unknown/not-owned),
+REST facade: `GET /internal/moduleapi/v1/files?parentId=&scope=`,
+`GET /internal/moduleapi/v1/files/{nodeId}` (node metadata; `found = false` for unknown/not-accessible),
 `GET /internal/moduleapi/v1/files/{nodeId}/content`,
 `POST /internal/moduleapi/v1/files?parentId=&fileName=&contentType=` (the request body is the content),
 `DELETE /internal/moduleapi/v1/files/{nodeId}`,
@@ -272,6 +272,13 @@ still apply (including shared-folder and quota rules). The module never names a 
 There is **no module-scope form**: a call without a verified end-user assertion is answered
 `UNAUTHENTICATED` rather than guessed at, because "whose files" has no safe default.
 
+**Visibility scope.** `ListFiles` accepts `scope` = `own` (default), `shared` or `visible`
+(`own` + `shared`). The Files module resolves every node through `IPermissionService` — ownership,
+user/team/group shares, folder inheritance (`MaterializedPath`) and non-expired shares — and never
+filters by `OwnerId` alone. `GetFileInfo` and `DownloadFile` use the same effective-permission rule;
+a third user receives `found = false` / `NOT_FOUND`, never an existence signal. Invalid scopes are
+rejected with `INVALID_ARGUMENT`; direct `ListNodes` calls outside the core default to `own`.
+
 **Bounds.** One save may carry at most 100 MiB; a listing is capped at 500 entries per page; a file
 or folder name is reduced to a single sanitized path segment by the core (a module cannot write
 outside the user's tree by naming `../../…`, and a folder name with nothing usable is rejected with
@@ -282,6 +289,47 @@ Files UI performs, so the user can restore it — and deleting a node that is al
 **Boundary statement.** The capability is only as strong as the Files module's own authorization:
 the core asserts _who_ is asking, and the Files module decides _what that user may touch_. A module
 granted the capability therefore sees exactly what the user sees, and nothing more.
+
+**AI file tools (module consumer).** `dotnetcloud.ai` declares `IFileDirectory` and the `files:read`
+consent scope. Its read-only `files.search`/`files.list`/`files.get_meta`/`files.read` tools call the
+module API per tool invocation with the asserted user, audit one row per access, fail closed (an
+inaccessible node answers the same as a missing one), bound reads to 32 000 characters (default
+8 000) and wrap file text in `<document … untrusted="true">` so the model treats it as data. Large
+files over 2 MB are refused unless read with an offset/length range; binary, archive and media files
+are rejected.
+
+## 7.2 Administration operations (IAdminOperations)
+
+**Capability tier:** Privileged (`CapabilityCatalog.PrivilegedCapabilities`). The module must be
+granted `IAdminOperations` by an administrator (it is not declared in the AI manifest and is never
+auto-granted).
+
+**RPC:** `dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation` → `IAdminOperations`
+(`CoreAdminOperationsService`).
+
+**Per-call gate.** The core resolves the acting user from the verified assertion and requires the
+`Administrator` role from the identity store on **every** call; the capability grant alone is not
+enough. A module-scoped call (no end-user assertion) is acted for an empty user and refused
+`Forbidden`. Every call — executed, refused, unknown operation or malformed arguments — writes one
+`IAuditLogger` row (`AdminOperationExecuted` / `AdminOperationDenied`).
+
+**Allowlist and typed arguments.** Only named operations with typed, server-validated arguments are
+accepted (`AdminOperationsCatalog`): `module.list`, `module.info`, `module.verify`, `module.start`,
+`module.stop`, `module.restart`, `module.rollback`, `logs.tail`, `version`, `service.status`. There is
+no shell, process spawn or arbitrary argument concatenation.
+
+**Mutating operations.** `module.start`/`stop`/`restart`/`rollback` are proposed to the user for
+confirmation before the module calls the RPC; the execution is bound to the tool-call id and
+recorded with who confirmed it. No user-consent scope is required: the Administrator role is the
+grant.
+
+**Output guard.** Output and error text are scrubbed for credentials, connection strings, URL
+credentials, bearer tokens and sensitive environment values, then capped; the regexes run
+linear-time (`RegexOptions.NonBacktracking`) because the input is attacker-influenced.
+
+**AI admin tools (module consumer).** `dotnetcloud.ai` exposes the allowlisted operations only in an
+admin-mode conversation (`Conversation.Mode = admin`) when the acting user holds the Administrator
+role; chat-mode and admin-mode tool sets are disjoint, so document content cannot add an admin tool.
 
 ---
 
