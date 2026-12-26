@@ -405,6 +405,7 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [FULL_TEXT_SEARCH_IMPLEMENTATION_PLAN.md](FULL_TEXT_SEARCH_IMPLEMENTATION_PLAN.md) | Full-text search |
 | [SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md](SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md) | Real-time indexing bridge |
 | [AI_REQUEST_QUEUEING_PLAN.md](AI_REQUEST_QUEUEING_PLAN.md) | AI request queueing |
+| [AI_CONTEXT_AND_ACCESS_PLAN.md](AI_CONTEXT_AND_ACCESS_PLAN.md) | AI context budget/compaction, file access and admin operations |
 
 ### Code quality and testing
 
