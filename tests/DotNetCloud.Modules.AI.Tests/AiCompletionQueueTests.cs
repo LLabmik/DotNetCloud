@@ -254,6 +254,7 @@ public class AiCompletionQueueTests
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var backgroundStarted = false;
 
         var e1 = queue.EnqueueStreaming(ct => GatedChunks(firstStarted, firstRelease, ct), CancellationToken.None);
@@ -264,13 +265,18 @@ public class AiCompletionQueueTests
             backgroundStarted = true;
             return Task.CompletedTask;
         });
-        var e2 = queue.EnqueueStreaming(ct => TrackingChunks(secondStarted, "two"), CancellationToken.None);
+        var e2 = queue.EnqueueStreaming(ct => GatedChunks(secondStarted, secondRelease, ct), CancellationToken.None);
 
         firstRelease.TrySetResult();
         await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // e2 is still gated, so the worker cannot reach the queued background item until secondRelease
+        // is set: the assertion holds wherever this continuation lands on the thread pool. (With a
+        // self-completing e2 the worker could finish it and start the background item before this
+        // line ran, which made the test flaky under load.)
         Assert.IsFalse(backgroundStarted, "A queued background item must not jump an interactive item.");
 
+        secondRelease.TrySetResult();
         await DrainAsync(e1);
         await DrainAsync(e2);
         await background.WaitAsync(TimeSpan.FromSeconds(5));
