@@ -1,6 +1,6 @@
 # Demo server install behind an external IIS reverse proxy — plan
 
-> **Status:** Phases 1–3 done; `v0.8.3` → `v0.8.4` (host filtering) → `v0.8.5` (Blazor WebSocket compression) released, installed and verified on the demo host; public `https://demo.dotnetcloud.net` proxies to the demo origin with a valid Let's Encrypt certificate, and the MFA setup QR code renders. Open: `/health/ready` is 503 because the demo preset's excluded `dotnetcloud.ai` module starts anyway and its health check times out (see Risks); remaining Phase 4 checks pending · **Created:** 2026-12-22
+> **Status:** Phases 1–3 done; `v0.8.3` → `v0.8.4` (host filtering) → `v0.8.5` (Blazor WebSocket compression) released, installed and verified on the demo host; public `https://demo.dotnetcloud.net` proxies to the demo origin with a valid Let's Encrypt certificate, and the MFA setup QR code renders. `v0.8.7` deployed (commit `84b70452`); the excluded `dotnetcloud.email` / `dotnetcloud.ai` modules were stopped via `dotnetcloud module stop` (persisted `Disabled`), so `/health/ready` is now `Healthy` with 12 modules — remaining Phase 4 checks pending · **Created:** 2026-12-22
 
 ## 1. Goal
 
@@ -271,8 +271,9 @@ Expected work summary:
 - ✓ Reverse proxy working: public `https://demo.dotnetcloud.net/health/live` returns 200 with a valid
       Let's Encrypt certificate for `demo.dotnetcloud.net`; sign-in and MFA setup pages load and the
       Blazor circuit connects through the proxy.
-- ☐ `/health/ready` is ready — currently 503: the demo preset's excluded modules (`dotnetcloud.ai`,
-      `dotnetcloud.email`) still start (see Risks), and `dotnetcloud.ai`'s gRPC health check times out.
+- ✓ `/health/ready` is ready — `Healthy`, 12 modules after `v0.8.7` + `dotnetcloud module stop` on the
+      preset-excluded `dotnetcloud.email` and `dotnetcloud.ai` (see Risks; existing rows keep `Enabled`
+      until an operator stops them).
 - ☐ Public pages load; registration creates a demo user (10 MB, demo banner, auto-delete schedule);
       email and AI modules are disabled; Collabora CODE is installed and configured automatically.
 - ☐ Forwarded headers work end-to-end: app logs/rate limiter see the real client IP via the proxy host;
@@ -318,7 +319,13 @@ Expected work summary:
   modules are started on first boot (`InstalledModules.Status = Enabled`). `dotnetcloud.ai` then reports
   unhealthy (gRPC health check deadline exceeded) and `/health/ready` stays 503. Fix: seed disabled rows
   for unselected bundled modules during setup (or reconcile new rows against the configured selection)
-  before the supervisor starts them.
+  before the supervisor starts them. Note: `ModuleSelectionConfiguration` now sets the initial status of
+  *newly registered* optional modules outside `enabledModules` to `Disabled`, but existing rows keep
+  their status — on an upgraded host stop them explicitly (`dotnetcloud module stop dotnetcloud.email`,
+  `dotnetcloud module stop dotnetcloud.ai`), which persists `Disabled` and makes the supervisor skip
+  them. A sandboxed AI module (v2 manifest, isolated store) reads its Ollama URL from the module settings
+  plane (`ApiBaseUrl`, `PUT api/v1/core/admin/modules/dotnetcloud.ai/settings/ApiBaseUrl`); the old core
+  `SystemSettings` row is ignored and the module falls back to `http://localhost:11434/`.
 - **Private topology:** do not copy internal hostnames/IPs into public docs or commit messages.
 
 ---
