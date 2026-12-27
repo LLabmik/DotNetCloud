@@ -19,7 +19,13 @@ Reference one package — `DotNetCloud.Modules.Sdk` — and nothing else. It car
 
 ## Install
 
-The package is published to **GitHub Packages**, not nuget.org:
+The package is published to **nuget.org** — restore it anonymously, no credentials:
+
+```bash
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+```
+
+It is also mirrored to **GitHub Packages** at
 
 ```
 https://nuget.pkg.github.com/LLabmik/index.json
@@ -48,7 +54,7 @@ starts with `<clear />` (the template does), it hides the user-level source; in 
 If you prefer to keep the credential in the repository's `NuGet.config` (do not commit it), use:
 
 ```xml
-<!-- NuGet.config -->
+<!-- NuGet.config — GitHub Packages mirror -->
 <packageSources>
   <clear />
   <add key="dotnetcloud-github" value="https://nuget.pkg.github.com/LLabmik/index.json" />
@@ -112,7 +118,7 @@ errors, so a post-release advisory does not block a module that is pinned by des
 ### Offline and version-locked builds
 
 Every release also ships the same package in `<install>/sdk-feed/`. To build against exactly the
-platform you installed, without GitHub Packages, add that folder as a local source and map the
+platform you installed, without a remote feed, add that folder as a local source and map the
 contract ids to it:
 
 ```xml
@@ -136,13 +142,14 @@ contract ids to it:
 `scripts/sync-sdk-feed.ps1 -Version <version>` resolves the pinned package from `-From`,
 `DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub Packages (set
 `GITHUB_TOKEN` with `read:packages`), and writes it into a local folder. A `.nupkg` can carry MSBuild
-targets and analyzers that run inside your build, so treat the feed as build input: use GitHub
-Packages or your release's own `sdk-feed/`, and do not mirror or re-host it.
+targets and analyzers that run inside your build, so treat the feed as build input: use nuget.org,
+GitHub Packages, or your release's own `sdk-feed/`, and do not mirror or re-host it.
 
 If restore fails with `NU1301`, the configured local source path does not exist; remove that source
 or create it with `scripts/sync-sdk-feed.ps1`. If it fails with `NU1101`, the source exists but does
-not contain the pinned version. If it fails with `401`, the GitHub token is missing, expired or
-lacks `read:packages`: rerun the `dotnet nuget add source` command with a valid token.
+not contain the pinned version. If it fails with `401`, you are restoring from GitHub Packages and
+the GitHub token is missing, expired or lacks `read:packages`: rerun the `dotnet nuget add source`
+command with a valid token, or restore from nuget.org instead (no token needed).
 
 ## One package, two payloads
 

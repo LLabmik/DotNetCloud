@@ -30,11 +30,14 @@ Directory.Build.props) unless `-Version` overrides it. Consumers pin it with
 `DotNetCloudSdkVersion`, so bump that when this version changes. The release pipeline stamps the
 tag, so the SDK a user gets always matches the platform it shipped with.
 
-Distribution: GitHub Packages is the supported public feed (`DotNetCloud.Modules.Sdk` at
-https://nuget.pkg.github.com/LLabmik/index.json); every release also ships the same package in
+Distribution: nuget.org is the public feed
+(https://www.nuget.org/packages/DotNetCloud.Modules.Sdk) — anonymous restore, no credentials.
+GitHub Packages (https://nuget.pkg.github.com/LLabmik/index.json) is published alongside it as a
+mirror and needs a GitHub token with `read:packages`; every release also ships the same package in
 `<install>/sdk-feed/` for offline and version-locked builds. The `Release` workflow publishes from
-the platform `v*` tag with its own `GITHUB_TOKEN` (`packages: write`) and creates the matching
-`sdk-v*` tag, so the two cannot drift and no external NuGet key is needed.
+the platform `v*` tag — to nuget.org via Trusted Publishing (a short-lived OIDC key) and to GitHub
+Packages with its own `GITHUB_TOKEN` (`packages: write`) — and creates the matching `sdk-v*` tag, so
+the two cannot drift.
 
 .AUDIT
 NuGet dependency auditing is **disabled only for the pack invocations in this script**
