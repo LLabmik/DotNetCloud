@@ -8429,8 +8429,8 @@ pre-10.0.16 dependency graph.
 
 ## Module SDK on nuget.org (2026-12-27)
 
-**Status:** in-progress
-**Branch:** `feat/module-sdk-nuget-org`
+**Status:** completed ✅
+**Branch:** `feat/module-sdk-nuget-org` (#297), `fix/pre-existing-ai-test-failures` (#298), `docs/sdk-nuget-org-live`
 
 ### Problem
 
@@ -8457,11 +8457,13 @@ package without credentials.
   in `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md`, `NuGet.config`, `Directory.Packages.props`,
   `scripts/pack-module-sdk.ps1`, `scripts/sync-sdk-feed.ps1` help, the SDK project comment and
   `templates/dotnetcloud-module/`.
-- ☐ **First live publish** — the next `v*` tag publishes the SDK to nuget.org; verify the package
-  page, the rendered README and an anonymous
-  `dotnet add package DotNetCloud.Modules.Sdk --version <version>`.
-- ☐ **Reserve the `DotNetCloud.*` ID prefix** — email `account@nuget.org` with the nuget.org profile
-  name and the requested prefix.
+- ✓ **First live publish (v0.8.8)** — Release run `52188482011` on the `v0.8.8` tag succeeded:
+  `NuGet/login` exchanged the OIDC token for a short-lived key and the nuget.org push ran.
+  `DotNetCloud.Modules.Sdk` 0.8.8 is listed on nuget.org (published 2026-12-27T23:41Z) and restores
+  anonymously in a throwaway project (`dotnet add package DotNetCloud.Modules.Sdk --version 0.8.8`);
+  the `sdk-v0.8.8` tag and GitHub Release were created by the same run.
+- ☐ **Reserve the `DotNetCloud.*` ID prefix** — request emailed to `account@nuget.org` (2026-12-27)
+  with the nuget.org profile name and the requested prefix; awaiting the NuGet team's reply.
 
 ### Notes
 
