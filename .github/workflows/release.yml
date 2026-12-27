@@ -6,7 +6,8 @@
 #
 # What it does:
 #   1. Build + test the full solution
-#   2. Publish the module contract to GitHub Packages and tag the same commit `sdk-v<version>`
+#   2. Publish the module contract to nuget.org and GitHub Packages, and tag the same commit
+#      `sdk-v<version>`
 #   3. Publish self-contained linux-x64 binaries (CLI, Core.Server, module hosts)
 #   4. Package into dotnetcloud-{VERSION}-linux-x64.tar.gz
 #   5. Build desktop client installer bundles (linux-x64 tar.gz, win-x64 zip)
@@ -27,6 +28,9 @@ on:
 permissions:
   contents: write
   packages: write
+  # Trusted Publishing: NuGet/login exchanges this job's GitHub OIDC token for a short-lived
+  # nuget.org API key, so no long-lived NuGet key is stored in the repository.
+  id-token: write
 
 jobs:
   release:
@@ -112,13 +116,20 @@ jobs:
 
       # ------------------------------------------------------------------
       # Publish the module contract. The pack step above staged it; publish only after the
-      # platform and optional-module tests pass, because a GitHub Packages version is immutable.
+      # platform and optional-module tests pass, because a published version is immutable.
       #
-      # GitHub Packages is the supported public channel. Publishing uses the workflow's own
-      # GITHUB_TOKEN (packages: write), so a release needs no external NuGet key. Consumers
-      # authenticate a restore with a GitHub token that has read:packages; the SDK README documents
-      # the exact command. The matching sdk-v<version> tag is created from the same commit, so the
-      # platform release and the contract cannot drift.
+      # Two channels:
+      #   * nuget.org is the public channel: anonymous restore, no credentials. Publishing uses
+      #     Trusted Publishing — NuGet/login exchanges this job's GitHub OIDC token (id-token:
+      #     write) for a short-lived nuget.org API key under the trusted-publishing policy
+      #     configured for this repository and workflow file — so no long-lived NuGet key is
+      #     stored. The account name comes from the NUGET_USER repository secret.
+      #   * GitHub Packages stays as a mirror, published with the workflow's own GITHUB_TOKEN
+      #     (packages: write). Consumers authenticate a GitHub Packages restore with a GitHub token
+      #     that has read:packages; nuget.org needs no credentials.
+      #
+      # The matching sdk-v<version> tag is created from the same commit, so the platform release
+      # and the contract cannot drift.
       # ------------------------------------------------------------------
       - name: Publish the module SDK to GitHub Packages
         run: |
@@ -127,6 +138,24 @@ jobs:
             dotnet nuget push "${package}" \
               --source "https://nuget.pkg.github.com/LLabmik/index.json" \
               --api-key "${{ secrets.GITHUB_TOKEN }}" \
+              --skip-duplicate
+          done
+
+      # Request the key immediately before the push: a temporary key is valid for one hour, and each
+      # OIDC token can be exchanged once.
+      - name: NuGet login (OIDC to short-lived nuget.org API key)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Publish the module SDK to nuget.org
+        run: |
+          set -euo pipefail
+          for package in .sdk-feed/*.nupkg; do
+            dotnet nuget push "${package}" \
+              --source "https://api.nuget.org/v3/index.json" \
+              --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
               --skip-duplicate
           done
 

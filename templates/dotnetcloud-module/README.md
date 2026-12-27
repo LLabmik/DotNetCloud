@@ -19,11 +19,13 @@ an isolated data store, a framed UI and the account-erasure contract.
 dotnet build
 ```
 
-The module contract (one package, `DotNetCloud.Modules.Sdk`) is published to **GitHub Packages** at
-`https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
-`read:packages` even though the package is public; an anonymous restore returns `401`. Uncomment the
-`packageSourceCredentials` block in `NuGet.config` and fill in your GitHub user and a token with
-`read:packages` (do not commit it).
+The module contract (one package, `DotNetCloud.Modules.Sdk`) is published to **nuget.org**, so the
+default `NuGet.config` restores it anonymously, with no credentials. It is also mirrored to GitHub
+Packages at `https://nuget.pkg.github.com/LLabmik/index.json`; that feed requires a GitHub token with
+`read:packages` even though the package is public (an anonymous restore returns `401`). To use the
+mirror, uncomment the `dotnetcloud-github` source and mapping in `NuGet.config` and fill in the
+`packageSourceCredentials` block with your GitHub user and a token with `read:packages` (do not
+commit it).
 
 To build offline against exactly the platform you installed, uncomment the `dotnetcloud-sdk` source
 in `NuGet.config`, point it at `<install>/sdk-feed`, and move the `DotNetCloud.*` mapping to that

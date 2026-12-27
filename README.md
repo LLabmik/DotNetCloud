@@ -377,10 +377,18 @@ The sync client keeps your files synchronized between your devices and your DotN
 
 DotNetCloud is designed for extensibility. Third-party developers can build modules that integrate deeply with the platform — adding database tables, API endpoints, Blazor UI pages, background jobs, and event handlers.
 
-A module builds against the SDK of the platform it runs on. There are two supported ways to get it:
+A module builds against the SDK of the platform it runs on. There are three supported ways to get it:
 
-- **GitHub Packages (recommended for out-of-tree modules):** `DotNetCloud.Modules.Sdk` is published
-  to `https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
+- **nuget.org (recommended for out-of-tree modules):** `DotNetCloud.Modules.Sdk` is published to
+  nuget.org, so restore is anonymous — no source to add and no credentials. Pin the platform
+  version:
+
+  ```sh
+  dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+  ```
+
+- **GitHub Packages (mirror):** the same package is published to
+  `https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
   `read:packages` even though the package is public; an anonymous restore returns `401`. Add the
   source once, then pin the platform version:
 

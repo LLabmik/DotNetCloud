@@ -43,14 +43,17 @@ same surface:
 ./scripts/pack-module-sdk.ps1
 ```
 
-The package is published to **GitHub Packages** (`https://nuget.pkg.github.com/LLabmik/index.json`)
-from `release.yml` after the platform and optional-module tests pass. Publishing uses the workflow's
-`GITHUB_TOKEN` (`packages: write`), so no external NuGet key is needed; a consumer restores with a
-GitHub token that has `read:packages`, because an anonymous restore returns `401`. The same workflow
-creates the matching `sdk-v<version>` tag from the same commit, so the contract cannot drift from the
-platform, and the release tarball also carries the package in `<tarball>/sdk-feed/` for offline and
-version-locked builds. `scripts/sync-sdk-feed.ps1 -Version <version>` copies the pinned package into
-a local folder from GitHub Packages (set `GITHUB_TOKEN`), an installed platform, or a local path.
+The package is published to **nuget.org** (anonymous restore, no token) and mirrored to **GitHub
+Packages** (`https://nuget.pkg.github.com/LLabmik/index.json`, which needs a GitHub token with
+`read:packages` because an anonymous restore returns `401`) from `release.yml` after the platform and
+optional-module tests pass. nuget.org publishing uses Trusted Publishing: `NuGet/login` exchanges the
+job's GitHub OIDC token for a short-lived API key, so no long-lived NuGet key is stored (the account
+name is the `NUGET_USER` secret); GitHub Packages uses the workflow's `GITHUB_TOKEN`
+(`packages: write`). The same workflow creates the matching `sdk-v<version>` tag from the same
+commit, so the contract cannot drift from the platform, and the release tarball also carries the
+package in `<tarball>/sdk-feed/` for offline and version-locked builds.
+`scripts/sync-sdk-feed.ps1 -Version <version>` copies the pinned package into a local folder from
+GitHub Packages (set `GITHUB_TOKEN`), an installed platform, or a local path.
 
 The local `.sdk-feed` is only for building this repository's optional modules against the in-tree
 contract; `DotNetCloud.CI.slnf` (the ordinary build) never needs it, while

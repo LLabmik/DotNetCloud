@@ -92,10 +92,16 @@ The UI and database rules are checked in review; packaging and install rules are
 
 ### The SDK is part of the platform
 
-The contract is one package, `DotNetCloud.Modules.Sdk`, published to **GitHub Packages** at
-`https://nuget.pkg.github.com/LLabmik/index.json`. GitHub Packages requires a GitHub token with
-`read:packages` even though the package is public: an anonymous restore returns `401`. Add the source
-once:
+The contract is one package, `DotNetCloud.Modules.Sdk`, published to **nuget.org** — restore is
+anonymous, with no credentials:
+
+```bash
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+```
+
+It is also mirrored to **GitHub Packages** at `https://nuget.pkg.github.com/LLabmik/index.json` for
+consumers that already use that feed. GitHub Packages requires a GitHub token with `read:packages`
+even though the package is public: an anonymous restore returns `401`. Add the source once:
 
 ```bash
 dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json \
@@ -106,8 +112,9 @@ dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json \
 dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
 ```
 
-Use a GitHub `read:packages` token, not a NuGet.org API key. `--store-password-in-clear-text` is
-required on some Windows/.NET combinations; the SDK README shows the equivalent `NuGet.config` block.
+Use a GitHub `read:packages` token for GitHub Packages, not a NuGet.org API key.
+`--store-password-in-clear-text` is required on some Windows/.NET combinations; the SDK README shows
+the equivalent `NuGet.config` block.
 
 Pin it with `DotNetCloudSdkVersion` in `Directory.Packages.props`, equal to the platform version you
 run. Use **0.7.6 or later** if the module needs `ITeamDirectory`, `IDncModuleApi.DeleteFileAsync` /
@@ -125,11 +132,12 @@ version-locked builds:
 | Module contracts | `<install>/sdk-feed/`                     |
 | Module template  | `<install>/templates/dotnetcloud-module/` |
 
-Use GitHub Packages for normal development, and the install-adjacent feed when you must build
-against exactly the platform you installed. Check a release against the `.sha256` published next to
-the tarball. Treat a feed as **build input**, not as a package cache: a `.nupkg` can carry MSBuild
-targets and analyzers that run inside your build, so a mirrored or re-hosted feed is a different
-trust anchor from GitHub Packages or the release you installed.
+Use nuget.org (or the GitHub Packages mirror) for normal development, and the install-adjacent feed
+when you must build against exactly the platform you installed. Check a release against the
+`.sha256` published next to the tarball. Treat a feed as **build input**, not as a package cache: a
+`.nupkg` can carry MSBuild targets and analyzers that run inside your build, so a mirrored or
+re-hosted feed is a different trust anchor from nuget.org, GitHub Packages, or the release you
+installed.
 
 `scripts/sync-sdk-feed.ps1 -Version <version>` resolves the pinned package from `-From`,
 `DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub Packages (set `GITHUB_TOKEN`
@@ -151,15 +159,15 @@ supervisor discovers, the host assembly name, and the `id` in `manifest.json`. C
 together or none. `--sdkVersion` defaults to the platform version the template shipped with.
 
 Pass `--sdkFeed <install>/sdk-feed` only for an offline/version-locked build. The generated
-`NuGet.config` uses GitHub Packages by default; add the credential as described above (the template
-README shows the exact block).
+`NuGet.config` restores from nuget.org by default (anonymous); the GitHub Packages mirror source and
+its credential block are commented out in it (the template README shows the exact block).
 
 The template writes the safe configuration as the default one rather than as advice:
 
-- `NuGet.config` lists `dotnetcloud-github` and nuget.org, maps `DotNetCloud.*` to the GitHub source,
-  and leaves the credential for you to add (never commit it). For an offline build, uncomment the
-  `dotnetcloud-sdk` source it emits and move the `DotNetCloud.*` mapping to that source, so the
-  install-adjacent package wins.
+- `NuGet.config` lists nuget.org and maps `DotNetCloud.*` to it (anonymous restore), with the GitHub
+  Packages mirror source commented out; to use the mirror, uncomment it and fill in the credential
+  block (never commit a token). For an offline build, uncomment the `dotnetcloud-sdk` source it
+  emits and move the `DotNetCloud.*` mapping to that source, so the install-adjacent package wins.
 - `Directory.Packages.props` sets `DotNetCloudSdkVersion` once and every contract package follows it.
 - `manifest.json` declares `dataStore: "none"`, so the skeleton needs no database, and a lifecycle
   service plus a health check answer the supervisor's calls.

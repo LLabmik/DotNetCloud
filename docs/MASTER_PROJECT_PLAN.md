@@ -8426,6 +8426,50 @@ file delete/create-folder members, and the historic tag that had no `sdk-v0.7.6`
 backfilled only for a module that must stay on a 0.7.6 platform, where the server carries the same
 pre-10.0.16 dependency graph.
 
+## Module SDK on nuget.org (2026-12-27)
+
+**Status:** in-progress
+**Branch:** `feat/module-sdk-nuget-org`
+
+### Problem
+
+`DotNetCloud.Modules.Sdk` was published only to GitHub Packages, which returns 401 for an anonymous
+restore even on a public package: every out-of-tree module author needed a GitHub token with
+`read:packages` before `dotnet add package DotNetCloud.Modules.Sdk` worked. nuget.org serves the same
+package without credentials.
+
+### Deliverables
+
+- ✓ **nuget.org account + Trusted Publishing policy** — created by the operator (2026-12-27):
+  policy `dotnetcloud-release` for repository owner `LLabmik`, repository `DotNetCloud`, workflow
+  file `release.yml`, scope *push new packages and package versions*, glob `DotNetCloud.*`. No
+  long-lived NuGet API key is stored.
+- ✓ **`release.yml` publishes to nuget.org** — `id-token: write` added to the workflow permissions;
+  a `NuGet/login@v1` step exchanges the job's GitHub OIDC token for a short-lived nuget.org API key
+  (the account name comes from the `NUGET_USER` repository secret) and the next step pushes
+  `.sdk-feed/*.nupkg` to `https://api.nuget.org/v3/index.json` with `--skip-duplicate`, only after
+  the platform and optional-module tests pass.
+- ✓ **GitHub Packages stays as a mirror** — the existing `GITHUB_TOKEN` push is unchanged;
+  `publish-module-sdk.yml` (manual backfill) still publishes to GitHub Packages only.
+- ✓ **Docs, template and comments updated** — SDK README, root README, `.sdk-feed/README.md`,
+  `docs/guides/MODULE_DEVELOPMENT.md`, `docs/modules/MODULE_PACKAGING.md`, the distribution decision
+  in `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md`, `NuGet.config`, `Directory.Packages.props`,
+  `scripts/pack-module-sdk.ps1`, `scripts/sync-sdk-feed.ps1` help, the SDK project comment and
+  `templates/dotnetcloud-module/`.
+- ☐ **First live publish** — the next `v*` tag publishes the SDK to nuget.org; verify the package
+  page, the rendered README and an anonymous
+  `dotnet add package DotNetCloud.Modules.Sdk --version <version>`.
+- ☐ **Reserve the `DotNetCloud.*` ID prefix** — email `account@nuget.org` with the nuget.org profile
+  name and the requested prefix.
+
+### Notes
+
+License metadata stays `AGPL-3.0-or-later` (inherited from `Directory.Build.props`) by owner decision
+(2026-12-27) — the merged package bundles `DotNetCloud.Core` (Apache-2.0 in-tree) with the AGPL
+projects. nuget.org versions are immutable, so the first push fixes the metadata for that version. A
+one-off `dotnet nuget push` with a temporary API key can publish the current version before the next
+tag if needed.
+
 ---
 
 ## Repository Audit Fixes (2026-12-11)

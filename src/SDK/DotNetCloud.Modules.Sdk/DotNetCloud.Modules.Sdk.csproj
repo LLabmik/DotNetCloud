@@ -7,8 +7,8 @@
     <RootNamespace>DotNetCloud.Modules.Sdk</RootNamespace>
     <AssemblyName>DotNetCloud.Modules.Sdk</AssemblyName>
 
-    <!-- Published to GitHub Packages by the release workflow (see .github/workflows/release.yml and
-         publish-module-sdk.yml for the backfill path). -->
+    <!-- Published to nuget.org (Trusted Publishing) and GitHub Packages by the release workflow (see
+         .github/workflows/release.yml; publish-module-sdk.yml is the GitHub Packages backfill path). -->
     <IsPackable>true</IsPackable>
     <PackageId>DotNetCloud.Modules.Sdk</PackageId>
     <Title>DotNetCloud Module SDK</Title>
