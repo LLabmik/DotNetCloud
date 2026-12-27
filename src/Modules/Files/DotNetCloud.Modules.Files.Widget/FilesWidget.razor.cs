@@ -84,11 +84,12 @@ public partial class FilesWidget : ComponentBase
     }
 
     /// <summary>
-    /// Builds a deep link that opens the Files module at the folder containing the given file.
-    /// A fresh <c>_nav</c> nonce is included so repeated clicks on the same file re-handle.
+    /// Builds a deep link that opens the Files module at the folder containing the given file and
+    /// opens the file itself. A fresh <c>_nav</c> nonce is included so repeated clicks on the same
+    /// file re-handle.
     /// </summary>
     private static string HrefFor(FileNodeDto item)
-        => $"/apps/files?fileId={item.Id}&_nav={Guid.NewGuid():N}";
+        => $"/apps/files?fileId={item.Id}&_nav={Guid.NewGuid():N}&open=true";
 
     private async Task<CallerContext> BuildCallerAsync()
     {

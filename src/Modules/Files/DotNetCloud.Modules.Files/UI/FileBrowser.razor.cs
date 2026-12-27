@@ -69,6 +69,13 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     /// <summary>Optional mounted relative path used to resolve deep links after a cold start.</summary>
     [Parameter] public string? RelativePath { get; set; }
 
+    /// <summary>
+    /// When set, a <see cref="FileId"/> deep link also opens the file itself (preview, document
+    /// editor, or the owning module). Used by the home widget; search results keep landing in the
+    /// containing folder only.
+    /// </summary>
+    [Parameter] public bool OpenFile { get; set; }
+
     private FileSidebarSection _activeSection = FileSidebarSection.AllFiles;
     private int _trashItemCount;
     private long _trashBytes;
@@ -249,16 +256,24 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         await LoadQuotaAsync();
         await LoadUserTagsAsync();
 
-        // Deep-link: navigate to a specific file (e.g., from search results)
+        // Deep-link: navigate to a specific file (e.g., from search results or the home widget)
+        FileNodeDto? deepLinkNode = null;
         if (Guid.TryParse(FileId, out var fileId))
         {
             _lastHandledNav = FileIdNav;
-            await NavigateToFileAsync(fileId);
+            deepLinkNode = await NavigateToFileAsync(fileId);
         }
 
         // Collabora discovery runs last — it contacts the Collabora server
         // and can take up to 10 seconds on timeout.
         await LoadCollaboraCapabilitiesAsync();
+
+        // The home widget opens the file itself. This runs after Collabora discovery so a
+        // document opens in the document editor instead of falling back to the preview.
+        if (deepLinkNode is not null && OpenFile)
+        {
+            await OpenDeepLinkFileAsync(deepLinkNode);
+        }
     }
 
     /// <inheritdoc />
@@ -269,7 +284,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         if (!string.IsNullOrEmpty(FileId) && FileIdNav != _lastHandledNav && Guid.TryParse(FileId, out var fileId))
         {
             _lastHandledNav = FileIdNav;
-            await NavigateToFileAsync(fileId);
+            await NavigateToFileAsync(fileId, openFile: OpenFile);
         }
     }
 
@@ -624,10 +639,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     }
 
     /// <summary>
-    /// Navigates to a specific file by ID: loads its parent folder, builds breadcrumbs,
-    /// then opens the file in preview. Used for deep-linking from search results.
+    /// Navigates to a specific file by ID: loads its parent folder, builds breadcrumbs, then
+    /// opens the file when <paramref name="openFile"/> is set. Used for deep-linking from search
+    /// results (folder only) and the home widget (folder + file).
     /// </summary>
-    private async Task NavigateToFileAsync(Guid fileId)
+    private async Task<FileNodeDto?> NavigateToFileAsync(Guid fileId, bool openFile = false)
     {
         try
         {
@@ -643,15 +659,41 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
                 if (node is null)
                 {
                     Logger.LogWarning("Deep-link file {FileId} not found", fileId);
-                    return;
+                    return null;
                 }
             }
 
             await NavigateToResolvedNodeAsync(node, caller);
+
+            if (openFile)
+            {
+                await OpenDeepLinkFileAsync(node);
+            }
+
+            return node;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to navigate to file {FileId}", fileId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Opens a deep-linked file the same way a double-click does: preview, document editor, or the
+    /// owning module. Search result clicks never get here; the home widget does.
+    /// </summary>
+    private async Task OpenDeepLinkFileAsync(FileNodeDto node)
+    {
+        try
+        {
+            await HandleNodeDoubleClick(ToViewModel(node));
+        }
+        catch (InvalidOperationException ex)
+        {
+            // JS interop is unavailable during static prerendering. The interactive pass repeats
+            // the deep-link handling and opens the file then.
+            Logger.LogDebug(ex, "Deep link for file {FileId} deferred until the circuit is interactive.", node.Id);
         }
     }
 
@@ -687,8 +729,8 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             await LoadCurrentFolderAsync();
         }
 
-        // Navigate to the directory containing the file — do not open preview/editor for search result clicks.
-        var vm = ToViewModel(node);
+        // Land in the directory containing the file. Callers that want the file itself open it
+        // through HandleNodeDoubleClick (see OpenDeepLinkFileAsync) — search result clicks stop here.
         StateHasChanged();
     }
 
