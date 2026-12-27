@@ -6800,6 +6800,7 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ Part B: shared `AdminOperationCatalog` (23 allowlisted ops, ReadOnly/Mutating/Destructive risk tiers, typed module/component arguments, no shell/path args), core extended handlers (data stores, default content, backups), grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) + `admin.cli.help`, session-state hint, schema cap test
 - ✓ Part C: user-assertion renewal (`RenewUserAssertion` RPC, `iat` + `Renew`, 12 h `ui` / 1 h chain caps, SDK refresh interceptor + 45 s keep-alive, AI completion queue carries the holder)
 - ✓ Part D: `ExtractFileText` / `ExtractSheet` / `SearchContent` RPCs (+ REST façade), `files.read_document` / `files.sheet` / `files.search_content` / `files.read_many` tools, 6-read budget, 11-tool chat schema cap
+- ✓ CI test fixes after AI 2.2.0 (2026-12-27): shipped-manifest guard expects `IFileWriter` for `dotnetcloud.ai`; `EnqueueBackgroundAsync_NeverJumpsAnInteractiveItem` keeps the second interactive item gated while asserting, so the background item cannot start before the continuation is scheduled
 - ☐ Live verification of the above (pack `dotnetcloud.ai` 2.2.0, grant `IFileWriter`, approve `files:write`, end-to-end chat checks)
 
 ---
