@@ -68,7 +68,9 @@ public sealed class ContactsGrpcClient : IDisposable
             {
                 ContactId = Guid.Parse(r.ContactId),
                 DisplayName = r.DisplayName,
-                Emails = r.Emails.Select(e => (e.Address, e.Label)).ToList()
+                Emails = r.Emails
+                    .Select(e => new ContactSearchEmailDto { Address = e.Address, Label = e.Label })
+                    .ToList()
             }).ToList();
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unavailable)

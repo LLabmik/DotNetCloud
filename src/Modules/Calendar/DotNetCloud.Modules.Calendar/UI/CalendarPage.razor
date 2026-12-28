@@ -527,8 +527,8 @@
                                                 <div class="contact-search-box">
                                                     <input class="form-control" placeholder="Search contacts..."
                                                            value="@(_contactSearchActiveIndex == index ? _contactSearchQuery : string.Empty)"
-                                                           @oninput="(ChangeEventArgs e) => { _contactSearchQuery = e.Value?.ToString() ?? string.Empty; _ = SearchContactsAsync(_contactSearchQuery, index); }"
-                                                           @onfocus="() => _contactSearchActiveIndex = index" style="max-width:200px;" />
+                                                           @oninput="e => OnContactSearchInputAsync(e, index)"
+                                                           @onfocus="() => OnContactSearchFocus(index)" style="max-width:200px;" />
                                                     @if (_contactSearchVisible && _contactSearchActiveIndex == index &&
                                         _contactSearchResults.Count > 0)
                                                     {
