@@ -489,7 +489,28 @@ public sealed class TrayViewModel : ViewModelBase
             replaceKey: "update-downloaded");
     }
 
+    /// <summary>
+    /// Shows a desktop notification when a newly added account registered but failed to
+    /// start (for example, the virtual-sync provider could not initialise on this device).
+    /// The Settings window's add-account error text is hidden once the account exists, and
+    /// first-run onboarding never opens that window, so the notification is what reaches
+    /// the user.
+    /// </summary>
+    /// <param name="errorMessage">Error reported by the sync context.</param>
+    internal void NotifyAccountStartFailed(string errorMessage)
+    {
+        _notifications.ShowNotification(
+            "DotNetCloud Sync — account could not start",
+            $"{errorMessage} Open Settings → General → Storage Mode to switch to Physical sync.",
+            NotificationType.Warning,
+            groupKey: "account-setup",
+            replaceKey: "account-setup-error");
+    }
+
     // ── VFS status helpers ──────────────────────────────────────────────
+
+    /// <summary>Test seam: whether the 30-second VFS status timer is currently running.</summary>
+    internal bool HasVfsStatusTimer => _vfsStatusTimer is not null;
 
     /// <summary>
     /// Starts the 30-second VFS status timer when <see cref="VirtualFileStorageMode.FilesOnDemand"/>

@@ -139,8 +139,8 @@ public partial class App : Application
         services.AddSyncContextManager();
 
         // Core client services: API client, token store, chunked transfer, virtual file
-        // system (VirtualFileSettings, IVirtualFileProvider, LruCacheManager,
-        // VirtualFileSyncEngine), and other shared infrastructure.
+        // system (VirtualFileSettings, IVirtualFileProviderFactory, LruCacheManager),
+        // and other shared infrastructure.
         var coreDataRoot = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_ROOT")
             ?? (OperatingSystem.IsWindows()
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DotNetCloud", "Sync")
@@ -289,8 +289,11 @@ public partial class App : Application
                     try
                     { _cts?.Cancel(); }
                     catch { }
+                    // Provider shutdowns run in parallel; each Linux FUSE unmount can wait up to
+                    // 10 s, so allow slightly more than one mount's worth before exiting. Any
+                    // straggler mount is detached on next start by StaleMountCleanup.
                     try
-                    { _syncManager?.StopAllAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(3)); }
+                    { _syncManager?.StopAllAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(12)); }
                     catch { }
                     Log.CloseAndFlush();
                     Environment.Exit(0);

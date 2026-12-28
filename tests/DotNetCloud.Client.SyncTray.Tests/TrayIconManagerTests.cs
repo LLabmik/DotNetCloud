@@ -228,6 +228,21 @@ public sealed class TrayIconManagerTests
     }
 
     [TestMethod]
+    public void DisposeCore_OnUiThread_RemovesIconFromTrayIcons()
+    {
+        var manager = CreateManager();
+        var icon = new TrayIcon();
+        var icons = new TrayIcons();
+        icons.Add(icon);
+        manager.AttachTrayIconForTests(icon, icons);
+
+        var ranUiTeardown = manager.DisposeCore(hasUiThreadAccess: true);
+
+        Assert.IsTrue(ranUiTeardown);
+        Assert.AreEqual(0, icons.Count, "The UI-thread teardown must remove the tray icon.");
+    }
+
+    [TestMethod]
     public void TrayIconTeardown_OffUiThread_DoesNotMutateTrayIcons()
     {
         var manager = CreateManager();

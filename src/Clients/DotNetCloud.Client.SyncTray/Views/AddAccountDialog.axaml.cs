@@ -19,10 +19,12 @@ public partial class AddAccountDialog : Window
     public AddAccountDialog(
         string defaultServerUrl,
         bool showStorageModePicker = false,
-        bool supportsVirtualFiles = false)
+        bool supportsVirtualFiles = false,
+        VirtualFileStorageMode initialStorageMode = VirtualFileStorageMode.DownloadAll)
     {
         InitializeComponent();
-        _vm = new AddAccountDialogViewModel(defaultServerUrl, this, showStorageModePicker, supportsVirtualFiles);
+        _vm = new AddAccountDialogViewModel(
+            defaultServerUrl, this, showStorageModePicker, supportsVirtualFiles, initialStorageMode);
         DataContext = _vm;
 
         _vm.PropertyChanged += OnViewModelPropertyChanged;
@@ -99,15 +101,8 @@ public sealed class AddAccountDialogViewModel : ViewModels.ViewModelBase
     public VirtualFileStorageMode SelectedStorageMode
     {
         get => _selectedStorageMode;
-        set
-        {
-            if (SetProperty(ref _selectedStorageMode, value))
-                OnPropertyChanged(nameof(IsVirtualModeSelected));
-        }
+        set => SetProperty(ref _selectedStorageMode, value);
     }
-
-    /// <summary>Whether virtual sync is the currently selected option (drives the hint text).</summary>
-    public bool IsVirtualModeSelected => SelectedStorageMode == VirtualFileStorageMode.FilesOnDemand;
 
     /// <summary>Command to open the folder picker.</summary>
     public System.Windows.Input.ICommand BrowseFolderCommand { get; }
@@ -119,16 +114,29 @@ public sealed class AddAccountDialogViewModel : ViewModels.ViewModelBase
     public System.Windows.Input.ICommand CancelCommand { get; }
 
     /// <summary>Initializes the view-model.</summary>
+    /// <param name="defaultServerUrl">Pre-filled server URL.</param>
+    /// <param name="owner">Owning window used by the folder picker.</param>
+    /// <param name="showStorageModePicker">Whether the initial sync-mode picker is shown.</param>
+    /// <param name="supportsVirtualFiles">Whether virtual (files-on-demand) sync is available.</param>
+    /// <param name="initialStorageMode">
+    /// Storage mode preselected in the picker (the stored mode). A virtual preselection is
+    /// ignored when <paramref name="supportsVirtualFiles"/> is <see langword="false"/> so the
+    /// picker never offers a mode the platform cannot run.
+    /// </param>
     public AddAccountDialogViewModel(
         string defaultServerUrl,
         Window owner,
         bool showStorageModePicker = false,
-        bool supportsVirtualFiles = false)
+        bool supportsVirtualFiles = false,
+        VirtualFileStorageMode initialStorageMode = VirtualFileStorageMode.DownloadAll)
     {
         _serverUrl = defaultServerUrl;
         _owner = owner;
         ShowStorageModePicker = showStorageModePicker;
         SupportsVirtualFiles = supportsVirtualFiles;
+        _selectedStorageMode = initialStorageMode == VirtualFileStorageMode.FilesOnDemand && supportsVirtualFiles
+            ? VirtualFileStorageMode.FilesOnDemand
+            : VirtualFileStorageMode.DownloadAll;
 
         BrowseFolderCommand = new RelayCommand(async () => await BrowseFolderAsync());
         SignInCommand = new RelayCommand(Confirm, () => !_isBusy);

@@ -288,8 +288,9 @@ public sealed class SettingsViewModelTests
         try
         {
             var settingsPath = Path.Combine(tempRoot, "sync-tray-settings.json");
+            var vfsSettings = new VirtualFileSettings();
             var (vm, syncMock, oauth2Mock, _) = BuildVm(
-                vfsSettings: new VirtualFileSettings(),
+                vfsSettings: vfsSettings,
                 localSettingsPath: settingsPath);
 
             oauth2Mock
@@ -310,6 +311,10 @@ public sealed class SettingsViewModelTests
             Assert.IsFalse(vm.HasChosenStorageMode);
             Assert.IsFalse(File.Exists(settingsPath));
             StringAssert.Contains(vm.AddAccountError, "add failed");
+            Assert.AreEqual(
+                VirtualFileStorageMode.DownloadAll,
+                vfsSettings.StorageMode,
+                "In-memory storage mode must be restored when the add fails.");
         }
         finally
         {
@@ -326,7 +331,7 @@ public sealed class SettingsViewModelTests
         try
         {
             var settingsPath = Path.Combine(tempRoot, "sync-tray-settings.json");
-            var (vm, syncMock, oauth2Mock, _) = BuildVm(
+            var (vm, syncMock, oauth2Mock, notifMock) = BuildVm(
                 vfsSettings: new VirtualFileSettings(),
                 localSettingsPath: settingsPath);
 
@@ -352,6 +357,15 @@ public sealed class SettingsViewModelTests
 
             Assert.IsTrue(vm.HasChosenStorageMode);
             StringAssert.Contains(vm.AddAccountError, "FUSE not available");
+            notifMock.Verify(
+                n => n.ShowNotification(
+                    It.IsAny<string>(),
+                    It.Is<string>(b => b.Contains("FUSE not available")),
+                    NotificationType.Warning,
+                    It.IsAny<string?>(),
+                    It.IsAny<string?>(),
+                    It.IsAny<string?>()),
+                Times.Once);
         }
         finally
         {

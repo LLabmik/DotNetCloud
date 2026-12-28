@@ -33,7 +33,28 @@ public sealed class AddAccountDialogViewModelTests
         var vm = CreateVm(showStorageModePicker: true, supportsVirtualFiles: true);
 
         Assert.AreEqual(VirtualFileStorageMode.DownloadAll, vm.SelectedStorageMode);
-        Assert.IsFalse(vm.IsVirtualModeSelected);
+    }
+
+    [TestMethod]
+    public void Constructor_WithStoredVirtualMode_PreselectsVirtualSync()
+    {
+        var vm = new AddAccountDialogViewModel(
+            "https://cloud.example.com", null!,
+            showStorageModePicker: true, supportsVirtualFiles: true,
+            initialStorageMode: VirtualFileStorageMode.FilesOnDemand);
+
+        Assert.AreEqual(VirtualFileStorageMode.FilesOnDemand, vm.SelectedStorageMode);
+    }
+
+    [TestMethod]
+    public void Constructor_WhenVirtualUnsupported_ClampsStoredModeToPhysical()
+    {
+        var vm = new AddAccountDialogViewModel(
+            "https://cloud.example.com", null!,
+            showStorageModePicker: true, supportsVirtualFiles: false,
+            initialStorageMode: VirtualFileStorageMode.FilesOnDemand);
+
+        Assert.AreEqual(VirtualFileStorageMode.DownloadAll, vm.SelectedStorageMode);
     }
 
     [TestMethod]

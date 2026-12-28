@@ -906,6 +906,10 @@ public sealed class TrayIconManager : IDisposable
         var icon = Interlocked.Exchange(ref _trayIcon, null);
         var icons = Interlocked.Exchange(ref _trayIcons, null);
 
+        // Off the UI thread we must not touch TrayIcons. Dropping the references is only safe
+        // during process shutdown: Avalonia's ShutdownStarted owns disposal in that case, and
+        // the native icon is torn down with the tray. Never call this off the UI thread while
+        // the app is expected to keep running — the icon would be orphaned in the tray.
         if (!hasUiThreadAccess)
             return false;
 

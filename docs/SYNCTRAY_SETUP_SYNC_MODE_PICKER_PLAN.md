@@ -1,7 +1,8 @@
 # SyncTray: Initial Setup Sync-Mode Picker (Physical Sync vs Virtual Sync)
 
 > **Status:** implementation complete (2026-12-28, branch `feat/synctray-setup-sync-mode-picker`) —
-> Steps 1–9 done; manual live verification (Step 8) pending; not committed yet.
+> Steps 1–9 done and committed on the branch; code-review follow-ups applied; manual live
+> verification (Step 8) pending.
 
 > Implementation plan for the desktop SyncTray client (`DotNetCloud.Client.SyncTray` +
 > shared `DotNetCloud.Client.Core`).

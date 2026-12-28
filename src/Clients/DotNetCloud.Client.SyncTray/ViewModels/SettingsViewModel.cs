@@ -662,7 +662,9 @@ public sealed class SettingsViewModel : ViewModelBase
 
         var showPicker = !_hasChosenStorageMode;
         var supportsVirtual = _virtualFileProviderFactory?.SupportsVirtualFiles ?? false;
-        var dialog = new AddAccountDialog(AddAccountServerUrl, showPicker, supportsVirtual);
+        // Preselect the stored mode so re-adding an account keeps the user's previous choice
+        // instead of silently flipping back to Physical sync.
+        var dialog = new AddAccountDialog(AddAccountServerUrl, showPicker, supportsVirtual, _vfsSettings.StorageMode);
         // Show as a standalone window; owner resolution is handled at the call site.
         dialog.Show();
         var tcs = new TaskCompletionSource<AddAccountResult?>();
@@ -715,6 +717,16 @@ public sealed class SettingsViewModel : ViewModelBase
         {
             AddAccountError = "Sync folder cannot be empty.";
             return;
+        }
+
+        // Snapshot so a failed add restores the in-memory storage mode (the settings file is only
+        // written after the account has been added successfully).
+        var previousStorageMode = _vfsSettings.StorageMode;
+        var storageModeCommitted = false;
+        void RestoreStorageMode()
+        {
+            if (storageMode is not null && !storageModeCommitted)
+                _vfsSettings.StorageMode = previousStorageMode;
         }
 
         IsAddingAccount = true;
@@ -780,6 +792,7 @@ public sealed class SettingsViewModel : ViewModelBase
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                RestoreStorageMode();
                 _logger.LogError("Add-account timed out after 30 seconds.");
                 AddAccountError = "Timed out adding account. Try restarting the app.";
                 return;
@@ -788,16 +801,21 @@ public sealed class SettingsViewModel : ViewModelBase
             if (storageMode is not null)
             {
                 await CompleteInitialStorageModeChoiceAsync();
+                storageModeCommitted = true;
                 _trayVm.RefreshVfsMode();
             }
 
             // Provider-init failures are caught by AddContextAsync (context registered offline);
-            // surface the error here so the user knows to switch to Physical sync in Settings.
+            // surface the error both inline (Settings) and as a notification (first-run onboarding
+            // never opens the Settings window, and the inline error is hidden once the account exists).
             if (registration is not null)
             {
                 var addStatus = await _syncManager.GetStatusAsync(registration.Id);
                 if (addStatus?.State == SyncState.Error && !string.IsNullOrEmpty(addStatus.LastError))
+                {
                     AddAccountError = addStatus.LastError;
+                    _trayVm.NotifyAccountStartFailed(addStatus.LastError);
+                }
             }
 
             AddAccountServerUrl = string.Empty;
@@ -817,10 +835,12 @@ public sealed class SettingsViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
+            RestoreStorageMode();
             AddAccountError = "Authentication cancelled.";
         }
         catch (Exception ex)
         {
+            RestoreStorageMode();
             _logger.LogError(ex, "Failed to add account for server {Url}.", serverUrl);
             AddAccountError = $"Failed to add account: {ex.Message}";
         }

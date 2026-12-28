@@ -123,36 +123,42 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     /// <inheritdoc/>
     public async Task StopAllAsync(CancellationToken cancellationToken = default)
     {
+        // Snapshot and detach every context under the lock, then stop engines and providers
+        // outside it: Linux FUSE unmounts can wait up to 10 s per mount and must not block
+        // other callers of the context manager.
+        List<RunningContext> contexts;
         await _lock.WaitAsync(cancellationToken);
         try
         {
-            var stopTasks = _contexts.Values.Select(async ctx =>
-            {
-                try
-                {
-                    if (ctx.Engine is not null)
-                    {
-                        await ctx.Engine.StopAsync(cancellationToken);
-                        await ctx.Engine.DisposeAsync();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error stopping context {ContextId}.", ctx.Registration.Id);
-                }
-
-                // Provider shutdowns run in parallel across contexts (Linux FUSE unmount can
-                // wait up to 10 s per mount).
-                await ShutdownProviderAsync(ctx.VfsProvider, ctx.Registration.Id);
-            });
-
-            await Task.WhenAll(stopTasks);
+            contexts = _contexts.Values.ToList();
             _contexts.Clear();
         }
         finally
         {
             _lock.Release();
         }
+
+        var stopTasks = contexts.Select(async ctx =>
+        {
+            try
+            {
+                if (ctx.Engine is not null)
+                {
+                    await ctx.Engine.StopAsync(cancellationToken);
+                    await ctx.Engine.DisposeAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error stopping context {ContextId}.", ctx.Registration.Id);
+            }
+
+            // Provider shutdowns run in parallel across contexts (Linux FUSE unmount can
+            // wait up to 10 s per mount).
+            await ShutdownProviderAsync(ctx.VfsProvider, ctx.Registration.Id);
+        });
+
+        await Task.WhenAll(stopTasks);
     }
 
     // ── Context management ─────────────────────────────────────────────────

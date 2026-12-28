@@ -425,6 +425,25 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     /// Probes for FUSE support at runtime: <c>fusermount3</c> on <c>PATH</c> and /dev/fuse.
     /// </summary>
     internal static bool IsFuseAvailable()
+        => ProbeFuseAvailability() == FuseAvailability.Available;
+
+    /// <summary>Outcome of a FUSE availability probe (keeps per-failure error messages specific).</summary>
+    private enum FuseAvailability
+    {
+        /// <summary><c>fusermount3</c> is on <c>PATH</c> and /dev/fuse exists.</summary>
+        Available,
+
+        /// <summary><c>which fusermount3</c> exited non-zero.</summary>
+        FusermountNotFound,
+
+        /// <summary>The probe process could not be started or timed out.</summary>
+        ProbeFailed,
+
+        /// <summary><c>fusermount3</c> is present but /dev/fuse is missing.</summary>
+        DeviceMissing,
+    }
+
+    private static FuseAvailability ProbeFuseAvailability()
     {
         try
         {
@@ -440,73 +459,43 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 }
             };
             proc.Start();
-            proc.WaitForExit(5000);
+
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(); }
+                catch { /* best-effort */ }
+                return FuseAvailability.ProbeFailed;
+            }
 
             if (proc.ExitCode != 0)
-                return false;
+                return FuseAvailability.FusermountNotFound;
         }
         catch
         {
-            return false;
+            return FuseAvailability.ProbeFailed;
         }
 
-        return File.Exists("/dev/fuse");
+        return File.Exists("/dev/fuse")
+            ? FuseAvailability.Available
+            : FuseAvailability.DeviceMissing;
     }
 
     private static void CheckFuseAvailability()
     {
-        // Check for fusermount3
-        try
+        switch (ProbeFuseAvailability())
         {
-            using var proc = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = "which",
-                    Arguments = "fusermount3",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                }
-            };
-            proc.Start();
-            proc.WaitForExit(5000);
-
-            if (proc.ExitCode != 0)
-            {
+            case FuseAvailability.Available:
+                return;
+            case FuseAvailability.FusermountNotFound:
                 throw new InvalidOperationException(
                     "fusermount3 not found. Please install fuse3: sudo apt install fuse3");
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                "Failed to check for fusermount3. Please ensure fuse3 is installed: sudo apt install fuse3",
-                ex);
-        }
-
-        // Check fuse group membership (warning only)
-        try
-        {
-            // Simple check: try accessing /dev/fuse
-            if (!File.Exists("/dev/fuse"))
-            {
+            case FuseAvailability.DeviceMissing:
                 throw new InvalidOperationException(
                     "/dev/fuse not found. FUSE kernel module may not be loaded. " +
                     "Try: sudo modprobe fuse");
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
-        }
-        catch
-        {
-            // Non-critical check
+            default:
+                throw new InvalidOperationException(
+                    "Failed to check for fusermount3. Please ensure fuse3 is installed: sudo apt install fuse3");
         }
     }
 
