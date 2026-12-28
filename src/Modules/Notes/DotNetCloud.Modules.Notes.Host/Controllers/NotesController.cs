@@ -174,6 +174,65 @@ public class NotesController : NotesControllerBase
         }
     }
 
+    /// <summary>Deletes a single past version from a note's history.</summary>
+    [HttpDelete("{noteId:guid}/versions/{versionId:guid}")]
+    public async Task<IActionResult> DeleteVersionAsync(Guid noteId, Guid versionId)
+    {
+        var caller = GetAuthenticatedCaller();
+
+        try
+        {
+            await _noteService.DeleteVersionAsync(noteId, versionId, caller);
+            return Ok(Envelope(new { deleted = true }));
+        }
+        catch (ValidationException ex)
+        {
+            return TryGetNotFoundError(ex, out var notFound)
+                ? NotFound(ErrorEnvelope(notFound.Code, notFound.Message))
+                : BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
+        }
+    }
+
+    /// <summary>Deletes every past version of a note, keeping the current content.</summary>
+    [HttpDelete("{noteId:guid}/versions")]
+    public async Task<IActionResult> DeleteAllVersionsAsync(Guid noteId)
+    {
+        var caller = GetAuthenticatedCaller();
+
+        try
+        {
+            var deleted = await _noteService.DeleteAllVersionsAsync(noteId, caller);
+            return Ok(Envelope(new { deleted }));
+        }
+        catch (ValidationException ex)
+        {
+            return TryGetNotFoundError(ex, out var notFound)
+                ? NotFound(ErrorEnvelope(notFound.Code, notFound.Message))
+                : BadRequest(ErrorEnvelope(ex.ErrorCode, ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Extracts a not-found error from a Notes <see cref="ValidationException"/>.
+    /// The module's services pass the error code as the ValidationException field name,
+    /// so the code and its message live in <see cref="ValidationException.Errors"/> rather
+    /// than on <see cref="DotNetCloudException.ErrorCode"/>.
+    /// </summary>
+    private static bool TryGetNotFoundError(ValidationException ex, out (string Code, string Message) notFound)
+    {
+        foreach (var code in new[] { ErrorCodes.NoteNotFound, ErrorCodes.NoteVersionNotFound })
+        {
+            if (ex.Errors.TryGetValue(code, out var messages) && messages.Count > 0)
+            {
+                notFound = (code, messages[0]);
+                return true;
+            }
+        }
+
+        notFound = default;
+        return false;
+    }
+
     // ─── Folders ──────────────────────────────────────────────────────────
 
     /// <summary>Lists folders for the authenticated user.</summary>

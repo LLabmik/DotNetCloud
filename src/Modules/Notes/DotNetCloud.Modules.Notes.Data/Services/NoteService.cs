@@ -469,6 +469,80 @@ public sealed class NoteService : INoteService
         return MapToDto(note);
     }
 
+    /// <inheritdoc />
+    public async Task DeleteVersionAsync(Guid noteId, Guid versionId, CallerContext caller, CancellationToken cancellationToken = default)
+    {
+        var note = await _db.Notes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(n => n.Id == noteId && !n.IsDeleted && n.OwnerId == caller.UserId, cancellationToken)
+            ?? throw new Core.Errors.ValidationException(Core.Errors.ErrorCodes.NoteNotFound, "Note not found or access denied.");
+
+        var version = await _db.NoteVersions
+            .FirstOrDefaultAsync(v => v.Id == versionId && v.NoteId == noteId, cancellationToken)
+            ?? throw new Core.Errors.ValidationException(Core.Errors.ErrorCodes.NoteVersionNotFound, "Note version not found.");
+
+        _db.NoteVersions.Remove(version);
+        await _db.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation("Note {NoteId} version {VersionNumber} deleted by user {UserId}",
+            noteId, version.VersionNumber, caller.UserId);
+
+        await _auditLogger.LogAsync(new AuditEntry
+        {
+            Caller = caller,
+            ModuleId = "dotnetcloud.notes",
+            Action = AuditAction.Delete,
+            EntityType = "NoteVersion",
+            EntityId = version.Id,
+            Description = $"delete-note-version:{noteId}",
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteAllVersionsAsync(Guid noteId, CallerContext caller, CancellationToken cancellationToken = default)
+    {
+        var noteExists = await _db.Notes
+            .AnyAsync(n => n.Id == noteId && !n.IsDeleted && n.OwnerId == caller.UserId, cancellationToken);
+
+        if (!noteExists)
+        {
+            throw new Core.Errors.ValidationException(Core.Errors.ErrorCodes.NoteNotFound, "Note not found or access denied.");
+        }
+
+        // Read keys only: loading the snapshots would pull every stored note body into
+        // memory just to discard it. Reuse a tracked instance when this context already
+        // has one (for example a note updated earlier in the same scope).
+        var versionIds = await _db.NoteVersions
+            .Where(v => v.NoteId == noteId)
+            .Select(v => v.Id)
+            .ToListAsync(cancellationToken);
+
+        if (versionIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var trackedVersions = _db.NoteVersions.Local.ToDictionary(v => v.Id);
+        _db.NoteVersions.RemoveRange(versionIds.Select(id =>
+            trackedVersions.TryGetValue(id, out var tracked) ? tracked : new NoteVersion { Id = id, NoteId = noteId }));
+        await _db.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation("Note {NoteId} version history cleared ({Count} versions) by user {UserId}",
+            noteId, versionIds.Count, caller.UserId);
+
+        await _auditLogger.LogAsync(new AuditEntry
+        {
+            Caller = caller,
+            ModuleId = "dotnetcloud.notes",
+            Action = AuditAction.Delete,
+            EntityType = "Note",
+            EntityId = noteId,
+            Description = "delete-all-note-versions",
+        }, cancellationToken);
+
+        return versionIds.Count;
+    }
+
     private IQueryable<Note> QueryNotes()
     {
         return _db.Notes

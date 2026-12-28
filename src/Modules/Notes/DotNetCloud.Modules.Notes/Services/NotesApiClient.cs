@@ -112,6 +112,18 @@ public sealed class NotesApiClient : INotesApiClient
         return await ReadDataAsync<NoteDto>(response, cancellationToken);
     }
 
+    public async Task DeleteVersionAsync(Guid noteId, Guid versionId, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.DeleteAsync($"api/v1/notes/{noteId}/versions/{versionId}", cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task DeleteAllVersionsAsync(Guid noteId, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.DeleteAsync($"api/v1/notes/{noteId}/versions", cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task<NoteFolderDto?> CreateFolderAsync(CreateNoteFolderDto dto, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsJsonAsync("api/v1/notes/folders", dto, cancellationToken);

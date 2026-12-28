@@ -28,6 +28,8 @@ public interface INotesApiClient
     // Version history
     Task<IReadOnlyList<NoteVersionDto>> GetVersionHistoryAsync(Guid noteId, CancellationToken cancellationToken = default);
     Task<NoteDto?> RestoreVersionAsync(Guid noteId, Guid versionId, CancellationToken cancellationToken = default);
+    Task DeleteVersionAsync(Guid noteId, Guid versionId, CancellationToken cancellationToken = default);
+    Task DeleteAllVersionsAsync(Guid noteId, CancellationToken cancellationToken = default);
 
     // Folder CRUD
     Task<NoteFolderDto?> CreateFolderAsync(CreateNoteFolderDto dto, CancellationToken cancellationToken = default);

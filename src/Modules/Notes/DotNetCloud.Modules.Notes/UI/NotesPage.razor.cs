@@ -770,6 +770,58 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         await ReloadAsync();
     }
 
+    private async Task DeleteVersionAsync(NoteVersionDto version)
+    {
+        if (_selectedNote is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await ApiClient.DeleteVersionAsync(_selectedNote.Id, version.Id);
+        }
+        catch (Exception)
+        {
+            _versionLoadError = "Unable to delete version. Please try again.";
+            return;
+        }
+
+        if (_viewingVersion?.Id == version.Id)
+        {
+            _viewingVersion = null;
+        }
+
+        await ReloadVersionsAsync();
+    }
+
+    private async Task DeleteAllVersionsAsync()
+    {
+        if (_selectedNote is null)
+        {
+            return;
+        }
+
+        if (!await _confirmDialog.ShowAsync(
+                $"Delete all past versions of '{_selectedNote.Title}'? This permanently deletes every previous version; the current content is kept. You cannot undo this.",
+                "Delete All Past Versions"))
+        {
+            return;
+        }
+
+        try
+        {
+            await ApiClient.DeleteAllVersionsAsync(_selectedNote.Id);
+        }
+        catch (Exception)
+        {
+            _versionLoadError = "Unable to delete version history. Please try again.";
+            return;
+        }
+
+        await ReloadVersionsAsync();
+    }
+
     private void BeginCreateFolder()
     {
         _showFolderForm = true;
