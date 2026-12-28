@@ -63,7 +63,14 @@ The DotNetCloud sync client keeps a folder on your computer automatically synchr
 4. Your web browser opens — log in with your DotNetCloud credentials
 5. After login, the browser redirects back and the account is connected
 6. Choose a local folder for syncing (defaults listed below)
-7. Click **Save** — syncing begins immediately
+7. **First-time setup only:** choose a **Sync mode** in the same dialog:
+   - **Physical sync** (default) — every file is downloaded to this device and kept up to date.
+   - **Virtual sync** — files appear as placeholders and are downloaded only when you open them
+     (available on Windows and on Linux with FUSE installed).
+8. Click **Save** — syncing begins immediately
+
+You can change the sync mode later in **Settings → General → Storage Mode** (a client restart is
+required for the change to take effect).
 
 > **Self-signed certificates:** If your server uses a self-signed certificate, you may need to install the certificate on your machine first. See the [Troubleshooting Guide](../clients/desktop/TROUBLESHOOTING.md#self-signed-certificate-warnings) for instructions.
 

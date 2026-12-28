@@ -3,10 +3,6 @@ using DotNetCloud.Client.Core.Auth;
 using DotNetCloud.Client.Core.Conflict;
 using DotNetCloud.Client.Core.LocalState;
 using DotNetCloud.Client.Core.Platform;
-#if !WINDOWS_BUILD
-using DotNetCloud.Client.Core.Platform.Linux;
-#endif
-using DotNetCloud.Client.Core.Platform.Windows;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Services;
 using DotNetCloud.Client.Core.Sync;
@@ -71,19 +67,11 @@ public static class ClientCoreServiceExtensions
 
         // ── Virtual file system (files on-demand) ────────────────────────
         services.AddSingleton<VirtualFileSettings>();
-
-        // Platform-specific IVirtualFileProvider
-        if (OperatingSystem.IsWindows())
-            services.AddSingleton<IVirtualFileProvider, CloudFilterSyncProvider>();
-#if !WINDOWS_BUILD
-        else if (OperatingSystem.IsLinux())
-            services.AddSingleton<IVirtualFileProvider, FuseSyncFilesystem>();
-#endif
-        else
-            services.AddSingleton<IVirtualFileProvider, NoOpVirtualFileProvider>(); // macOS stub
-
         services.AddSingleton<LruCacheManager>();
-        services.AddSingleton<VirtualFileSyncEngine>();
+
+        // One provider instance per sync context is created through the factory so that
+        // multi-folder virtual sync (each folder = its own mount/sync root) works.
+        services.AddSingleton<IVirtualFileProviderFactory, VirtualFileProviderFactory>();
 
         return services;
     }

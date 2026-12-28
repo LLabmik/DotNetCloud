@@ -696,6 +696,29 @@ public sealed class SyncEngine : ISyncEngine
 
             if (trackedByPath.TryGetValue(localPath, out var record))
             {
+                // A CloudOnly record is leftover virtual-mode metadata (placeholder) — never a
+                // user edit. In physical mode drop the placeholder locally and remove the record
+                // so the file is re-downloaded; never upload placeholder bytes over the server copy.
+                if (!VirtualFileMode && record.HydrationState == HydrationState.CloudOnly)
+                {
+                    try
+                    {
+                        File.Delete(localPath);
+                        pendingRemoves.Add(localPath);
+                        _logger.LogInformation(
+                            "Removed leftover cloud-only placeholder and tracking record (physical mode): {RelPath}",
+                            relativePath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _logger.LogWarning(ex,
+                            "Could not delete leftover cloud-only placeholder {Path}; leaving its record in place.",
+                            localPath);
+                    }
+
+                    continue;
+                }
+
                 // Known file — only re-queue if modified since last sync.
                 if (!IsLocallyModified(record, localPath))
                 {
@@ -1033,6 +1056,11 @@ public sealed class SyncEngine : ISyncEngine
                 excludedRecords.Add(record);
                 continue;
             }
+
+            // A CloudOnly record is leftover metadata from virtual mode — its missing local
+            // file is never a user deletion in physical mode and must not be propagated.
+            if (!VirtualFileMode && record.HydrationState == HydrationState.CloudOnly)
+                continue;
 
             missingFiles.Add(record);
         }
@@ -1652,11 +1680,17 @@ public sealed class SyncEngine : ISyncEngine
                 if (File.Exists(existingRecord.LocalPath))
                     continue;
 
-                _logger.LogDebug(
-                    "Tracked file missing locally (likely user-deleted), skipping re-download: NodeId={NodeId}, Path={Path}.",
-                    serverNode.NodeId,
-                    existingRecord.LocalPath);
-                continue;
+                if (existingRecord.HydrationState != HydrationState.CloudOnly)
+                {
+                    _logger.LogDebug(
+                        "Tracked file missing locally (likely user-deleted), skipping re-download: NodeId={NodeId}, Path={Path}.",
+                        serverNode.NodeId,
+                        existingRecord.LocalPath);
+                    continue;
+                }
+
+                // CloudOnly records are leftover virtual-mode metadata — the file was never
+                // physically present, so fall through to the normal download path.
             }
 
             // Avoid immediate requeue churn for files that recently failed with terminal not-found.

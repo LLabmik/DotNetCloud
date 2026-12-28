@@ -28,6 +28,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<SyncContextManager> _logger;
     private readonly VirtualFileSettings? _virtualFileSettings;
+    private readonly IVirtualFileProviderFactory? _vfsProviderFactory;
 
     // Dictionary is protected by _lock after startup.
     // LoadContextsAsync is called once before IPC server starts (no lock needed there).
@@ -64,12 +65,14 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         IHttpClientFactory httpClientFactory,
         ILoggerFactory loggerFactory,
         ILogger<SyncContextManager> logger,
-        VirtualFileSettings? virtualFileSettings = null)
+        VirtualFileSettings? virtualFileSettings = null,
+        IVirtualFileProviderFactory? vfsProviderFactory = null)
     {
         _httpClientFactory = httpClientFactory;
         _loggerFactory = loggerFactory;
         _logger = logger;
         _virtualFileSettings = virtualFileSettings;
+        _vfsProviderFactory = vfsProviderFactory;
 
         _dataRoot = GetSystemDataRoot();
         _registryPath = Path.Combine(_dataRoot, "contexts.json");
@@ -137,6 +140,10 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
                 {
                     _logger.LogError(ex, "Error stopping context {ContextId}.", ctx.Registration.Id);
                 }
+
+                // Provider shutdowns run in parallel across contexts (Linux FUSE unmount can
+                // wait up to 10 s per mount).
+                await ShutdownProviderAsync(ctx.VfsProvider, ctx.Registration.Id);
             });
 
             await Task.WhenAll(stopTasks);
@@ -337,6 +344,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         IDotNetCloudApiClient? removedApiClient = null;
         Guid? removedServerFolderId = null;
         string? removedDataDirectory = null;
+        IVirtualFileProvider? removedVfsProvider = null;
 
         await _lock.WaitAsync(cancellationToken);
         try
@@ -357,6 +365,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             removedApiClient = running.ApiClient;
             removedServerFolderId = running.Registration.ServerFolderId;
             removedDataDirectory = running.Registration.DataDirectory;
+            removedVfsProvider = running.VfsProvider;
 
             var tokenStore = CreateTokenStore(running.Registration.DataDirectory);
             await tokenStore.DeleteAsync(running.Registration.AccountKey, cancellationToken);
@@ -372,8 +381,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             _lock.Release();
         }
 
-        // Best-effort server-side unregistration of the sync folder.
-        await TryUnregisterSyncFolderOnServerAsync(removedApiClient, removedServerFolderId, cancellationToken);
+        // Best-effort server-side unregistration of the sync folder, in parallel with the
+        // provider shutdown (Linux fusermount3 -u can wait up to 10 s).
+        await Task.WhenAll(
+            TryUnregisterSyncFolderOnServerAsync(removedApiClient, removedServerFolderId, cancellationToken),
+            ShutdownProviderAsync(removedVfsProvider, contextId));
 
         // Best-effort cleanup of the removed context's data directory (state DB, tokens, …)
         // so it doesn't linger as an orphan after the context is removed.
@@ -893,7 +905,33 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
                 LimitBytes = args.LimitBytes,
             });
 
-        await engine.StartAsync(syncContext, cancellationToken);
+        // Virtual (files-on-demand) contexts need their own provider (FUSE mount / Cloud Filter
+        // sync root) initialised before the engine starts so the first sync pass is metadata-only.
+        IVirtualFileProvider? vfsProvider = null;
+        if (engine.VirtualFileMode && _vfsProviderFactory is not null)
+        {
+            vfsProvider = _vfsProviderFactory.Create();
+            try
+            {
+                await vfsProvider.InitializeAsync(syncContext, cancellationToken);
+            }
+            catch
+            {
+                await DisposeProviderAsync(vfsProvider, registration.Id);
+                throw;
+            }
+        }
+
+        try
+        {
+            await engine.StartAsync(syncContext, cancellationToken);
+        }
+        catch
+        {
+            if (vfsProvider is not null)
+                await DisposeProviderAsync(vfsProvider, registration.Id);
+            throw;
+        }
 
         _contexts[registration.Id] = new RunningContext
         {
@@ -904,9 +942,43 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             ApiClient = apiClient,
             Transfer = transfer,
             SelectiveSync = selectiveSync,
+            VfsProvider = vfsProvider,
         };
 
         _logger.LogDebug("Started sync engine for context {ContextId}.", registration.Id);
+    }
+
+    /// <summary>Best-effort shutdown + dispose of a per-context VFS provider.</summary>
+    private async Task ShutdownProviderAsync(IVirtualFileProvider? provider, Guid contextId)
+    {
+        if (provider is null)
+            return;
+
+        try
+        {
+            await provider.ShutdownAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error shutting down VFS provider for context {ContextId}.", contextId);
+        }
+
+        await DisposeProviderAsync(provider, contextId);
+    }
+
+    private async Task DisposeProviderAsync(IVirtualFileProvider? provider, Guid contextId)
+    {
+        if (provider is null)
+            return;
+
+        try
+        {
+            await provider.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error disposing VFS provider for context {ContextId}.", contextId);
+        }
     }
 
     /// <summary>
@@ -1664,6 +1736,9 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
 
         /// <summary>Selective sync rules used by the running engine and persisted config file.</summary>
         public required ISelectiveSyncConfig SelectiveSync { get; init; }
+
+        /// <summary>Per-context virtual file provider (virtual mode only); null when offline or physical.</summary>
+        public IVirtualFileProvider? VfsProvider { get; init; }
 
         /// <summary>True when the sync engine is running.</summary>
         public bool IsOnline => Engine is not null;

@@ -11,7 +11,6 @@ using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Services;
 using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.SyncIgnore;
-using DotNetCloud.Client.Core.VirtualFiles;
 using DotNetCloud.Client.SyncTray.Notifications;
 using DotNetCloud.Client.SyncTray.Services;
 using DotNetCloud.Client.SyncTray.Startup;
@@ -35,8 +34,6 @@ public partial class App : Application
     private UpdateCheckBackgroundService? _updateChecker;
     private UpdateDownloadBackgroundService? _updateDownloader;
     private SyncResumeService? _resumeService;
-    private VirtualFileSyncEngine? _vfsEngine;
-    private VirtualFileSettings? _vfsSettings;
     private CancellationTokenSource? _cts;
     private int _shutdownRequested;
     private int _cleanupDone;
@@ -63,8 +60,6 @@ public partial class App : Application
             startupManager.TryEnsureApplicationLauncher();
 
             _syncManager = _services.GetRequiredService<ISyncContextManager>();
-            _vfsEngine = _services.GetRequiredService<VirtualFileSyncEngine>();
-            _vfsSettings = _services.GetRequiredService<VirtualFileSettings>();
             _trayIconManager = _services.GetRequiredService<TrayIconManager>();
 
             _logger = logger;
@@ -198,44 +193,10 @@ public partial class App : Application
                 StaleMountCleanup.TryDetach(registration.LocalFolderPath, logger);
             }
 
+            // Per-context VFS providers are created and initialised by SyncContextManager while
+            // each context starts (see SyncContextManager.StartContextInternalAsync).
             await _syncManager.LoadContextsAsync(cancellationToken);
             logger.LogInformation("Sync context manager loaded.");
-
-            // Initialize VFS provider when FilesOnDemand mode is active.
-            if (_vfsEngine is not null && _vfsSettings is not null &&
-                _vfsSettings.StorageMode == VirtualFileStorageMode.FilesOnDemand)
-            {
-                var registrations = await _syncManager.GetContextsAsync();
-                foreach (var reg in registrations)
-                {
-                    logger.LogInformation(
-                        "Initializing VFS provider for {DisplayName} (FilesOnDemand mode).",
-                        reg.DisplayName);
-                    try
-                    {
-                        var syncContext = new SyncContext
-                        {
-                            Id = reg.Id,
-                            ServerBaseUrl = reg.ServerBaseUrl,
-                            UserId = reg.UserId,
-                            LocalFolderPath = reg.LocalFolderPath,
-                            StateDatabasePath = Path.Combine(reg.DataDirectory, "state.db"),
-                            AccountKey = reg.AccountKey,
-                            DisplayName = reg.DisplayName,
-                            FullScanInterval = reg.FullScanInterval,
-                            UploadLimitKbps = reg.UploadLimitKbps,
-                            DownloadLimitKbps = reg.DownloadLimitKbps,
-                            TransferClient = await _syncManager.GetTransferClientAsync(reg.Id, cancellationToken),
-                        };
-                        await _vfsEngine.VirtualFileProvider.InitializeAsync(syncContext, cancellationToken);
-                    }
-                    catch (Exception initEx)
-                    {
-                        logger.LogWarning(initEx, "VFS provider initialization failed for {DisplayName}.",
-                            reg.DisplayName);
-                    }
-                }
-            }
 
             var trayVm = _services.GetRequiredService<TrayViewModel>();
             await trayVm.RefreshAccountsAsync();
@@ -344,6 +305,11 @@ public partial class App : Application
 
     private void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
+        // Avalonia's dispatcher shutdown enumerates TrayIcons on the UI thread; never mutate it
+        // from the background cleanup task (crash: "Collection was modified" on Windows logoff).
+        try { _trayIconManager?.Dispose(); }
+        catch { /* best-effort */ }
+
         // Run heavy cleanup on a background thread so the XSMP session
         // management response can return to the session manager immediately.
         // Without this, RunShutdownCleanup blocks the UI thread and the
@@ -366,10 +332,6 @@ public partial class App : Application
         catch { /* best-effort */ }
 
         try
-        { _trayIconManager?.Dispose(); }
-        catch { /* best-effort */ }
-
-        try
         { _updateChecker?.Dispose(); }
         catch { /* best-effort */ }
 
@@ -381,15 +343,7 @@ public partial class App : Application
         { _resumeService?.Dispose(); }
         catch { /* best-effort */ }
 
-        // Shut down VFS provider (unregister sync root / unmount FUSE).
-        if (_vfsEngine is not null)
-        {
-            try
-            { _vfsEngine.VirtualFileProvider.ShutdownAsync().GetAwaiter().GetResult(); }
-            catch { /* best-effort */ }
-        }
-
-        // Stop all sync engines gracefully.
+        // Stop all sync engines gracefully (also shuts down each context's VFS provider).
         if (_syncManager is not null)
         {
             try

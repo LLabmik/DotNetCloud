@@ -56,6 +56,9 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
     }
 
     /// <inheritdoc/>
+    public bool SupportsVirtualFiles => true;
+
+    /// <inheritdoc/>
     public async Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -67,9 +70,10 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
             "Initializing CloudFilterSyncProvider for {DisplayName} at {SyncRoot}",
             context.DisplayName, _syncRootPath);
 
-        // Create the callback handler
+        // Create the callback handler. Hydration must use the context's authenticated client
+        // (the DI-registered one has no base address and cannot download).
         _callbacks = new CloudFilterCallbacks(
-            _chunkedTransfer,
+            context.TransferClient ?? _chunkedTransfer,
             _localStateDb,
             _settings,
             _callbacksLogger);

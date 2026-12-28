@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DotNetCloud.Client.Core.Auth;
 using DotNetCloud.Client.Core;
 using DotNetCloud.Client.Core.LocalState;
@@ -175,6 +176,234 @@ public sealed class SettingsViewModelTests
 
         Assert.IsFalse(string.IsNullOrEmpty(vm.AddAccountError));
         StringAssert.Contains(vm.AddAccountError, "cancelled");
+    }
+
+    // ── Initial storage-mode picker wiring ────────────────────────────────
+
+    private static TokenInfo CreateTokenInfo() => new()
+    {
+        AccessToken = BuildFakeJwt(Guid.CreateVersion7()),
+        RefreshToken = "refresh",
+        ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+    };
+
+    private static SyncContextRegistration CreateRegistration(string localFolder) => new()
+    {
+        Id = Guid.CreateVersion7(),
+        ServerBaseUrl = "https://cloud.example.com",
+        UserId = Guid.CreateVersion7(),
+        LocalFolderPath = localFolder,
+        DisplayName = "test",
+        AccountKey = "test-key",
+        OsUserName = "testuser",
+        DataDirectory = Path.Combine(Path.GetTempPath(), "dnc-settings-test-data"),
+    };
+
+    [TestMethod]
+    public async Task AddAccountAsync_WithVirtualMode_SetsStorageModeBeforeAddContext()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"dnc-settings-{Guid.CreateVersion7():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var vfsSettings = new VirtualFileSettings();
+            var (vm, syncMock, oauth2Mock, _) = BuildVm(
+                vfsSettings: vfsSettings,
+                localSettingsPath: Path.Combine(tempRoot, "sync-tray-settings.json"));
+
+            oauth2Mock
+                .Setup(o => o.AuthorizeAsync(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateTokenInfo());
+
+            var modeAtAdd = (VirtualFileStorageMode?)null;
+            syncMock
+                .Setup(i => i.AddContextAsync(It.IsAny<AddAccountRequest>(), It.IsAny<CancellationToken>()))
+                .Callback<AddAccountRequest, CancellationToken>((_, _) => modeAtAdd = vfsSettings.StorageMode)
+                .ReturnsAsync(CreateRegistration(Path.Combine(tempRoot, "sync")));
+
+            await vm.AddAccountAsync(
+                "https://cloud.example.com",
+                Path.Combine(tempRoot, "sync"),
+                VirtualFileStorageMode.FilesOnDemand);
+
+            Assert.AreEqual(VirtualFileStorageMode.FilesOnDemand, modeAtAdd);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AddAccountAsync_WithVirtualMode_PersistsHasChosenStorageMode()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"dnc-settings-{Guid.CreateVersion7():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var settingsPath = Path.Combine(tempRoot, "sync-tray-settings.json");
+            var (vm, syncMock, oauth2Mock, _) = BuildVm(
+                vfsSettings: new VirtualFileSettings(),
+                localSettingsPath: settingsPath);
+
+            oauth2Mock
+                .Setup(o => o.AuthorizeAsync(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateTokenInfo());
+
+            syncMock
+                .Setup(i => i.AddContextAsync(It.IsAny<AddAccountRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateRegistration(Path.Combine(tempRoot, "sync")));
+
+            await vm.AddAccountAsync(
+                "https://cloud.example.com",
+                Path.Combine(tempRoot, "sync"),
+                VirtualFileStorageMode.FilesOnDemand);
+
+            Assert.IsTrue(vm.HasChosenStorageMode);
+            Assert.IsTrue(File.Exists(settingsPath));
+
+            using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath));
+            Assert.IsTrue(doc.RootElement.GetProperty("HasChosenStorageMode").GetBoolean());
+            Assert.AreEqual(
+                (int)VirtualFileStorageMode.FilesOnDemand,
+                doc.RootElement.GetProperty("StorageMode").GetInt32());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AddAccountAsync_WhenAddContextFails_DoesNotSetHasChosenStorageMode()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"dnc-settings-{Guid.CreateVersion7():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var settingsPath = Path.Combine(tempRoot, "sync-tray-settings.json");
+            var (vm, syncMock, oauth2Mock, _) = BuildVm(
+                vfsSettings: new VirtualFileSettings(),
+                localSettingsPath: settingsPath);
+
+            oauth2Mock
+                .Setup(o => o.AuthorizeAsync(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateTokenInfo());
+
+            syncMock
+                .Setup(i => i.AddContextAsync(It.IsAny<AddAccountRequest>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("add failed"));
+
+            await vm.AddAccountAsync(
+                "https://cloud.example.com",
+                Path.Combine(tempRoot, "sync"),
+                VirtualFileStorageMode.FilesOnDemand);
+
+            Assert.IsFalse(vm.HasChosenStorageMode);
+            Assert.IsFalse(File.Exists(settingsPath));
+            StringAssert.Contains(vm.AddAccountError, "add failed");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AddAccountAsync_WhenStatusReportsError_SetsAddAccountError()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"dnc-settings-{Guid.CreateVersion7():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var settingsPath = Path.Combine(tempRoot, "sync-tray-settings.json");
+            var (vm, syncMock, oauth2Mock, _) = BuildVm(
+                vfsSettings: new VirtualFileSettings(),
+                localSettingsPath: settingsPath);
+
+            oauth2Mock
+                .Setup(o => o.AuthorizeAsync(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateTokenInfo());
+
+            var registration = CreateRegistration(Path.Combine(tempRoot, "sync"));
+            syncMock
+                .Setup(i => i.AddContextAsync(It.IsAny<AddAccountRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(registration);
+
+            syncMock
+                .Setup(i => i.GetStatusAsync(registration.Id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new SyncStatus { State = SyncState.Error, LastError = "FUSE not available" });
+
+            await vm.AddAccountAsync(
+                "https://cloud.example.com",
+                Path.Combine(tempRoot, "sync"),
+                VirtualFileStorageMode.FilesOnDemand);
+
+            Assert.IsTrue(vm.HasChosenStorageMode);
+            StringAssert.Contains(vm.AddAccountError, "FUSE not available");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task CanAddFolder_WhenFilesOnDemand_RemainsTrue()
+    {
+        var contextId = Guid.CreateVersion7();
+        var syncMock = new Mock<ISyncContextManager>();
+        syncMock.Setup(s => s.GetContextsAsync()).ReturnsAsync([
+            new SyncContextRegistration
+            {
+                Id = contextId,
+                DisplayName = "test @ cloud.example.com",
+                ServerBaseUrl = "https://cloud.example.com",
+                LocalFolderPath = "/tmp/sync",
+                UserId = Guid.CreateVersion7(),
+                AccountKey = "acct",
+                OsUserName = "testuser",
+                DataDirectory = "/tmp/data",
+            }
+        ]);
+        syncMock
+            .Setup(s => s.GetStatusAsync(contextId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncStatus { State = SyncState.Idle });
+
+        var chatMock = new Mock<IChatSignalRClient>();
+        chatMock.Setup(c => c.ConnectAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var vfsSettings = new VirtualFileSettings { StorageMode = VirtualFileStorageMode.FilesOnDemand };
+        var trayVm = new TrayViewModel(
+            syncMock.Object, chatMock.Object, new Mock<INotificationService>().Object,
+            vfsSettings, new Mock<ILocalStateDb>().Object,
+            NullLogger<TrayViewModel>.Instance);
+
+        var startupManager = new Mock<IDesktopStartupManager>();
+        startupManager.Setup(m => m.TryApplyStartOnLogin(It.IsAny<bool>())).Returns(true);
+
+        var vm = new SettingsViewModel(
+            trayVm, syncMock.Object, new Mock<IOAuth2Service>().Object,
+            new Mock<ISyncIgnoreParser>().Object,
+            new Mock<ISelectiveSyncConfig>().Object,
+            startupManager.Object,
+            vfsSettings,
+            NullLogger<SettingsViewModel>.Instance);
+
+        await trayVm.RefreshAccountsAsync();
+
+        Assert.IsTrue(vm.CanAddFolder);
     }
 
     // ── RemoveAccount ─────────────────────────────────────────────────────
@@ -615,16 +844,22 @@ public sealed class SettingsViewModelTests
     // ── Helpers ───────────────────────────────────────────────────────────
 
     private static (SettingsViewModel vm, Mock<ISyncContextManager> syncMock, Mock<IOAuth2Service> oauth2Mock, Mock<INotificationService> notifMock)
-        BuildVm()
+        BuildVm(
+            VirtualFileSettings? vfsSettings = null,
+            string? localSettingsPath = null,
+            IVirtualFileProviderFactory? vfsFactory = null)
     {
         var syncMock = new Mock<ISyncContextManager>();
         syncMock.Setup(s => s.GetContextsAsync()).ReturnsAsync(new List<SyncContextRegistration>());
+        syncMock
+            .Setup(s => s.GetStatusAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SyncStatus?)null);
 
         var chatMock = new Mock<IChatSignalRClient>();
         chatMock.Setup(c => c.ConnectAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var notifMock = new Mock<INotificationService>();
-        var vfsSettings = new VirtualFileSettings();
+        vfsSettings ??= new VirtualFileSettings();
         var stateDbMock = new Mock<ILocalStateDb>();
         var trayVm = new TrayViewModel(
             syncMock.Object, chatMock.Object, notifMock.Object,
@@ -641,7 +876,9 @@ public sealed class SettingsViewModelTests
             new Mock<ISelectiveSyncConfig>().Object,
             startupManager.Object,
             vfsSettings,
-            NullLogger<SettingsViewModel>.Instance);
+            NullLogger<SettingsViewModel>.Instance,
+            localSettingsPath,
+            vfsFactory);
 
         return (settingsVm, syncMock, oauth2Mock, notifMock);
     }

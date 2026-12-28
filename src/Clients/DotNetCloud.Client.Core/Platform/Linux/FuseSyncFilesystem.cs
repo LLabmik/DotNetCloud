@@ -61,6 +61,9 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     }
 
     /// <inheritdoc/>
+    public bool SupportsVirtualFiles => true;
+
+    /// <inheritdoc/>
     public async Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -104,7 +107,10 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         // Mount FUSE on a background thread (Fuse.Mount blocks until unmounted)
         _shutdownCts = new CancellationTokenSource();
-        _mountThread = new Thread(() => MountFuse(context.DisplayName))
+        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(context.LocalFolderPath));
+        if (string.IsNullOrWhiteSpace(folderName))
+            folderName = context.Id.ToString("N")[..8];
+        _mountThread = new Thread(() => MountFuse(context.DisplayName, folderName))
         {
             Name = $"FUSE-{context.DisplayName}",
             IsBackground = true,
@@ -415,6 +421,38 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
     // ── Private helpers ─────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Probes for FUSE support at runtime: <c>fusermount3</c> on <c>PATH</c> and /dev/fuse.
+    /// </summary>
+    internal static bool IsFuseAvailable()
+    {
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "which",
+                    Arguments = "fusermount3",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                }
+            };
+            proc.Start();
+            proc.WaitForExit(5000);
+
+            if (proc.ExitCode != 0)
+                return false;
+        }
+        catch
+        {
+            return false;
+        }
+
+        return File.Exists("/dev/fuse");
+    }
+
     private static void CheckFuseAvailability()
     {
         // Check for fusermount3
@@ -454,8 +492,6 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         // Check fuse group membership (warning only)
         try
         {
-            var groups = Environment.GetEnvironmentVariable("GROUPS")
-                ?? Environment.GetEnvironmentVariable("GROUP");
             // Simple check: try accessing /dev/fuse
             if (!File.Exists("/dev/fuse"))
             {
@@ -496,7 +532,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         return new string(sanitized);
     }
 
-    private void MountFuse(string displayName)
+    private void MountFuse(string displayName, string folderName)
     {
         try
         {
@@ -511,7 +547,9 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 // find no mountpoint and fail the mount with ENOENT.
                 "dotnetcloud-sync",
                 "-f", // Foreground mode (required for library-based mounting)
-                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}",
+                // Include the folder name so multiple folders of one account are distinguishable
+                // in /proc/mounts.
+                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}-{SanitizeFsName(folderName)}",
                 "-o", "default_permissions",
                 // auto_unmount makes fusermount3 drop the mount when this process dies (including
                 // SIGKILL). Without it the helper keeps the /dev/fuse fd open and a request that

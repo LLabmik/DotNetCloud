@@ -10,6 +10,11 @@ namespace DotNetCloud.Client.Core.VirtualFiles;
 public interface IVirtualFileProvider : IAsyncDisposable
 {
     /// <summary>
+    /// Gets whether this platform provider supports virtual (files-on-demand) sync.
+    /// </summary>
+    bool SupportsVirtualFiles { get; }
+
+    /// <summary>
     /// Initializes the provider — registers the sync root with the OS (Windows)
     /// or mounts the FUSE filesystem (Linux).
     /// </summary>

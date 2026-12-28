@@ -268,14 +268,7 @@ public sealed class TrayViewModel : ViewModelBase
             period: TimeSpan.FromHours(1));
 
         // Start 30-second VFS status refresh when FilesOnDemand is active.
-        if (_vfsSettings.StorageMode == VirtualFileStorageMode.FilesOnDemand)
-        {
-            _vfsStatusTimer = new Timer(
-                _ => _ = RefreshVfsStatsAsync(),
-                state: null,
-                dueTime: TimeSpan.FromSeconds(5),
-                period: TimeSpan.FromSeconds(30));
-        }
+        RefreshVfsMode();
 
         _ = Task.Run(async () =>
         {
@@ -497,6 +490,32 @@ public sealed class TrayViewModel : ViewModelBase
     }
 
     // ── VFS status helpers ──────────────────────────────────────────────
+
+    /// <summary>
+    /// Starts the 30-second VFS status timer when <see cref="VirtualFileStorageMode.FilesOnDemand"/>
+    /// is active (and no timer exists) and disposes it otherwise. Called from the constructor and
+    /// after a storage mode is chosen during first-run setup (the tray view-model is constructed
+    /// before that choice).
+    /// </summary>
+    internal void RefreshVfsMode()
+    {
+        if (_vfsSettings.StorageMode == VirtualFileStorageMode.FilesOnDemand)
+        {
+            if (_vfsStatusTimer is null)
+            {
+                _vfsStatusTimer = new Timer(
+                    _ => _ = RefreshVfsStatsAsync(),
+                    state: null,
+                    dueTime: TimeSpan.FromSeconds(5),
+                    period: TimeSpan.FromSeconds(30));
+            }
+        }
+        else
+        {
+            _vfsStatusTimer?.Dispose();
+            _vfsStatusTimer = null;
+        }
+    }
 
     /// <summary>
     /// Periodically refreshes VFS file counts from the local state database.

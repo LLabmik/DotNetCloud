@@ -174,7 +174,19 @@ Output artifacts:
 6. Log in with your DotNetCloud credentials
 7. After successful login, the browser will redirect back and the account will be added
 8. Choose a local folder for syncing (default: `~/synctray`, i.e. `%USERPROFILE%\synctray` on Windows)
-9. Finish the sign-in dialog — syncing begins automatically
+9. **First-time setup only:** choose a **Sync mode** in the sign-in dialog:
+   - **Physical sync** (default) — all files are downloaded to this device.
+   - **Virtual sync** — files on demand: placeholders are shown and content is downloaded when a
+     file is opened. Requires Windows Cloud Filter or Linux FUSE; the option is disabled with a
+     note when virtual sync is not available on the device.
+10. Finish the sign-in dialog — syncing begins automatically
+
+The sync mode can be changed later in **Settings → General → Storage Mode**; changing it requires
+a client restart.
+
+> **Virtual → Physical switch:** when you switch from Virtual sync back to Physical sync, any
+> cloud-only placeholders are re-downloaded on the next sync pass instead of being treated as
+> local deletions. Your server files are not removed.
 
 ### Current Account Limit
 
@@ -218,7 +230,7 @@ Excluded folders remain on the server but are not downloaded or monitored locall
 |---|---|---|
 | **Start on login** | Auto-start SyncTray when you log in | Disabled |
 | **Mute chat notifications** | Suppress chat notifications from the tray app | Off |
-| **Storage mode** | Where the local cache lives | Per-profile default |
+| **Storage mode** | Physical (download all files) or Virtual (files on demand) | Physical |
 | **Local cache size** | Cache size limit | Client default |
 | **Upload bandwidth limit** | Max upload speed in KB/s (0 = unlimited) | 0 |
 | **Download bandwidth limit** | Max download speed in KB/s (0 = unlimited) | 0 |
@@ -238,6 +250,13 @@ By default, each account syncs to a folder under your home directory:
 | Linux | `~/synctray` |
 
 You can add or change folders from **Settings** → **Accounts** using **Add Folder** / **Choose Folders**.
+
+### Virtual Sync With Multiple Folders
+
+Virtual sync applies to **every** synced folder of the account. Each folder gets its own virtual
+root — a separate FUSE mount on Linux or a separate Cloud Filter sync root on Windows — and
+files in every folder show as placeholders until opened. Use **Add Folder** as usual; overlapping
+or nested sync folders remain rejected (a FUSE mount cannot be nested inside another mount).
 
 ---
 

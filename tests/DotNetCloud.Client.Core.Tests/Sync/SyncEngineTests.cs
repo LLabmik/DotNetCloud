@@ -2443,6 +2443,185 @@ public class SyncEngineTests
             It.IsAny<string>(), deletedFilePath, It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // ── Physical mode after virtual sync (Step 5b) ──────────────────────────
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_CloudOnlyRecordMissingFile_DoesNotQueueDelete()
+    {
+        // Arrange: a CloudOnly record left over from virtual mode; its file was never on disk.
+        var nodeId = Guid.CreateVersion7();
+        var missingPath = Path.Combine(_tempDir, "cloud-only.txt");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = missingPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the CloudOnly record is never propagated as a server deletion.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_CloudOnlyPlaceholderFile_DoesNotQueueUpload()
+    {
+        // Arrange: an on-disk Windows Cloud Filter placeholder with a CloudOnly record.
+        var nodeId = Guid.CreateVersion7();
+        var placeholderPath = Path.Combine(_tempDir, "placeholder.txt");
+        File.WriteAllText(placeholderPath, "placeholder-bytes");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = placeholderPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock.Setup(db => db.RemoveFileRecordsBatchAsync(
+                It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: placeholder bytes are never uploaded over the server copy.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingUpload>(u => u.LocalPath == placeholderPath),
+            It.IsAny<CancellationToken>()), Times.Never);
+
+        // Assert: the placeholder was dropped locally and its record removed so it re-downloads.
+        Assert.IsFalse(File.Exists(placeholderPath), "Leftover placeholder should be deleted.");
+        _stateDbMock.Verify(db => db.RemoveFileRecordsBatchAsync(
+            It.IsAny<string>(),
+            It.Is<IReadOnlyList<string>>(paths => paths.Contains(placeholderPath)),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_HydratedRecordMissingFile_StillQueuesDelete()
+    {
+        // Arrange: a genuinely hydrated tracked file deleted by the user — must still propagate.
+        var nodeId = Guid.CreateVersion7();
+        var deletedFilePath = Path.Combine(_tempDir, "user-deleted.txt");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = deletedFilePath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.Hydrated,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: normal hydration state keeps delete propagation intact.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ReconcileServerTree_PhysicalMode_CloudOnlyRecordMissingFile_QueuesDownload()
+    {
+        // Arrange: server has the file; the CloudOnly record has no local copy in physical mode.
+        var nodeId = Guid.CreateVersion7();
+        var missingPath = Path.Combine(_tempDir, "cloud-only.txt");
+        var serverTree = new SyncTreeNodeResponse
+        {
+            NodeId = Guid.Empty,
+            Name = "/",
+            NodeType = "Folder",
+            Children =
+            [
+                new SyncTreeNodeResponse
+                {
+                    NodeId = nodeId, Name = "cloud-only.txt", NodeType = "File", ContentHash = "abc",
+                }
+            ],
+        };
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(serverTree);
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = missingPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetFileRecordByNodeIdAsync(
+                It.IsAny<string>(), nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(trackedRecord);
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the file is re-downloaded instead of being treated as a user deletion.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDownload>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [TestMethod]
     public async Task SyncAsync_DeletedDirectory_QueuesFolderLevelDelete()
     {

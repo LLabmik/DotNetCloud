@@ -30,6 +30,8 @@ public sealed class SettingsViewModel : ViewModelBase
     private readonly IDesktopStartupManager _startupManager;
     private readonly ILogger<SettingsViewModel> _logger;
     private readonly string _localSettingsPath;
+    private readonly IVirtualFileProviderFactory? _virtualFileProviderFactory;
+    private bool _hasChosenStorageMode;
 
     private string _addAccountServerUrl = string.Empty;
     private string _addAccountClientId = "dotnetcloud-desktop";
@@ -206,6 +208,9 @@ public sealed class SettingsViewModel : ViewModelBase
 
     /// <summary>Exposes the tray view-model for bindings that need it (e.g. conflict badge).</summary>
     public TrayViewModel TrayVm => _trayVm;
+
+    /// <summary>Whether the user has completed the initial storage-mode choice (setup picker).</summary>
+    internal bool HasChosenStorageMode => _hasChosenStorageMode;
 
     // ── Ignored Files tab ─────────────────────────────────────────────────
 
@@ -542,7 +547,8 @@ public sealed class SettingsViewModel : ViewModelBase
         IDesktopStartupManager startupManager,
         VirtualFileSettings vfsSettings,
         ILogger<SettingsViewModel> logger,
-        string? localSettingsPath = null)
+        string? localSettingsPath = null,
+        IVirtualFileProviderFactory? virtualFileProviderFactory = null)
     {
         _trayVm = trayVm;
         _syncManager = syncManager;
@@ -553,6 +559,7 @@ public sealed class SettingsViewModel : ViewModelBase
         _vfsSettings = vfsSettings;
         _logger = logger;
         _localSettingsPath = localSettingsPath ?? GetDefaultLocalSettingsPath();
+        _virtualFileProviderFactory = virtualFileProviderFactory;
 
         RefreshClientVersion();
         _logger.LogInformation("SettingsViewModel initialized. Client version: {Version}", _currentClientVersion);
@@ -653,7 +660,9 @@ public sealed class SettingsViewModel : ViewModelBase
             return;
         }
 
-        var dialog = new AddAccountDialog(AddAccountServerUrl);
+        var showPicker = !_hasChosenStorageMode;
+        var supportsVirtual = _virtualFileProviderFactory?.SupportsVirtualFiles ?? false;
+        var dialog = new AddAccountDialog(AddAccountServerUrl, showPicker, supportsVirtual);
         // Show as a standalone window; owner resolution is handled at the call site.
         dialog.Show();
         var tcs = new TaskCompletionSource<AddAccountResult?>();
@@ -663,7 +672,7 @@ public sealed class SettingsViewModel : ViewModelBase
         if (result is null)
             return;
 
-        await AddAccountAsync(result.ServerUrl, result.LocalFolderPath);
+        await AddAccountAsync(result.ServerUrl, result.LocalFolderPath, result.StorageMode);
     }
 
     /// <summary>
@@ -672,9 +681,14 @@ public sealed class SettingsViewModel : ViewModelBase
     /// </summary>
     /// <param name="serverUrl">Validated server base URL.</param>
     /// <param name="localFolderPath">Absolute local folder to synchronise.</param>
+    /// <param name="storageMode">
+    /// Storage mode chosen in the initial setup picker, or <see langword="null"/> when the picker
+    /// was hidden (the stored mode is reused unchanged).
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task AddAccountAsync(
         string serverUrl, string localFolderPath,
+        VirtualFileStorageMode? storageMode = null,
         CancellationToken cancellationToken = default)
     {
         AddAccountError = string.Empty;
@@ -748,12 +762,20 @@ public sealed class SettingsViewModel : ViewModelBase
                 "Adding account: UserId={UserId}, Folder={Folder}.",
                 data.UserId, data.LocalFolderPath);
 
+            // Apply the chosen storage mode in memory BEFORE the context starts so the new engine
+            // is created with the right VirtualFileMode (first pass metadata-only or download-all).
+            // Do not persist yet — if the add fails the settings file keeps the old mode and
+            // HasChosenStorageMode stays false so the user is prompted again next time.
+            if (storageMode is not null)
+                _vfsSettings.StorageMode = storageMode.Value;
+
             using var addCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             addCts.CancelAfter(TimeSpan.FromSeconds(30));
 
+            SyncContextRegistration? registration = null;
             try
             {
-                await _syncManager.AddContextAsync(data, addCts.Token);
+                registration = await _syncManager.AddContextAsync(data, addCts.Token);
                 _logger.LogInformation("Add-account completed successfully.");
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -761,6 +783,21 @@ public sealed class SettingsViewModel : ViewModelBase
                 _logger.LogError("Add-account timed out after 30 seconds.");
                 AddAccountError = "Timed out adding account. Try restarting the app.";
                 return;
+            }
+
+            if (storageMode is not null)
+            {
+                await CompleteInitialStorageModeChoiceAsync();
+                _trayVm.RefreshVfsMode();
+            }
+
+            // Provider-init failures are caught by AddContextAsync (context registered offline);
+            // surface the error here so the user knows to switch to Physical sync in Settings.
+            if (registration is not null)
+            {
+                var addStatus = await _syncManager.GetStatusAsync(registration.Id);
+                if (addStatus?.State == SyncState.Error && !string.IsNullOrEmpty(addStatus.LastError))
+                    AddAccountError = addStatus.LastError;
             }
 
             AddAccountServerUrl = string.Empty;
@@ -1137,6 +1174,8 @@ public sealed class SettingsViewModel : ViewModelBase
             if (settings.MaxFolderSizeBytes > 0)
                 _maxFolderSizeMb = (int)Math.Round(settings.MaxFolderSizeBytes / (double)(1024 * 1024));
 
+            _hasChosenStorageMode = settings.HasChosenStorageMode;
+
             // Restore VFS settings
             if (settings.StorageMode != _vfsSettings.StorageMode)
             {
@@ -1177,6 +1216,7 @@ public sealed class SettingsViewModel : ViewModelBase
                     MaxFolderSizeBytes = (long)_maxFolderSizeMb * 1024 * 1024,
                     StorageMode = _vfsSettings.StorageMode,
                     MaxCacheSizeBytes = _vfsSettings.MaxCacheSizeBytes,
+                    HasChosenStorageMode = _hasChosenStorageMode,
                 },
                 new JsonSerializerOptions { WriteIndented = true });
         }
@@ -1362,6 +1402,18 @@ public sealed class SettingsViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Records that the user has completed the initial storage-mode choice and persists
+    /// local settings (including the chosen mode). Called only after the account add succeeds.
+    /// Does not use the <see cref="StorageMode"/> setter (that shows a restart confirmation).
+    /// </summary>
+    private async Task CompleteInitialStorageModeChoiceAsync()
+    {
+        _hasChosenStorageMode = true;
+        OnPropertyChanged(nameof(StorageMode));
+        await PersistLocalSettingsAsync();
+    }
+
+    /// <summary>
     /// Shows a Yes/No confirmation dialog and returns whether the user confirmed.
     /// Returns <c>false</c> when the dialog cannot be shown, so destructive actions
     /// (e.g. deleting the local copies of an ignored folder) are never applied unconfirmed.
@@ -1426,6 +1478,9 @@ internal sealed class SyncTrayLocalSettings
     public bool AutoDownloadUpdates { get; init; }
 
     public VirtualFileStorageMode StorageMode { get; init; } = VirtualFileStorageMode.DownloadAll;
+
+    /// <summary>Whether the user has completed the storage-mode choice (initial setup picker).</summary>
+    public bool HasChosenStorageMode { get; init; }
 
     public long MaxCacheSizeBytes { get; init; }
 

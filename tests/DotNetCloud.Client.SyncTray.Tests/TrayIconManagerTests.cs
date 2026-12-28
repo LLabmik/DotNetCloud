@@ -1,5 +1,13 @@
+using Avalonia.Controls;
+using DotNetCloud.Client.Core;
+using DotNetCloud.Client.Core.LocalState;
+using DotNetCloud.Client.Core.Sync;
+using DotNetCloud.Client.Core.VirtualFiles;
 using DotNetCloud.Client.SyncTray;
+using DotNetCloud.Client.SyncTray.Notifications;
 using DotNetCloud.Client.SyncTray.ViewModels;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 namespace DotNetCloud.Client.SyncTray.Tests;
 
@@ -176,5 +184,66 @@ public sealed class TrayIconManagerTests
         }
 
         Assert.AreEqual(0, gapWhiteCount, "There should be a gap between the two pause bars.");
+    }
+
+    // ── Shutdown / teardown safety ────────────────────────────────────────
+
+    private static TrayIconManager CreateManager()
+    {
+        var syncMock = new Mock<ISyncContextManager>();
+        syncMock.Setup(s => s.GetContextsAsync()).ReturnsAsync([]);
+
+        var chatMock = new Mock<IChatSignalRClient>();
+        chatMock.Setup(c => c.ConnectAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        var trayVm = new TrayViewModel(
+            syncMock.Object,
+            chatMock.Object,
+            new Mock<INotificationService>().Object,
+            new VirtualFileSettings(),
+            new Mock<ILocalStateDb>().Object,
+            NullLogger<TrayViewModel>.Instance);
+
+        return new TrayIconManager(
+            trayVm,
+            new Mock<IServiceProvider>().Object,
+            NullLogger<TrayIconManager>.Instance);
+    }
+
+    [TestMethod]
+    public void Dispose_WhenCalledTwice_DoesNotThrow()
+    {
+        var manager = CreateManager();
+
+        manager.Dispose();
+        manager.Dispose();
+    }
+
+    [TestMethod]
+    public void Dispose_WithoutApplicationAttached_DoesNotThrow()
+    {
+        var manager = CreateManager();
+
+        manager.Dispose();
+    }
+
+    [TestMethod]
+    public void TrayIconTeardown_OffUiThread_DoesNotMutateTrayIcons()
+    {
+        var manager = CreateManager();
+        var icon = new TrayIcon();
+        var icons = new TrayIcons();
+        icons.Add(icon);
+        manager.AttachTrayIconForTests(icon, icons);
+
+        // Simulates the Windows logoff path: Dispose runs off the UI thread while
+        // Avalonia's TrayIcon.ShutdownStarted enumerates the collection on the UI thread.
+        var ranUiTeardown = manager.DisposeCore(hasUiThreadAccess: false);
+
+        Assert.IsFalse(ranUiTeardown);
+        Assert.AreEqual(1, icons.Count, "TrayIcons must not be mutated off the UI thread.");
+
+        // Clean up on the "UI thread" path.
+        manager.DisposeCore(hasUiThreadAccess: true);
     }
 }
