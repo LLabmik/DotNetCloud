@@ -8,6 +8,35 @@
 
 ---
 
+## Recent Fix — Music import from a shared mount crawled per file (2026-12-27, `fix/music-ogg-import`)
+
+- ✓ **Root cause** — the shared-mount media scan (`FilesGrpcService.ScanMediaFolders` →
+  `WalkFilesystemForMediaAsync`) builds candidate ids with `VirtualMountedNodeRegistry.GetMountedNodeId`
+  but never records the descriptors. On import, `DownloadService.DownloadCurrentAsync` →
+  `TryDownloadMountedFileAsync` found no registry/DB entry and fell back to `TryRecoverMountedNodeAsync`,
+  a breadth-first walk of the **entire shared folder** (two SHA-256 ids per entry) for **every imported
+  file** — one full tree walk per file on the mounted drive, so new files (e.g. an OGG batch) crawled
+  per file while already-indexed FLAC/MP3 were skipped.
+- ✓ **Subfolder source id bug** — with `MediaLibrarySource.RelativePath` set, candidate ids were derived
+  from the source-relative path instead of the shared-folder-relative path Files uses, so the recovery
+  walk could never resolve them: download failed and the track imported with no metadata and
+  `DurationTicks = 0` (re-imported every scan after the 7-day retry window).
+- ✓ **Fix** — the walk carries the shared-folder-relative prefix for ids (`SubFolderPath` stays
+  source-relative) and persists descriptors for every candidate file and its folders into
+  `core.MountedNodeEntries` in batches (existing ids skipped after one lookup), so import resolves each
+  file with a single indexed lookup.
+- ✓ **OGG metadata hardening** — `MusicMetadataService.TryReadFirstPicture` now catches picture-parse
+  failures (Ogg Vorbis stores art as base64 `METADATA_BLOCK_PICTURE`; ffmpeg-style records that keep
+  the FLAC metadata-block header or truncated base64 make TagLib throw). Previously that exception
+  discarded the tags and duration; now only the artwork is lost.
+- ✓ **Tests** — Files: scan persists candidate + folder descriptors, repeated scans insert nothing,
+  subfolder source uses the shared-folder-relative id (`Files.Tests` **1101 pass / 2 skip / 0 fail**).
+  Music: Ogg with foreign picture record keeps title/artist/duration; valid picture record returns art
+  (`MusicMetadataServiceTests` **11 pass**).
+- ☐ Live re-measure of the shared-mount library import (awaiting approval).
+
+---
+
 ## Recent Fix — Admin module store page showed no packages while the store was reachable (2026-12-20, `fix/ai-start-bookmarks-widget`)
 
 - ✓ **Root cause** — server-side Blazor `DotNetCloudApiClient` was registered with `AddHttpClient<T>()`, so its

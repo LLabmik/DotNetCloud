@@ -12,6 +12,30 @@
 
 ---
 
+> **Recent fix (2026-12-27, branch `fix/music-ogg-import`):** **Music library imports from an admin shared
+> folder (shared mount on a mounted drive) no longer crawl per file.** The shared-mount media scan
+> (`FilesGrpcService.ScanMediaFolders` → `WalkFilesystemForMediaAsync`) created candidate ids from
+> `VirtualMountedNodeRegistry.GetMountedNodeId` but never recorded the descriptors, so on import
+> `DownloadService.DownloadCurrentAsync` → `TryDownloadMountedFileAsync` missed the registry/DB and fell
+> back to `TryRecoverMountedNodeAsync` — a breadth-first walk of the **whole shared folder** (two SHA-256
+> ids per entry) for **every imported file**. New files (an OGG batch, for example) paid one full tree
+> walk each while already-indexed FLAC/MP3 were skipped. A second defect compounded it for subfolder
+> sources (`MediaLibrarySource.RelativePath`): candidate ids were derived from the source-relative path
+> instead of the shared-folder-relative path Files uses, so the recovery walk never found them — the
+> download failed and the track imported with no metadata and `DurationTicks = 0` (re-imported every scan
+> after the 7-day retry window). Fix: the walk now carries the shared-folder-relative prefix for ids
+> (`SubFolderPath` stays source-relative) and persists descriptors for every candidate file and its
+> folders into `core.MountedNodeEntries` in batches (existing ids skipped after one lookup), so import
+> resolves each file with a single indexed lookup. Also: `MusicMetadataService.TryReadFirstPicture` now
+> catches picture-parse failures — Ogg Vorbis stores cover art as base64 `METADATA_BLOCK_PICTURE` and
+> TagLib# rejects ffmpeg-style records that keep the FLAC metadata-block header (or truncated base64);
+> that exception used to discard the tags and duration, now only the artwork is lost. Tests:
+> `FilesGrpcServiceSecurityTests` (+2: descriptors persisted + idempotent rescan; subfolder source uses the
+> shared-folder-relative id) and `MusicMetadataServiceTests` (+2: Ogg with foreign picture record keeps
+> tags/duration; valid record returns art) with a synthetic Ogg builder in `TestAudioFiles`; Files.Tests
+> **1101 pass / 2 skip / 0 fail**, `MusicMetadataServiceTests` **11 pass**. ☐ Live re-measure of the
+> shared-mount import (awaiting approval).
+
 > **Recent fix (2026-12-24, branch `fix/email-sync`):** **Email syncs immediately when the module
 > starts again; Email 1.2.7 adds a new-mail chime.** `EmailSyncScheduler` counted a newly spawned
 > module process as ready, called `ListSyncCandidates` before the module's gRPC endpoint listened,

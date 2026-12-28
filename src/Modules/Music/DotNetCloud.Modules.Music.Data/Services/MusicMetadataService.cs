@@ -888,7 +888,7 @@ public sealed class MusicMetadataService
         return null;
     }
 
-    private static (byte[] Data, string MimeType)? ExtractArtFromTag(TagLib.File tagFile)
+    private (byte[] Data, string MimeType)? ExtractArtFromTag(TagLib.File tagFile)
     {
         var art = TryReadFirstPicture(tagFile);
         return art is null ? null : (art.Value.Data, art.Value.MimeType);
@@ -899,19 +899,36 @@ public sealed class MusicMetadataService
     /// list is the expensive part of reading a FLAC tag (every PICTURE block is decoded), so callers
     /// must reuse the result instead of asking TagLib again.
     /// </summary>
-    private static EmbeddedArt? TryReadFirstPicture(TagLib.File tagFile)
+    /// <remarks>
+    /// A broken picture record must never discard the tags or audio properties that were read
+    /// successfully: Ogg Vorbis stores cover art as a base64 <c>METADATA_BLOCK_PICTURE</c> comment
+    /// field, and TagLib# rejects records that were written with the FLAC metadata-block header
+    /// (ffmpeg does this) or truncated base64 — previously that exception bubbled out of the
+    /// metadata pass and the whole file fell back to a zero-duration, filename-only track.
+    /// </remarks>
+    private EmbeddedArt? TryReadFirstPicture(TagLib.File tagFile)
     {
-        var pictures = tagFile.Tag.Pictures;
-        if (pictures is null || pictures.Length == 0)
-            return null;
+        try
+        {
+            var pictures = tagFile.Tag.Pictures;
+            if (pictures is null || pictures.Length == 0)
+                return null;
 
-        var picture = pictures[0];
-        var data = picture?.Data?.Data;
-        if (data is null || data.Length == 0)
-            return null;
+            var picture = pictures[0];
+            var data = picture?.Data?.Data;
+            if (data is null || data.Length == 0)
+                return null;
 
-        var mimeType = string.IsNullOrWhiteSpace(picture!.MimeType) ? "image/jpeg" : picture.MimeType;
-        return new EmbeddedArt(data, mimeType);
+            var mimeType = string.IsNullOrWhiteSpace(picture!.MimeType) ? "image/jpeg" : picture.MimeType;
+            return new EmbeddedArt(data, mimeType);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex,
+                "Could not read the embedded picture from {FileName}; metadata is kept without art.",
+                Path.GetFileName(tagFile.Name));
+            return null;
+        }
     }
 
     /// <summary>
