@@ -1,6 +1,6 @@
 # Demo server install behind an external IIS reverse proxy — plan
 
-> **Status:** Phases 1–3 done; `v0.8.3` → `v0.8.4` (host filtering) → `v0.8.5` (Blazor WebSocket compression) released, installed and verified on the demo host; public `https://demo.dotnetcloud.net` proxies to the demo origin with a valid Let's Encrypt certificate, and the MFA setup QR code renders. `v0.8.7` deployed (commit `84b70452`); the excluded `dotnetcloud.email` / `dotnetcloud.ai` modules were stopped via `dotnetcloud module stop` (persisted `Disabled`), so `/health/ready` is now `Healthy` with 12 modules — remaining Phase 4 checks pending · **Created:** 2026-12-22
+> **Status:** Phases 1–3 done; `v0.8.3` → `v0.8.4` (host filtering) → `v0.8.5` (Blazor WebSocket compression) released, installed and verified on the demo host; public `https://demo.dotnetcloud.net` proxies to the demo origin with a valid Let's Encrypt certificate, and the MFA setup QR code renders. `v0.8.7` deployed (commit `84b70452`); `0.8.8` deployed (commit `bf2402ce`, `VERSION` `0.8.8`); the excluded `dotnetcloud.email` / `dotnetcloud.ai` modules remain `Disabled`, and `/health/ready` is `Healthy` with 12 modules — remaining Phase 4 checks pending · **Created:** 2026-12-22
 
 ## 1. Goal
 
