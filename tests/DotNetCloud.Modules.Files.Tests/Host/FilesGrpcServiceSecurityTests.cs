@@ -922,6 +922,173 @@ public class FilesGrpcServiceSecurityTests
     }
 
     [TestMethod]
+    public async Task ScanMediaFolders_SharedMountScan_PersistsMountedNodeEntriesForCandidatesAndFolders()
+    {
+        // The media scan builds candidate ids from the filesystem walk, never from browsing, so their
+        // mounted-node descriptors are not persisted by anything else. DownloadService then had to
+        // recover every node by walking the entire shared folder from the root — one full tree walk
+        // per imported file. Recording the descriptors here turns that into one indexed lookup.
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var groupId = Guid.CreateVersion7();
+
+        var root = Path.Combine(Path.GetTempPath(), $"dnc-scan-{Guid.CreateVersion7():N}");
+        var shared = Directory.CreateDirectory(root).FullName;
+        var album = Directory.CreateDirectory(Path.Combine(shared, "Album")).FullName;
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(album, "track.ogg"), [0x4F, 0x67, 0x67, 0x53]);
+
+            var folder = new AdminSharedFolderDefinition
+            {
+                DisplayName = "music",
+                SourcePath = shared,
+                Grants = [new AdminSharedFolderGrant { GroupId = groupId }]
+            };
+            db.AdminSharedFolders.Add(folder);
+            await db.SaveChangesAsync();
+
+            var resolver = new Mock<IShareAccessMembershipResolver>();
+            resolver
+                .Setup(r => r.ResolveAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ShareAccessMembership { GroupIds = [groupId] });
+
+            var sourcesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    sourceKind = "SharedMount",
+                    sharedFolderId = folder.Id,
+                    relativePath = string.Empty,
+                    enabled = true,
+                    displayName = "music"
+                }
+            });
+
+            var service = CreateService(db, membershipResolver: resolver.Object);
+            var response = await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "music",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.IsTrue(response.Success);
+            Assert.AreEqual(1, response.TotalFound);
+
+            var expectedFileId = VirtualMountedNodeRegistry.GetMountedNodeId(folder.Id, "Album/track.ogg", isDirectory: false);
+            Assert.AreEqual(expectedFileId.ToString(), response.Candidates[0].Id);
+
+            var persistedIds = await db.MountedNodeEntries
+                .AsNoTracking()
+                .Where(e => e.SharedFolderId == folder.Id)
+                .Select(e => e.Id)
+                .ToListAsync();
+
+            Assert.IsTrue(persistedIds.Contains(expectedFileId), "the scanned candidate must have a persisted descriptor");
+            Assert.IsTrue(
+                persistedIds.Contains(VirtualMountedNodeRegistry.GetMountedNodeId(folder.Id, "Album", isDirectory: true)),
+                "the candidate's folder must have a persisted descriptor too");
+
+            // A second scan must not insert duplicates.
+            await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "music",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.AreEqual(2, await db.MountedNodeEntries.CountAsync(e => e.SharedFolderId == folder.Id));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task ScanMediaFolders_SharedMountSubfolderSource_UsesSharedFolderRelativeNodeId()
+    {
+        // A subfolder source must still derive candidate ids relative to the shared folder root —
+        // that is the path Files browse/download uses. A source-relative id can never be resolved
+        // (the download recovery walk never finds it), so such files imported with no metadata.
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var groupId = Guid.CreateVersion7();
+
+        var root = Path.Combine(Path.GetTempPath(), $"dnc-scan-{Guid.CreateVersion7():N}");
+        var shared = Directory.CreateDirectory(root).FullName;
+        var band = Directory.CreateDirectory(Path.Combine(shared, "Music", "Band")).FullName;
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(band, "song.ogg"), [0x4F, 0x67, 0x67, 0x53]);
+
+            var folder = new AdminSharedFolderDefinition
+            {
+                DisplayName = "music",
+                SourcePath = shared,
+                Grants = [new AdminSharedFolderGrant { GroupId = groupId }]
+            };
+            db.AdminSharedFolders.Add(folder);
+            await db.SaveChangesAsync();
+
+            var resolver = new Mock<IShareAccessMembershipResolver>();
+            resolver
+                .Setup(r => r.ResolveAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ShareAccessMembership { GroupIds = [groupId] });
+
+            var sourcesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    sourceKind = "SharedMount",
+                    sharedFolderId = folder.Id,
+                    relativePath = "Music",
+                    enabled = true,
+                    displayName = "music"
+                }
+            });
+
+            var service = CreateService(db, membershipResolver: resolver.Object);
+            var response = await service.ScanMediaFolders(new ScanMediaFoldersRequest
+            {
+                UserId = userId.ToString(),
+                MediaType = "music",
+                SourcesJson = sourcesJson
+            }, CreateContextWithAuthenticatedUser(userId));
+
+            Assert.IsTrue(response.Success);
+            Assert.AreEqual(1, response.TotalFound);
+
+            var expectedId = VirtualMountedNodeRegistry.GetMountedNodeId(folder.Id, "Music/Band/song.ogg", isDirectory: false);
+            Assert.AreEqual(expectedId.ToString(), response.Candidates[0].Id);
+            Assert.AreEqual("Band", response.Candidates[0].SubFolderPath,
+                "SubFolderPath stays relative to the source root");
+
+            var persisted = await db.MountedNodeEntries
+                .AsNoTracking()
+                .Where(e => e.SharedFolderId == folder.Id)
+                .ToListAsync();
+            Assert.IsTrue(persisted.Any(e => e.Id == expectedId && !e.IsDirectory));
+            Assert.IsTrue(persisted.Any(e => e.RelativePath == "Music/Band" && e.IsDirectory));
+            Assert.IsTrue(persisted.Any(e => e.RelativePath == "Music" && e.IsDirectory),
+                "the source root folder itself must be persisted");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task CreateFolder_Nested_DoesNotDoubleParentInMaterializedPath()
     {
         using var db = CreateContext();

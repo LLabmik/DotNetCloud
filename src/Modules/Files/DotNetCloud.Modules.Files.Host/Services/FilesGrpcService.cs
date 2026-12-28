@@ -2540,13 +2540,120 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         var sourceName = string.IsNullOrWhiteSpace(source.DisplayName) ? null : source.DisplayName.TrimEnd();
 
+        // Mounted-node ids are always derived from a path relative to the shared folder's root — that
+        // is what the Files browse/download paths use. A scan rooted at a subfolder source must carry
+        // that prefix too, otherwise every candidate id is a dead end that no lookup can resolve.
+        var sharePathPrefix = VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath ?? string.Empty);
+
+        // Media candidates are created from the filesystem walk, not from browsing, so their virtual
+        // node descriptors do not exist yet. Without them, DownloadService has to recover each node by
+        // walking the whole shared folder from the root (one full tree walk per imported file). Record
+        // every candidate here so the import resolves each file with a single indexed lookup.
+        var mountedEntries = new List<(Guid Id, string RelativePath, bool IsDirectory)>();
+        AddMountedDirectoryAncestors(sharePathPrefix, source.SharedFolderId.Value, mountedEntries);
+
         _logger.LogInformation(
             "Scanning filesystem for shared mount: {SourcePath} (sharedFolderId={SharedFolderId}, extensions={Extensions})",
             LogSanitizer.Sanitize(basePath), source.SharedFolderId, string.Join(",", extensions));
 
         await WalkFilesystemForMediaAsync(
-            basePath, source.SharedFolderId.Value, string.Empty,
-            extensions, candidates, sourceName, cancellationToken, depth: 0);
+            basePath, source.SharedFolderId.Value, string.Empty, sharePathPrefix,
+            extensions, candidates, mountedEntries, sourceName, cancellationToken, depth: 0);
+
+        await PersistMountedNodeEntriesAsync(source.SharedFolderId.Value, mountedEntries, cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds a mounted-node descriptor for every directory between the shared folder root and
+    /// <paramref name="shareRelativeDirectory"/>, so navigating to a scan root never falls back to
+    /// the recovery walk either. No-op for the shared folder root itself.
+    /// </summary>
+    private static void AddMountedDirectoryAncestors(
+        string shareRelativeDirectory,
+        Guid sharedFolderId,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> entries)
+    {
+        if (string.IsNullOrEmpty(shareRelativeDirectory))
+        {
+            return;
+        }
+
+        var segments = shareRelativeDirectory.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var currentPath = string.Empty;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            currentPath = i == 0 ? segments[i] : $"{currentPath}/{segments[i]}";
+            var id = VirtualMountedNodeRegistry.GetMountedNodeId(sharedFolderId, currentPath, isDirectory: true);
+            entries.Add((id, currentPath, true));
+        }
+    }
+
+    /// <summary>
+    /// Persists the mounted-node descriptors discovered by a shared-mount walk. Existing ids are
+    /// skipped (after one lookup for the shared folder), so repeated scans and discovery checks stay
+    /// read-only once the descriptors are recorded.
+    /// </summary>
+    private async Task PersistMountedNodeEntriesAsync(
+        Guid sharedFolderId,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> entries,
+        CancellationToken cancellationToken)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        const int BatchSize = 500;
+
+        var existingIds = (await _db.MountedNodeEntries
+            .AsNoTracking()
+            .Where(e => e.SharedFolderId == sharedFolderId)
+            .Select(e => e.Id)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
+        var missing = new List<MountedNodeEntry>(entries.Count);
+        var queuedIds = new HashSet<Guid>();
+        foreach (var entry in entries)
+        {
+            if (existingIds.Contains(entry.Id) || !queuedIds.Add(entry.Id))
+            {
+                continue;
+            }
+
+            missing.Add(new MountedNodeEntry
+            {
+                Id = entry.Id,
+                SharedFolderId = sharedFolderId,
+                RelativePath = entry.RelativePath,
+                IsDirectory = entry.IsDirectory,
+            });
+        }
+
+        for (var offset = 0; offset < missing.Count; offset += BatchSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var batch = missing.GetRange(offset, Math.Min(BatchSize, missing.Count - offset));
+            _db.MountedNodeEntries.AddRange(batch);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex)
+            {
+                // A concurrent browse or import persisted one of the same descriptors first. Drop
+                // this batch's inserts (the unique path index rejects the duplicates) and keep going:
+                // the rows that did land are still usable.
+                foreach (var entry in batch)
+                {
+                    _db.Entry(entry).State = EntityState.Detached;
+                }
+
+                _logger.LogDebug(ex,
+                    "Skipped {Count} mounted-node descriptor(s) already persisted for shared folder {SharedFolderId}.",
+                    batch.Count, sharedFolderId);
+            }
+        }
     }
 
     /// <summary>
@@ -2570,6 +2677,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     }
 
     /// <summary>
+    /// Combines the shared-folder-relative prefix of a media source with a path relative to the
+    /// source root, returning a normalized path relative to the shared folder.
+    /// </summary>
+    private static string CombineShareRelativePath(string sharePathPrefix, string sourceRelativePath)
+    {
+        var combined = string.IsNullOrEmpty(sharePathPrefix)
+            ? sourceRelativePath
+            : string.IsNullOrEmpty(sourceRelativePath)
+                ? sharePathPrefix
+                : $"{sharePathPrefix}/{sourceRelativePath}";
+        return VirtualMountedNodeRegistry.NormalizeRelativePath(combined);
+    }
+
+    /// <summary>
     /// Returns true for a symlink or other reparse point, or when the attributes cannot be read.
     /// </summary>
     private static bool IsReparsePoint(string path)
@@ -2588,8 +2709,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         string currentPath,
         Guid sharedFolderId,
         string relativePath,
+        string sharePathPrefix,
         HashSet<string> extensions,
         List<MediaFileCandidateMessage> candidates,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> mountedEntries,
         string? sourceName,
         CancellationToken cancellationToken,
         int depth)
@@ -2624,8 +2747,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     ? fileName
                     : $"{relativePath}/{fileName}";
 
+                // The deterministic id must be derived from the shared-folder-relative path (what the
+                // Files browse/download paths use), not the source-relative one.
+                var shareRelativePath = CombineShareRelativePath(sharePathPrefix, fileRelativePath);
                 var nodeId = VirtualMountedNodeRegistry.GetMountedNodeId(
-                    sharedFolderId, fileRelativePath, isDirectory: false);
+                    sharedFolderId, shareRelativePath, isDirectory: false);
+                mountedEntries.Add((nodeId, shareRelativePath, false));
 
                 candidates.Add(new MediaFileCandidateMessage
                 {
@@ -2656,9 +2783,14 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     ? dirName
                     : $"{relativePath}/{dirName}";
 
+                var dirShareRelativePath = CombineShareRelativePath(sharePathPrefix, dirRelativePath);
+                var dirId = VirtualMountedNodeRegistry.GetMountedNodeId(
+                    sharedFolderId, dirShareRelativePath, isDirectory: true);
+                mountedEntries.Add((dirId, dirShareRelativePath, true));
+
                 await WalkFilesystemForMediaAsync(
-                    dirPath, sharedFolderId, dirRelativePath,
-                    extensions, candidates, sourceName, cancellationToken, depth + 1);
+                    dirPath, sharedFolderId, dirRelativePath, sharePathPrefix,
+                    extensions, candidates, mountedEntries, sourceName, cancellationToken, depth + 1);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
