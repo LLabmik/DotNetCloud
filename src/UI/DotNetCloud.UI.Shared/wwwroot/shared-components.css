@@ -562,7 +562,7 @@
 
 .form-hint {
   font-size: 0.75rem;
-  color: var(--text-muted, #8b949e);
+  color: var(--color-text-muted);
 }
 
 /* Existing shares list */

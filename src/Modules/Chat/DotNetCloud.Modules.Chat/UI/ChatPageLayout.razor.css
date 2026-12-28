@@ -173,13 +173,13 @@
 
 .invite-feedback.error {
   background: rgba(239, 68, 68, 0.1);
-  color: #fc8181;
+  color: var(--color-danger-text);
   border: 1px solid rgba(239, 68, 68, 0.2);
 }
 
 .invite-feedback.success {
   background: rgba(72, 187, 120, 0.1);
-  color: #68d391;
+  color: var(--color-success-text);
   border: 1px solid rgba(72, 187, 120, 0.2);
 }
 

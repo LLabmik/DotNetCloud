@@ -18,7 +18,7 @@
 }
 
 .empty-row {
-    color: var(--text-secondary);
+    color: var(--color-text-secondary);
     padding: 1rem 0;
 }
 

@@ -24,12 +24,12 @@
 }
 
 .dnd-toggle.dnd-active {
-    color: #ef4444;
+    color: var(--color-danger);
     border-color: rgba(239, 68, 68, 0.5);
     background: rgba(239, 68, 68, 0.08);
 }
 
 .dnd-toggle.dnd-active:hover {
-    border-color: #ef4444;
+    border-color: var(--color-danger);
     background: rgba(239, 68, 68, 0.12);
 }

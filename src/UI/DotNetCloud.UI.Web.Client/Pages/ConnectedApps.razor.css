@@ -1,5 +1,5 @@
 .connected-apps-intro {
-  color: var(--text-secondary, #8b93a1);
+  color: var(--color-text-secondary);
   margin-bottom: 1.5rem;
   max-width: 60ch;
   line-height: 1.5;
@@ -11,10 +11,10 @@
 }
 
 .connected-app-card {
-  border: 1px solid var(--border-color, #2a2f3a);
+  border: 1px solid var(--color-border);
   border-radius: 10px;
   padding: 1.25rem;
-  background: var(--surface-color, #171a21);
+  background: var(--color-surface);
 }
 
 .connected-app-header {
@@ -32,7 +32,7 @@
 .connected-app-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8rem;
-  color: var(--text-secondary, #8b93a1);
+  color: var(--color-text-secondary);
 }
 
 .connected-app-scopes {
@@ -48,7 +48,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 0.75rem;
-  border-bottom: 1px dashed var(--border-color, #2a2f3a);
+  border-bottom: 1px dashed var(--color-border);
   padding-bottom: 0.5rem;
 }
 
@@ -58,7 +58,7 @@
 
 .scope-name {
   font-size: 0.8rem;
-  color: var(--text-secondary, #8b93a1);
+  color: var(--color-text-secondary);
   flex-shrink: 0;
 }
 
@@ -72,5 +72,5 @@
 
 .connected-app-since {
   font-size: 0.85rem;
-  color: var(--text-secondary, #8b93a1);
+  color: var(--color-text-secondary);
 }

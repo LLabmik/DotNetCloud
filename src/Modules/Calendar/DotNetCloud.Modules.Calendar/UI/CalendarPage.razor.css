@@ -439,12 +439,12 @@
   font-weight: 600;
 }
 
+/* Colour/background/border live in the Event Badge rule further down this sheet. */
 .calendar-day-event {
   padding: 4px 6px;
   margin-bottom: 4px;
   border-radius: 4px;
   font-size: 11px;
-  color: #fff;
   cursor: pointer;
   transition: opacity var(--transition);
   overflow: hidden;
@@ -823,7 +823,9 @@
   border-radius: 4px;
   font-size: 11px;
   font-weight: 500;
-  color: #fff;
+  background: color-mix(in srgb, var(--event-color, #3b82f6) 25%, var(--color-surface));
+  border-left: 3px solid var(--event-color, #3b82f6);
+  color: color-mix(in srgb, var(--event-color, #3b82f6) 45%, var(--color-text));
   cursor: pointer;
   transition: opacity 0.15s ease;
   overflow: hidden;
@@ -836,7 +838,7 @@
   opacity: 0.85;
 }
 
-.calendar-day-event.all-day {
+.dark-mode .calendar-day-event.all-day {
   border-left: 3px solid rgba(255, 255, 255, 0.5);
 }
 
@@ -1096,7 +1098,7 @@
   padding: 12px 14px;
   margin-bottom: 8px;
   background: var(--color-bg);
-  border-left: 4px solid var(--color-accent);
+  border-left: 4px solid var(--event-color, var(--color-accent));
   border-radius: 0 8px 8px 0;
   cursor: pointer;
   transition:
@@ -1323,4 +1325,13 @@
   max-height: 200px;
   overflow-y: auto;
   width: 280px;
+}
+
+/* ── Event colour theming ──
+   The same picker colour is rendered as a tinted chip with darkened text in light mode,
+   and as the original translucent tint with white text in dark mode. */
+.dark-mode .calendar-day-event {
+  background: color-mix(in srgb, var(--event-color, #3b82f6) 20%, transparent);
+  border-left: 0;
+  color: #fff;
 }

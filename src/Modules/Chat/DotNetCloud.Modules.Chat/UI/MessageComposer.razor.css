@@ -139,7 +139,7 @@
   padding: 6px 10px;
   margin-bottom: 6px;
   background: rgba(245, 158, 11, 0.06);
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--color-warning);
   border-radius: 0 6px 6px 0;
   font-size: 13px;
   color: var(--color-text-secondary, #64748b);
@@ -150,7 +150,7 @@
   flex-shrink: 0;
   font-size: 12px;
   font-weight: 600;
-  color: #d97706;
+  color: var(--color-warning-text);
 }
 
 .edit-content {

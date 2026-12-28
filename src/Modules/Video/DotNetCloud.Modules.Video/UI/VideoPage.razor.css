@@ -804,7 +804,7 @@
 }
 
 .tmdb-rating-star {
-  color: #f59e0b;
+  color: var(--color-star);
   font-size: 1.3rem;
 }
 
@@ -1093,8 +1093,8 @@
 }
 
 .btn-icon-action.danger:hover {
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 /* ── Search Results ── */
@@ -1283,7 +1283,7 @@
 .series-card-rating {
   font-size: 0.75rem;
   font-weight: 600;
-  color: #f59e0b;
+  color: var(--color-warning);
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -1357,7 +1357,7 @@
 .series-detail-rating {
   font-size: 1rem;
   font-weight: 600;
-  color: #f59e0b;
+  color: var(--color-warning);
 }
 
 .series-detail-year-status {
@@ -1818,7 +1818,7 @@
 }
 
 .scan-count.added {
-  color: #22c55e;
+  color: var(--color-success);
 }
 .scan-count.updated {
   color: var(--color-primary, #3b82f6);
@@ -1827,13 +1827,13 @@
   color: var(--color-muted, #94a3b8);
 }
 .scan-count.failed {
-  color: #ef4444;
+  color: var(--color-danger);
 }
 .scan-count.discovered {
   color: var(--color-primary, #3b82f6);
 }
 .scan-count.art {
-  color: #a855f7;
+  color: color-mix(in srgb, #a855f7 70%, var(--color-text));
 }
 
 .scan-file-count {
@@ -1922,19 +1922,19 @@
 
 .stream-strategy-direct {
   background: rgba(34, 197, 94, 0.15);
-  color: #22c55e;
+  color: var(--color-success-text);
   border: 1px solid rgba(34, 197, 94, 0.3);
 }
 
 .stream-strategy-remux {
   background: rgba(59, 130, 246, 0.15);
-  color: #3b82f6;
+  color: var(--color-primary-text);
   border: 1px solid rgba(59, 130, 246, 0.3);
 }
 
 .stream-strategy-transcode {
   background: rgba(234, 179, 8, 0.15);
-  color: #eab308;
+  color: var(--color-warning-text);
   border: 1px solid rgba(234, 179, 8, 0.3);
 }
 
@@ -2264,14 +2264,14 @@
   padding: 28px 32px;
   max-width: 480px;
   text-align: center;
-  color: #e2e8f0;
+  color: var(--color-text);
 }
 
 .video-player-root ::deep .dnc-error-title {
   font-size: 1.15rem;
   font-weight: 600;
   margin: 0 0 10px;
-  color: #f8fafc;
+  color: var(--color-text);
 }
 
 .video-player-root ::deep .dnc-error-icon {
@@ -2286,7 +2286,7 @@
 
 .video-player-root ::deep .dnc-error-msg {
   font-size: 0.85rem;
-  color: #94a3b8;
+  color: var(--color-text-secondary);
   word-break: break-all;
   margin: 0 0 12px;
 }
@@ -2294,13 +2294,13 @@
 .video-player-root ::deep .dnc-error-hint {
   font-size: 0.82rem;
   line-height: 1.5;
-  color: #64748b;
+  color: var(--color-text-muted);
   margin: 0 0 16px;
 }
 
 .video-player-root ::deep .dnc-error-close {
   padding: 8px 20px;
-  background: #3b82f6;
+  background: var(--color-primary);
   color: #fff;
   border: none;
   border-radius: 6px;
@@ -2309,7 +2309,7 @@
 }
 
 .video-player-root ::deep .dnc-error-close:hover {
-  background: #2563eb;
+  background: var(--color-primary-hover);
 }
 
 /* ── Library setup hint / import notice ─────────────────────────────── */

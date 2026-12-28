@@ -2098,7 +2098,7 @@
   font-size: 10px;
   font-weight: 900;
   letter-spacing: 2px;
-  color: #ef4444;
+  color: var(--color-danger);
   background-image: radial-gradient(
     circle at 5px 50%,
     #ef4444 0 4px,

@@ -165,7 +165,7 @@
 /* Accept with Video */
 .accept-video {
     background: rgba(34, 197, 94, 0.1);
-    color: #16a34a;
+    color: var(--color-success-text);
 }
 
 .accept-video:hover {
@@ -175,7 +175,7 @@
 /* Accept with Audio */
 .accept-audio {
     background: rgba(59, 130, 246, 0.1);
-    color: var(--color-primary, #3b82f6);
+    color: var(--color-primary-text);
 }
 
 .accept-audio:hover {

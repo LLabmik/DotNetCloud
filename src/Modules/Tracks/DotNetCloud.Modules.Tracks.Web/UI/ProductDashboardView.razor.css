@@ -58,8 +58,8 @@
 }
 
 .tracks-dashboard-kpi-warning {
-    border-color: #f59e0b;
-    background: #fffbeb;
+    border-color: var(--color-warning);
+    background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
 }
 
 .tracks-dashboard-kpi-value {
@@ -312,7 +312,7 @@
 }
 
 .tracks-dashboard-feed-time.overdue {
-    color: #ef4444;
+    color: var(--color-danger);
     font-weight: 600;
 }
 
