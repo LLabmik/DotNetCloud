@@ -329,7 +329,9 @@ public sealed class CalendarGrpcApiClient : ICalendarApiClient, IDisposable
             {
                 ContactId = Guid.Parse(r.ContactId),
                 DisplayName = r.DisplayName,
-                Emails = r.Emails.Select(e => (e.Address, e.Label)).ToList()
+                Emails = r.Emails
+                    .Select(e => new ContactSearchEmailDto { Address = e.Address, Label = e.Label })
+                    .ToList()
             }).ToList();
         }
         catch (RpcException ex) when (ex is { StatusCode: StatusCode.Unavailable } or { StatusCode: StatusCode.DeadlineExceeded })

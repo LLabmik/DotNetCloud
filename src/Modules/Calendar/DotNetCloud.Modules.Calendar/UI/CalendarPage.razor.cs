@@ -18,7 +18,7 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace DotNetCloud.Modules.Calendar.UI;
 
 /// <summary>Code-behind for the <see cref="CalendarPage"/> component.</summary>
-public partial class CalendarPage : ComponentBase
+public partial class CalendarPage : ComponentBase, IDisposable
 {
     private const string DefaultEventColor = "#3b82f6";
 
@@ -62,6 +62,8 @@ public partial class CalendarPage : ComponentBase
     private bool _contactSearchVisible;
     private int _contactSearchActiveIndex = -1;
     private CancellationTokenSource? _contactSearchCts;
+    private int _contactSearchVersion;
+    private bool _disposed;
 
     // ── US holidays overlay state ──
     private const string HolidaySettingsModule = "calendar";
@@ -196,6 +198,7 @@ public partial class CalendarPage : ComponentBase
             return;
         }
 
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,
@@ -252,6 +255,16 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         await TryOpenEventFromQueryAsync();
         await TryOpenCalendarFromQueryAsync();
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _disposed = true;
+        CancelContactSearch();
+    }
+
+    /// <inheritdoc />
+    protected override bool ShouldRender() => !_disposed;
 
     private async Task TryOpenEventFromQueryAsync()
     {
@@ -677,6 +690,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         var localNow = TimeProvider.ToLocal(DateTime.UtcNow);
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,
@@ -695,6 +709,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
             return;
         }
 
+        ResetContactSearch();
         _eventEditor = EventEditorModel.From(dto, TimeProvider);
         _showEventModal = true;
     }
@@ -729,6 +744,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
         _eventEditor = null;
         _showEventModal = false;
+        ResetContactSearch();
         await ReloadEventsAsync();
     }
 
@@ -736,15 +752,32 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
     {
         _eventEditor = null;
         _showEventModal = false;
+        ResetContactSearch();
     }
 
     // ── Contact search ──
 
+    private async Task OnContactSearchInputAsync(ChangeEventArgs e, int attendeeIndex)
+    {
+        _contactSearchActiveIndex = attendeeIndex;
+        _contactSearchQuery = e.Value?.ToString() ?? string.Empty;
+
+        // Awaited so Blazor re-renders (ComponentBase does so when the handler completes)
+        // once the debounced results arrive.
+        await SearchContactsAsync(_contactSearchQuery, attendeeIndex);
+    }
+
+    private void OnContactSearchFocus(int attendeeIndex)
+    {
+        _contactSearchActiveIndex = attendeeIndex;
+    }
+
     private async Task SearchContactsAsync(string query, int attendeeIndex)
     {
-        _contactSearchCts?.Cancel();
-        _contactSearchCts = new CancellationTokenSource();
-        var ct = _contactSearchCts.Token;
+        // Bumping the version invalidates any in-flight search so a slow or failing
+        // response can never overwrite the state of a newer search or a reset.
+        var version = ++_contactSearchVersion;
+        CancelContactSearch();
 
         if (string.IsNullOrWhiteSpace(query) || query.Length < 2)
         {
@@ -753,23 +786,41 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        _contactSearchCts = cts;
+        var ct = cts.Token;
+
         try
         {
             await Task.Delay(300, ct);
             if (ct.IsCancellationRequested) return;
 
-            _contactSearchResults = await ApiClient.SearchContactsAsync(query, 10, ct);
-            _contactSearchActiveIndex = attendeeIndex;
-            _contactSearchVisible = _contactSearchResults.Count > 0;
+            var results = await ApiClient.SearchContactsAsync(query, 10, ct);
+            if (ct.IsCancellationRequested || version != _contactSearchVersion || _disposed) return;
+
+            _contactSearchResults = results;
+            // Only surface the dropdown while the search's row is still the active one;
+            // focusing another row mid-flight must not move it back.
+            _contactSearchVisible = results.Count > 0 && _contactSearchActiveIndex == attendeeIndex;
         }
         catch (OperationCanceledException)
         {
-            // Expected on debounce
+            // Expected on debounce or cancellation
         }
         catch
         {
+            if (version != _contactSearchVersion || _disposed) return;
             _contactSearchResults = [];
             _contactSearchVisible = false;
+        }
+        finally
+        {
+            if (ReferenceEquals(_contactSearchCts, cts))
+            {
+                _contactSearchCts = null;
+            }
+
+            cts.Dispose();
         }
     }
 
@@ -777,19 +828,36 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
     {
         attendee.ContactId = contact.ContactId;
         attendee.DisplayName = contact.DisplayName;
-        var primaryEmail = contact.Emails.FirstOrDefault(e => e.Label == "work" || e.Label == "home");
-        if (string.IsNullOrEmpty(primaryEmail.Address))
-            primaryEmail = contact.Emails.FirstOrDefault();
-        attendee.Email = primaryEmail.Address ?? string.Empty;
-        _contactSearchVisible = false;
-        _contactSearchQuery = string.Empty;
-        _contactSearchResults = [];
+        var email = contact.Emails.FirstOrDefault(e =>
+            string.Equals(e.Label, "work", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(e.Label, "home", StringComparison.OrdinalIgnoreCase))?.Address;
+        if (string.IsNullOrEmpty(email))
+            email = contact.Emails.FirstOrDefault()?.Address;
+        attendee.Email = email ?? string.Empty;
+        ResetContactSearch();
     }
 
     private void StartManualAttendeeEntry(AttendeeEditorModel attendee)
     {
         attendee.ContactId = null;
+        ResetContactSearch();
+    }
+
+    private void ResetContactSearch()
+    {
+        _contactSearchVersion++;
+        CancelContactSearch();
         _contactSearchVisible = false;
+        _contactSearchQuery = string.Empty;
+        _contactSearchResults = [];
+        _contactSearchActiveIndex = -1;
+    }
+
+    private void CancelContactSearch()
+    {
+        var cts = _contactSearchCts;
+        _contactSearchCts = null;
+        cts?.Cancel();
     }
 
     private void DeleteEventAsync()
@@ -809,6 +877,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         await ApiClient.DeleteEventAsync(eventId);
         _eventEditor = null;
         _showDeleteModal = false;
+        ResetContactSearch();
         await ReloadEventsAsync();
     }
 
@@ -839,6 +908,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         _showDayModal = false;
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,

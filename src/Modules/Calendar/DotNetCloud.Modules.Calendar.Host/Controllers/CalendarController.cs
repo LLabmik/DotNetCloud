@@ -252,12 +252,14 @@ public class CalendarController : CalendarControllerBase
 
         var caller = GetAuthenticatedCaller();
         var results = await _contactDirectory.SearchContactsWithEmailsAsync(
-            caller.UserId, query, maxResults);
+            caller.UserId, query, Math.Clamp(maxResults, 1, 50));
         var dtos = results.Select(r => new ContactSearchResultDto
         {
             ContactId = r.ContactId,
             DisplayName = r.DisplayName,
             Emails = r.Emails
+                .Select(e => new ContactSearchEmailDto { Address = e.Address, Label = e.Label })
+                .ToList()
         }).ToList();
         return Ok(Envelope(dtos));
     }
