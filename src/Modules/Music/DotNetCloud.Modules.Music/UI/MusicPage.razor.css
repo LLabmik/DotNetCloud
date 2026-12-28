@@ -324,7 +324,7 @@
   margin: 24px 24px 12px;
   font-size: 1rem;
   font-weight: 600;
-  color: var(--text-primary, #e0e0e0);
+  color: var(--color-text-primary);
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -585,8 +585,8 @@
 }
 
 .btn-icon-action.danger:hover {
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -700,11 +700,11 @@
 }
 
 .track-action:hover {
-  color: #f59e0b;
+  color: var(--color-warning);
 }
 
 .track-action.danger:hover {
-  color: #ef4444;
+  color: var(--color-danger);
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -731,7 +731,7 @@
   justify-content: center;
   padding: 0;
   font-size: 0.9rem;
-  color: #06b6d4;
+  color: color-mix(in srgb, #06b6d4 70%, var(--color-text));
   cursor: pointer;
   transition: all var(--transition, 200ms ease);
   flex-shrink: 0;
@@ -804,7 +804,7 @@
   justify-content: center;
   padding: 0;
   font-size: 0.9rem;
-  color: #06b6d4;
+  color: color-mix(in srgb, #06b6d4 70%, var(--color-text));
   cursor: pointer;
   transition: all var(--transition, 200ms ease);
   flex-shrink: 0;
@@ -1304,7 +1304,7 @@
 }
 
 .np-star:hover {
-  color: #f59e0b;
+  color: var(--color-star);
 }
 
 /* ── Controls (center) ── */
@@ -1527,7 +1527,7 @@
 }
 
 .queue-remove:hover {
-  color: #ef4444;
+  color: var(--color-danger);
   background: rgba(239, 68, 68, 0.08);
 }
 
@@ -2042,7 +2042,7 @@ a.album-group-title:hover {
 }
 
 .scan-count.added {
-  color: #22c55e;
+  color: var(--color-success);
 }
 .scan-count.updated {
   color: var(--color-primary, #3b82f6);
@@ -2051,10 +2051,10 @@ a.album-group-title:hover {
   color: var(--color-muted, #94a3b8);
 }
 .scan-count.failed {
-  color: #ef4444;
+  color: var(--color-danger);
 }
 .scan-count.art {
-  color: #a855f7;
+  color: color-mix(in srgb, #a855f7 70%, var(--color-text));
 }
 
 .scan-file-count {
@@ -2064,8 +2064,8 @@ a.album-group-title:hover {
 }
 
 .btn-cancel-scan {
-  border-color: #ef4444 !important;
-  color: #ef4444 !important;
+  border-color: var(--color-danger) !important;
+  color: var(--color-danger) !important;
 }
 
 .btn-cancel-scan:hover {
@@ -2595,7 +2595,7 @@ a.album-group-title:hover {
 }
 
 .folder-view-error {
-  color: #ef4444;
+  color: var(--color-danger);
 }
 
 .folder-list {

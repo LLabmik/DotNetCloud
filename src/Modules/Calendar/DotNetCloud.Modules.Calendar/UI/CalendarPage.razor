@@ -80,7 +80,7 @@
             {
                 <button class="calendar-item @(_selectedCalendar?.Id == calendar.Id ? "selected" : "")"
                         title="@calendar.Name" @onclick="() => SelectCalendarAsync(calendar.Id)">
-                    <span class="calendar-dot" style="background:@(calendar.Color ?? "#3b82f6")"></span>
+                    <span class="calendar-dot" style="background:@NormalizeColor(calendar.Color)"></span>
                     @if (!_sidebarCollapsed)
                     {
                         <span>@calendar.Name</span>
@@ -212,7 +212,7 @@
                         @foreach (var evt in visibleEvents)
                         {
                             <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                 style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                 style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                  @onclick="() => BeginEditEvent(evt)" title="@evt.Title">
                                 @if (!evt.IsAllDay)
                                 {
@@ -253,7 +253,7 @@
                                 @foreach (var evt in dayEvents)
                                 {
                                     <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                         style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                         style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                          @onclick="() => BeginEditEvent(evt)">
                                         @if (!evt.IsAllDay)
                                         {
@@ -282,7 +282,7 @@
                             @foreach (var evt in hourEvents)
                             {
                                 <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                     style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                     style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                      @onclick="() => BeginEditEvent(evt)">
                                     <span class="calendar-event-title">@evt.Title</span>
                                     @if (!evt.IsAllDay)
@@ -637,7 +637,7 @@
                             {
                                 @foreach (var evt in _dayModalEvents.OrderBy(e => e.IsAllDay ? 0 : 1).ThenBy(e => e.StartUtc))
                                 {
-                                    <div class="calendar-day-detail-event" style="border-left-color: @(GetEventColor(evt))"
+                                    <div class="calendar-day-detail-event" style="--event-color: @(GetEventColor(evt))"
                                          @onclick="() => DayDetailEventClicked(evt)">
                                         <div class="calendar-day-detail-time">
                                             @if (evt.IsAllDay)

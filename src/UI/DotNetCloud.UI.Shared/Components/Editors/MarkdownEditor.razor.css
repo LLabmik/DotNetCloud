@@ -130,7 +130,7 @@
 }
 
 .editor-character-count.near-limit {
-  color: #f97316;
+  color: var(--color-warning);
 }
 
 .editor-character-count.over-limit {
@@ -525,7 +525,7 @@
 .markdown-body ::deep details {
   margin: 0 0 1em;
   padding: 8px;
-  border: 1px solid var(--border-color, #d0d5dd);
+  border: 1px solid var(--color-border);
   border-radius: 4px;
 }
 
@@ -535,7 +535,7 @@
 }
 
 .markdown-body ::deep del {
-  color: var(--muted-text, #667085);
+  color: var(--color-text-muted);
 }
 
 /* ── Emoji ───────────────────────────────────────────────── */

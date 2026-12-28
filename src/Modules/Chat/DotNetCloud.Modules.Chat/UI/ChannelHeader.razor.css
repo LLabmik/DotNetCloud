@@ -155,14 +155,14 @@
 
 .channel-actions .btn-call-active {
   border-color: rgba(34, 197, 94, 0.4);
-  color: #16a34a;
+  color: var(--color-success-text);
   background: rgba(34, 197, 94, 0.06);
   animation: callPulse 2s ease-in-out infinite;
 }
 
 .channel-actions .btn-call-active:hover:not(:disabled) {
   background: rgba(34, 197, 94, 0.12);
-  border-color: #16a34a;
+  border-color: var(--color-success);
 }
 
 @keyframes callPulse {

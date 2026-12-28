@@ -202,12 +202,12 @@
 
 .member-role-owner {
     background: rgba(245, 158, 11, 0.15);
-    color: #f6ad55;
+    color: var(--color-warning-text);
 }
 
 .member-role-admin {
     background: rgba(59, 130, 246, 0.15);
-    color: #63b3ed;
+    color: var(--color-primary-text);
 }
 
 /* --- Actions --- */

@@ -4,8 +4,8 @@
     gap: 0.35rem;
     padding: 0.25rem 0.5rem;
     border-radius: 999px;
-    border: 1px solid var(--border-color, #d1d5db);
-    background: var(--surface-2, #f8fafc);
+    border: 1px solid var(--color-border);
+    background: var(--color-bg);
     text-decoration: none;
     color: inherit;
     font-size: 0.82rem;

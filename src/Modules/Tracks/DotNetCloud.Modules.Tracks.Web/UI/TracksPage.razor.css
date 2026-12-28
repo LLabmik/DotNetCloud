@@ -2202,7 +2202,7 @@
 }
 
 ::deep .tracks-transfer-error {
-  color: #ef4444;
+  color: var(--color-danger);
   font-size: 12px;
   margin-top: 6px;
   margin-bottom: 0;
@@ -5179,27 +5179,28 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  opacity: 0.75;
 }
 
+/* Mixing the accent with the theme text colour keeps these readable on the
+   translucent tint in both light and dark themes. */
 ::deep .tracks-card-type-epic {
   background: color-mix(in srgb, #8b5cf6 30%, transparent);
-  color: #c4b5fd;
+  color: color-mix(in srgb, #8b5cf6 60%, var(--color-text));
 }
 
 ::deep .tracks-card-type-feature {
   background: color-mix(in srgb, #3b82f6 30%, transparent);
-  color: #93c5fd;
+  color: color-mix(in srgb, #3b82f6 60%, var(--color-text));
 }
 
 ::deep .tracks-card-type-item {
   background: color-mix(in srgb, #10b981 30%, transparent);
-  color: #6ee7b7;
+  color: color-mix(in srgb, #10b981 60%, var(--color-text));
 }
 
 ::deep .tracks-card-type-subitem {
   background: color-mix(in srgb, #6b7280 30%, transparent);
-  color: #d1d5db;
+  color: color-mix(in srgb, #6b7280 60%, var(--color-text));
 }
 
 /* ═══════════════════════════════════════════════════════════

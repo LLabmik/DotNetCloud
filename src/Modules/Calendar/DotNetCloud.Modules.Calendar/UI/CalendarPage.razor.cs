@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
@@ -19,6 +20,16 @@ namespace DotNetCloud.Modules.Calendar.UI;
 /// <summary>Code-behind for the <see cref="CalendarPage"/> component.</summary>
 public partial class CalendarPage : ComponentBase
 {
+    private const string DefaultEventColor = "#3b82f6";
+
+    /// <summary>
+    /// Accepts literal hex colours only (3/4/6/8 digits). Colours are written into inline
+    /// <c>style</c> values and the <c>--event-color</c> custom property, so anything else — for
+    /// example a value carrying a <c>;</c> — must never reach the attribute.
+    /// </summary>
+    [GeneratedRegex(@"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", RegexOptions.CultureInvariant)]
+    private static partial Regex HexColorRegex();
+
     [Inject]
     private BrowserTimeProvider TimeProvider { get; set; } = default!;
 
@@ -164,13 +175,19 @@ public partial class CalendarPage : ComponentBase
             .ToList();
     }
 
-    private string GetEventColor(CalendarEventDto evt)
-    {
-        var color = evt.Color
-            ?? _calendars.FirstOrDefault(c => c.Id == evt.CalendarId)?.Color
-            ?? "#3b82f6";
-        return $"color-mix(in srgb, {color} 20%, transparent)";
-    }
+    /// <summary>
+    /// Resolves the raw event colour (never a blended value). The stylesheet turns it into a
+    /// theme-appropriate tint/foreground so the same picker colour stays legible in both themes.
+    /// </summary>
+    private string GetEventColor(CalendarEventDto evt) => NormalizeColor(
+        evt.Color ?? _calendars.FirstOrDefault(c => c.Id == evt.CalendarId)?.Color);
+
+    /// <summary>
+    /// Returns <paramref name="color"/> only when it is a literal hex colour, otherwise the
+    /// default blue. Guards every place a picker value becomes a CSS value.
+    /// </summary>
+    private static string NormalizeColor(string? color) =>
+        color is not null && HexColorRegex().IsMatch(color) ? color : DefaultEventColor;
 
     private void CreateEventAtHour(int hour)
     {
