@@ -11,12 +11,14 @@
 
 - **Client-only.** No server, gRPC, or module changes.
 - `DotNetCloud.Client.Core` (VFS capability flag, provider initialisation at context start,
-  single-folder guard) and `DotNetCloud.Client.SyncTray` (setup dialog, settings persistence,
-  Settings UI).
+  per-context provider factory) and `DotNetCloud.Client.SyncTray` (setup dialog, settings
+  persistence, Settings UI).
 - Includes **multi-folder virtual sync** for a single account/server (e.g. `My Documents` +
   `My Music`): one VFS provider instance per synced folder (Step 5).
 - Includes a related bug fix: the **Windows logoff tray-icon teardown crash**
   (`Collection was modified` in `TrayIcon.ShutdownStarted`, Step 7).
+- Includes a safety fix for a **Virtual → Physical** switch: leftover cloud-only placeholder
+  records are re-downloaded and never propagated as server deletions (Step 5b).
 - Out of scope: per-folder storage mode (mode stays global per app), applying a mode switch
   made in Settings without a restart (still prompts for restart), macOS virtual sync
   (unsupported, `NoOpVirtualFileProvider`).
@@ -28,13 +30,13 @@
 | When the picker shows | Only during **initial setup** — in `AddAccountDialog`, gated by a new persisted flag `HasChosenStorageMode` in `sync-tray-settings.json`. Hidden on later "Connect" flows and for existing installs that already chose (see Step 2). |
 | Options               | **Physical sync** = `VirtualFileStorageMode.DownloadAll` (all files downloaded to this device). **Virtual sync** = `VirtualFileStorageMode.FilesOnDemand` (files on demand / placeholder sync). |
 | Default selection     | **Physical sync** — matches today's behaviour and is the safe choice when the user is unsure.                                                    |
-| Platform gating       | Virtual option is selectable only when the platform VFS provider supports it (Windows Cloud Filter, Linux FUSE). Otherwise it is shown disabled with a short note ("Virtual sync is not supported on this platform"). |
-| Apply timing          | The chosen `VirtualFileSettings.StorageMode` is assigned and persisted **before** `ISyncContextManager.AddContextAsync` so the new engine is created with the right `VirtualFileMode` and its first sync pass is metadata-only (virtual) or download-all (physical). |
+| Platform gating       | Virtual option is selectable only when `IVirtualFileProviderFactory.SupportsVirtualFiles` is true — Windows Cloud Filter, Linux FUSE. On Linux this is a **runtime** check (`fusermount3` on PATH + `/dev/fuse` exists), so the option is disabled when fuse3 is missing instead of failing at context start. Otherwise it is shown disabled with a short note ("Virtual sync is not available on this device"). |
+| Apply timing          | The chosen `VirtualFileSettings.StorageMode` is assigned **in memory** before `ISyncContextManager.AddContextAsync` so the new engine is created with the right `VirtualFileMode` and its first sync pass is metadata-only (virtual) or download-all (physical); the settings file is only written after the account add succeeds. |
 | No restart for setup  | VFS provider initialisation moves from `App.axaml.cs` into `SyncContextManager.StartContextInternalAsync` (before `engine.StartAsync`), so a context added at runtime mounts/registers immediately — the first-run picker needs no app restart. |
 | Persisted flag        | `HasChosenStorageMode` is set to `true` after the account has been created successfully, regardless of which mode was chosen. It is **not** set when the user cancels the dialog. |
 | Multi-folder virtual sync | Virtual mode applies to **every** synced folder of the account (e.g. `My Documents` + `My Music`). Each `SyncContext` gets its own `IVirtualFileProvider` instance (FUSE mount / Cloud Filter sync root) via an `IVirtualFileProviderFactory`. "Add Folder" stays enabled in virtual mode; overlapping/nested sync roots remain rejected. |
 | Provider lifecycle    | `IVirtualFileProvider` changes from a DI singleton to per-context instances. `SyncContextManager` owns creation/initialisation (before engine start), shutdown on context removal and in `StopAllAsync`; `App.axaml.cs` no longer initialises or shuts down a single provider. |
-| Provider init failure | A per-context provider is created and initialised inside `StartContextInternalAsync`; if `InitializeAsync` throws, the provider is disposed and the existing per-context catch registers the context offline with the error message (user can switch to Physical sync in Settings). No silent fallback that would leave a virtual context without its provider. |
+| Provider init failure | A per-context provider is created and initialised inside `StartContextInternalAsync`; if `InitializeAsync` throws, the provider is disposed and the existing per-context catch registers the context offline with the error message (user can switch to Physical sync in Settings). No silent fallback that would leave a virtual context without its provider. Because `AddContextAsync` catches the failure and returns normally, `HasChosenStorageMode` is still set to `true` and the mode is persisted — the error is surfaced via `GetStatusAsync` (`SyncState.Error`) and the offline account card. |
 
 ## Background (current behaviour)
 
@@ -101,7 +103,8 @@
 - `src/Clients/DotNetCloud.Client.Core/Platform/Windows/CloudFilterSyncProvider.cs`
 - `src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseSyncFilesystem.cs`
 - `src/Clients/DotNetCloud.Client.Core/VirtualFiles/NoOpVirtualFileProvider.cs`
-- Test fakes under `tests/` implementing `IVirtualFileProvider`.
+- Test doubles under `tests/` — only Moq mocks (`VirtualFileSyncEngineTests`) implement
+  `IVirtualFileProvider`; they pick up the new member automatically.
 
 Add to `IVirtualFileProvider`:
 
@@ -113,10 +116,10 @@ bool SupportsVirtualFiles { get; }
 ```
 
 - `CloudFilterSyncProvider` → `true`
-- `FuseSyncFilesystem` → `true`
+- `FuseSyncFilesystem` → `true` (platform capability; the runtime FUSE probe is in the factory, Step 5.1)
 - `NoOpVirtualFileProvider` → `false`
 
-This keeps the UI platform-agnostic (the dialog asks the provider, not `OperatingSystem`).
+This keeps the UI platform-agnostic (the dialog asks the factory, not `OperatingSystem`).
 
 ## Step 2 — `SyncTrayLocalSettings`: persist "user has chosen a storage mode"
 
@@ -135,14 +138,18 @@ In `SettingsViewModel`:
   (test seam).
 - `LoadLocalSettings`: `_hasChosenStorageMode = settings.HasChosenStorageMode;`
 - `PersistLocalSettingsAsync`: write `HasChosenStorageMode = _hasChosenStorageMode`.
-- Expose a private helper `ApplyInitialStorageModeChoice(VirtualFileStorageMode mode)` that
-  sets `_hasChosenStorageMode = true`, assigns `_vfsSettings.StorageMode = mode`
-  (bypassing the confirmation dialog used by the `StorageMode` setter), raises
-  `OnPropertyChanged(nameof(StorageMode))`, and persists local settings.
+- Add a private helper `CompleteInitialStorageModeChoice()` that sets
+  `_hasChosenStorageMode = true`, raises `OnPropertyChanged(nameof(StorageMode))`, and
+  persists local settings. The mode itself is assigned in memory **before**
+  `AddContextAsync` (Step 4) — the helper is only called after the account add succeeds.
+  (Do not use the `StorageMode` property setter — it shows the "restart to apply" confirmation.)
 
 > Existing installs have contexts already, so `StartSyncManagerAsync` never re-enters
 > onboarding; a missing `HasChosenStorageMode` (deserialises to `false`) is therefore only
-> seen by genuinely new setups or after the account was removed.
+> seen by genuinely new setups or by pre-existing installs that remove their account. Once a
+> user has chosen, the flag is written to `sync-tray-settings.json`; account removal does not
+> delete that file, so removing and re-adding the account keeps the picker hidden and reuses
+> the stored mode.
 
 ## Step 3 — `AddAccountDialog`: add the "Sync mode" section
 
@@ -154,8 +161,13 @@ In `SettingsViewModel`:
 ### View-model changes
 
 - Constructor signature becomes
-  `AddAccountDialogViewModel(string defaultServerUrl, Window owner, bool showStorageModePicker = false, bool supportsVirtualFiles = true)`
-  (defaults preserve existing call sites).
+  `AddAccountDialogViewModel(string defaultServerUrl, Window owner, bool showStorageModePicker = false, bool supportsVirtualFiles = false)`
+  (defaults preserve existing call sites; `supportsVirtualFiles` defaults to `false` so a caller
+  that forgets the argument disables virtual mode rather than silently enabling it).
+- The `AddAccountDialog` window constructor becomes
+  `AddAccountDialog(string defaultServerUrl, bool showStorageModePicker = false, bool supportsVirtualFiles = false)`
+  and forwards both flags to the view-model (the parameterless `AddAccountDialog() : this(string.Empty)`
+  stays for the Avalonia loader).
 - New properties:
   - `bool ShowStorageModePicker` (init)
   - `bool SupportsVirtualFiles` (init)
@@ -182,7 +194,7 @@ existing styles:
                  Content="Virtual sync — files on demand (download when opened)"
                  IsEnabled="{Binding SupportsVirtualFiles}"
                  IsChecked="{Binding SelectedStorageMode, Converter={x:Static vm:EnumConverters.IsEqual}, ConverterParameter={x:Static vf:VirtualFileStorageMode.FilesOnDemand}}" />
-    <TextBlock Text="Virtual sync is not supported on this platform."
+    <TextBlock Text="Virtual sync is not available on this device."
                FontSize="11" Foreground="#8A9AB5"
                IsVisible="{Binding !SupportsVirtualFiles}" />
 </StackPanel>
@@ -213,13 +225,19 @@ to the window (same as `SettingsWindow.axaml`). The window already uses
 - `AddAccountAsync(string serverUrl, string localFolderPath, VirtualFileStorageMode? storageMode = null, CancellationToken cancellationToken = default)`:
   - Keep all existing validation first (empty URL, invalid URI, empty folder).
   - If `storageMode` is non-null, assign `_vfsSettings.StorageMode = storageMode.Value`
-    **before** `_syncManager.AddContextAsync(...)` so `CreateEngine` picks up
-    `VirtualFileMode` for the new context; persist `_vfsSettings` via
-    `PersistVirtualFileSettingsAsync()`.
-  - After `AddContextAsync` completes successfully, if `storageMode` is non-null set
-    `_hasChosenStorageMode = true` and persist local settings, then call
-    `_trayVm.RefreshVfsMode()` (Step 6). If the add fails, leave `_hasChosenStorageMode`
-    unchanged so the user is prompted again next time.
+    in memory **before** `_syncManager.AddContextAsync(...)` so `CreateEngine` picks up
+    `VirtualFileMode` for the new context. **Do not persist to disk yet** — if the add fails
+    the settings file must keep the old mode (and `HasChosenStorageMode` stays `false`).
+  - After `AddContextAsync` completes successfully, if `storageMode` is non-null call
+    `CompleteInitialStorageModeChoice()` (sets `_hasChosenStorageMode = true`, notifies,
+    persists local settings once) and then `_trayVm.RefreshVfsMode()` (Step 6). If the add
+    fails, leave `_hasChosenStorageMode` unchanged so the user is prompted again next time.
+  - **Provider-init failure is not a thrown failure:** `AddContextAsync` catches it, registers
+    the context offline and returns normally, so the choice is still recorded and the account
+    exists (offline, showing the error). Capture the returned registration, call
+    `_syncManager.GetStatusAsync(registration.Id)` and when `State == SyncState.Error` set
+    `AddAccountError` to `LastError` (unless a timeout error was already set) so the user gets
+    immediate feedback and knows to switch to Physical sync in Settings → Storage Mode.
   - Do **not** use the `StorageMode` property setter (it shows the "restart to apply"
     confirmation, which is wrong for a not-yet-started context).
 - Leave `CanAddFolder` unchanged (`HasAccount && !IsAddingFolder`) — "Add Folder" stays
@@ -230,8 +248,11 @@ to the window (same as `SettingsWindow.axaml`). The window already uses
 **Files:**
 
 - `src/Clients/DotNetCloud.Client.Core/VirtualFiles/IVirtualFileProviderFactory.cs` (new)
+- `src/Clients/DotNetCloud.Client.Core/VirtualFiles/VirtualFileProviderFactory.cs` (new)
 - `src/Clients/DotNetCloud.Client.Core/ClientCoreServiceExtensions.cs`
 - `src/Clients/DotNetCloud.Client.Core/Sync/SyncContextManager.cs`
+- `src/Clients/DotNetCloud.Client.Core/Sync/ISyncEngine.cs`
+- `src/Clients/DotNetCloud.Client.Core/Platform/Windows/CloudFilterSyncProvider.cs`
 - `src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseSyncFilesystem.cs`
 - `src/Clients/DotNetCloud.Client.SyncTray/App.axaml.cs`
 
@@ -254,19 +275,37 @@ instead of a shared singleton.
    }
    ```
 
-   In `ClientCoreServiceExtensions.cs`, replace the singleton registration
-   (`services.AddSingleton<IVirtualFileProvider, …>()`, ~lines 77-83) with a factory
-   registration that resolves the same constructor dependencies and instantiates
-   `CloudFilterSyncProvider` (Windows), `FuseSyncFilesystem` (Linux) or
-   `NoOpVirtualFileProvider` (else). The factory's `SupportsVirtualFiles` mirrors the provider
-   flag from Step 1. `SettingsViewModel` (Step 4) takes `IVirtualFileProviderFactory?` instead
-   of a provider so it can read `SupportsVirtualFiles`.
+   Add `VirtualFileProviderFactory` implementing the interface in
+   `VirtualFiles/VirtualFileProviderFactory.cs`. In `ClientCoreServiceExtensions.cs`, replace
+   the singleton registration (`services.AddSingleton<IVirtualFileProvider, …>()`,
+   ~lines 77-83) with a singleton `IVirtualFileProviderFactory` registration that resolves the
+   same constructor dependencies and instantiates `CloudFilterSyncProvider` (Windows),
+   `FuseSyncFilesystem` (Linux) or `NoOpVirtualFileProvider` (else). `SettingsViewModel`
+   (Step 4) takes `IVirtualFileProviderFactory?` instead of a provider so it can read
+   `SupportsVirtualFiles`. Remove the `VirtualFileSyncEngine` singleton registration in the
+   same step (its constructor needs `IVirtualFileProvider`; `App.axaml.cs` was its only
+   consumer).
+
+   **Runtime `SupportsVirtualFiles` (Linux FUSE probe):**
+   - Windows → `true`; Linux → runtime FUSE probe; else (macOS) → `false`.
+   - Extract the check currently in `FuseSyncFilesystem.CheckFuseAvailability()` (private
+     static, throws) into an `internal static bool IsFuseAvailable()` (or a small
+     `FuseAvailability` helper) that verifies `which fusermount3` exits 0 **and** `/dev/fuse`
+     exists; `CheckFuseAvailability()` keeps throwing the same messages when it returns false.
+   - The factory caches the probe result lazily (one probe per factory instance) so reading
+     `SupportsVirtualFiles` does not spawn a process on every call.
+   - Test seam: an `internal static bool ResolveSupportsVirtualFiles(bool isWindows,
+     bool isLinux, Func<bool> fuseProbe)` used by the factory with the real OS flags, and an
+     optional `Func<bool>? fuseAvailabilityProbe = null` factory constructor parameter
+     (`InternalsVisibleTo` already exposes internals to `DotNetCloud.Client.Core.Tests`).
 
 2. **`SyncContextManager`:** replace the shared-provider assumption with per-context providers:
    - Constructor gains an optional `IVirtualFileProviderFactory? vfsProviderFactory = null`
      (DI supplies it; optional keeps existing tests compiling).
    - Add an `IVirtualFileProvider? VfsProvider` member to `RunningContext` (or a
      `Dictionary<Guid, IVirtualFileProvider>` guarded by `_lock`).
+   - Expose `VirtualFileMode` on `ISyncEngine` (`SyncEngine.VirtualFileMode` already exists) so
+     `StartContextInternalAsync` can read it from the `ISyncEngine` returned by `CreateEngine`.
    - In `StartContextInternalAsync`, **before** `await engine.StartAsync(syncContext, cancellationToken)`:
 
      ```csharp
@@ -297,13 +336,16 @@ instead of a shared singleton.
    removal and `StopAllAsync`, which both `RunShutdownCleanup` and the POSIX signal handler
    already call). Keep the `StaleMountCleanup.TryDetach(registration.LocalFolderPath, …)` loop:
    it is stateless and per-path, so it already cleans up leftover mounts for every folder.
-   `VirtualFileSyncEngine` loses its last consumer (`App.axaml.cs`); its DI registration may be
-   removed in this step or left for a follow-up cleanup.
+   `VirtualFileSyncEngine` loses its last consumer (`App.axaml.cs`); remove its DI registration
+   in this step along with the `IVirtualFileProvider` singleton (see Step 5.1).
 
-4. **Remove the single-folder restriction:** `AddFolderAsync` no longer rejects virtual mode —
-   the new folder goes through `StartContextInternalAsync` and gets its own provider/mount.
-   Overlapping/nested local roots must keep being rejected by the existing overlap validation
-   (a FUSE mount inside another mount is unsupported) — add a regression test for this.
+4. **Multi-folder virtual sync (no single-folder guard exists):** the current code does not
+   restrict `AddFolderAsync` by storage mode — `CanAddFolder`, `AddFolderAsync` and
+   `AddFolderDialogViewModel` never check `StorageMode`; the only limit was the DI singleton
+   provider. Verify a folder added in virtual mode goes through `StartContextInternalAsync`
+   and gets its own provider/mount. Overlapping/nested local roots must keep being rejected
+   by the existing overlap validation (a FUSE mount inside another mount is unsupported) —
+   add a regression test for this.
 
 5. **Linux (`FuseSyncFilesystem`) — multi-mount adjustments:**
    - `MountFuse` currently passes `-o fsname=dotnetcloud-{SanitizeFsName(displayName)}` where
@@ -315,7 +357,8 @@ instead of a shared singleton.
      (idempotent) and `StaleMountCleanup` (stateless).
    - `CheckFuseAvailability` (`which fusermount3` + `/dev/fuse` check) runs per mount init —
      acceptable as-is (or cache once); multiple FUSE mounts per user are normal (one
-     `/dev/fuse` fd each).
+     `/dev/fuse` fd each). The same probe backs the factory's runtime `SupportsVirtualFiles`
+     (Step 5.1).
    - `LruCacheManager` and `VirtualFileSettings.PinList` are keyed by absolute local path, so
      sharing them across roots is safe; the cache budget (`MaxCacheSizeBytes`) stays global per app.
    - **Must be live-verified:** concurrent `Fuse.Mount` sessions from multiple instances and
@@ -328,12 +371,50 @@ instead of a shared singleton.
      stragglers are detached on next start by `StaleMountCleanup`.
 
 6. **Windows (`CloudFilterSyncProvider`) — multi-root adjustments:**
-   - No structural change: `_connectionKey`, `_syncRootPath`, `_dbPath` and `_callbacks` are
+   - Hydration client: `InitializeAsync` currently passes the DI-injected `_chunkedTransfer`
+     (an unauthenticated client with no base address) to `CloudFilterCallbacks` and ignores
+     `context.TransferClient`. Match `FuseSyncFilesystem`: use
+     `context.TransferClient ?? _chunkedTransfer` for `CloudFilterCallbacks` so each root's
+     hydration uses its own authenticated client.
+   - Otherwise no structural change: `_connectionKey`, `_syncRootPath`, `_dbPath` and `_callbacks` are
      already instance fields; `CfRegisterSyncRoot` / `CfConnectSyncRoot` take one root and return
      a per-connection key, and `ShutdownAsync` already calls `CfDisconnectSyncRoot` +
      `CfUnregisterSyncRoot` for its own root (now invoked per context).
    - `ProviderName`/`ProviderId` are shared constants — normal for one cloud provider with
      multiple sync roots.
+
+## Step 5b — Physical mode after virtual sync: CloudOnly placeholder safety
+
+**File:** `src/Clients/DotNetCloud.Client.Core/Sync/SyncEngine.cs`
+
+Switching Storage Mode from Virtual (FilesOnDemand) to Physical (DownloadAll) and restarting
+(pre-existing flow, still requires a restart) leaves `HydrationState.CloudOnly` records in the
+context's `state.db` whose files never existed on disk outside the FUSE / Cloud Filter mount.
+In physical mode (`VirtualFileMode == false`) those records are misread:
+
+- `ScanLocalDirectoryAsync` queues a `PendingDelete` for **every** tracked record whose local
+  file is missing — regardless of `HydrationState`. The mass-deletion safety net only fires
+  for large sets (`missingCount >= 20 && newLocalPaths == 0`, or `missingCount > 10 &&
+  missingCount * 2 > tracked`), so a small library is deleted on the server.
+- `ReconcileServerTreeAsync` (physical branch) finds the existing record, sees the file is
+  missing and skips re-download ("tracked file missing locally (likely user-deleted)").
+- On Windows, leftover Cloud Filter placeholder files still exist on disk: a 0-byte / invalid
+  placeholder would be queued as an upload (the 0-byte upload guard only runs in
+  `VirtualFileMode`) and could overwrite the server copy.
+
+**Changes (physical mode only — leave `VirtualFileMode == true` untouched):**
+
+- In `ScanLocalDirectoryAsync` phase 1 (missing tracked files): a `HydrationState.CloudOnly`
+  record is never a local deletion — do not add it to `missingFiles` (no `PendingDelete`).
+- In `ScanLocalDirectoryAsync` (tracked existing file): a `HydrationState.CloudOnly` record is
+  never a user edit — do not queue an upload. If a local file exists at its path (Windows
+  placeholder), delete that placeholder locally and remove the record so it is re-downloaded.
+- In `ReconcileServerTreeAsync` (physical branch): when `existingRecord` is found,
+  `!File.Exists(existingRecord.LocalPath)` (or the placeholder was dropped above) and
+  `existingRecord.HydrationState == HydrationState.CloudOnly`, fall through to the normal
+  download path (including the recent-terminal-failure check) instead of `continue`.
+- Once the download lands, the normal download path marks the record `HydrationState.Hydrated`
+  and the rule no longer applies.
 
 ## Step 6 — `TrayViewModel`: pick up a mode chosen after construction
 
@@ -431,17 +512,21 @@ only logoff crashes.
 
 **`tests/DotNetCloud.Client.SyncTray.Tests/`**
 
-- New `AddAccountDialogViewModelTests.cs`:
+- New `AddAccountDialogViewModelTests.cs` (pass `null!` for the `Window owner` as
+  `AddFolderDialogViewModelTests` does; `Confirm()` is private so execute `SignInCommand.Execute(null)`):
   - `SelectedStorageMode_DefaultsToDownloadAll`
   - `Confirm_WithPickerHidden_ReturnsNullStorageMode`
   - `Confirm_WithPhysicalSyncSelected_ReturnsDownloadAll`
   - `Confirm_WithVirtualSyncSelected_ReturnsFilesOnDemand`
   - `Confirm_WhenVirtualUnsupported_DoesNotReturnFilesOnDemand`
-- `SettingsViewModelTests.cs`:
+- `SettingsViewModelTests.cs` (pass a temp `localSettingsPath` for persistence tests — the
+  default path writes the user's real `sync-tray-settings.json`):
   - `AddAccountAsync_WithVirtualMode_SetsStorageModeBeforeAddContext` (record call order on the
     fake manager)
   - `AddAccountAsync_WithVirtualMode_PersistsHasChosenStorageMode`
   - `AddAccountAsync_WhenAddContextFails_DoesNotSetHasChosenStorageMode`
+  - `AddAccountAsync_WhenStatusReportsError_SetsAddAccountError` (offline/`SyncState.Error` returned
+    after add; choice still recorded but the error is surfaced)
   - `CanAddFolder_WhenFilesOnDemand_RemainsTrue`
   - Existing `AddAccountAsync_*` tests continue to pass unchanged (optional parameters).
 - `TrayIconManagerTests.cs` (logoff fix, where testable without a live UI):
@@ -462,8 +547,17 @@ only logoff crashes.
 - `StartContext_WhenProviderInitThrows_DisposesProviderAndRegistersOfflineContext`
 - `RemoveContext_WhenVirtual_ShutsDownOnlyThatProvider`
 - `StopAll_WhenVirtual_ShutsDownAllProviders`
-- `AddFolder_WhenVirtualMode_StartsWithOwnProvider` (single-folder guard removed)
+- `AddFolder_WhenVirtualMode_StartsWithOwnProvider` (Add Folder works in virtual mode)
 - `AddFolder_WhenLocalRootOverlapsExisting_StillRejected` (nested-mount regression guard)
+- `ResolveSupportsVirtualFiles_Windows_ReturnsTrue`
+- `ResolveSupportsVirtualFiles_LinuxWithFuse_ReturnsTrue`
+- `ResolveSupportsVirtualFiles_LinuxWithoutFuse_ReturnsFalse`
+- `ResolveSupportsVirtualFiles_MacOs_ReturnsFalse`
+- Step 5b (physical mode with CloudOnly records left over from virtual mode):
+  - `ScanLocalDirectory_PhysicalMode_CloudOnlyRecordMissingFile_DoesNotQueueDelete`
+  - `ScanLocalDirectory_PhysicalMode_CloudOnlyPlaceholderFile_DoesNotQueueUpload`
+  - `ScanLocalDirectory_PhysicalMode_HydratedRecordMissingFile_StillQueuesDelete`
+  - `ReconcileServerTree_PhysicalMode_CloudOnlyRecordMissingFile_QueuesDownload`
 
 **Manual verification (required before commit):**
 
@@ -471,8 +565,15 @@ only logoff crashes.
   - Choose **Virtual sync** (Linux: verify the FUSE mount appears at the chosen folder and
     files show as placeholders without full download; Windows: verify Cloud Filter placeholders).
   - Choose **Physical sync** → files download normally.
+- Linux without fuse3 on `PATH` (launch with a `PATH` that omits `fusermount3`): the picker
+  shows **Virtual sync** disabled with the "not available on this device" note; Physical sync
+  still works.
 - Existing install with contexts: no picker on launch; Settings → Storage Mode unchanged.
 - Cancel the setup dialog → no settings written (`HasChosenStorageMode` stays `false`).
+- **Virtual → Physical switch (Step 5b):** with virtual mode active and files shown as
+  placeholders, switch Settings → Storage Mode → Download All and restart. All placeholder
+  files download locally; nothing is deleted on the server. Use a small library (<10 files)
+  so the mass-deletion safety net cannot mask a failure.
 - **Multi-folder virtual sync:** with virtual mode active, use **Add Folder** to add a second
   folder (e.g. `My Music` alongside `My Documents`):
   - Linux: both paths appear in `/proc/mounts` as separate `dotnetcloud-*` FUSE mounts with
@@ -494,7 +595,8 @@ only logoff crashes.
   Settings → General → Storage Mode.
 - `docs/clients/desktop/SETUP.md` — document the first-run choice and multi-folder virtual
   sync (one mount/placeholder root per synced folder).
-- `docs/README.md` — add this plan to the "Desktop sync (SyncTray) and sync hardening" table.
+- `docs/README.md` — the plan is already listed in the "Desktop sync (SyncTray) and sync
+  hardening" table (~line 383); confirm the entry stays accurate.
 - After implementation: update `docs/IMPLEMENTATION_CHECKLIST.md` and
   `docs/MASTER_PROJECT_PLAN.md` (targeted edits, `✓`/`☐` checkbox format).
 
@@ -503,12 +605,15 @@ only logoff crashes.
 | File | Change |
 | ---- | ------ |
 | `src/Clients/DotNetCloud.Client.Core/VirtualFiles/IVirtualFileProvider.cs` | Add `SupportsVirtualFiles` |
-| `src/Clients/DotNetCloud.Client.Core/VirtualFiles/IVirtualFileProviderFactory.cs` (new) | Per-context provider factory |
-| `src/Clients/DotNetCloud.Client.Core/ClientCoreServiceExtensions.cs` | Singleton provider → `IVirtualFileProviderFactory` registration |
-| `src/Clients/DotNetCloud.Client.Core/Platform/Windows/CloudFilterSyncProvider.cs` | `SupportsVirtualFiles => true` (no structural change) |
-| `src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseSyncFilesystem.cs` | `SupportsVirtualFiles => true`, per-folder unique `fsname` |
+| `src/Clients/DotNetCloud.Client.Core/VirtualFiles/IVirtualFileProviderFactory.cs` (new) | Per-context provider factory interface |
+| `src/Clients/DotNetCloud.Client.Core/VirtualFiles/VirtualFileProviderFactory.cs` (new) | Platform factory; runtime Linux FUSE probe for `SupportsVirtualFiles` |
+| `src/Clients/DotNetCloud.Client.Core/ClientCoreServiceExtensions.cs` | Singleton provider → `IVirtualFileProviderFactory` registration; remove `VirtualFileSyncEngine` registration |
+| `src/Clients/DotNetCloud.Client.Core/Sync/ISyncEngine.cs` | Expose `VirtualFileMode` |
+| `src/Clients/DotNetCloud.Client.Core/Platform/Windows/CloudFilterSyncProvider.cs` | `SupportsVirtualFiles => true`; use `context.TransferClient ?? _chunkedTransfer` for callbacks |
+| `src/Clients/DotNetCloud.Client.Core/Platform/Linux/FuseSyncFilesystem.cs` | `SupportsVirtualFiles => true`, `IsFuseAvailable()` helper, per-folder unique `fsname` |
 | `src/Clients/DotNetCloud.Client.Core/VirtualFiles/NoOpVirtualFileProvider.cs` | `SupportsVirtualFiles => false` |
-| `src/Clients/DotNetCloud.Client.Core/Sync/SyncContextManager.cs` | Provider factory, per-context providers, init before engine start, shutdown on remove/stop, remove single-folder guard |
+| `src/Clients/DotNetCloud.Client.Core/Sync/SyncContextManager.cs` | Provider factory, per-context providers, init before engine start, shutdown on remove/stop |
+| `src/Clients/DotNetCloud.Client.Core/Sync/SyncEngine.cs` | Physical-mode CloudOnly placeholder guard (no delete propagation, re-download) (Step 5b) |
 | `src/Clients/DotNetCloud.Client.SyncTray/App.axaml.cs` | Remove single-provider init/shutdown (`_vfsEngine`); dispose tray icon on UI thread in `OnExit` (Step 7) |
 | `src/Clients/DotNetCloud.Client.SyncTray/TrayIconManager.cs` | UI-thread-safe, idempotent `Dispose`/`DetachFromApplication`; null-guard posted callbacks (Step 7) |
 | `src/Clients/DotNetCloud.Client.SyncTray/Views/AddAccountDialog.axaml(.cs)` | Sync-mode picker UI, `AddAccountResult.StorageMode` |
@@ -524,3 +629,5 @@ only logoff crashes.
 - Nested/overlapping sync folders remain rejected (a FUSE mount inside another mount is
   unsupported).
 - Switching storage mode from Settings still requires a restart (existing behaviour).
+  Virtual → Physical re-downloads placeholders safely (Step 5b); Physical → Virtual reuses
+  existing local files as before.
