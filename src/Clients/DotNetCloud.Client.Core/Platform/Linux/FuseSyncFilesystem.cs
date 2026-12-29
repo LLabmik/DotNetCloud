@@ -75,8 +75,8 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         _dbPath = context.StateDatabasePath;
 
         _logger.LogInformation(
-            "Initializing FuseSyncFilesystem for {DisplayName} at {SyncRoot}",
-            context.DisplayName, _syncRootPath);
+            "Initializing FuseSyncFilesystem for context {ContextId} at {SyncRoot}",
+            context.Id, _syncRootPath);
 
         // A daemon that was killed left the mount behind; every access to the folder would block
         // until that connection is gone.
@@ -128,15 +128,15 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         if (_mountFailed)
         {
             _logger.LogWarning(
-                "FuseSyncFilesystem started for {DisplayName}, but the FUSE mount failed — see the error above. " +
+                "FuseSyncFilesystem started for context {ContextId}, but the FUSE mount failed — see the error above. " +
                 "On-demand files will not appear until the mount succeeds.",
-                context.DisplayName);
+                context.Id);
         }
         else
         {
             _logger.LogInformation(
-                "FuseSyncFilesystem initialized successfully for {DisplayName}",
-                context.DisplayName);
+                "FuseSyncFilesystem initialized successfully for context {ContextId}",
+                context.Id);
         }
     }
 
@@ -572,28 +572,28 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 _operationsLogger);
 
             _logger.LogInformation(
-                "Mounting FUSE filesystem at {SyncRoot} for {DisplayName}",
-                _syncRootPath, displayName);
+                "Mounting FUSE filesystem at {SyncRoot}",
+                _syncRootPath);
 
             Fuse.Mount(_operations!, mountArgs, fuseLogger);
 
             _logger.LogInformation(
-                "FUSE filesystem unmounted for {DisplayName}",
-                displayName);
+                "FUSE filesystem unmounted at {SyncRoot}",
+                _syncRootPath);
         }
         catch (Exception ex)
         {
             if (_shutdownCts?.IsCancellationRequested == true)
             {
                 _logger.LogInformation(
-                    "FUSE mount was cancelled for {DisplayName}", displayName);
+                    "FUSE mount was cancelled at {SyncRoot}", _syncRootPath);
             }
             else
             {
                 _mountFailed = true;
                 _logger.LogError(ex,
-                    "FUSE mount failed for {DisplayName} at {SyncRoot}",
-                    displayName, _syncRootPath);
+                    "FUSE mount failed at {SyncRoot}",
+                    _syncRootPath);
             }
         }
     }

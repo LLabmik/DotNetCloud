@@ -139,7 +139,9 @@ internal sealed class AuditLoggerGrpcClient : IAuditLogger, IDisposable
             {
                 _logger.LogWarning(
                     "LogAudit: Core.Server reported failure for {AuditAction} on {EntityType}/{EntityId}",
-                    entry.Action, entry.EntityType, entry.EntityId);
+                    entry.Action,
+                    LogSanitizer.Sanitize(entry.EntityType),
+                    LogSanitizer.Sanitize(entry.EntityId.ToString()));
             }
         }
         catch (Exception ex)

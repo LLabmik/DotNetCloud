@@ -126,7 +126,7 @@ internal sealed class ModuleEventInbox
         {
             _logger.LogWarning(
                 "PublishEvent: {EventType} from module {ModuleId} was attempted with caller type {CallerType}",
-                eventType, verifiedModuleId, caller.Type);
+                LogSanitizer.Sanitize(eventType), LogSanitizer.Sanitize(verifiedModuleId), caller.Type);
             return (false, "Platform events may only be published by a module acting for itself.");
         }
 
@@ -134,7 +134,7 @@ internal sealed class ModuleEventInbox
         {
             _logger.LogWarning(
                 "PublishEvent: payload for {EventType} from module {ModuleId} exceeds {MaxBytes} bytes",
-                eventType, verifiedModuleId, MaxPayloadBytes);
+                LogSanitizer.Sanitize(eventType), LogSanitizer.Sanitize(verifiedModuleId), MaxPayloadBytes);
             return (false, $"Payload exceeds {MaxPayloadBytes} bytes.");
         }
 
@@ -147,7 +147,7 @@ internal sealed class ModuleEventInbox
         {
             _logger.LogWarning(ex,
                 "PublishEvent: malformed payload for {EventType} from module {ModuleId}",
-                eventType, verifiedModuleId);
+                LogSanitizer.Sanitize(eventType), LogSanitizer.Sanitize(verifiedModuleId));
             return (false, "Payload is not a valid event of the declared type.");
         }
     }

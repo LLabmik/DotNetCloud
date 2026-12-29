@@ -3,6 +3,7 @@ using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Naming;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Server.Tests.Admin;
 
@@ -200,5 +201,69 @@ public class AdminOperationsServiceTests
         return new AdminOperationsService(
             new CoreDbContext(options, new PostgreSqlNamingStrategy()),
             new AdminOperationsOptions { LogDirectory = _logDirectory });
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_OperationThrows_LogsOperationWithoutLineBreaks()
+    {
+        var logger = new CapturingLogger<AdminOperationsService>();
+        var options = new DbContextOptionsBuilder<CoreDbContext>()
+            .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+            .Options;
+        var disposedDb = new CoreDbContext(options, new PostgreSqlNamingStrategy());
+        disposedDb.Dispose();
+        var service = new AdminOperationsService(
+            disposedDb,
+            new AdminOperationsOptions { LogDirectory = _logDirectory },
+            logger: logger);
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = AdminOperationNames.ModuleList
+        });
+
+        Assert.AreEqual(AdminOperationStatus.Failed, result.Status);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("Administration operation module.list failed", StringComparison.Ordinal)),
+            "the operation name should be logged: " + string.Join(" | ", logger.Messages));
+        Assert.IsFalse(logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')));
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_UnlistedOperationWithLineBreak_IsRefusedAndLogsNoLineBreaks()
+    {
+        var logger = new CapturingLogger<AdminOperationsService>();
+        var options = new DbContextOptionsBuilder<CoreDbContext>()
+            .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+            .Options;
+        var service = new AdminOperationsService(
+            new CoreDbContext(options, new PostgreSqlNamingStrategy()),
+            new AdminOperationsOptions { LogDirectory = _logDirectory },
+            logger: logger);
+
+        var result = await service.ExecuteAsync(new AdminOperationRequest
+        {
+            Operation = "evil\r\nforged line"
+        });
+
+        Assert.AreEqual(AdminOperationStatus.Refused, result.Status);
+        Assert.IsFalse(logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')));
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 }

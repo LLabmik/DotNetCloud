@@ -160,7 +160,7 @@ internal sealed class CoreAdminOperationsService : IAdminOperations
         {
             _logger.LogWarning(
                 "Administration operation {Operation} failed in the core host with {ExceptionType}",
-                AdminOperationsCatalog.Allowed.Contains(operation) ? operation : "(unknown)",
+                LogSanitizer.Sanitize(AdminOperationsCatalog.Allowed.Contains(operation) ? operation : "(unknown)"),
                 ex.GetType().Name);
 
             result = AdminOperationResult.Failure(
