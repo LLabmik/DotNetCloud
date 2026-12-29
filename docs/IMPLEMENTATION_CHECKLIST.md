@@ -6824,6 +6824,9 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
 - ✓ Tool-calling plumbing (Core DTOs, proto, entity columns + PostgreSQL/SQL Server migrations, `OllamaChatRequest.tools`, capped tool executor with result trimming, `AiChatService` agent loop, Ollama round-trip tests)
 - ☐ Arithmetic tools: `IAiTool` registry, `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/XLSX/ODS), tool loop, audit, prompt rule (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F)
+- ☐ Default grounding system prompt — the B10 text in `docs\AI_CONTEXT_AND_ACCESS_PLAN.md`
+- ☐ `web_search` + Tier-1 tools (`current_datetime`, `extract_text`, `my_profile`)
+- ☐ `web_search` tool-loop evidence (18/18 Woolaroc with tools vs 0/21 without; checkbook 6/6 with `table_sum`)
 - ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, per-access audit, bounded text reads and consent-required SSE prompt
 - ✓ `AiGrpcService` moved onto the user-assertion accessor
 - ✓ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode, admin-mode toggle/confirmation UI, `Conversation.Mode` + `AdminOperationConfirmations` migrations, AI + core tests

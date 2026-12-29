@@ -22,6 +22,7 @@
 | D6  | Admin op allowlist, phase 1 | **Read-only set + full module lifecycle** (`start`/`stop`/`restart`/`rollback`) — the mutating ones only behind user confirmation.                                    |
 | D7  | Context visibility          | **The user always sees current context usage and the allowed total** in the chat UI.                                                                                  |
 | D8  | Arithmetic tools (2026-12-28) | **Add deterministic arithmetic tools as the first tool family**: `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (code-side summing of the user's table). The model is instructed to use them and not to do mental arithmetic; a total must come from a tool result. |
+| D9  | Tool catalogue (2026-12-28) | **Tool catalogue: `web_search` added to the tool family; Tier-1 utilities `current_datetime`, `extract_text`, `my_profile`; remaining modules / admin / write-back tools split into tiers; no generic `fetch_url` or shell.** |
 
 `[verify]` = confirm in code before implementing that step.
 
@@ -298,6 +299,27 @@ The chat UI must always show **how much of the allowed window is in use**, and l
 - ☐ The chat header always shows current usage and the allowed total; "Compact now" reduces it and the number updates.
 - ☐ Reopening a conversation reproduces the same compacted context.
 
+### B10. Default grounding system prompt
+
+The default system prompt for every conversation (D9):
+
+```text
+You are a helpful assistant for DotNetCloud. Use the conversation, tool results and your own general knowledge to answer general questions. Anything specific to this DotNetCloud installation or its code - command names, setting names, endpoints, package names, file names, function names, values - may only be stated if it is present in the conversation or in tool results. If it is not present, say that you do not know. Never invent names, values or references.
+```
+
+**Evidence** (`gemma4:12b` on monolith):
+
+- Fabricated answers to plausible-fake questions ran at **~50 %** across every sampling config (T1.0/k64/p0.95 through
+  greedy, `min_p`, `repeat_penalty`; ~1,000 answers).
+- **With this prompt: 30/30 and 30/30 refusals** at T1.0 and T0.3, and **10/10** on the general-knowledge check
+  questions.
+- A stricter prompt ("answer only from the conversation") blocked 30/30 fakes but wrongly refused **5/10 known
+  facts** — **do not use it**.
+- **`think=false`:** thinking gave no benefit, was **8× slower**, and 16k thinking tokens produced **no answer** on the
+  checkbook task.
+- **Sampling settings** showed no measurable effect on accuracy, so **temperature 0.3 / top_k 40 / top_p 0.90** is for
+  consistency only.
+
 ---
 
 ## Part C — File access: the current user's files plus files shared with that user
@@ -498,6 +520,24 @@ Design consequences:
 - What the model *can* do is decode the request into the right tool call (which file, which sheet, which column,
   which operation) and narrate the returned number.
 
+**Tool-loop results (2026-12-28, same `gemma4:12b`, Ollama `tools` parameter):**
+
+- 2023 checkbook register, **873 transaction rows** (**831 Debit rows = $91,139.91**; **42 Credit rows = $92,103.13**),
+  verified against the running-balance column for all 12 months.
+- **WITHOUT tools: 0 correct in every sampling config** — single-shot answers $22k–$35k; greedy returned the same
+  number for Debit and Credit; per-sheet (12 calls per config): **Debit subtotal 0/12 correct in every config**,
+  **Credit 5/12** (only the months with 1–3 credits); `think=true` produced **no answers** (4k and 16k thinking
+  tokens both hit `num_predict`).
+- **WITH tools** (Ollama `tools` parameter, same `gemma4:12b`, T1.0 and T0.3): `table_sum` gave **6/6 exact totals**
+  (two calls each: Debit → 91139.91, 831 cells; Credit → 92103.13, 42 cells).
+- **Woolaroc fact test** (3 questions: location, creator, name meaning; answer key: Bartlesville OK / Frank Phillips /
+  woods, lakes, rocks): without tools **0/21** correct (claimed Texas, "synthetic stone", "Star Trek mineral"); with
+  `web_search` **18/18** correct (3 questions × 3 samples × 2 configs), one tool call each.
+- **Tool-quality lessons** — the failures that remained were **tool bugs, not model errors**: the search-snippet API
+  returned irrelevant articles → switched to the article intro extract; `opensearch` on a full question ("Who created
+  Woolaroc Ranch?") resolved to the wrong article (Fannie Nampeyo) → strip question words before lookup; needs an
+  iteration cap (6) and API throttle / cache / 429 retry.
+
 ### F2. Tools
 
 `IAiTool` contract (interfaces in `DotNetCloud.Modules.AI\Services`, impls in `.Data\Services`):
@@ -543,6 +583,26 @@ public interface IAiTool
   correctness check that surfaced the float-cell issue in testing.
 - Caps: max file size (e.g. 20 MB), max cells (e.g. 200,000), 5 s timeout, read-only.
 
+**`web_search(query)`** — read-only web facts (no generic fetch tool):
+
+- **Fixed Wikipedia API host only** — no arbitrary URL, so no SSRF surface.
+- Title resolution: `action=opensearch` after stripping question words, then
+  `action=query&prop=extracts&explaintext=1&redirects=1`.
+- Returns `{ "title": "…", "extract": "…" }` — the title plus the first **~4,200 chars** of the lead.
+- **Per-query cache**, **2 s throttle**, **retry on 429**.
+- Errors are returned as a JSON error object — **never thrown into the loop**.
+
+**Tier-1 utilities** (always available, no capability or consent):
+
+- `current_datetime(timezone?)` — the date/time now plus UTC offset; **the model has no clock**.
+- `extract_text(fileId, page?/sheet?)` — PDF/DOCX/XLSX/ODS to capped plain text; `files.read` only covers plain-text
+  files.
+- `my_profile()` — display name, email, roles and timezone of the current user; or injected into the system prompt
+  from `IDncModuleApi.GetCurrentUserAsync()`.
+
+**Schema budget:** schemas are resent on **every turn**, so a mode may declare **≤ ~12 tools and ≤ 2,000 tokens of
+schema**. Tool sets are per mode (chat / files / admin); later families are in F5.
+
 **Prompt rules** (in the default system prompt, Part B):
 
 - "Use `table_sum` for any total, subtotal or count over tabular data, and `calculate` for any other arithmetic
@@ -563,6 +623,9 @@ public interface IAiTool
   cap; audit entry per call (`IAuditLogger`).
 - No compaction between a `tool_call` and its `tool_result` (B3 rule) — the loop passes through `EnsureFitsAsync`
   at the top of each iteration.
+- `web_search`: question-word cleanup ("Who created Woolaroc Ranch?" → `Woolaroc Ranch`), no-result and 429-retry
+  paths.
+- Tool loop: **iteration cap (6)** stops a runaway loop with a user-visible error.
 
 ### F4. Acceptance criteria (F)
 
@@ -571,6 +634,39 @@ public interface IAiTool
 - ☐ No number in the answer is a model-invented total — every total traces to a tool result in the audit log.
 - ☐ Per-request caps hold (oversized file, too many cells, long expression, deep nesting all return clean errors).
 - ☐ A tool failure is reported to the user as a failure, never replaced by a guess.
+- ☐ The three Woolaroc questions (location, creator, name meaning) are answered correctly from a `web_search` result.
+- ☐ **Tool quality:** the search tool strips question words before the title lookup, and a no-result or a 429 is
+  surfaced as a tool error (throttle / cache / retry), not guessed around.
+
+### F5. Tool catalogue — later families
+
+**Tier 2 — other modules** (one capability + consent each; `[verify]` which capabilities exist):
+
+- `notes.search` / `notes.read` (+ `notes.create` with confirmation)
+- `calendar.list(range)` (+ create)
+- `contacts.find`
+- `bookmarks.search`
+- `email.search` / `email.read` (+ draft/send with confirmation)
+- `photos.search` (returns an image for vision)
+
+**Tier 3 — admin** (Administrator role + confirmation):
+
+- `admin.settings.get` / `admin.settings.set` — **secrets are never returned**
+- `admin.users.find`
+- `admin.audit.search`
+- deferred read-only `sql.select` — curated queries only, admin-only, row caps
+
+**Tier 4 — write-back** (every tool two-phase confirmation):
+
+- `files.create` / `files.move` / `files.share` / `files.delete`
+- `notes.create`
+- `calendar.create`
+
+**Not building:**
+
+- generic `fetch_url` / `http_get` — SSRF surface; `web_search` and `files` cover it
+- shell / code execution
+- a `json_query` / `jq` tool
 
 ---
 
