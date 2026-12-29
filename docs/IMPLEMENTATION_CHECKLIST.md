@@ -6674,6 +6674,7 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 - ✓ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
 - ☐ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
 - ☐ Tool-calling plumbing (Core DTOs, proto, entities, `OllamaChatRequest.tools`, executor caps)
+- ☐ Arithmetic tools: `IAiTool` registry, `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/XLSX/ODS), tool loop, audit, prompt rule (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F)
 - ☐ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted wrapping and audit
 - ☐ `AiGrpcService` moved onto the user-assertion accessor
 - ☐ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode
