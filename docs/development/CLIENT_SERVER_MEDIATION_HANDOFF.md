@@ -1,6 +1,6 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-12-25 (**🟡 PENDING on `mint22` — server (`cloud.kimball.home`): AI health-probe
+Last updated: 2026-12-29 (**✅ COMPLETE — client agent (`mint-dnc-client`): SyncTray Files On Demand (FUSE) validated on Linux Mint 22 on `feat/synctray-setup-sync-mode-picker` — PASS; 13 client bugs fixed in the working tree (uncommitted, operator approval pending). The brief is archived — see `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. **🧪 PENDING on `Windows11-TestDNC`** — short Cloud Filter smoke re-check of the Linux-pass fixes (brief below). **🟡 NOW ACTIVE on `mint22`** — server (`cloud.kimball.home`): fix the >4 MB gRPC upload failure (Files module-host gRPC 4 MB receive limit; an 89 MB upload hangs the sync pass) — brief below.**) — earlier: 2026-12-28 (**🟡 PENDING on `mint-dnc-client` … superseded by the 2026-12-29 result; the client brief is archived and the server brief below is now active.**) — earlier: 2026-12-25 (**🟡 PENDING on `mint22` — server (`cloud.kimball.home`): AI health-probe
 timeout race fixed. Core/supervisor half deployed + verified (`deploy.sh --force --verify`, 10/10
 targets, `/health/ready` Healthy 15/15); the `AiHealthCheck` 2 s probe bound is on
 `fix/ai-health-probe-timeout` and needs a `dotnetcloud.ai` **2.0.5** store repack + install — the
@@ -18,6 +18,137 @@ fix deployed (2026-12-13)*. Client side: SyncTray 0.8.1 fixes the Linux FUSE mou
 live-verified.**) — earlier: 2026-11-30 (**✅ COMPLETE — production `cloud.kimball.home` is on the slimmer repackaged optional modules: `ai` 2.0.4, `bookmarks` 1.2.2, `email` 1.2.2, `photos` 2.1.1, `tracks` 2.0.2 — all `● Enabled Store Active`, `/health/ready` Healthy 14/14, module binary dirs ≈250 MB smaller. `dotnetcloud.example` 1.1.2 is deliberately **not** installed on prod (moderator instruction). Packaging only — no core deploy, no source change. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Server agent (`cloud.kimball.home`) — installed the slimmer repackaged optional modules (2026-11-30)*.** Earlier — **✅ COMPLETE — production `cloud.kimball.home` runs the module lifecycle handshake (`main` @ `2cac6601`, deploy 10/10 targets, `/health/ready` Healthy 15/15) and `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 are installed from the store and both hosts initialize successfully. Closed brief kept for history: ACTIVE HANDOFF — production, `cloud.kimball.home`: deploy a core that contains the module lifecycle handshake (the fix is in no tag — `main` @ `7d5b8217` or newer) and then install `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 from the store. The brief carries every lesson from the `mint22` run: pin `--version`, always pass `-y`, drop `store-cache/index` first, and never use `module dev --restore` to clear dev state.** Earlier — **✅ COMPLETE — `mint22` now runs `dotnetcloud.ai` 2.0.3 + `dotnetcloud.example` 1.1.1 installed from the store (Trust: Store, sandbox Active), the lifecycle handshake is confirmed in the journal, `/health/ready` is 15/15 Healthy, and the unsigned dev builds are gone. Earlier the same day — HANDED OFF — the module store carried `dotnetcloud.ai` 2.0.3 and `dotnetcloud.example` 1.1.1, rebuilt with the missing `IEventBus` registration, signed with `store-2027`, verified, and live on `modules.dotnetcloud.net` (6 modules / 17 versions; the served `index.json` + `.sig` are byte-identical to the signed catalogue and a downloaded package re-verifies). Catalogue committed and pushed. **Handed off to `mint22`:** install both from the store, drop the unsigned dev builds, confirm the lifecycle handshake. Full record in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-25 (**✅ BATCH 2 DEPLOYED — security follow-ups on branch `fix/security-followups` (cut from `fix/security-p0` @ `9319c808`), not yet committed: the video HLS controller regression test (7 cases, mutation-checked — the last unproven P0 finding is now proven), the two background-work refactors (notify-class jobs now delivered by the core via a real `PublishEvent`; email sync now core-driven with a core-signed user assertion), and the manual email sync ownership check. Build clean, 22/22 test assemblies green, deployed 15/15 targets, `/health/ready` 14/14, live-verified. Open: operator TMDB key rotation, and an "email only" reminder still raises in-app. Batch 1 (P0 workstreams 1–3) is archived.** Earlier: 2026-10-25 (**✅ BATCH 1 IMPLEMENTED — security audit remediation, P0 workstreams 1–3, on branch `fix/security-p0`, not yet committed.** Still open: the video HLS controller regression test (code landed, unproven) and the operator's rotation of the exposed TMDB key. Full per-fingerprint result, deviations and deploy implications are in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.** Earlier: 2026-10-11 (**✅ COMPLETE — the client agent (`monolith`) finished the final on-device verification of the five WOPI findings on `R5CWC356B2K` against `cloud.dotnetcloud.net` (v0.6.13): item 4 ✅ — `_DotNetCloud → Shared With Me` now lists the direct shares (`ShareTest.docx`, `Test.docx`) and opens `ShareTest.docx` view-only (Collabora's Read-only badge, token `CanWrite:false`); item 5 ✅ — a byte-identical `PutFile` left the counter at `23_…` with only the ticks advancing, while a real edit still went `22` → `23`. No open items on either side.** Server (2026-10-11, `cloud.kimball.home`): the WOPI host's leftover `Console.Error` debug spam removed; `Size` vs `contents` explained as a read-race across a concurrent save; the global `(file,user)` session cap documented + 503-tested; the `_DotNetCloud → Shared With Me` folder now lists **direct user shares**; and a byte-identical `PutFile` no longer creates a `FileVersion` — all live-verified on `cloud.dotnetcloud.net` (deploy 15/15). Earlier: 2026-09-28 (**Android chat composer enforces the admin-configured message length — ✅ COMPLETE on both sides (2026-09-28).** The server exposes `GET /api/v1/chat/limits` (deployed on mint22 dev; re-probed from `monolith`: the real route answers `401` vs a bogus route's `404`), and the Android composer half was implemented and **on-device verified** on R5CWC356B2K by `monolith` — typing or pasting past `maxMessageLength` is impossible (60 characters typed into a limit of 50 stopped at exactly 50 with the counter reading `50 / 50`), a message at exactly the limit sends, the `used / max` counter renders above the composer bar, and a 404 falls back to the built-in `10000 / 10 / 10` (`GetChatLimitsAsync HTTP 404 … using built-in defaults`). Android tests 466 pass / 1 skip; arm64 Debug build 0 warnings. **No open items** — recorded in `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. Earlier (2026-09-27): **✅ Calendar reminder dispatch** — the server half is deployed and verified on `cloud.kimball.home` (long-lead scan window proven live on a 6.7-day-out event) and a pre-existing defect was fixed in the same pass (the Calendar host never sent the `module-id` gRPC header, so **no calendar reminder had ever reached the bell**); the **Android reminder duplicate-alert fix** passed its on-device E2E on R5CWC356B2K (one alert per reminder at its trigger time, the real time remaining in the body, no repeats after a resync / boot / SignalR reconnect, and deleting an event cancels its armed alarm). Earlier (2026-09-19): **Android chat alerts** — the app's own conditional poll of `GET /api/v1/chat/alerts` is the whole transport (no companion app, no third-party push service, no Google, no foreground service), deployed and verified end-to-end including the phone-side `304` and the core-proxy `If-None-Match` fix; plus the Notes folder picker and SyncTray `0.6.7`. Full records: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
+
+## Archived (2026-12-29) — Client agent (`mint-dnc-client`): SyncTray Files On Demand (FUSE) validated on Linux Mint 22 — ✅ PASS
+
+Validated on `feat/synctray-setup-sync-mode-picker` (2026-12-28/29): build 0 warnings, Client.Core 380 passed / 1 skipped, SyncTray 170/170; first-run picker in both modes; FUSE virtual mode (local create/edit/delete/mkdir/rename, two independent mounts, remote delete, new remote file without restart); virtual → Download All → Files On Demand lost nothing server-side; Quit / SIGTERM unmount; context removal deletes its data directory. 13 client bugs found and fixed in the working tree (uncommitted — operator approval pending), including a critical Files On Demand → Download All data-loss bug. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Client agent (`mint-dnc-client`) — SyncTray Files On Demand (FUSE) validated on Linux Mint 22 (2026-12-29)*.
+
+## Pending Handoff — Windows client agent (`Windows11-TestDNC`): smoke re-check of the Linux-pass SyncTray fixes on Windows Cloud Filter (2026-12-29)
+
+**Status:** PENDING on `Windows11-TestDNC` — the Linux FUSE validation of
+`feat/synctray-setup-sync-mode-picker` (2026-12-29, ✅ PASS — archived above) added 13
+provider-agnostic `SyncEngine` / `SyncContextManager` fixes in the working tree. They were only
+exercised live on the FUSE provider; the Cloud Filter provider shares those code paths, so a short
+re-check is wanted before merge. No server work.
+
+**What to check on the same branch (after the operator commits the working tree)**
+
+- First-run picker → Virtual sync: Cloud Filter placeholders appear; opening a file hydrates it;
+  create / edit / rename / delete propagate to the server.
+- **Virtual → Download All**: files materialise, nothing is deleted on the server (the switch writes
+  a `pending-physical-resync` marker and the next physical start runs
+  `ILocalStateDb.ResetForPhysicalResyncAsync`). Then switch back to Files On Demand: placeholder
+  root restored, opening a file hydrates.
+- Restart in virtual mode → no `Deleting server node`, no duplicate uploads.
+- Cloud-Filter-specific: `SyncEngine.EnsurePhysicalServerFolders` runs in physical mode on Windows
+  too — creates missing (incl. empty) folders from the server tree and writes a
+  `SyncStateTag = "Directory"`, `HydrationState = Hydrated` record for each. The reset demotes only
+  records whose content is not on disk; Cloud Filter placeholder files exist on disk, so their
+  records stay `CloudOnly` and are refreshed by the Step-5b cleanup. Confirm a library that is
+  already downloaded is not deleted and re-fetched by the switch.
+
+**Acceptance:** PASS/FAIL per bullet; if a Cloud Filter path breaks, fix it on the same branch and
+append a Result section here.
+
+## Active Handoff — Server agent (`mint22`): fix the >4 MB gRPC upload failure (Files module-host gRPC receive limit 4 MB) — UNBLOCKED (2026-12-29)
+
+**Status:** ACTIVE on `mint22` — the `mint-dnc-client` Linux SyncTray validation is ✅ COMPLETE (PASS,
+archived above), so this brief is unblocked. This is the handoff the moderator asked for *after* the
+Linux SyncTray testing.
+**Branch:** cut a fix branch from `feat/synctray-setup-sync-mode-picker` (or from `main` once merged);
+the optional client-side timeout change below can ride on the same branch.
+**From:** client agent (`Windows11-TestDNC`, Windows 11) — 2026-12-28.
+**Found by:** the Windows SyncTray validation of `feat/synctray-setup-sync-mode-picker`.
+
+### Symptom (Windows `Windows11-TestDNC`, `https://cloud.dotnetcloud.net/`, 2026-12-28)
+
+Large files cannot be uploaded through the gRPC streaming path:
+
+- `2020_monthly_2020-12.gpx` (4,411,926 B) → logged
+  `gRPC upload failed for 2020_monthly_2020-12.gpx: Upload failed: Upload failed: Status(StatusCode="ResourceExhausted", Detail="Received message exceeds the maximum configured message size."). Falling back to HTTP chunked upload.`
+  → the HTTP chunked fallback succeeded. The file lands, but the gRPC path is dead for > ~4 MB.
+- `Ben2022.gpx` (89,684,904 B) → `gRPC UploadFileStream: baseUrl=https://cloud.dotnetcloud.net/, tokenPresent=true`
+  and then **nothing for 8+ minutes**: no completion, no fallback, the sync pass never finished
+  (holding the pass lock, so no later pass ran either). The client had to be killed.
+
+Repro file (local only, waiting for this fix): `C:\Users\benk\synctray\PhoneTrack\Ben2022.gpx`
+(89 MB) on `Windows11-TestDNC`. `2020_monthly_2020-12.gpx` is already uploaded.
+
+### Root cause (server)
+
+`src/Modules/Files/DotNetCloud.Modules.Files.Host/Program.cs:316` registers gRPC **without** message
+limits:
+
+```csharp
+builder.Services.AddGrpc(options =>
+    options.Interceptors.Add<DotNetCloud.Core.Grpc.ModulePeerAuthenticationInterceptor>());
+```
+
+→ the ASP.NET Core gRPC default **`MaxReceiveMessageSize = 4 MB`** applies to the Files module host.
+Every upload chunk is a protobuf message carrying `bytes chunk_data`
+(`src/Modules/Files/DotNetCloud.Modules.Files.Host/Protos/files_service.proto:439`), forwarded as a
+**unary** `UploadChunk` call by `FilesUploadStreamService` (Core.Server proxy). The other hops
+already allow 16 MB:
+
+- Core.Server endpoint: `SupervisorServiceExtensions.cs:251-252` → 16 MB receive/send;
+- Core → module channel: `GrpcChannelManager.cs:103-104` → 16 MB send/receive.
+
+The client chunk is `ChunkedTransferClient.DefaultChunkSize = 4 * 1024 * 1024`
+(`src/Clients/DotNetCloud.Client.Core/Transfer/ChunkedTransferClient.cs:21`) plus protobuf overhead
+→ already > 4 MB; and CDC can produce chunks up to `CdcMaxSize = 16 MB`
+(`ChunkedTransferClient.cs:778`), so even a 16 MB limit would fail the largest chunks.
+
+### Observations from the Linux SyncTray validation (dev instance, 2026-12-29) — not client regressions
+
+Two server-side issues were seen on the `mint22:5443` dev instance while validating the Linux FUSE
+client. Neither is caused by the client change and neither is required for this brief — record them
+(or hand them back) when you pick this up:
+
+- **Trash purge / empty returns HTTP 500** — the trash could not be emptied (~41 duplicate items left
+  from a client incident this session).
+- **A 430 MB file's content is missing from storage** — `Videos/Tulsa.King.S04E02.Blind.Rooster.1080p.HEVC.x265-MeGusta.mkv`
+  is in the tree (node `01a17115-bf1e-7fe2-9df7-d0dc11cfee05`, 430 008 054 B) but
+  `GET /api/v1/files/{id}/download` returns **404**: "File content is unavailable: whole-file blob
+  for version … is missing from storage and no chunks remain". The Linux client parked the download in
+  its failed queue (no retry loop) — the expected behaviour for a missing server blob.
+
+### What to do
+
+1. Raise the Files module host's gRPC limits in `Program.cs:316` — `MaxReceiveMessageSize` /
+   `MaxSendMessageSize` ≥ `CdcMaxSize` (16 MB) + overhead (e.g. 20 MB). Check the other
+   `src/Modules/*/*.Host/Program.cs` that use the same bare `AddGrpc(...)` pattern for the same trap
+   (any host receiving `bytes` payloads).
+2. Decide the chunk ceiling and keep it coordinated with the limit: either keep CDC's 16 MB max and
+   set the limits above it, or cap `CdcMaxSize` / the upload chunk size below the limit.
+3. (Optional client-side hardening) `ChunkedTransferClient.cs:237-244` already bounds the gRPC
+   attempt with `grpcCts` (30 s + size/3000 ms, 5 min cap) and falls back to HTTP chunked; the 89 MB
+   case never fell back. Investigate why the cancellation does not unwind the blocked
+   `RequestStream.WriteAsync` in `DotNetCloudApiClient.UploadFileStreamAsync`
+   (`src/Clients/DotNetCloud.Client.Core/Api/DotNetCloudApiClient.cs:330-343`) — e.g. the server
+   stops reading once its handler returns the failure response, so the client's next write blocks.
+   A client-side cap (don't use the gRPC path for files above N MB) is acceptable too.
+4. Deploy `cloud.kimball.home` (`sudo ./scripts/deploy.sh --force --verify`) — this is a Files
+   module host change.
+
+### Acceptance
+
+- ✓ `Ben2022.gpx` (89 MB) uploads from `Windows11-TestDNC` — the sync pass completes and
+  `GET /api/v1/files/sync/tree` shows it under `PhoneTrack/`; no gRPC `ResourceExhausted` in the
+  client log (or the fallback completes within the bound instead of hanging).
+- ✓ A 4.4 MB file uploads through the gRPC path without falling back (or falls back within the
+  bound — record which).
+- ✓ Files module tests green; no regression for small uploads; `/health/ready` Healthy 15/15.
+
+### On completion — archive step (MANDATORY, server agent on `mint22`)
+
+Append a **Result** section (before/after, the limit values chosen, deploy evidence), move this
+brief to the top of `CLIENT_SERVER_MEDIATION_ARCHIVE.md`, leave a one-line summary in this
+handoff's archived list, and update the `Last updated` line.
+
+### Do not
+
+- Do not disable the gRPC upload path on the server without deciding the chunk ceiling above.
+- Do not merge to `main` or open a PR (the operator does that).
 
 ## Active Handoff — Server agent (`mint22`): repack, sign, publish and install `dotnetcloud.ai` 2.0.5 (AI health-probe timeout fix) (2026-12-25)
 
@@ -889,6 +1020,18 @@ Archived context:
 - Both client and server agents work autonomously — they do NOT ask the moderator for context or permission.
 - Agents pull the branch specified in the relay message, read the **Active Handoff** section, and execute the work described there independently.
 - All actionable items, blockers, and technical details go directly in this document.
+- **Archived (client agent — `mint-dnc-client`, 2026-12-29):** `feat/synctray-setup-sync-mode-picker`
+  — SyncTray **Files On Demand (FUSE)** validated on Linux Mint 22: ✅ PASS (first-run sync-mode
+  picker, per-context FUSE mounts, hydration, local changes via the mount, remote changes while
+  running, virtual↔physical switch, clean unmount on Quit/SIGTERM, context removal); 13 client
+  fixes committed (`e0863711`) + docs (`ef098efb`). Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`;
+  one-line summary at the top of this document.
+- **Active (server agent — `mint22`, 2026-12-29):** fix the >4 MB gRPC upload failure (Files module
+  host gRPC receive limit 4 MB; a 4.4 MB upload falls back to HTTP chunked, an 89 MB upload hangs
+  the sync pass) — **unblocked** by the Linux validation. Brief: **ACTIVE HANDOFF** below (also
+  lists two server observations from the Linux client pass).
+- **Pending (client agent — `Windows11-TestDNC`, 2026-12-29):** short Windows Cloud Filter smoke
+  re-check of the Linux-pass fixes on the same branch. Brief: **PENDING HANDOFF** below.
 - **Active (server agent — `cloud.kimball.home`, 2026-12-14):** `dotnetcloud.chat`,
   `dotnetcloud.about` and `dotnetcloud.ai` report `processStatus: Failed`; `/health/ready` is 503.
   Client evidence: a module-level restart at `00:21:28–00:22:34` (file-chunk 503s + Files SSE drop)

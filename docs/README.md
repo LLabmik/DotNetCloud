@@ -380,6 +380,7 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [SYNCTRAY_MULTI_FOLDER_SYNC_PLAN.md](SYNCTRAY_MULTI_FOLDER_SYNC_PLAN.md) | Multiple local sync folders |
 | [SYNCTRAY_FOLDER_MANAGEMENT_PLAN.md](SYNCTRAY_FOLDER_MANAGEMENT_PLAN.md) | Managing subscribed folders |
 | [SYNCTRAY_ADD_FOLDER_CREATE_REMOTE_PLAN.md](SYNCTRAY_ADD_FOLDER_CREATE_REMOTE_PLAN.md) | Creating the remote folder on add |
+| [SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md](SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md) | First-run sync-mode picker (physical vs virtual), multi-folder virtual sync, logoff teardown fix |
 | [SYNCTRAY_TRANSFER_SIZE_AND_PENDING_COUNTS_PLAN.md](SYNCTRAY_TRANSFER_SIZE_AND_PENDING_COUNTS_PLAN.md) | Transfer size and pending counts |
 | [SYNCTRAY_PERFORMANCE_IMPROVEMENTS.md](SYNCTRAY_PERFORMANCE_IMPROVEMENTS.md) | Performance work |
 | [SYNCTRAY_ICON_ENHANCEMENT_PLAN.md](SYNCTRAY_ICON_ENHANCEMENT_PLAN.md) | Tray icon states |

@@ -327,22 +327,22 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
         if (!string.IsNullOrEmpty(metadata.PosixOwnerHint))
             initReq.PosixOwnerHint = metadata.PosixOwnerHint;
 
-        await call.RequestStream.WriteAsync(new UploadFileStreamRequest
+        await WriteStreamMessageAsync(call.RequestStream, new UploadFileStreamRequest
         {
             Metadata = initReq
-        });
+        }, cancellationToken);
 
         // Stream chunks
         await foreach (var chunk in chunks.WithCancellation(cancellationToken))
         {
-            await call.RequestStream.WriteAsync(new UploadFileStreamRequest
+            await WriteStreamMessageAsync(call.RequestStream, new UploadFileStreamRequest
             {
                 Chunk = new UploadChunkRequest
                 {
                     ChunkHash = chunk.Hash,
                     ChunkData = Google.Protobuf.ByteString.CopyFrom(chunk.Data)
                 }
-            });
+            }, cancellationToken);
         }
 
         await call.RequestStream.CompleteAsync();
@@ -371,6 +371,24 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
             PosixMode = response.Node.HasPosixMode ? response.Node.PosixMode : null,
             PosixOwnerHint = string.IsNullOrEmpty(response.Node.PosixOwnerHint) ? null : response.Node.PosixOwnerHint,
         };
+    }
+
+    /// <summary>
+    /// Writes one message to the client-streaming upload and honours the cancellation token.
+    /// </summary>
+    /// <remarks>
+    /// <c>IClientStreamWriter.WriteAsync</c> takes no token. If the server stops reading
+    /// the stream (e.g. it rejected a message) the HTTP/2 flow-control window fills and the write
+    /// never completes, so the caller's timeout could not unwind the upload. Racing the write
+    /// against the token lets the transfer fall back to HTTP chunked upload instead of hanging;
+    /// disposing the call aborts the stream.
+    /// </remarks>
+    private static async Task WriteStreamMessageAsync(
+        IClientStreamWriter<UploadFileStreamRequest> requestStream,
+        UploadFileStreamRequest message,
+        CancellationToken cancellationToken)
+    {
+        await requestStream.WriteAsync(message).WaitAsync(cancellationToken);
     }
 
     private Metadata GetGrpcHeaders()
@@ -746,14 +764,30 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
         {
             using var doc = await JsonDocument.ParseAsync(
                 await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-            if (doc.RootElement.TryGetProperty("code", out var codeProp) &&
-                string.Equals(codeProp.GetString(), "NAME_CONFLICT", StringComparison.Ordinal))
+            var root = doc.RootElement;
+
+            // Error bodies have a flat and an enveloped shape:
+            //   {"code":"NAME_CONFLICT","message":"..."}
+            //   {"success":false,"error":{"code":"VALIDATION_ERROR","message":"..."}}
+            if (!root.TryGetProperty("code", out var codeProp) && root.TryGetProperty("error", out var errorProp)
+                && errorProp.ValueKind == JsonValueKind.Object)
             {
-                var message = doc.RootElement.TryGetProperty("message", out var msgProp)
-                    ? msgProp.GetString() ?? "Name conflict."
-                    : "Name conflict.";
-                throw new NameConflictException(message);
+                root = errorProp;
+                root.TryGetProperty("code", out codeProp);
             }
+
+            var code = codeProp.ValueKind == JsonValueKind.String ? codeProp.GetString() : null;
+            var message = root.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
+                ? msgProp.GetString()
+                : null;
+
+            // A duplicate name can arrive as NAME_CONFLICT or as a VALIDATION_ERROR whose message
+            // says the node already exists — both mean "pick another name or an existing folder".
+            var isNameConflict = string.Equals(code, "NAME_CONFLICT", StringComparison.Ordinal)
+                || (message is not null && message.Contains("already exists", StringComparison.OrdinalIgnoreCase));
+
+            if (isNameConflict)
+                throw new NameConflictException(message ?? "Name conflict.");
         }
         catch (JsonException) { /* Not a JSON body — fall through to EnsureSuccessStatusCode */ }
     }

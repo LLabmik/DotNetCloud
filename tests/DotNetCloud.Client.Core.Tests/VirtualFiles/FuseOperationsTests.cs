@@ -113,6 +113,57 @@ public sealed class FuseOperationsTests
     }
 
     [TestMethod]
+    public async Task GetAttr_ReportsCurrentUserAsOwner()
+    {
+        // The mount runs with -o default_permissions, so the kernel enforces the ownership the
+        // filesystem reports. Reporting uid/gid 0 made every entry root-owned, leaving the user
+        // who mounted the filesystem read-only (EACCES on create/write/delete/mkdir/rename).
+        await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+        {
+            LocalPath = Path.Combine(_root, "doc.txt"),
+            NodeId = Guid.CreateVersion7(),
+            SyncStateTag = "Synced",
+            HydrationState = HydrationState.CloudOnly,
+            FileSize = 5,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+        });
+        await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+        {
+            LocalPath = Path.Combine(_root, "docs"),
+            NodeId = Guid.CreateVersion7(),
+            SyncStateTag = "Directory",
+            HydrationState = HydrationState.CloudOnly,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+        });
+
+        var fileArg = PathArg("/doc.txt", out var fileHandle);
+        var dirArg = PathArg("/docs", out var dirHandle);
+        try
+        {
+            var info = default(FuseFileInfo);
+
+            var fileResult = _ops.GetAttr(fileArg, out var fileStat, ref info);
+            Assert.AreEqual(PosixResult.Success, fileResult);
+            Assert.AreEqual(NativeGetEuid(), fileStat.st_uid, "A file must be owned by the user running the mount.");
+            Assert.AreEqual(NativeGetEgid(), fileStat.st_gid);
+
+            var dirResult = _ops.GetAttr(dirArg, out var dirStat, ref info);
+            Assert.AreEqual(PosixResult.Success, dirResult);
+            Assert.AreEqual(NativeGetEuid(), dirStat.st_uid, "A directory must be owned by the user running the mount.");
+            Assert.AreEqual(NativeGetEgid(), dirStat.st_gid);
+            Assert.IsTrue(dirStat.st_mode.HasFlag(PosixFileMode.OwnerWrite),
+                "The owner must be allowed to create entries in a directory.");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(fileHandle);
+            Marshal.FreeHGlobal(dirHandle);
+        }
+    }
+
+    [TestMethod]
     public async Task GetAttr_HydratedRecordWithBackingFile_ReportsRealSize()
     {
         var localPath = Path.Combine(_root, "doc.txt");
@@ -232,6 +283,12 @@ public sealed class FuseOperationsTests
             Marshal.FreeHGlobal(bufferHandle);
         }
     }
+
+    [DllImport("libc", EntryPoint = "geteuid")]
+    private static extern uint NativeGetEuid();
+
+    [DllImport("libc", EntryPoint = "getegid")]
+    private static extern uint NativeGetEgid();
 
     private static ReadOnlyNativeMemory<byte> PathArg(string path, out IntPtr handle)
     {

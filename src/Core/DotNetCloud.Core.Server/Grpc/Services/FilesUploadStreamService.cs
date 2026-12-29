@@ -13,6 +13,11 @@ namespace DotNetCloud.Core.Server.Grpc.Services;
 /// </summary>
 public sealed class FilesUploadStreamService : FilesService.FilesServiceBase
 {
+    /// <summary>
+    /// The HTTP path of the client-streaming upload RPC (<c>dotnetcloud.files.FilesService/UploadFileStream</c>).
+    /// </summary>
+    public const string UploadStreamPath = "/dotnetcloud.files.FilesService/UploadFileStream";
+
     private readonly ModuleEndpointProvider _endpointProvider;
     private readonly Supervisor.IModuleGrpcChannelProvider _channelManager;
     private readonly ILogger<FilesUploadStreamService> _logger;

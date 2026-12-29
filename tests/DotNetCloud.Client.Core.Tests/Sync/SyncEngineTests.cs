@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
 using System.Diagnostics;
+using System.Net;
 
 namespace DotNetCloud.Client.Core.Tests.Sync;
 
@@ -120,6 +121,25 @@ public class SyncEngineTests
         await _engine.StopAsync();
 
         _stateDbMock.Verify(db => db.InitializeAsync(_context.StateDatabasePath, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_CallerTokenCancelledAfterStart_DoesNotCancelEngineLifetime()
+    {
+        // The tray's add-account flow passes a token that is cancelled after 30 s. Linking the
+        // engine's lifetime CTS to it killed the SSE listener, the periodic scan and every later
+        // sync pass about 30 seconds after a fresh first-run.
+        using var callerCts = new CancellationTokenSource();
+
+        await _engine.StartAsync(_context, callerCts.Token);
+        callerCts.Cancel();
+
+        Assert.IsFalse(
+            _engine.IsLifetimeTokenCancelled,
+            "Cancelling the start-up token must not cancel the engine's lifetime token.");
+
+        await _engine.StopAsync();
+        Assert.IsTrue(_engine.IsLifetimeTokenCancelled, "StopAsync must cancel the engine's lifetime token.");
     }
 
     // ── GetStatusAsync ──────────────────────────────────────────────────────
@@ -2102,6 +2122,165 @@ public class SyncEngineTests
     }
 
     [TestMethod]
+    public async Task SyncAsync_VirtualFileMode_DeletedUntrackedNodeReusingLiveFolderName_KeepsLiveRecords()
+    {
+        // Arrange: the server deleted an old "Music" folder and later created a new one with the
+        // same name. The stale deletion entry is not tracked; resolving it by name (sync root +
+        // "Music") would land on the *live* folder and wipe its records.
+        var musicFolderNodeId = Guid.CreateVersion7();
+        var liveFileNodeId = Guid.CreateVersion7();
+        var deletedFolderNodeId = Guid.CreateVersion7();
+        var musicPath = Path.Combine(_tempDir, "Music");
+        var liveFilePath = Path.Combine(musicPath, "keep.flac");
+        Directory.CreateDirectory(musicPath);
+        File.WriteAllText(liveFilePath, "audio");
+
+        var liveRecord = new LocalFileRecord
+        {
+            LocalPath = liveFilePath,
+            NodeId = liveFileNodeId,
+            HydrationState = HydrationState.CloudOnly,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+        };
+
+        _stateDbMock
+            .Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([liveRecord]);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(_context.StateDatabasePath, liveFileNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(liveRecord);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.RemoveFileRecordsUnderPathAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock
+            .Setup(db => db.RemoveFileRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _apiMock
+            .Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = musicFolderNodeId,
+                        Name = "Music",
+                        NodeType = "Folder",
+                        Children = [new SyncTreeNodeResponse { NodeId = liveFileNodeId, Name = "keep.flac", NodeType = "File" }],
+                    },
+                ],
+            });
+        _apiMock
+            .Setup(a => a.GetChangesSinceAsync(It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = deletedFolderNodeId,
+                        Name = "Music",
+                        NodeType = "Folder",
+                        IsDeleted = true,
+                        ParentId = null,
+                    },
+                ],
+                NextCursor = "cursor-1",
+                HasMore = false,
+            });
+
+        _engine.VirtualFileMode = true;
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the live folder and its records are untouched.
+        Assert.IsTrue(Directory.Exists(musicPath), "The live folder must not be deleted by a stale same-named deletion.");
+        _stateDbMock.Verify(db => db.RemoveFileRecordsUnderPathAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _stateDbMock.Verify(db => db.RemoveFileRecordAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_VirtualFileMode_FailedRemoteChange_DoesNotQueueDownload()
+    {
+        // Arrange: applying a remote change fails. In files-on-demand mode the path lives inside
+        // the mount, so queuing a PendingDownload would write through the provider's own create
+        // handler (EIO plus a bogus upload of the .dnctmp file).
+        var nodeId = Guid.CreateVersion7();
+        var localPath = Path.Combine(_tempDir, "boom.txt");
+
+        _apiMock
+            .Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children = [new SyncTreeNodeResponse { NodeId = nodeId, Name = "boom.txt", NodeType = "File", ContentHash = "h1", Size = 3 }],
+            });
+        _apiMock
+            .Setup(a => a.GetChangesSinceAsync(It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedSyncChangesResponse
+            {
+                Changes =
+                [
+                    new SyncChangeResponse
+                    {
+                        NodeId = nodeId,
+                        Name = "boom.txt",
+                        NodeType = "File",
+                        ContentHash = "h1",
+                        Size = 3,
+                        UpdatedAt = DateTime.UtcNow,
+                    },
+                ],
+                NextCursor = "cursor-1",
+                HasMore = false,
+            });
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.UpsertFileRecordAsync(It.IsAny<string>(), It.IsAny<LocalFileRecord>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("simulated state-db failure"));
+        _stateDbMock
+            .Setup(db => db.QueueOperationAsync(It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _engine.VirtualFileMode = true;
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: no download (and no other operation) was queued for the failed change.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()), Times.Never);
+        _stateDbMock.Verify(db => db.QueueOperationsBatchAsync(
+            It.IsAny<string>(), It.IsAny<IReadOnlyList<PendingOperationRecord>>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.IsFalse(File.Exists(localPath), "No content should be written to the mount path in virtual mode.");
+    }
+
+    [TestMethod]
     public async Task SyncAsync_ModifiedLocalFile_QueuesUpload()
     {
         // Arrange: file exists on disk and in state.db, but was modified after LastSyncedAt.
@@ -2441,6 +2620,275 @@ public class SyncEngineTests
         // Assert: file record was NOT removed by reconciliation.
         _stateDbMock.Verify(db => db.RemoveFileRecordAsync(
             It.IsAny<string>(), deletedFilePath, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ── Physical mode after virtual sync (Step 5b) ──────────────────────────
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_CloudOnlyRecordMissingFile_DoesNotQueueDelete()
+    {
+        // Arrange: a CloudOnly record left over from virtual mode; its file was never on disk.
+        var nodeId = Guid.CreateVersion7();
+        var missingPath = Path.Combine(_tempDir, "cloud-only.txt");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = missingPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the CloudOnly record is never propagated as a server deletion.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_CloudOnlyPlaceholderFile_DoesNotQueueUpload()
+    {
+        // Arrange: an on-disk Windows Cloud Filter placeholder with a CloudOnly record.
+        var nodeId = Guid.CreateVersion7();
+        var placeholderPath = Path.Combine(_tempDir, "placeholder.txt");
+        File.WriteAllText(placeholderPath, "placeholder-bytes");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = placeholderPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock.Setup(db => db.RemoveFileRecordsBatchAsync(
+                It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: placeholder bytes are never uploaded over the server copy.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingUpload>(u => u.LocalPath == placeholderPath),
+            It.IsAny<CancellationToken>()), Times.Never);
+
+        // Assert: the placeholder was dropped locally and its record removed so it re-downloads.
+        Assert.IsFalse(File.Exists(placeholderPath), "Leftover placeholder should be deleted.");
+        _stateDbMock.Verify(db => db.RemoveFileRecordsBatchAsync(
+            It.IsAny<string>(),
+            It.Is<IReadOnlyList<string>>(paths => paths.Contains(placeholderPath)),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ScanLocalDirectory_PhysicalMode_HydratedRecordMissingFile_StillQueuesDelete()
+    {
+        // Arrange: a genuinely hydrated tracked file deleted by the user — must still propagate.
+        var nodeId = Guid.CreateVersion7();
+        var deletedFilePath = Path.Combine(_tempDir, "user-deleted.txt");
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = deletedFilePath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.Hydrated,
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.GetPendingDeleteNodeIdsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: normal hydration state keeps delete propagation intact.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_PhysicalMode_ServerEmptyFolderNotInChangeFeed_IsCreatedLocally()
+    {
+        // Arrange: the server tree holds an empty folder, but the change feed is empty (the cursor
+        // is already past the folder's creation — e.g. after a cursor reset recovered the
+        // server-side device cursor). Folder creations only arrive via the change feed, so the
+        // tree reconciliation must materialise the directory.
+        var templatesId = Guid.CreateVersion7();
+        var templatesPath = Path.Combine(_tempDir, "Templates");
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse { NodeId = templatesId, Name = "Templates", NodeType = "Folder" },
+                ],
+            });
+        _stateDbMock
+            .Setup(db => db.UpsertFileRecordAsync(It.IsAny<string>(), It.IsAny<LocalFileRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert
+        Assert.IsTrue(Directory.Exists(templatesPath), "An empty server folder must be created locally from the tree.");
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_PhysicalMode_LocallyDeletedEmptyFolder_IsNotRecreatedAndQueuesDelete()
+    {
+        // Arrange: the folder was materialised from a full sync (its directory record is Hydrated)
+        // and the user deleted it locally. The tree still lists it, but the reconciliation must
+        // not re-create it — the deletion has to propagate as a folder-level PendingDelete.
+        var templatesId = Guid.CreateVersion7();
+        var templatesPath = Path.Combine(_tempDir, "Templates");
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse { NodeId = templatesId, Name = "Templates", NodeType = "Folder" },
+                ],
+            });
+
+        var folderRecord = new LocalFileRecord
+        {
+            LocalPath = templatesPath,
+            NodeId = templatesId,
+            SyncStateTag = "Directory",
+            HydrationState = HydrationState.Hydrated,
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = DateTime.UtcNow.AddHours(1),
+        };
+        _stateDbMock
+            .Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([folderRecord]);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((LocalFileRecord?)null);
+        _stateDbMock
+            .Setup(db => db.QueueOperationAsync(It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stateDbMock
+            .Setup(db => db.UpsertFileRecordAsync(It.IsAny<string>(), It.IsAny<LocalFileRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the folder is not re-created and its deletion is queued for the server.
+        Assert.IsFalse(Directory.Exists(templatesPath), "A locally deleted folder must not be re-created from the tree.");
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == templatesId),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ReconcileServerTree_PhysicalMode_CloudOnlyRecordMissingFile_QueuesDownload()
+    {
+        // Arrange: server has the file; the CloudOnly record has no local copy in physical mode.
+        var nodeId = Guid.CreateVersion7();
+        var missingPath = Path.Combine(_tempDir, "cloud-only.txt");
+        var serverTree = new SyncTreeNodeResponse
+        {
+            NodeId = Guid.Empty,
+            Name = "/",
+            NodeType = "Folder",
+            Children =
+            [
+                new SyncTreeNodeResponse
+                {
+                    NodeId = nodeId, Name = "cloud-only.txt", NodeType = "File", ContentHash = "abc",
+                }
+            ],
+        };
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(serverTree);
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = missingPath,
+            NodeId = nodeId,
+            ContentHash = "abc",
+            LastSyncedAt = DateTime.UtcNow.AddMinutes(-5),
+            LocalModifiedAt = DateTime.UtcNow.AddMinutes(-10),
+            HydrationState = HydrationState.CloudOnly,
+        };
+
+        _stateDbMock.Setup(db => db.GetFileRecordByNodeIdAsync(
+                It.IsAny<string>(), nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(trackedRecord);
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+        _stateDbMock.Setup(db => db.QueueOperationAsync(
+                It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the file is re-downloaded instead of being treated as a user deletion.
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDownload>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(),
+            It.Is<PendingDelete>(d => d.NodeId == nodeId),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestMethod]
@@ -2961,6 +3409,75 @@ public class SyncEngineTests
     // ── Reverse reconciliation (tracked file absent from server tree) ───────
 
     [TestMethod]
+    public async Task SyncAsync_VirtualStateDbBackedView_RemotelyDeletedRecord_IsRemovedWithoutTouchingTheFile()
+    {
+        // Arrange: a record whose node is gone from the server (confirmed 404). With a
+        // state-DB-backed view (FUSE) there is no local content behind the record: the engine
+        // must drop the record instead of hashing the path through the mount (which would
+        // hydrate a deleted node and then look like a local edit).
+        var nodeId = Guid.CreateVersion7();
+        var localPath = Path.Combine(_tempDir, "deleted-node.txt");
+        File.WriteAllText(localPath, "placeholder bytes");
+
+        var record = new LocalFileRecord
+        {
+            LocalPath = localPath,
+            NodeId = nodeId,
+            ContentHash = "recorded-hash",
+            SyncStateTag = "Synced",
+            HydrationState = HydrationState.Hydrated,
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = File.GetLastWriteTimeUtc(localPath),
+        };
+
+        var vfsMock = new Mock<DotNetCloud.Client.Core.VirtualFiles.IVirtualFileProvider>();
+        vfsMock.SetupGet(p => p.ViewIsStateDbBacked).Returns(true);
+        _engine.VirtualFileMode = true;
+        _engine.VirtualFileProvider = vfsMock.Object;
+
+        // The tree must contain at least one node, or reverse reconciliation is skipped entirely
+        // (an empty tree with tracked records is treated as a failed/partial fetch).
+        _apiMock
+            .Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse { NodeId = Guid.CreateVersion7(), Name = "other.txt", NodeType = "File" },
+                ],
+            });
+
+        _stateDbMock
+            .Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([record]);
+        _stateDbMock
+            .Setup(db => db.GetFileRecordByNodeIdAsync(It.IsAny<string>(), nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(record);
+        _stateDbMock
+            .Setup(db => db.RemoveFileRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _apiMock
+            .Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Not Found", null, HttpStatusCode.NotFound));
+
+        // Act
+        await _engine.StartAsync(_context);
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: the record is gone and the engine never treated the path as a local edit.
+        _stateDbMock.Verify(db => db.RemoveFileRecordAsync(
+            _context.StateDatabasePath, localPath, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.IsTrue(File.Exists(localPath),
+            "A state-DB-backed virtual view must not delete or hash the backing path.");
+        _stateDbMock.Verify(db => db.QueueOperationAsync(
+            It.IsAny<string>(), It.IsAny<PendingOperationRecord>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
     public async Task SyncAsync_ReverseReconciliation_TrackedFileAbsentFromServerTree_DeletesLocally()
     {
         // Arrange: a tracked file exists locally but its NodeId is NOT in the server tree.
@@ -3005,6 +3522,10 @@ public class SyncEngineTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        // The node is really gone: the server answers 404 for the direct lookup.
+        _apiMock.Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Not found", null, HttpStatusCode.NotFound));
+
         await _engine.StartAsync(_context);
 
         // Act
@@ -3019,6 +3540,71 @@ public class SyncEngineTests
             _context.StateDatabasePath,
             filePath,
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_ReverseReconciliation_NodeStillOnServer_KeepsLocalFile()
+    {
+        // The change feed can deliver a brand-new file before the tree snapshot used for this pass
+        // includes it. The record is absent from the tree, but the node still resolves on the
+        // server — deleting the local file would propagate the deletion back to the server.
+        var nodeId = Guid.CreateVersion7();
+        var filePath = Path.Combine(_tempDir, "fresh-file.txt");
+        File.WriteAllText(filePath, "fresh content");
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = filePath,
+            NodeId = nodeId,
+            ContentHash = "hash123",
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = File.GetLastWriteTimeUtc(filePath),
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = Guid.CreateVersion7(),
+                        Name = "still-there.txt",
+                        NodeType = "File",
+                        Size = 1,
+                        ContentHash = "other-hash",
+                    },
+                ],
+            });
+
+        // The direct lookup still resolves the node (the shared Initialize setup returns a node).
+        _apiMock.Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResponse
+            {
+                Id = nodeId,
+                Name = "fresh-file.txt",
+                NodeType = "File",
+                Size = 13,
+                ContentHash = "hash123",
+            });
+
+        await _engine.StartAsync(_context);
+
+        // Act
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: local file kept and record retained.
+        Assert.IsTrue(File.Exists(filePath), "A node that still exists on the server must not be deleted locally.");
+
+        _stateDbMock.Verify(db => db.RemoveFileRecordAsync(
+            It.IsAny<string>(), filePath, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestMethod]

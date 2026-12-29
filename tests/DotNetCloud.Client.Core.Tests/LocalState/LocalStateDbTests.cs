@@ -135,6 +135,30 @@ public class LocalStateDbTests
     }
 
     [TestMethod]
+    public async Task UpsertFileRecordAsync_ConcurrentWritersForSamePath_DoesNotThrow()
+    {
+        // Placeholder seeding and the remote-change loop can upsert the same path at once;
+        // the losing insert used to fail with "UNIQUE constraint failed: FileRecords.LocalPath".
+        var path = "/docs/concurrent.txt";
+
+        var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(() => _db.UpsertFileRecordAsync(_dbPath,
+            new LocalFileRecord
+            {
+                LocalPath = path,
+                NodeId = Guid.CreateVersion7(),
+                ContentHash = $"hash-{i}",
+                HydrationState = HydrationState.CloudOnly,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = DateTime.UtcNow,
+            })));
+
+        await Task.WhenAll(tasks);
+
+        var records = await _db.GetAllFileRecordsAsync(_dbPath);
+        Assert.AreEqual(1, records.Count(r => r.LocalPath == path));
+    }
+
+    [TestMethod]
     public async Task RemoveFileRecordAsync_RemovesRecord()
     {
         var path = "/docs/to-delete.txt";
@@ -747,6 +771,76 @@ public class LocalStateDbTests
         finally
         {
             File.SetAttributes(_dbPath, File.GetAttributes(_dbPath) & ~FileAttributes.ReadOnly);
+        }
+    }
+
+    [TestMethod]
+    public async Task ResetForPhysicalResyncAsync_ResetsHydrationAndCursor()
+    {
+        await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+        {
+            LocalPath = "/home/user/docs/hydrated.txt",
+            NodeId = Guid.CreateVersion7(),
+            SyncStateTag = "Synced",
+            HydrationState = HydrationState.Hydrated,
+            LastSyncedAt = DateTime.UtcNow,
+            LocalModifiedAt = DateTime.UtcNow,
+        });
+        await _db.UpdateSyncCursorAsync(_dbPath, "cursor-1");
+
+        await _db.ResetForPhysicalResyncAsync(_dbPath);
+
+        var record = await _db.GetFileRecordAsync(_dbPath, "/home/user/docs/hydrated.txt");
+        Assert.IsNotNull(record);
+        Assert.AreEqual(HydrationState.CloudOnly, record.HydrationState,
+            "Virtual-mode leftovers must become cloud-only placeholders so the physical scan skips them.");
+        Assert.IsNull(await _db.GetSyncCursorAsync(_dbPath),
+            "The cursor must be cleared so the next pass replays the tree like a full sync.");
+    }
+
+    [TestMethod]
+    public async Task ResetForPhysicalResyncAsync_RecordWithContentOnDisk_KeepsHydrated()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        var filePath = Path.Combine(tempDir, "local.txt");
+        var dirPath = Path.Combine(tempDir, "folder");
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(dirPath);
+        File.WriteAllText(filePath, "content");
+
+        try
+        {
+            await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+            {
+                LocalPath = filePath,
+                NodeId = Guid.CreateVersion7(),
+                SyncStateTag = "Synced",
+                HydrationState = HydrationState.Hydrated,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = DateTime.UtcNow,
+            });
+            await _db.UpsertFileRecordAsync(_dbPath, new LocalFileRecord
+            {
+                LocalPath = dirPath,
+                NodeId = Guid.CreateVersion7(),
+                SyncStateTag = "Directory",
+                HydrationState = HydrationState.Hydrated,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = DateTime.UtcNow,
+            });
+
+            await _db.ResetForPhysicalResyncAsync(_dbPath);
+
+            Assert.AreEqual(HydrationState.Hydrated,
+                (await _db.GetFileRecordAsync(_dbPath, filePath))?.HydrationState,
+                "A file that is on disk must stay hydrated — the switch must not delete and re-download it.");
+            Assert.AreEqual(HydrationState.Hydrated,
+                (await _db.GetFileRecordAsync(_dbPath, dirPath))?.HydrationState,
+                "A folder that exists on disk must stay hydrated.");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
         }
     }
 }

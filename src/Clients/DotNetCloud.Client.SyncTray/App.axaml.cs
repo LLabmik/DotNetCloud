@@ -11,7 +11,6 @@ using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Services;
 using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.SyncIgnore;
-using DotNetCloud.Client.Core.VirtualFiles;
 using DotNetCloud.Client.SyncTray.Notifications;
 using DotNetCloud.Client.SyncTray.Services;
 using DotNetCloud.Client.SyncTray.Startup;
@@ -35,8 +34,6 @@ public partial class App : Application
     private UpdateCheckBackgroundService? _updateChecker;
     private UpdateDownloadBackgroundService? _updateDownloader;
     private SyncResumeService? _resumeService;
-    private VirtualFileSyncEngine? _vfsEngine;
-    private VirtualFileSettings? _vfsSettings;
     private CancellationTokenSource? _cts;
     private int _shutdownRequested;
     private int _cleanupDone;
@@ -63,8 +60,6 @@ public partial class App : Application
             startupManager.TryEnsureApplicationLauncher();
 
             _syncManager = _services.GetRequiredService<ISyncContextManager>();
-            _vfsEngine = _services.GetRequiredService<VirtualFileSyncEngine>();
-            _vfsSettings = _services.GetRequiredService<VirtualFileSettings>();
             _trayIconManager = _services.GetRequiredService<TrayIconManager>();
 
             _logger = logger;
@@ -87,8 +82,12 @@ public partial class App : Application
             _resumeService = _services.GetRequiredService<SyncResumeService>();
             _resumeService.Start();
 
-            // Load persisted sync contexts and start engines.
-            _ = StartSyncManagerAsync(logger, _cts.Token);
+            // Load persisted sync contexts and start engines. Run off the UI thread: every await
+            // inside would otherwise post its continuation back to the dispatcher, and OnExit
+            // blocks the UI thread while it waits for cleanup — a deadlock that left the Cloud
+            // Filter sync root registered on Quit. The one step that must touch the UI already
+            // marshals through Dispatcher.UIThread.InvokeAsync.
+            _ = Task.Run(() => StartSyncManagerAsync(logger, _cts.Token));
 
             desktop.Exit += OnExit;
 
@@ -144,8 +143,8 @@ public partial class App : Application
         services.AddSyncContextManager();
 
         // Core client services: API client, token store, chunked transfer, virtual file
-        // system (VirtualFileSettings, IVirtualFileProvider, LruCacheManager,
-        // VirtualFileSyncEngine), and other shared infrastructure.
+        // system (VirtualFileSettings, IVirtualFileProviderFactory, LruCacheManager),
+        // and other shared infrastructure.
         var coreDataRoot = Environment.GetEnvironmentVariable("DOTNETCLOUD_DATA_ROOT")
             ?? (OperatingSystem.IsWindows()
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DotNetCloud", "Sync")
@@ -198,44 +197,10 @@ public partial class App : Application
                 StaleMountCleanup.TryDetach(registration.LocalFolderPath, logger);
             }
 
+            // Per-context VFS providers are created and initialised by SyncContextManager while
+            // each context starts (see SyncContextManager.StartContextInternalAsync).
             await _syncManager.LoadContextsAsync(cancellationToken);
             logger.LogInformation("Sync context manager loaded.");
-
-            // Initialize VFS provider when FilesOnDemand mode is active.
-            if (_vfsEngine is not null && _vfsSettings is not null &&
-                _vfsSettings.StorageMode == VirtualFileStorageMode.FilesOnDemand)
-            {
-                var registrations = await _syncManager.GetContextsAsync();
-                foreach (var reg in registrations)
-                {
-                    logger.LogInformation(
-                        "Initializing VFS provider for {DisplayName} (FilesOnDemand mode).",
-                        reg.DisplayName);
-                    try
-                    {
-                        var syncContext = new SyncContext
-                        {
-                            Id = reg.Id,
-                            ServerBaseUrl = reg.ServerBaseUrl,
-                            UserId = reg.UserId,
-                            LocalFolderPath = reg.LocalFolderPath,
-                            StateDatabasePath = Path.Combine(reg.DataDirectory, "state.db"),
-                            AccountKey = reg.AccountKey,
-                            DisplayName = reg.DisplayName,
-                            FullScanInterval = reg.FullScanInterval,
-                            UploadLimitKbps = reg.UploadLimitKbps,
-                            DownloadLimitKbps = reg.DownloadLimitKbps,
-                            TransferClient = await _syncManager.GetTransferClientAsync(reg.Id, cancellationToken),
-                        };
-                        await _vfsEngine.VirtualFileProvider.InitializeAsync(syncContext, cancellationToken);
-                    }
-                    catch (Exception initEx)
-                    {
-                        logger.LogWarning(initEx, "VFS provider initialization failed for {DisplayName}.",
-                            reg.DisplayName);
-                    }
-                }
-            }
 
             var trayVm = _services.GetRequiredService<TrayViewModel>();
             await trayVm.RefreshAccountsAsync();
@@ -328,8 +293,11 @@ public partial class App : Application
                     try
                     { _cts?.Cancel(); }
                     catch { }
+                    // Provider shutdowns run in parallel; each Linux FUSE unmount can wait up to
+                    // 10 s, so allow slightly more than one mount's worth before exiting. Any
+                    // straggler mount is detached on next start by StaleMountCleanup.
                     try
-                    { _syncManager?.StopAllAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(3)); }
+                    { _syncManager?.StopAllAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(12)); }
                     catch { }
                     Log.CloseAndFlush();
                     Environment.Exit(0);
@@ -344,15 +312,24 @@ public partial class App : Application
 
     private void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
-        // Run heavy cleanup on a background thread so the XSMP session
-        // management response can return to the session manager immediately.
-        // Without this, RunShutdownCleanup blocks the UI thread and the
-        // session manager times out → "unknown program blocking logout".
-        _ = Task.Run(() =>
+        // Avalonia's dispatcher shutdown enumerates TrayIcons on the UI thread; never mutate it
+        // from the background cleanup task (crash: "Collection was modified" on Windows logoff).
+        try { _trayIconManager?.Dispose(); }
+        catch { /* best-effort */ }
+
+        // Run the cleanup on a background thread (it must not touch the dispatcher during
+        // shutdown — mutating TrayIcons there crashed with "Collection was modified" on
+        // Windows logoff), but WAIT for it here. Main returns as soon as this handler finishes
+        // and the CLR terminates thread-pool threads at process exit, so a fire-and-forget
+        // Task.Run left the cleanup unfinished: the Windows Cloud Filter sync root stayed
+        // registered after Quit (log ended at "Shutdown cleanup starting.").
+        var cleanupTask = Task.Run(RunShutdownCleanup);
+        if (!cleanupTask.Wait(TimeSpan.FromSeconds(20)))
         {
-            RunShutdownCleanup();
-            Environment.Exit(0);
-        });
+            _logger?.LogWarning(
+                "Shutdown cleanup did not complete within 20s; exiting with VFS providers possibly still running.");
+            Log.CloseAndFlush();
+        }
     }
 
     private void RunShutdownCleanup()
@@ -361,12 +338,10 @@ public partial class App : Application
         if (Interlocked.CompareExchange(ref _cleanupDone, 1, 0) != 0)
             return;
 
-        try
-        { _cts?.Cancel(); }
-        catch { /* best-effort */ }
+        _logger?.LogInformation("Shutdown cleanup starting.");
 
         try
-        { _trayIconManager?.Dispose(); }
+        { _cts?.Cancel(); }
         catch { /* best-effort */ }
 
         try
@@ -381,20 +356,14 @@ public partial class App : Application
         { _resumeService?.Dispose(); }
         catch { /* best-effort */ }
 
-        // Shut down VFS provider (unregister sync root / unmount FUSE).
-        if (_vfsEngine is not null)
-        {
-            try
-            { _vfsEngine.VirtualFileProvider.ShutdownAsync().GetAwaiter().GetResult(); }
-            catch { /* best-effort */ }
-        }
-
-        // Stop all sync engines gracefully.
+        // Stop all sync engines gracefully (also shuts down each context's VFS provider).
         if (_syncManager is not null)
         {
             try
             { _syncManager.StopAllAsync().GetAwaiter().GetResult(); }
             catch { /* best-effort */ }
+
+            _logger?.LogInformation("Shutdown cleanup: sync contexts stopped.");
         }
 
         if (_services is IAsyncDisposable asyncServices)
@@ -417,6 +386,7 @@ public partial class App : Application
             catch { /* best-effort */ }
         }
 
+        _logger?.LogInformation("Shutdown cleanup complete.");
         Log.CloseAndFlush();
     }
 }

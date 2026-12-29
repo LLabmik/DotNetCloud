@@ -61,6 +61,12 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     }
 
     /// <inheritdoc/>
+    public bool SupportsVirtualFiles => true;
+
+    /// <inheritdoc/>
+    public bool ViewIsStateDbBacked => true;
+
+    /// <inheritdoc/>
     public async Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -104,7 +110,10 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         // Mount FUSE on a background thread (Fuse.Mount blocks until unmounted)
         _shutdownCts = new CancellationTokenSource();
-        _mountThread = new Thread(() => MountFuse(context.DisplayName))
+        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(context.LocalFolderPath));
+        if (string.IsNullOrWhiteSpace(folderName))
+            folderName = context.Id.ToString("N")[..8];
+        _mountThread = new Thread(() => MountFuse(context.DisplayName, folderName))
         {
             Name = $"FUSE-{context.DisplayName}",
             IsBackground = true,
@@ -141,8 +150,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         try
         {
-            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)>();
-            BuildPlaceholderList(tree, _syncRootPath!, placeholders);
+            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash, DateTime UpdatedAt)>();
+
+            // The tree root is an anchor, not an entry of the mount: for the whole account it is
+            // a virtual node named "/", and for a folder-scoped context it is the scoped folder
+            // itself (whose children live at the mount root). Walk its children — the Windows
+            // Cloud Filter provider does the same.
+            foreach (var child in tree.Children)
+            {
+                BuildPlaceholderList(child, _syncRootPath!, placeholders);
+            }
 
             if (placeholders.Count == 0)
             {
@@ -150,9 +167,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 return;
             }
 
-            foreach (var (localPath, nodeId, isDir, size, contentHash) in placeholders)
+            var created = 0;
+            foreach (var (localPath, nodeId, isDir, size, contentHash, updatedAt) in placeholders)
             {
                 ct.ThrowIfCancellationRequested();
+
+                // The FUSE view is synthesised from the state DB, and the sync engine owns the
+                // records it creates (they may already be hydrated). Only seed missing metadata
+                // rows — never reset a hydrated record to cloud-only.
+                if (await _localStateDb.GetFileRecordAsync(_dbPath!, localPath, ct) is not null)
+                    continue;
 
                 var record = new LocalFileRecord
                 {
@@ -163,15 +187,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                     ContentHash = isDir ? null : contentHash,
                     FileSize = isDir ? null : size,
                     LastSyncedAt = DateTime.UtcNow,
-                    LocalModifiedAt = DateTime.UtcNow,
+                    LocalModifiedAt = isDir ? DateTime.UtcNow : updatedAt,
                 };
 
                 await _localStateDb.UpsertFileRecordAsync(_dbPath!, record, ct);
+                created++;
             }
 
             _logger.LogInformation(
                 "Created {Count} placeholder metadata entries from server tree.",
-                placeholders.Count);
+                created);
         }
         catch (OperationCanceledException)
         {
@@ -415,9 +440,30 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
     // ── Private helpers ─────────────────────────────────────────────────────
 
-    private static void CheckFuseAvailability()
+    /// <summary>
+    /// Probes for FUSE support at runtime: <c>fusermount3</c> on <c>PATH</c> and /dev/fuse.
+    /// </summary>
+    internal static bool IsFuseAvailable()
+        => ProbeFuseAvailability() == FuseAvailability.Available;
+
+    /// <summary>Outcome of a FUSE availability probe (keeps per-failure error messages specific).</summary>
+    private enum FuseAvailability
     {
-        // Check for fusermount3
+        /// <summary><c>fusermount3</c> is on <c>PATH</c> and /dev/fuse exists.</summary>
+        Available,
+
+        /// <summary><c>which fusermount3</c> exited non-zero.</summary>
+        FusermountNotFound,
+
+        /// <summary>The probe process could not be started or timed out.</summary>
+        ProbeFailed,
+
+        /// <summary><c>fusermount3</c> is present but /dev/fuse is missing.</summary>
+        DeviceMissing,
+    }
+
+    private static FuseAvailability ProbeFuseAvailability()
+    {
         try
         {
             using var proc = new Process
@@ -432,45 +478,43 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 }
             };
             proc.Start();
-            proc.WaitForExit(5000);
+
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(); }
+                catch { /* best-effort */ }
+                return FuseAvailability.ProbeFailed;
+            }
 
             if (proc.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    "fusermount3 not found. Please install fuse3: sudo apt install fuse3");
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                "Failed to check for fusermount3. Please ensure fuse3 is installed: sudo apt install fuse3",
-                ex);
-        }
-
-        // Check fuse group membership (warning only)
-        try
-        {
-            var groups = Environment.GetEnvironmentVariable("GROUPS")
-                ?? Environment.GetEnvironmentVariable("GROUP");
-            // Simple check: try accessing /dev/fuse
-            if (!File.Exists("/dev/fuse"))
-            {
-                throw new InvalidOperationException(
-                    "/dev/fuse not found. FUSE kernel module may not be loaded. " +
-                    "Try: sudo modprobe fuse");
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
+                return FuseAvailability.FusermountNotFound;
         }
         catch
         {
-            // Non-critical check
+            return FuseAvailability.ProbeFailed;
+        }
+
+        return File.Exists("/dev/fuse")
+            ? FuseAvailability.Available
+            : FuseAvailability.DeviceMissing;
+    }
+
+    private static void CheckFuseAvailability()
+    {
+        switch (ProbeFuseAvailability())
+        {
+            case FuseAvailability.Available:
+                return;
+            case FuseAvailability.FusermountNotFound:
+                throw new InvalidOperationException(
+                    "fusermount3 not found. Please install fuse3: sudo apt install fuse3");
+            case FuseAvailability.DeviceMissing:
+                throw new InvalidOperationException(
+                    "/dev/fuse not found. FUSE kernel module may not be loaded. " +
+                    "Try: sudo modprobe fuse");
+            default:
+                throw new InvalidOperationException(
+                    "Failed to check for fusermount3. Please ensure fuse3 is installed: sudo apt install fuse3");
         }
     }
 
@@ -496,7 +540,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         return new string(sanitized);
     }
 
-    private void MountFuse(string displayName)
+    private void MountFuse(string displayName, string folderName)
     {
         try
         {
@@ -511,7 +555,9 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 // find no mountpoint and fail the mount with ENOENT.
                 "dotnetcloud-sync",
                 "-f", // Foreground mode (required for library-based mounting)
-                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}",
+                // Include the folder name so multiple folders of one account are distinguishable
+                // in /proc/mounts.
+                "-o", $"fsname=dotnetcloud-{SanitizeFsName(displayName)}-{SanitizeFsName(folderName)}",
                 "-o", "default_permissions",
                 // auto_unmount makes fusermount3 drop the mount when this process dies (including
                 // SIGKILL). Without it the helper keeps the /dev/fuse fd open and a request that
@@ -644,7 +690,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     private void BuildPlaceholderList(
         SyncTreeNodeResponse node,
         string parentLocalPath,
-        List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)> result)
+        List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash, DateTime UpdatedAt)> result)
     {
         // A server-supplied name is a single path segment. Reject anything that could escape the
         // mount point (rooted paths, separators, "..").
@@ -670,7 +716,11 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         if (node.NodeType == "Folder" || node.Children?.Count > 0)
         {
-            result.Add((localPath, node.NodeId, true, 0, null));
+            // A folder node with no server id is a synthetic intermediate segment (built by the
+            // engine when a new remote file arrives while running). The real folder record
+            // already exists — never overwrite it with an empty node id.
+            if (node.NodeId != Guid.Empty)
+                result.Add((localPath, node.NodeId, true, 0, null, SyncTime.ToUtc(node.UpdatedAt)));
 
             if (node.Children != null)
             {
@@ -682,7 +732,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
         else
         {
-            result.Add((localPath, node.NodeId, false, node.Size, node.ContentHash));
+            result.Add((localPath, node.NodeId, false, node.Size, node.ContentHash, SyncTime.ToUtc(node.UpdatedAt)));
         }
     }
 

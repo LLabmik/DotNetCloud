@@ -100,8 +100,8 @@ internal sealed class GrpcChannelManager : IModuleGrpcChannelProvider, IDisposab
         {
             Credentials = ChannelCredentials.Create(ChannelCredentials.Insecure, callCredentials),
             UnsafeUseInsecureChannelCallCredentials = true,
-            MaxReceiveMessageSize = 16 * 1024 * 1024,
-            MaxSendMessageSize = 16 * 1024 * 1024,
+            MaxReceiveMessageSize = GrpcMessageLimits.MaxMessageSize,
+            MaxSendMessageSize = GrpcMessageLimits.MaxMessageSize,
             HttpHandler = handler,
         });
     }

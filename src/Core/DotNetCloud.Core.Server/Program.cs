@@ -1126,6 +1126,24 @@ public class Program
             ctx => ctx.Request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true,
             grpcApp =>
             {
+                // A client-streaming upload is one HTTP/2 request whose body is the whole file, so
+                // the global Kestrel request-body limit (50 MB) would abort any larger upload
+                // mid-stream. Lift it for that one RPC only; per-message gRPC limits still apply.
+                grpcApp.Use(async (context, next) =>
+                {
+                    if (context.Request.Path.Equals(
+                            DotNetCloud.Core.Server.Grpc.Services.FilesUploadStreamService.UploadStreamPath,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        var bodySizeFeature = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+                        if (bodySizeFeature is { IsReadOnly: false })
+                        {
+                            bodySizeFeature.MaxRequestBodySize = null;
+                        }
+                    }
+
+                    await next();
+                });
                 grpcApp.UseRouting();
                 // Authentication and authorization middleware MUST run inside the gRPC branch.
                 // Without these, the framework never validates the JWT for gRPC requests and

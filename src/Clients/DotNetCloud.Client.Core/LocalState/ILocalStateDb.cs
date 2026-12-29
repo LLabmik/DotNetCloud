@@ -157,6 +157,17 @@ public interface ILocalStateDb
     /// <summary>Persists the server-issued sync cursor after each page of changes for crash resilience.</summary>
     Task UpdateSyncCursorAsync(string dbPath, string cursor, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Resets the tracking state for a switch from Files On Demand (virtual) to Download All
+    /// (physical): records whose content is not on disk become cloud-only placeholders again and
+    /// the sync cursor is cleared so the next pass replays the tree like a full sync. Without
+    /// this, virtual-mode records (files hydrated on demand, folders created in the mount) have
+    /// no file on disk in physical mode and the physical scan treats them as local deletions.
+    /// Records whose content IS on disk keep their state, so a library that is already downloaded
+    /// is not deleted and fetched again by the switch.
+    /// </summary>
+    Task ResetForPhysicalResyncAsync(string dbPath, CancellationToken cancellationToken = default);
+
     // ── Active Upload Sessions ──────────────────────────────────────────────
 
     /// <summary>Saves a new active upload session record after <c>InitiateUploadAsync</c> succeeds.</summary>

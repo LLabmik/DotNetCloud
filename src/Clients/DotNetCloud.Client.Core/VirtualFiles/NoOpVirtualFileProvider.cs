@@ -21,6 +21,9 @@ public sealed class NoOpVirtualFileProvider : IVirtualFileProvider
     }
 
     /// <inheritdoc/>
+    public bool SupportsVirtualFiles => false;
+
+    /// <inheritdoc/>
     public Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         _logger.LogWarning(

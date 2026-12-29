@@ -248,8 +248,9 @@ internal static class SupervisorServiceExtensions
         // Register gRPC server
         services.AddGrpc(options =>
         {
-            options.MaxReceiveMessageSize = 16 * 1024 * 1024; // 16 MB
-            options.MaxSendMessageSize = 16 * 1024 * 1024; // 16 MB
+            // File-content hops: a 16 MB client chunk (CDC max) plus protobuf overhead.
+            options.MaxReceiveMessageSize = DotNetCloud.Core.Grpc.GrpcMessageLimits.MaxMessageSize;
+            options.MaxSendMessageSize = DotNetCloud.Core.Grpc.GrpcMessageLimits.MaxMessageSize;
 
             // Exception details leak stack traces and internal paths to module processes. Only a
             // development host may return them; production relies on ErrorHandlingInterceptor.

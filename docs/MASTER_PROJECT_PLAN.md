@@ -8613,3 +8613,34 @@ email addresses in logs) were not changed.
 - ✓ `MarkdownEditor` gains `AllowTaskToggle`; the JS enhancement makes rendered task checkboxes clickable only when a viewer opts in, invokes `ContentChanged` with the updated Markdown, and disables/removes handlers again when the flag turns off. Read-only previews keep checkboxes disabled, and unchanged notes skip unnecessary interop calls.
 - ✓ Notes detail viewer enables task toggling for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot` (no history snapshot per click), and the edit form’s split preview toggles the draft.
 - ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167 (including `UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory`, ordered-task continuation cases, and empty-line toolbar insertion cases); `DotNetCloud.UI.Web` and Notes module build clean.
+
+---
+
+## SyncTray First-Run Sync-Mode Picker & Multi-Folder Virtual Sync (2026-12-28)
+
+**Status:** completed ✅ (2026-12-29) — implementation + live verification (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-29, PASS)
+**Plan:** `docs/SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md`
+**Branch:** `feat/synctray-setup-sync-mode-picker`
+
+### Deliverables
+
+- ✓ **Capability flag** — `IVirtualFileProvider.SupportsVirtualFiles` (`CloudFilterSyncProvider` / `FuseSyncFilesystem` = `true`, `NoOpVirtualFileProvider` = `false`).
+- ✓ **Persisted choice** — `SyncTrayLocalSettings.HasChosenStorageMode` round-tripped by `SettingsViewModel`; set only after a successful account add.
+- ✓ **Setup dialog picker** — `AddAccountDialog` shows Physical sync (default) / Virtual sync when `showStorageModePicker`; Virtual is disabled with a note when unsupported; `AddAccountResult.StorageMode` carries the choice.
+- ✓ **Add-account wiring** — the chosen mode is applied in memory before `AddContextAsync`, persisted after success, `SyncState.Error` status is surfaced as `AddAccountError`, and `TrayViewModel.RefreshVfsMode()` starts the VFS timer.
+- ✓ **Per-context VFS providers** — `IVirtualFileProviderFactory` / `VirtualFileProviderFactory` with cached runtime Linux FUSE probe; `SyncContextManager` creates and initialises each context's provider before engine start and shuts it down on remove and `StopAllAsync` (in parallel); `ISyncEngine.VirtualFileMode`; `App.axaml.cs` single-provider init/shutdown removed; Linux FUSE `fsname` includes a per-folder discriminator; Windows hydration uses `context.TransferClient ?? _chunkedTransfer`.
+- ✓ **Virtual → Physical safety** — physical-mode scan never turns `CloudOnly` records into server deletes, deletes leftover placeholders instead of uploading them, and reconciliation re-downloads them when missing.
+- ✓ **Windows logoff teardown fix** — `App.OnExit` disposes the tray icon synchronously on the UI thread; `TrayIconManager.Dispose` is idempotent, `DetachFromApplication` / `DisposeCore` are UI-thread-guarded, posted callbacks null-guard `_trayIcon`.
+- ✓ **Tests** — `AddAccountDialogViewModelTests` (5), `SyncContextManagerVfsProviderTests` (7), `VirtualFileProviderFactoryTests` (4), `SettingsViewModelTests` (+5), `TrayIconManagerTests` (+3), `AddFolderDialogViewModelTests` (+1), Step 5b `SyncEngineTests` (+4).
+- ✓ **Docs** — `docs/user/SYNC_CLIENT.md`, `docs/clients/desktop/SETUP.md`, `docs/README.md`, `docs/IMPLEMENTATION_CHECKLIST.md`.
+- ✓ **Manual live verification** — first-run picker (virtual/physical), Linux FUSE multi-mount + SIGTERM/logout, virtual → physical switch, Windows logoff without `.NET Runtime` event 1026. Linux FUSE pass 2026-12-29: ✅ PASS — 13 client bugs found and fixed in the working tree (record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`).
+
+### Verification
+
+- `dotnet build DotNetCloud.Client.Core.Tests` and `DotNetCloud.Client.SyncTray.Tests` — 0 warnings, 0 errors.
+- `DotNetCloud.Client.SyncTray.Tests` — 170/170 pass (Release, 2026-12-29).
+- `DotNetCloud.Client.Core.Tests` — 381 passed, 1 skipped, 0 failed (Release, Linux 2026-12-29; the Windows-only `EncryptedFileTokenStoreTests.DeleteAsync_WhenExistingFileNotWritable_ThrowsUnauthorizedAccess` failure did not reproduce).
+
+### Notes
+
+Live verification complete (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-29). The Linux FUSE pass added 13 client fixes on top of the branch — in the working tree, uncommitted, awaiting operator approval. Full record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
