@@ -67,8 +67,8 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
         _dbPath = context.StateDatabasePath;
 
         _logger.LogInformation(
-            "Initializing CloudFilterSyncProvider for {DisplayName} at {SyncRoot}",
-            context.DisplayName, _syncRootPath);
+            "Initializing CloudFilterSyncProvider for context {ContextId} at {SyncRoot}",
+            context.Id, _syncRootPath);
 
         // Create the callback handler. Hydration must use the context's authenticated client
         // (the DI-registered one has no base address and cannot download).
@@ -90,12 +90,12 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
             _initialized = true;
             _logger.LogInformation(
-                "CloudFilterSyncProvider initialized successfully for {DisplayName}",
-                context.DisplayName);
+                "CloudFilterSyncProvider initialized successfully for context {ContextId}",
+                context.Id);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to initialize CloudFilterSyncProvider for {DisplayName}", context.DisplayName);
+            _logger.LogError(ex, "Failed to initialize CloudFilterSyncProvider for context {ContextId}", context.Id);
             _callbacks?.Dispose();
             _callbacks = null;
             throw;

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DotNetCloud.Core;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
@@ -124,7 +125,7 @@ public sealed class AdminOperationsService
         {
             _logger?.LogWarning(
                 "Administration operation {Operation} failed with {ExceptionType}",
-                AdminOperationsOutputName(operation),
+                LogSanitizer.Sanitize(AdminOperationsOutputName(operation)),
                 ex.GetType().Name);
 
             return AdminOperationResult.Failure(

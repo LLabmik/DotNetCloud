@@ -53,7 +53,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
     public override async Task<GetUserResponse> GetUser(GetUserRequest request, ServerCallContext context)
     {
         _logger.LogDebug("GetUser called for {UserId} by module {ModuleId}",
-            request.UserId, GetModuleId(context));
+            LogSanitizer.Sanitize(request.UserId), LogSanitizer.Sanitize(GetModuleId(context)));
 
         if (!Guid.TryParse(request.UserId, out var userId))
         {
@@ -91,7 +91,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "GetUser failed for {UserId}", request.UserId);
+            _logger.LogError(ex, "GetUser failed for {UserId}", LogSanitizer.Sanitize(request.UserId));
             return new GetUserResponse { Found = false };
         }
     }
@@ -444,7 +444,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         {
             _logger.LogInformation(
                 "PublishEvent: {EventType} from module {ModuleId} published on the core event bus",
-                request.EventType, moduleId);
+                LogSanitizer.Sanitize(request.EventType), LogSanitizer.Sanitize(moduleId));
         }
 
         return new PublishEventResponse { Success = success, Error = error ?? string.Empty };
@@ -882,7 +882,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         var moduleId = GetModuleId(context);
         _logger.LogDebug(
             "BroadcastRealtimeEvent: group={Group}, event={Event} from module {ModuleId}",
-            request.Group, request.EventName, moduleId);
+            LogSanitizer.Sanitize(request.Group), LogSanitizer.Sanitize(request.EventName), LogSanitizer.Sanitize(moduleId));
 
         await EnforceDeclaredRealtimeAsync(context, moduleId, request.EventName);
 
@@ -937,7 +937,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
                     catch (Exception pushEx)
                     {
                         _logger.LogWarning(pushEx, "Failed to send push for calendar event {EventName} to user {UserId}",
-                            request.EventName, targetUserId);
+                            LogSanitizer.Sanitize(request.EventName), targetUserId);
                     }
                 }
             }
@@ -977,7 +977,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         catch (Exception ex)
         {
             _logger.LogError(ex, "BroadcastRealtimeEvent failed for group={Group}, event={Event} from module {ModuleId}",
-                request.Group, request.EventName, moduleId);
+                LogSanitizer.Sanitize(request.Group), LogSanitizer.Sanitize(request.EventName), LogSanitizer.Sanitize(moduleId));
             return new BroadcastRealtimeEventResponse { Success = false };
         }
     }
@@ -991,7 +991,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
     {
         var moduleId = GetModuleId(context);
         _logger.LogDebug("LogAudit called for {EntityType} by module {ModuleId}",
-            request.EntityType, moduleId);
+            LogSanitizer.Sanitize(request.EntityType), LogSanitizer.Sanitize(moduleId));
 
         try
         {
@@ -1030,7 +1030,8 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "LogAudit failed for {EntityType} by module {ModuleId}", request.EntityType, moduleId);
+            _logger.LogError(ex, "LogAudit failed for {EntityType} by module {ModuleId}",
+                LogSanitizer.Sanitize(request.EntityType), LogSanitizer.Sanitize(moduleId));
             return new LogAuditResponse { Success = false };
         }
     }
@@ -1095,7 +1096,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
                         notifier.NotifyMessageEdited(channelId, message);
 
                     _logger.LogDebug("Forwarded {Event} to IChatMessageNotifier for channel {ChannelId}",
-                        request.EventName, channelId);
+                        LogSanitizer.Sanitize(request.EventName), channelId);
                     break;
                 }
                 case "MessageDeleted":
@@ -1134,7 +1135,7 @@ internal class CoreCapabilitiesServiceImpl : CoreCapabilities.CoreCapabilitiesBa
         {
             _logger.LogWarning(ex,
                 "Failed to forward {Event} to IChatMessageNotifier from module {ModuleId}",
-                request.EventName, moduleId);
+                LogSanitizer.Sanitize(request.EventName), LogSanitizer.Sanitize(moduleId));
         }
     }
 

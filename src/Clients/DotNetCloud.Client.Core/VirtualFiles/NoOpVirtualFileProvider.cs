@@ -27,9 +27,9 @@ public sealed class NoOpVirtualFileProvider : IVirtualFileProvider
     public Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         _logger.LogWarning(
-            "NoOpVirtualFileProvider: InitializeAsync called for {DisplayName}. " +
+            "NoOpVirtualFileProvider: InitializeAsync called for context {ContextId}. " +
             "Virtual file syncing is not supported on this platform.",
-            context.DisplayName);
+            context.Id);
         return Task.CompletedTask;
     }
 
