@@ -313,8 +313,14 @@ builder.Services.AddRateLimiter(limiterOptions =>
 });
 
 // gRPC
+// Upload chunks carry up to 16 MB of content per protobuf message (client CDC max) plus envelope
+// overhead; the framework default of 4 MB rejects them with ResourceExhausted.
 builder.Services.AddGrpc(options =>
-    options.Interceptors.Add<DotNetCloud.Core.Grpc.ModulePeerAuthenticationInterceptor>());
+{
+    options.MaxReceiveMessageSize = GrpcMessageLimits.MaxMessageSize;
+    options.MaxSendMessageSize = GrpcMessageLimits.MaxMessageSize;
+    options.Interceptors.Add<DotNetCloud.Core.Grpc.ModulePeerAuthenticationInterceptor>();
+});
 
 // REST API controllers
 builder.Services.AddControllers(options =>

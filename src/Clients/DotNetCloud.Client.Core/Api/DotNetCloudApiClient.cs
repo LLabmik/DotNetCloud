@@ -327,22 +327,22 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
         if (!string.IsNullOrEmpty(metadata.PosixOwnerHint))
             initReq.PosixOwnerHint = metadata.PosixOwnerHint;
 
-        await call.RequestStream.WriteAsync(new UploadFileStreamRequest
+        await WriteStreamMessageAsync(call.RequestStream, new UploadFileStreamRequest
         {
             Metadata = initReq
-        });
+        }, cancellationToken);
 
         // Stream chunks
         await foreach (var chunk in chunks.WithCancellation(cancellationToken))
         {
-            await call.RequestStream.WriteAsync(new UploadFileStreamRequest
+            await WriteStreamMessageAsync(call.RequestStream, new UploadFileStreamRequest
             {
                 Chunk = new UploadChunkRequest
                 {
                     ChunkHash = chunk.Hash,
                     ChunkData = Google.Protobuf.ByteString.CopyFrom(chunk.Data)
                 }
-            });
+            }, cancellationToken);
         }
 
         await call.RequestStream.CompleteAsync();
@@ -371,6 +371,24 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
             PosixMode = response.Node.HasPosixMode ? response.Node.PosixMode : null,
             PosixOwnerHint = string.IsNullOrEmpty(response.Node.PosixOwnerHint) ? null : response.Node.PosixOwnerHint,
         };
+    }
+
+    /// <summary>
+    /// Writes one message to the client-streaming upload and honours the cancellation token.
+    /// </summary>
+    /// <remarks>
+    /// <c>IClientStreamWriter.WriteAsync</c> takes no token. If the server stops reading
+    /// the stream (e.g. it rejected a message) the HTTP/2 flow-control window fills and the write
+    /// never completes, so the caller's timeout could not unwind the upload. Racing the write
+    /// against the token lets the transfer fall back to HTTP chunked upload instead of hanging;
+    /// disposing the call aborts the stream.
+    /// </remarks>
+    private static async Task WriteStreamMessageAsync(
+        IClientStreamWriter<UploadFileStreamRequest> requestStream,
+        UploadFileStreamRequest message,
+        CancellationToken cancellationToken)
+    {
+        await requestStream.WriteAsync(message).WaitAsync(cancellationToken);
     }
 
     private Metadata GetGrpcHeaders()

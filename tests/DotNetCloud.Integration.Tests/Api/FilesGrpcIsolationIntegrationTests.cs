@@ -127,4 +127,38 @@ public class FilesGrpcIsolationIntegrationTests
         Assert.IsFalse(uploadResponse.Success);
         StringAssert.Contains(uploadResponse.ErrorMessage, "identity", StringComparison.OrdinalIgnoreCase);
     }
+
+    [TestMethod]
+    public async Task UploadChunk_ChunkLargerThanFourMegabytes_IsAccepted()
+    {
+        // Regression: the host kept the ASP.NET Core gRPC default receive limit (4 MB), so every
+        // upload chunk above ~4 MB failed with ResourceExhausted. The client's CDC chunks reach
+        // 16 MB, each sent as one protobuf message.
+        var userId = Guid.CreateVersion7();
+        var chunkData = new byte[6 * 1024 * 1024];
+        Random.Shared.NextBytes(chunkData);
+        var chunkHash = Convert.ToHexStringLower(SHA256.HashData(chunkData));
+
+        var client = _factory.CreateFilesClient(userId);
+        var initiateResponse = await client.InitiateUploadAsync(new InitiateUploadRequest
+        {
+            FileName = "large-chunk.bin",
+            TotalSize = chunkData.Length,
+            MimeType = "application/octet-stream",
+            UserId = userId.ToString(),
+            ChunkHashes = { chunkHash },
+            ChunkSizes = { chunkData.Length },
+        });
+
+        Assert.IsTrue(initiateResponse.Success, initiateResponse.ErrorMessage);
+
+        var uploadResponse = await client.UploadChunkAsync(new UploadChunkRequest
+        {
+            SessionId = initiateResponse.SessionId,
+            ChunkHash = chunkHash,
+            ChunkData = Google.Protobuf.ByteString.CopyFrom(chunkData),
+        });
+
+        Assert.IsTrue(uploadResponse.Success, uploadResponse.ErrorMessage);
+    }
 }
