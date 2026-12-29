@@ -6,8 +6,10 @@ using DotNetCloud.Client.Core.Platform;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.SyncIgnore;
 using DotNetCloud.Client.Core.Transfer;
+using DotNetCloud.Client.Core.VirtualFiles;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.Versioning;
 
 namespace DotNetCloud.Client.Core.Sync;
@@ -109,6 +111,13 @@ public sealed class SyncEngine : ISyncEngine
     /// placeholders instead of being downloaded. Defaults to <see langword="false"/>.
     /// </summary>
     public bool VirtualFileMode { get; set; }
+
+    /// <summary>
+    /// Platform VFS provider used to materialise placeholders for remote files discovered while
+    /// the engine is running (files-on-demand mode). Set by the context manager once the provider
+    /// is initialised; <see langword="null"/> in physical mode.
+    /// </summary>
+    public IVirtualFileProvider? VirtualFileProvider { get; set; }
 
     /// <inheritdoc/>
     public event EventHandler<SyncStatusChangedEventArgs>? StatusChanged;
@@ -246,7 +255,9 @@ public sealed class SyncEngine : ISyncEngine
         // Must run AFTER RefreshAccessTokenAsync so the API client has a valid Bearer token.
         await RecoverCursorFromServerAsync(context, cancellationToken);
 
-        _periodicScanTask = RunPeriodicScanAsync(context, _cts.Token);
+        // Start on the thread pool so its continuations never marshal to the caller's
+        // SynchronizationContext (see SyncStreamListener.Start — StopAsync would deadlock).
+        _periodicScanTask = Task.Run(() => RunPeriodicScanAsync(context, _cts.Token));
 
         // Start SSE listener if available — enables push-based sync
         if (_streamListener is not null)
@@ -336,17 +347,22 @@ public sealed class SyncEngine : ISyncEngine
                 ReportPhaseProgress(context, "Scanning local changes…", 0, 0);
 
             var localFilesQueued = 0;
-            if (VirtualFileMode)
+            if (VirtualFileMode && VirtualFileProvider?.SupportsLocalChangeScan != true)
             {
-                // The virtual filesystem's write/create/unlink handlers queue uploads and deletes
-                // directly. Scanning the mount would read placeholder metadata (size 0, synthetic
-                // mtime) and mistake every cloud-only file for an empty local edit.
+                // FUSE: the kernel write/create/unlink handlers queue uploads and deletes directly.
+                // Scanning the mount would read placeholder metadata (size 0, synthetic mtime) and
+                // mistake every cloud-only file for an empty local edit.
                 _logger.LogDebug(
                     "FilesOnDemand: skipping local change scan for context {ContextId}; changes arrive via the virtual filesystem.",
                     context.Id);
             }
             else
             {
+                // Includes the Windows Cloud Filter provider: its placeholders carry synthetic
+                // size/mtime, but the platform exposes the in-sync state (IVirtualFileProvider
+                // .IsPlaceholderInSync) for the scan to skip untouched placeholders. The scan is
+                // the only way to notice brand-new local files — Cloud Filter has no
+                // "file created" callback.
                 localFilesQueued = await ScanLocalDirectoryAsync(context, serverTree, cancellationToken);
             }
 
@@ -673,6 +689,14 @@ public sealed class SyncEngine : ISyncEngine
                 continue;
 
             if (!_selectiveSync.IsIncluded(context.Id, relativePath))
+                continue;
+
+            // Files On Demand (Windows Cloud Filter): a placeholder the platform still reports as
+            // in sync has not been modified locally. Its size/mtime are synthetic and hashing it
+            // would hydrate a cloud-only file, so it is never a local edit. A placeholder that
+            // lost the in-sync state (user wrote to it) or a plain file that replaced one falls
+            // through to the normal comparison.
+            if (VirtualFileMode && VirtualFileProvider?.IsPlaceholderInSync(localPath) == true)
                 continue;
 
             // Skip if an upload is already queued for this path, UNLESS the file
@@ -1025,7 +1049,10 @@ public sealed class SyncEngine : ISyncEngine
 
             if (record.NodeId == Guid.Empty)
                 continue;
-            if (File.Exists(record.LocalPath))
+            // Folder records (SyncStateTag "Directory") never satisfy File.Exists, so a folder
+            // that is still on disk used to be reported as a local deletion and deleted on the
+            // server. Directories count as present.
+            if (File.Exists(record.LocalPath) || Directory.Exists(record.LocalPath))
                 continue;
             if (queuedDeleteNodeIds.Contains(record.NodeId))
                 continue;
@@ -1781,11 +1808,40 @@ public sealed class SyncEngine : ISyncEngine
                 continue;
             }
 
+            // The change feed can deliver a brand-new file before the tree snapshot used for this
+            // pass includes it. Ask the server directly before acting on the missing NodeId: a node
+            // that still resolves is only absent from a stale snapshot — deleting the local file
+            // here would propagate that deletion back to the server.
+            try
+            {
+                var liveNode = await _api.GetNodeAsync(record.NodeId, cancellationToken);
+                if (liveNode is not null)
+                {
+                    _logger.LogDebug(
+                        "Node {NodeId} ({Path}) is missing from the tree snapshot but still exists on the server; keeping the local file.",
+                        record.NodeId, record.LocalPath);
+                    continue;
+                }
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                // Confirmed deleted on the server — fall through to the local reconciliation.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A failed probe must never authorise a delete.
+                _logger.LogDebug(ex, "Could not confirm remote deletion of {NodeId}; keeping the local file.", record.NodeId);
+                continue;
+            }
+
             // File exists locally but is gone from server.
             // IsLocallyModified uses mtime which can give false positives (e.g., backup tools,
             // file managers touching mtime). Use content hash comparison for definitive check.
+            // A cloud-only placeholder is metadata only: reading it to hash would hydrate it
+            // (and the server copy is already gone) — treat it as unmodified and delete it.
+            var isCloudOnlyPlaceholder = VirtualFileMode && record.HydrationState == HydrationState.CloudOnly;
             var isContentModified = false;
-            if (IsLocallyModified(record, record.LocalPath) && !string.IsNullOrEmpty(record.ContentHash))
+            if (!isCloudOnlyPlaceholder && IsLocallyModified(record, record.LocalPath) && !string.IsNullOrEmpty(record.ContentHash))
             {
                 try
                 {
@@ -2013,7 +2069,11 @@ public sealed class SyncEngine : ISyncEngine
             SyncStateTag = "Synced",
             HydrationState = HydrationState.CloudOnly,
             LastSyncedAt = DateTime.UtcNow,
-            LocalModifiedAt = DateTime.UtcNow,
+            // The placeholder is created with the server's UpdatedAt as its last-write time, so the
+            // record must carry that same instant. Recording "now" made IsLocallyModified report
+            // every cloud-only placeholder as a local edit whenever the platform could not answer
+            // the in-sync probe.
+            LocalModifiedAt = SyncTime.ToUtc(serverNode.UpdatedAt),
             PosixMode = serverNode.PosixMode,
             LinkTarget = serverNode.LinkTarget,
         }, cancellationToken);
@@ -2038,7 +2098,8 @@ public sealed class SyncEngine : ISyncEngine
                     "Remote deleted {NodeId} but {Path} is not tracked locally. Keeping the local file.",
                     nodeId, localPath);
             }
-            else if (IsLocallyModified(localRecord, localPath))
+            else if (!(VirtualFileMode && localRecord.HydrationState == HydrationState.CloudOnly)
+                     && IsLocallyModified(localRecord, localPath))
             {
                 // Local file was modified after deletion on server — keep it
                 _logger.LogWarning("Remote deleted {NodeId} but local file was modified. Keeping local.", nodeId);
@@ -2063,6 +2124,10 @@ public sealed class SyncEngine : ISyncEngine
 
             foreach (var childRecord in childRecords)
             {
+                // A cloud-only placeholder is metadata only — never a local edit.
+                if (VirtualFileMode && childRecord.HydrationState == HydrationState.CloudOnly)
+                    continue;
+
                 if (File.Exists(childRecord.LocalPath) && IsLocallyModified(childRecord, childRecord.LocalPath))
                 {
                     hasLocallyModified = true;
@@ -2342,10 +2407,13 @@ public sealed class SyncEngine : ISyncEngine
                 SyncStateTag = "Synced",
                 HydrationState = HydrationState.CloudOnly,
                 LastSyncedAt = DateTime.UtcNow,
-                LocalModifiedAt = DateTime.UtcNow,
+                // Same instant the placeholder is stamped with (see UpsertVirtualPlaceholderAsync).
+                LocalModifiedAt = SyncTime.ToUtc(change.UpdatedAt),
                 PosixMode = change.PosixMode,
                 LinkTarget = change.LinkTarget,
             }, cancellationToken);
+
+            await TryCreateVirtualPlaceholderAsync(context, localPath, change, cancellationToken);
             return;
         }
 
@@ -2387,6 +2455,71 @@ public sealed class SyncEngine : ISyncEngine
         }
 
         await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, existing, cancellationToken);
+    }
+
+    /// <summary>
+    /// Materialises a placeholder for a remote file discovered while the engine is running in
+    /// files-on-demand mode. The engine has no direct platform access (the Cloud Filter / FUSE
+    /// provider lives in the context manager), so it asks <see cref="VirtualFileProvider"/> to
+    /// create the placeholder from a synthetic one-node subtree built from the change.
+    /// </summary>
+    private async Task TryCreateVirtualPlaceholderAsync(
+        SyncContext context, string localPath, Api.SyncChangeResponse change, CancellationToken cancellationToken)
+    {
+        var provider = VirtualFileProvider;
+        if (provider is null || change.NodeId == Guid.Empty)
+            return;
+
+        try
+        {
+            var relativePath = Path.GetRelativePath(context.LocalFolderPath, localPath);
+            var segments = relativePath.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+                return;
+
+            var now = DateTime.UtcNow;
+            SyncTreeNodeResponse node = new()
+            {
+                NodeId = change.NodeId,
+                Name = segments[^1],
+                NodeType = "File",
+                ContentHash = change.ContentHash,
+                Size = change.Size,
+                UpdatedAt = change.UpdatedAt == default ? now : change.UpdatedAt,
+            };
+
+            // Wrap the leaf in synthetic folder nodes for each parent segment so the provider
+            // places the placeholder at the right relative location (intermediate folders already
+            // exist on disk — the provider logs ERROR_ALREADY_EXISTS for them and moves on).
+            for (var i = segments.Length - 2; i >= 0; i--)
+            {
+                node = new SyncTreeNodeResponse
+                {
+                    NodeId = Guid.Empty,
+                    Name = segments[i],
+                    NodeType = "Folder",
+                    UpdatedAt = now,
+                    Children = [node],
+                };
+            }
+
+            var root = new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                UpdatedAt = now,
+                Children = [node],
+            };
+
+            await provider.CreatePlaceholdersAsync(root, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to create placeholder for new remote file {Path}.", localPath);
+        }
     }
 
     private async Task HandleRemoteUpdateAsync(SyncContext context, string localPath, Api.SyncChangeResponse change, CancellationToken cancellationToken)

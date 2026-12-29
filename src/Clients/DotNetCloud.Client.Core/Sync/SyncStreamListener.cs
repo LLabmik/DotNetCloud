@@ -49,7 +49,11 @@ public sealed class SyncStreamListener : IAsyncDisposable
             return;
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _listenTask = ListenLoopAsync(_cts.Token);
+        // Run on the thread pool: starting the loop directly from a caller that has a
+        // SynchronizationContext (the Avalonia UI thread at app start) makes every continuation
+        // inside the loop marshal back to that context. StopAsync then waits for a loop whose
+        // continuations can only run on the UI thread — which is blocked waiting for shutdown.
+        _listenTask = Task.Run(() => ListenLoopAsync(_cts.Token));
     }
 
     /// <summary>Stops the SSE listener.</summary>

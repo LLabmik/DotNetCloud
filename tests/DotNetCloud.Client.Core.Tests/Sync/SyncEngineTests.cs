@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
 using System.Diagnostics;
+using System.Net;
 
 namespace DotNetCloud.Client.Core.Tests.Sync;
 
@@ -3184,6 +3185,10 @@ public class SyncEngineTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        // The node is really gone: the server answers 404 for the direct lookup.
+        _apiMock.Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Not found", null, HttpStatusCode.NotFound));
+
         await _engine.StartAsync(_context);
 
         // Act
@@ -3198,6 +3203,71 @@ public class SyncEngineTests
             _context.StateDatabasePath,
             filePath,
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SyncAsync_ReverseReconciliation_NodeStillOnServer_KeepsLocalFile()
+    {
+        // The change feed can deliver a brand-new file before the tree snapshot used for this pass
+        // includes it. The record is absent from the tree, but the node still resolves on the
+        // server — deleting the local file would propagate the deletion back to the server.
+        var nodeId = Guid.CreateVersion7();
+        var filePath = Path.Combine(_tempDir, "fresh-file.txt");
+        File.WriteAllText(filePath, "fresh content");
+
+        var trackedRecord = new LocalFileRecord
+        {
+            LocalPath = filePath,
+            NodeId = nodeId,
+            ContentHash = "hash123",
+            LastSyncedAt = DateTime.UtcNow.AddHours(1),
+            LocalModifiedAt = File.GetLastWriteTimeUtc(filePath),
+        };
+
+        _stateDbMock.Setup(db => db.GetAllFileRecordsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([trackedRecord]);
+
+        _apiMock.Setup(a => a.GetFolderTreeAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                Children =
+                [
+                    new SyncTreeNodeResponse
+                    {
+                        NodeId = Guid.CreateVersion7(),
+                        Name = "still-there.txt",
+                        NodeType = "File",
+                        Size = 1,
+                        ContentHash = "other-hash",
+                    },
+                ],
+            });
+
+        // The direct lookup still resolves the node (the shared Initialize setup returns a node).
+        _apiMock.Setup(a => a.GetNodeAsync(nodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileNodeResponse
+            {
+                Id = nodeId,
+                Name = "fresh-file.txt",
+                NodeType = "File",
+                Size = 13,
+                ContentHash = "hash123",
+            });
+
+        await _engine.StartAsync(_context);
+
+        // Act
+        await _engine.SyncAsync(_context);
+        await _engine.StopAsync();
+
+        // Assert: local file kept and record retained.
+        Assert.IsTrue(File.Exists(filePath), "A node that still exists on the server must not be deleted locally.");
+
+        _stateDbMock.Verify(db => db.RemoveFileRecordAsync(
+            It.IsAny<string>(), filePath, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestMethod]

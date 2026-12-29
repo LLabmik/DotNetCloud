@@ -288,7 +288,9 @@ public sealed class FolderBrowserViewModel : ViewModelBase
     {
         foreach (var item in items)
         {
-            if (excludedPaths.Contains(item.RelativePath))
+            // Rules are stored normalized with a leading slash (e.g. "/Music"); item paths are
+            // relative without one (e.g. "Music" or "Documents/Projects").
+            if (excludedPaths.Contains("/" + item.RelativePath.TrimStart('/')))
                 item.IsChecked = false;
 
             ApplyRulesToItems(item.Children, excludedPaths);

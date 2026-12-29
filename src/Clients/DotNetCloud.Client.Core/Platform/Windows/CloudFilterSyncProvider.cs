@@ -19,11 +19,11 @@ namespace DotNetCloud.Client.Core.Platform.Windows;
 /// </summary>
 public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 {
-    private const uint CfRegisterFlagsNone = 0;
-    private const uint CfDisconnectFlagsNone = 0;
-
-    /// <summary>Provider ID GUID for DotNetCloud sync root registration.</summary>
-    private static readonly Guid SdkProviderId = new("E25F5A8F-8B3A-4A3E-9A1C-7F5E3D2B1C4A");
+    /// <summary>
+    /// Stable provider GUID passed to <c>CfRegisterSyncRoot</c>. Must never change between
+    /// product versions (the platform uses it to correlate telemetry).
+    /// </summary>
+    private static readonly Guid SyncProviderId = new("8f2c1f5a-6b3d-4f2e-9a1c-2d7e5b4c8a10");
 
     private readonly IChunkedTransferClient _chunkedTransfer;
     private readonly ILocalStateDb _localStateDb;
@@ -34,7 +34,7 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
     private CloudFilterCallbacks? _callbacks;
     private string? _syncRootPath;
     private string? _dbPath;
-    private ulong _connectionKey;
+    private long _connectionKey;
     private bool _initialized;
     private bool _disposed;
 
@@ -110,53 +110,89 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
         _logger.LogInformation("Creating placeholders from server tree root: {Name}", tree.Name);
 
+        var allocatedPointers = new List<IntPtr>();
         try
         {
-            var placeholders = new List<CF_PLACEHOLDER_CREATE_INFO>();
-            BuildPlaceholderList(tree, string.Empty, placeholders);
+            // Group placeholder entries by their parent directory: CfCreatePlaceholders takes a
+            // base directory and entry names relative to it (no path separators), so each
+            // directory gets its own call(s). Dictionary preserves insertion order, and the
+            // depth-first traversal inserts a parent directory's group before its children's.
+            var groups = new Dictionary<string, List<CF_PLACEHOLDER_CREATE_INFO>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var child in tree.Children)
+                BuildPlaceholderList(child, string.Empty, groups, allocatedPointers);
 
-            if (placeholders.Count == 0)
+            var totalCount = groups.Values.Sum(g => g.Count);
+            if (totalCount == 0)
             {
                 _logger.LogInformation("No placeholders to create — tree is empty.");
                 return;
             }
 
-            // Create placeholders in batches to avoid excessive memory usage
             const int batchSize = 100;
-            for (int i = 0; i < placeholders.Count; i += batchSize)
+            foreach (var (relativeDirectory, entries) in groups)
             {
                 ct.ThrowIfCancellationRequested();
 
-                var batch = placeholders.Skip(i).Take(batchSize).ToArray();
-                var hResult = CfApiNative.CfCreatePlaceholders(
-                    _syncRootPath!,
-                    batch,
-                    (uint)batch.Length,
-                    CF_PLACEHOLDER_CREATE_FLAGS.MARK_IN_SYNC,
-                    out var entriesProcessed);
+                var baseDirectory = string.IsNullOrEmpty(relativeDirectory)
+                    ? _syncRootPath!
+                    : Path.Combine(_syncRootPath!, relativeDirectory);
 
-                if (hResult < 0)
+                if (!Directory.Exists(baseDirectory))
                 {
                     _logger.LogWarning(
-                        "CfCreatePlaceholders returned HRESULT={HResult} for batch {Batch}. Processed {Processed}/{Count}.",
-                        hResult, i / batchSize, entriesProcessed, batch.Length);
+                        "Skipping placeholder batch — base directory does not exist: {Directory}", baseDirectory);
+                    continue;
                 }
 
-                // Check individual placeholder results for diagnostics
-                for (int j = 0; j < batch.Length; j++)
+                for (int i = 0; i < entries.Count; i += batchSize)
                 {
-                    if (batch[j].CreateResult < 0 && batch[j].CreateResult != CfHResult.HR_CLOUD_FILE_ALREADY_CONNECTED)
+                    ct.ThrowIfCancellationRequested();
+
+                    var batch = entries.Skip(i).Take(batchSize).ToArray();
+                    var hResult = CfApiNative.CfCreatePlaceholders(
+                        baseDirectory,
+                        batch,
+                        (uint)batch.Length,
+                        CF_CREATE_FLAGS.NONE,
+                        out var entriesProcessed);
+
+                    if (hResult < 0)
                     {
-                        var relPath = Marshal.PtrToStringUni(batch[j].RelativePath);
-                        _logger.LogTrace(
-                            "Placeholder creation result for {Path}: HRESULT={HResult}",
-                            relPath, batch[j].CreateResult);
+                        _logger.LogWarning(
+                            "CfCreatePlaceholders returned HRESULT=0x{HResult:X8} for {Directory} (batch {Batch}). Processed {Processed}/{Count}.",
+                            hResult, baseDirectory, i / batchSize, entriesProcessed, batch.Length);
                     }
+
+                    // Log individual placeholder failures for diagnostics
+                    for (int j = 0; j < batch.Length; j++)
+                    {
+                        if (batch[j].Result < 0)
+                        {
+                            var name = Marshal.PtrToStringUni(batch[j].RelativeFileName);
+                            _logger.LogWarning(
+                                "Placeholder creation failed for {Directory}\\{Name}: HRESULT=0x{HResult:X8}",
+                                baseDirectory, name, batch[j].Result);
+                        }
+                    }
+
+                    // Placeholder creation failed for a batch — only the entries the platform
+                    // actually processed carry a meaningful Result. Later entries are untouched
+                    // (Result == 0), and aligning those would downgrade records whose placeholder
+                    // was never created.
+                    var processedCount = hResult < 0
+                        ? (int)Math.Min(entriesProcessed, (uint)batch.Length)
+                        : batch.Length;
+
+                    // Placeholders created just now have no local content. Flip any pre-existing
+                    // state record that still claims the file is Hydrated to CloudOnly, so a later
+                    // switch to Download All cannot mistake the missing placeholder for a user
+                    // deletion and delete the file on the server.
+                    await AlignPlaceholderRecordHydrationAsync(batch, processedCount, ct);
                 }
             }
 
             _logger.LogInformation(
-                "Created {Count} placeholders from server tree.", placeholders.Count);
+                "Created {Count} placeholders from server tree.", totalCount);
         }
         catch (OperationCanceledException)
         {
@@ -168,65 +204,48 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
             _logger.LogError(ex, "Failed to create placeholders from server tree.");
             throw;
         }
+        finally
+        {
+            foreach (var ptr in allocatedPointers)
+                Marshal.FreeHGlobal(ptr);
+        }
     }
 
     /// <inheritdoc/>
-    public async Task HydrateFileAsync(string localPath, Guid nodeId, CancellationToken ct = default)
+    public Task HydrateFileAsync(string localPath, Guid nodeId, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         AssertInitialized();
+        ct.ThrowIfCancellationRequested();
 
         _logger.LogDebug("Hydrating file: {LocalPath} (NodeId={NodeId})", localPath, nodeId);
 
+        // Cloud Filter hydrates through the provider's FETCH_DATA callback: request hydration
+        // of the whole file and let the callback transfer the data.
+        var openResult = CfApiNative.CfOpenFileWithOplock(localPath, CF_OPEN_FILE_FLAGS.NONE, out var handle);
+        if (openResult < 0)
+        {
+            throw new InvalidOperationException(
+                $"Failed to open placeholder for hydration. HRESULT=0x{openResult:X8}");
+        }
+
         try
         {
-            // Download the file content
-            using var contentStream = await _chunkedTransfer.DownloadAsync(
-                nodeId,
-                cancellationToken: ct);
-
-            if (contentStream == null)
+            var hydrateResult = CfApiNative.CfHydratePlaceholder(
+                handle, 0, -1, CF_HYDRATE_FLAGS.NONE, IntPtr.Zero);
+            if (hydrateResult < 0)
             {
-                _logger.LogWarning("Download returned null for {LocalPath}", localPath);
-                return;
+                throw new InvalidOperationException(
+                    $"Failed to hydrate placeholder. HRESULT=0x{hydrateResult:X8}");
             }
-
-            // Read into buffer for CfExecute TRANSFER_DATA
-            using var ms = new MemoryStream();
-            await contentStream.CopyToAsync(ms, ct);
-            var data = ms.ToArray();
-
-            // Pin the buffer so native code can read it
-            var dataHandle = GCHandle.Alloc(data, GCHandleType.Pinned);
-            try
-            {
-                ExecuteTransferData(localPath, data, dataHandle);
-            }
-            finally
-            {
-                dataHandle.Free();
-            }
-
-            // Update hydration state in local DB
-            var record = await _localStateDb.GetFileRecordAsync(_dbPath!, localPath, ct);
-            if (record != null)
-            {
-                record.HydrationState = HydrationState.Hydrated;
-                await _localStateDb.UpsertFileRecordAsync(_dbPath!, record, ct);
-            }
-
-            _logger.LogInformation("Successfully hydrated {LocalPath} ({Length} bytes)", localPath, data.Length);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            _logger.LogInformation("Hydration cancelled for {LocalPath}", localPath);
-            throw;
+            CfApiNative.CfCloseHandle(handle);
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to hydrate file {LocalPath}", localPath);
-            throw;
-        }
+
+        _logger.LogInformation("Hydrate requested for {LocalPath}", localPath);
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc/>
@@ -239,12 +258,9 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
         try
         {
-            // Call CfSetPinState(UNPINNED) to allow dehydration
-            var hResult = CfApiNative.CfSetPinState(localPath, CF_PIN_STATE.UNPINNED, 0);
-            if (hResult < 0)
-            {
-                _logger.LogWarning("CfSetPinState(UNPINNED) returned HRESULT={HResult} for {LocalPath}", hResult, localPath);
-            }
+            // Unpin so Windows may dehydrate, then request dehydration of the whole file.
+            SetPinState(localPath, CF_PIN_STATE.UNPINNED);
+            DehydratePlaceholder(localPath);
 
             // Update hydration state in local DB
             var record = await _localStateDb.GetFileRecordAsync(_dbPath!, localPath, ct);
@@ -273,11 +289,7 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
         try
         {
-            var hResult = CfApiNative.CfSetPinState(localPath, CF_PIN_STATE.PINNED, 0);
-            if (hResult < 0)
-            {
-                _logger.LogWarning("CfSetPinState(PINNED) returned HRESULT={HResult} for {LocalPath}", hResult, localPath);
-            }
+            SetPinState(localPath, CF_PIN_STATE.PINNED);
 
             // Update settings pin list
             _settings.PinList.Add(localPath);
@@ -309,11 +321,7 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
         try
         {
-            var hResult = CfApiNative.CfSetPinState(localPath, CF_PIN_STATE.UNPINNED, 0);
-            if (hResult < 0)
-            {
-                _logger.LogWarning("CfSetPinState(UNPINNED) returned HRESULT={HResult} for {LocalPath}", hResult, localPath);
-            }
+            SetPinState(localPath, CF_PIN_STATE.UNPINNED);
 
             // Update settings pin list
             _settings.PinList.Remove(localPath);
@@ -336,44 +344,116 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
     }
 
     /// <inheritdoc/>
-    public async Task<bool> IsHydratedAsync(string localPath, CancellationToken ct = default)
+    public bool SupportsLocalChangeScan => true;
+
+    /// <summary>
+    /// Converts a path to the Win32 extended-length form (<c>\\?\C:\...</c> or
+    /// <c>\\?\UNC\server\share\...</c>) so APIs that do not opt into long paths still work beyond
+    /// MAX_PATH.
+    /// </summary>
+    private static string ToExtendedPath(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+
+        var fullPath = Path.GetFullPath(path);
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + fullPath[2..]
+            : @"\\?\" + fullPath;
+    }
+
+    /// <inheritdoc/>
+    public bool IsPlaceholderInSync(string localPath)
+    {
+        try
+        {
+            // FindFirstFile reads the directory entry only — unlike CfOpenFileWithOplock it does
+            // not open the file, so a cloud-only placeholder is not hydrated by this probe. The
+            // extended-length prefix keeps paths beyond MAX_PATH working: without it FindFirstFile
+            // fails, the probe reports "not in sync" and the scan hydrates/re-uploads the file.
+            var findHandle = CfApiNative.FindFirstFile(ToExtendedPath(localPath), out var findData);
+            if (findHandle == new IntPtr(-1))
+                return false;
+
+            CfApiNative.FindClose(findHandle);
+
+            var state = (CF_PLACEHOLDER_STATE)CfApiNative.CfGetPlaceholderStateFromAttributeTag(
+                findData.FileAttributes,
+                findData.ReparseTag);
+
+            return state.HasFlag(CF_PLACEHOLDER_STATE.PLACEHOLDER)
+                && state.HasFlag(CF_PLACEHOLDER_STATE.IN_SYNC);
+        }
+        catch (Exception ex)
+        {
+            // Unknown state must never be mistaken for "unchanged" — treat as "not a placeholder
+            // in sync" so the normal (mtime/size) comparison decides.
+            _logger.LogDebug(ex, "Could not read placeholder state for {LocalPath}", localPath);
+            return false;
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> IsHydratedAsync(string localPath, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         AssertInitialized();
 
         try
         {
-            // Query via CfGetPlaceholderInfo
-            var infoSize = Marshal.SizeOf<CF_PLACEHOLDER_STANDARD_INFO>();
-            var infoPtr = Marshal.AllocHGlobal(infoSize);
+            var fileInfo = new FileInfo(localPath);
+            if (!fileInfo.Exists)
+                return Task.FromResult(false);
+
+            // A file without the Cloud Filter reparse point is a regular local file — its content
+            // is on disk (e.g. a file downloaded while the context was in Download All mode).
+            if ((fileInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+                return Task.FromResult(true);
+
+            var openResult = CfApiNative.CfOpenFileWithOplock(localPath, CF_OPEN_FILE_FLAGS.NONE, out var handle);
+            if (openResult < 0)
+            {
+                _logger.LogWarning("CfOpenFileWithOplock returned HRESULT=0x{HResult:X8} for {LocalPath}", openResult, localPath);
+                return Task.FromResult(false);
+            }
+
             try
             {
-                var hResult = CfApiNative.CfGetPlaceholderInfo(
-                    localPath,
-                    0, // CfPlaceholderStandardInfo
-                    infoPtr,
-                    (uint)infoSize,
-                    out _);
-
-                if (hResult < 0)
+                // The struct has a variable-length FileIdentity trailing array — leave headroom.
+                var infoSize = Marshal.SizeOf<CF_PLACEHOLDER_STANDARD_INFO>() + 256;
+                var infoPtr = Marshal.AllocHGlobal(infoSize);
+                try
                 {
-                    _logger.LogWarning("CfGetPlaceholderInfo returned HRESULT={HResult} for {LocalPath}", hResult, localPath);
-                    return false;
-                }
+                    var hResult = CfApiNative.CfGetPlaceholderInfo(
+                        handle,
+                        CF_PLACEHOLDER_INFO_CLASS.STANDARD,
+                        infoPtr,
+                        (uint)infoSize,
+                        out _);
 
-                var info = Marshal.PtrToStructure<CF_PLACEHOLDER_STANDARD_INFO>(infoPtr);
-                return info.PinState == CF_PIN_STATE.PINNED ||
-                       (info.PlaceholderState & 0x02) != 0; // CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK
+                    if (hResult < 0)
+                    {
+                        _logger.LogWarning("CfGetPlaceholderInfo returned HRESULT=0x{HResult:X8} for {LocalPath}", hResult, localPath);
+                        return Task.FromResult(false);
+                    }
+
+                    var info = Marshal.PtrToStructure<CF_PLACEHOLDER_STANDARD_INFO>(infoPtr);
+                    return Task.FromResult(info.OnDiskDataSize >= fileInfo.Length);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(infoPtr);
+                }
             }
             finally
             {
-                Marshal.FreeHGlobal(infoPtr);
+                CfApiNative.CfCloseHandle(handle);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to check hydration state for {LocalPath}", localPath);
-            return false;
+            return Task.FromResult(false);
         }
     }
 
@@ -393,21 +473,22 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
                 // Disconnect from callbacks
                 if (_connectionKey != 0)
                 {
-                    hResult = CfApiNative.CfDisconnectSyncRoot(_connectionKey, CfDisconnectFlagsNone);
+                    hResult = CfApiNative.CfDisconnectSyncRoot(_connectionKey);
                     if (hResult < 0)
                     {
-                        _logger.LogWarning("CfDisconnectSyncRoot returned HRESULT={HResult}", hResult);
+                        _logger.LogWarning("CfDisconnectSyncRoot returned HRESULT=0x{HResult:X8}", hResult);
                     }
+
+                    _connectionKey = 0;
                 }
 
                 // Unregister the sync root
                 if (_syncRootPath != null)
                 {
-                    var reg = default(CF_SYNC_REGISTRATION);
-                    hResult = CfApiNative.CfUnregisterSyncRoot(_syncRootPath, in reg, 0);
+                    hResult = CfApiNative.CfUnregisterSyncRoot(_syncRootPath);
                     if (hResult < 0)
                     {
-                        _logger.LogWarning("CfUnregisterSyncRoot returned HRESULT={HResult}", hResult);
+                        _logger.LogWarning("CfUnregisterSyncRoot returned HRESULT=0x{HResult:X8}", hResult);
                     }
                 }
             }
@@ -452,34 +533,56 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
                 ProviderName = providerName,
                 ProviderVersion = providerVersion,
                 SyncRootIdentity = IntPtr.Zero,
-                SyncRootIdentitySize = 0,
+                SyncRootIdentityLength = 0,
                 FileIdentity = IntPtr.Zero,
-                FileIdentitySize = 0,
-                ProviderId = SdkProviderId,
+                FileIdentityLength = 0,
+                // Stable provider identity — must be the same for every version of the product.
+                ProviderId = SyncProviderId,
             };
 
             var policies = new CF_SYNC_POLICIES
             {
                 StructSize = (uint)Marshal.SizeOf<CF_SYNC_POLICIES>(),
-                HydrationPolicy = CF_HYDRATION_POLICY.FULL,
-                HydrationPolicyModifier = 0,
-                PopulationPolicy = 0,
-                PopulationPolicyModifier = 0,
-                InSyncPolicy = 0,
-                InSyncPolicyModifier = 0,
-                HardLinkPolicy = 0,
+                // PROGRESSIVE: a read (e.g. an Explorer thumbnail or app seek) completes with only the
+                // requested range. FULL would hydrate the entire file even for a 1-byte read, so
+                // merely opening a folder would hydrate every file in it.
+                HydrationPolicyPrimary = CF_HYDRATION_POLICY_PRIMARY.PROGRESSIVE,
+                HydrationPolicyModifier = CF_HYDRATION_POLICY_MODIFIER.NONE,
+                // ALWAYS_FULL: placeholders are materialised eagerly (CfCreatePlaceholders on
+                // start-up and for each new remote file), so the provider owns the directory
+                // contents. With PARTIAL, Windows asks FETCH_PLACEHOLDERS for the sync-root
+                // directory when resolving a name underneath it — creating a file directly in the
+                // sync root then failed with ERROR_CANT_RESOLVE_FILENAME (0x80070781).
+                PopulationPolicyPrimary = CF_POPULATION_POLICY_PRIMARY.ALWAYS_FULL,
+                PopulationPolicyModifier = CF_POPULATION_POLICY_MODIFIER.NONE,
+                InSyncPolicy = CF_INSYNC_POLICY.NONE,
+                HardLinkPolicy = CF_HARDLINK_POLICY.NONE,
             };
 
+            // UPDATE re-applies the policies on an already-registered sync root, so a policy
+            // change ships with the next app update without the user re-creating the sync root.
+            // DISABLE_ON_DEMAND_POPULATION_ON_ROOT keeps Windows from asking the provider to
+            // enumerate the sync root itself — the provider materialises all placeholders eagerly.
             var hResult = CfApiNative.CfRegisterSyncRoot(
                 _syncRootPath!,
                 in registration,
                 in policies,
-                CfRegisterFlagsNone);
+                CF_REGISTER_FLAGS.UPDATE | CF_REGISTER_FLAGS.DISABLE_ON_DEMAND_POPULATION_ON_ROOT);
+
+            if (hResult < 0)
+            {
+                // Not registered yet — a plain first-time registration.
+                hResult = CfApiNative.CfRegisterSyncRoot(
+                    _syncRootPath!,
+                    in registration,
+                    in policies,
+                    CF_REGISTER_FLAGS.DISABLE_ON_DEMAND_POPULATION_ON_ROOT);
+            }
 
             if (hResult < 0 && hResult != CfHResult.HR_CLOUD_FILE_ALREADY_CONNECTED)
             {
                 _logger.LogWarning(
-                    "CfRegisterSyncRoot returned HRESULT={HResult}. Sync root may already be registered.",
+                    "CfRegisterSyncRoot returned HRESULT=0x{HResult:X8}. Sync root may already be registered.",
                     hResult);
             }
         }
@@ -515,53 +618,126 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
     }
 
     /// <summary>
-    /// Executes a CfExecute TRANSFER_DATA operation to write content to a placeholder.
+    /// Sets the pin state of a placeholder using an oplock handle.
     /// </summary>
-    private void ExecuteTransferData(string localPath, byte[] data, GCHandle dataHandle)
+    private void SetPinState(string localPath, CF_PIN_STATE pinState)
     {
-        var opParams = new CF_OPERATION_PARAMETERS
+        var openResult = CfApiNative.CfOpenFileWithOplock(localPath, CF_OPEN_FILE_FLAGS.NONE, out var handle);
+        if (openResult < 0)
         {
-            StructSize = (uint)Marshal.SizeOf<CF_OPERATION_PARAMETERS>(),
-            OperationType = CF_OPERATION_TYPE.TRANSFER_DATA,
-            Parameters = new CF_OPERATION_PARAM_UNION
-            {
-                TransferData = new CF_OPERATION_PARAM_TRANSFER_DATA
-                {
-                    CompletionStatus = CfHResult.S_OK,
-                    Offset = 0,
-                    Length = data.Length,
-                    Buffer = dataHandle.AddrOfPinnedObject(),
-                },
-            },
-        };
+            _logger.LogWarning(
+                "CfOpenFileWithOplock returned HRESULT=0x{HResult:X8} for {LocalPath}", openResult, localPath);
+            return;
+        }
 
-        var opParamsPtr = Marshal.AllocHGlobal(Marshal.SizeOf<CF_OPERATION_PARAMETERS>());
         try
         {
-            Marshal.StructureToPtr(opParams, opParamsPtr, false);
-            var hResult = CfApiNative.CfExecute(
-                opParamsPtr,
-                (uint)Marshal.SizeOf<CF_OPERATION_PARAMETERS>());
-
+            var hResult = CfApiNative.CfSetPinState(handle, pinState, CF_SET_PIN_FLAGS.NONE, IntPtr.Zero);
             if (hResult < 0)
             {
-                _logger.LogWarning("CfExecute TRANSFER_DATA returned HRESULT={HResult} for {LocalPath}",
-                    hResult, localPath);
+                _logger.LogWarning(
+                    "CfSetPinState({PinState}) returned HRESULT=0x{HResult:X8} for {LocalPath}",
+                    pinState, hResult, localPath);
             }
         }
         finally
         {
-            Marshal.FreeHGlobal(opParamsPtr);
+            CfApiNative.CfCloseHandle(handle);
         }
     }
 
     /// <summary>
-    /// Recursively builds a flat list of <see cref="CF_PLACEHOLDER_CREATE_INFO"/> from the server tree.
+    /// Dehydrates a placeholder file (removes the local copy).
+    /// </summary>
+    private void DehydratePlaceholder(string localPath)
+    {
+        var openResult = CfApiNative.CfOpenFileWithOplock(localPath, CF_OPEN_FILE_FLAGS.NONE, out var handle);
+        if (openResult < 0)
+        {
+            _logger.LogWarning(
+                "CfOpenFileWithOplock returned HRESULT=0x{HResult:X8} for {LocalPath}", openResult, localPath);
+            return;
+        }
+
+        try
+        {
+            var hResult = CfApiNative.CfDehydratePlaceholder(handle, 0, -1, CF_DEHYDRATE_FLAGS.NONE, IntPtr.Zero);
+            if (hResult < 0)
+            {
+                _logger.LogWarning(
+                    "CfDehydratePlaceholder returned HRESULT=0x{HResult:X8} for {LocalPath}", hResult, localPath);
+            }
+        }
+        finally
+        {
+            CfApiNative.CfCloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// Marks the state-DB records of freshly created placeholders as cloud-only.
+    /// A state DB written by an earlier build, restored from a backup, or left over from a
+    /// context that previously ran in Download All mode can carry
+    /// <see cref="HydrationState.Hydrated"/> records for files that has just been turned into a
+    /// metadata-only placeholder. If such a record survives the later switch back to Download
+    /// All, Windows deletes the un-hydrated placeholder when the sync root is unregistered and
+    /// the physical scan then propagates the missing file to the server as a user deletion.
+    /// Only entries that were created by this call (<c>Result &gt;= 0</c>) are touched — entries
+    /// reporting <c>ERROR_ALREADY_EXISTS</c> are left alone so genuinely hydrated files keep
+    /// their state.
+    /// </summary>
+    private async Task AlignPlaceholderRecordHydrationAsync(
+        CF_PLACEHOLDER_CREATE_INFO[] batch,
+        int processedCount,
+        CancellationToken ct)
+    {
+        if (_dbPath is null)
+            return;
+
+        var downgraded = new List<LocalFileRecord>();
+        for (var index = 0; index < Math.Min(processedCount, batch.Length); index++)
+        {
+            var entry = batch[index];
+            if (entry.Result < 0 || entry.FileIdentity == IntPtr.Zero || entry.FileIdentityLength < 16u)
+                continue;
+
+            var identity = new byte[16];
+            Marshal.Copy(entry.FileIdentity, identity, 0, 16);
+            var nodeId = new Guid(identity);
+            if (nodeId == Guid.Empty)
+                continue;
+
+            try
+            {
+                var record = await _localStateDb.GetFileRecordByNodeIdAsync(_dbPath, nodeId, ct);
+                if (record is null || record.HydrationState != HydrationState.Hydrated)
+                    continue;
+
+                record.HydrationState = HydrationState.CloudOnly;
+                downgraded.Add(record);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "Could not read state record for placeholder {NodeId}.", nodeId);
+            }
+        }
+
+        if (downgraded.Count == 0)
+            return;
+
+        await _localStateDb.UpsertFileRecordsBatchAsync(_dbPath, downgraded, ct);
+        _logger.LogInformation(
+            "Marked {Count} freshly created placeholder record(s) as cloud-only.", downgraded.Count);
+    }
+
+    /// <summary>
+    /// Recursively builds placeholder entries grouped by parent directory from the server tree.
     /// </summary>
     private void BuildPlaceholderList(
         SyncTreeNodeResponse node,
         string parentRelativePath,
-        List<CF_PLACEHOLDER_CREATE_INFO> placeholders)
+        Dictionary<string, List<CF_PLACEHOLDER_CREATE_INFO>> groups,
+        List<IntPtr> allocatedPointers)
     {
         // A server-supplied name is a single path segment. Reject anything that could escape the
         // sync root (rooted paths, separators, "..") before it reaches the cloud filter API.
@@ -583,36 +759,68 @@ public sealed class CloudFilterSyncProvider : IVirtualFileProvider
 
         var isFolder = string.Equals(node.NodeType, "Folder", StringComparison.OrdinalIgnoreCase);
 
+        var updatedUtc = SyncTime.ToUtc(node.UpdatedAt);
+
         var fsMetadata = new CF_FS_METADATA
         {
-            FileSize = isFolder ? 0 : node.Size,
-            CreationTime = node.UpdatedAt.ToFileTime(),
-            LastAccessTime = DateTime.UtcNow.ToFileTime(),
-            LastWriteTime = node.UpdatedAt.ToFileTime(),
-            ChangeTime = node.UpdatedAt.ToFileTime(),
+            CreationTime = updatedUtc.ToFileTimeUtc(),
+            LastAccessTime = DateTime.UtcNow.ToFileTimeUtc(),
+            LastWriteTime = updatedUtc.ToFileTimeUtc(),
+            ChangeTime = updatedUtc.ToFileTimeUtc(),
             FileAttributes = isFolder ? (uint)System.IO.FileAttributes.Directory : (uint)System.IO.FileAttributes.Normal,
+            FileSize = isFolder ? 0 : node.Size,
         };
 
-        var relativePathPtr = Marshal.StringToHGlobalUni(relativePath);
+        // Entry name is the leaf name relative to the parent directory — must stay alive until
+        // CfCreatePlaceholders returns.
+        var namePtr = Marshal.StringToHGlobalUni(node.Name!);
+        allocatedPointers.Add(namePtr);
+
+        // Store the server node id in the placeholder's file identity so FETCH_DATA callbacks
+        // can download the correct content without a path lookup.
+        var fileIdentityPtr = IntPtr.Zero;
+        uint fileIdentityLength = 0;
+        if (node.NodeId != Guid.Empty)
+        {
+            var identityBytes = node.NodeId.ToByteArray();
+            fileIdentityPtr = Marshal.AllocHGlobal(identityBytes.Length);
+            Marshal.Copy(identityBytes, 0, fileIdentityPtr, identityBytes.Length);
+            allocatedPointers.Add(fileIdentityPtr);
+            fileIdentityLength = (uint)identityBytes.Length;
+        }
+
+        var flags = CF_PLACEHOLDER_CREATE_FLAGS.MARK_IN_SYNC;
+        if (isFolder)
+        {
+            // Directory contents are populated explicitly by CfCreatePlaceholders, not on demand.
+            flags |= CF_PLACEHOLDER_CREATE_FLAGS.DISABLE_ON_DEMAND_POPULATION;
+        }
 
         var placeholderInfo = new CF_PLACEHOLDER_CREATE_INFO
         {
-            RelativePath = relativePathPtr,
-            Flags = CF_PLACEHOLDER_CREATE_FLAGS.MARK_IN_SYNC,
-            FileIdentity = IntPtr.Zero,
-            FileIdentitySize = 0,
+            RelativeFileName = namePtr,
             FsMetadata = fsMetadata,
-            CreateResult = 0,
+            FileIdentity = fileIdentityPtr,
+            FileIdentityLength = fileIdentityLength,
+            Flags = flags,
+            Result = 0,
+            CreateUsn = 0,
         };
 
-        placeholders.Add(placeholderInfo);
+        if (!groups.TryGetValue(parentRelativePath, out var group))
+        {
+            group = new List<CF_PLACEHOLDER_CREATE_INFO>();
+            groups[parentRelativePath] = group;
+        }
+
+        group.Add(placeholderInfo);
 
         // Recurse into children
         if (isFolder && node.Children != null)
         {
             foreach (var child in node.Children)
             {
-                BuildPlaceholderList(child, relativePath, placeholders);
+                BuildPlaceholderList(child, relativePath, groups, allocatedPointers);
             }
         }
     }

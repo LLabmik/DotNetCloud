@@ -746,14 +746,30 @@ public sealed class DotNetCloudApiClient : IDotNetCloudApiClient
         {
             using var doc = await JsonDocument.ParseAsync(
                 await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-            if (doc.RootElement.TryGetProperty("code", out var codeProp) &&
-                string.Equals(codeProp.GetString(), "NAME_CONFLICT", StringComparison.Ordinal))
+            var root = doc.RootElement;
+
+            // Error bodies have a flat and an enveloped shape:
+            //   {"code":"NAME_CONFLICT","message":"..."}
+            //   {"success":false,"error":{"code":"VALIDATION_ERROR","message":"..."}}
+            if (!root.TryGetProperty("code", out var codeProp) && root.TryGetProperty("error", out var errorProp)
+                && errorProp.ValueKind == JsonValueKind.Object)
             {
-                var message = doc.RootElement.TryGetProperty("message", out var msgProp)
-                    ? msgProp.GetString() ?? "Name conflict."
-                    : "Name conflict.";
-                throw new NameConflictException(message);
+                root = errorProp;
+                root.TryGetProperty("code", out codeProp);
             }
+
+            var code = codeProp.ValueKind == JsonValueKind.String ? codeProp.GetString() : null;
+            var message = root.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
+                ? msgProp.GetString()
+                : null;
+
+            // A duplicate name can arrive as NAME_CONFLICT or as a VALIDATION_ERROR whose message
+            // says the node already exists — both mean "pick another name or an existing folder".
+            var isNameConflict = string.Equals(code, "NAME_CONFLICT", StringComparison.Ordinal)
+                || (message is not null && message.Contains("already exists", StringComparison.OrdinalIgnoreCase));
+
+            if (isNameConflict)
+                throw new NameConflictException(message ?? "Name conflict.");
         }
         catch (JsonException) { /* Not a JSON body — fall through to EnsureSuccessStatusCode */ }
     }

@@ -82,8 +82,12 @@ public partial class App : Application
             _resumeService = _services.GetRequiredService<SyncResumeService>();
             _resumeService.Start();
 
-            // Load persisted sync contexts and start engines.
-            _ = StartSyncManagerAsync(logger, _cts.Token);
+            // Load persisted sync contexts and start engines. Run off the UI thread: every await
+            // inside would otherwise post its continuation back to the dispatcher, and OnExit
+            // blocks the UI thread while it waits for cleanup — a deadlock that left the Cloud
+            // Filter sync root registered on Quit. The one step that must touch the UI already
+            // marshals through Dispatcher.UIThread.InvokeAsync.
+            _ = Task.Run(() => StartSyncManagerAsync(logger, _cts.Token));
 
             desktop.Exit += OnExit;
 
@@ -313,15 +317,19 @@ public partial class App : Application
         try { _trayIconManager?.Dispose(); }
         catch { /* best-effort */ }
 
-        // Run heavy cleanup on a background thread so the XSMP session
-        // management response can return to the session manager immediately.
-        // Without this, RunShutdownCleanup blocks the UI thread and the
-        // session manager times out → "unknown program blocking logout".
-        _ = Task.Run(() =>
+        // Run the cleanup on a background thread (it must not touch the dispatcher during
+        // shutdown — mutating TrayIcons there crashed with "Collection was modified" on
+        // Windows logoff), but WAIT for it here. Main returns as soon as this handler finishes
+        // and the CLR terminates thread-pool threads at process exit, so a fire-and-forget
+        // Task.Run left the cleanup unfinished: the Windows Cloud Filter sync root stayed
+        // registered after Quit (log ended at "Shutdown cleanup starting.").
+        var cleanupTask = Task.Run(RunShutdownCleanup);
+        if (!cleanupTask.Wait(TimeSpan.FromSeconds(20)))
         {
-            RunShutdownCleanup();
-            Environment.Exit(0);
-        });
+            _logger?.LogWarning(
+                "Shutdown cleanup did not complete within 20s; exiting with VFS providers possibly still running.");
+            Log.CloseAndFlush();
+        }
     }
 
     private void RunShutdownCleanup()
@@ -329,6 +337,8 @@ public partial class App : Application
         // Guard against being called twice (OnExit + fallback timer).
         if (Interlocked.CompareExchange(ref _cleanupDone, 1, 0) != 0)
             return;
+
+        _logger?.LogInformation("Shutdown cleanup starting.");
 
         try
         { _cts?.Cancel(); }
@@ -352,6 +362,8 @@ public partial class App : Application
             try
             { _syncManager.StopAllAsync().GetAwaiter().GetResult(); }
             catch { /* best-effort */ }
+
+            _logger?.LogInformation("Shutdown cleanup: sync contexts stopped.");
         }
 
         if (_services is IAsyncDisposable asyncServices)
@@ -374,6 +386,7 @@ public partial class App : Application
             catch { /* best-effort */ }
         }
 
+        _logger?.LogInformation("Shutdown cleanup complete.");
         Log.CloseAndFlush();
     }
 }

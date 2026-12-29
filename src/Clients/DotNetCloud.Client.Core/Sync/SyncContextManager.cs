@@ -9,6 +9,7 @@ using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.SyncIgnore;
 using DotNetCloud.Client.Core.Transfer;
 using DotNetCloud.Client.Core.VirtualFiles;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Client.Core.Sync;
@@ -399,6 +400,12 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         {
             try
             {
+                // Microsoft.Data.Sqlite pools connections: a pooled handle to the removed context's
+                // state.db keeps the file open after the engine is disposed, so the directory
+                // delete failed with "state.db is being used by another process". Clear the pools
+                // first — remaining contexts simply reopen on their next query.
+                SqliteConnection.ClearAllPools();
+
                 if (Directory.Exists(removedDataDirectory))
                     Directory.Delete(removedDataDirectory, recursive: true);
             }
@@ -806,7 +813,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     {
         // Create the engine first so the context can carry its authenticated transfer client
         // (files-on-demand hydration downloads through it).
-        var (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync) = CreateEngine(registration);
+        var (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync, syncIgnore) = CreateEngine(registration);
 
         var syncContext = new SyncContext
         {
@@ -911,6 +918,20 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
                 LimitBytes = args.LimitBytes,
             });
 
+        // Load the access token before the virtual provider connects. A virtual sync root can
+        // receive FETCH_DATA callbacks as soon as it is connected (e.g. the engine reading
+        // .syncignore during StartAsync), and those hydration downloads need the authenticated
+        // API client — otherwise they fail with HTTP 401.
+        await EnsureAccessTokenAsync(
+            new RunningContext
+            {
+                Registration = registration,
+                SyncContext = syncContext,
+                ApiClient = apiClient,
+                SelectiveSync = selectiveSync,
+            },
+            cancellationToken);
+
         // Virtual (files-on-demand) contexts need their own provider (FUSE mount / Cloud Filter
         // sync root) initialised before the engine starts so the first sync pass is metadata-only.
         IVirtualFileProvider? vfsProvider = null;
@@ -928,6 +949,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             }
         }
 
+        // Hand the provider to the engine so remote files discovered while it runs can be
+        // materialised as placeholders without waiting for the next restart.
+        if (engine is SyncEngine syncEngine)
+            syncEngine.VirtualFileProvider = vfsProvider;
+
         try
         {
             await engine.StartAsync(syncContext, cancellationToken);
@@ -939,7 +965,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             throw;
         }
 
-        _contexts[registration.Id] = new RunningContext
+        var runningContext = new RunningContext
         {
             Registration = registration,
             SyncContext = syncContext,
@@ -951,7 +977,73 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             VfsProvider = vfsProvider,
         };
 
+        _contexts[registration.Id] = runningContext;
+
+        // Virtual (files-on-demand) contexts: materialise the server tree as platform
+        // placeholders (Windows Cloud Filter) once the engine has started. FUSE mounts
+        // synthesise their view from the state DB and treat this as a no-op.
+        // Runs outside the manager lock: the tree fetch and token refresh can take long on a slow
+        // or unreachable server, and the lock also guards GetContextsAsync and StopAllAsync — a
+        // caller holding it would block shutdown.
+        if (vfsProvider is not null)
+        {
+            var excludedFolderIds = engine.ExcludedServerFolderIds;
+            _ = Task.Run(() => MaterializePlaceholdersAsync(
+                runningContext, vfsProvider, selectiveSync, syncIgnore, excludedFolderIds, cancellationToken));
+        }
+
         _logger.LogDebug("Started sync engine for context {ContextId}.", registration.Id);
+    }
+
+    /// <summary>
+    /// Creates the platform placeholders for everything the context syncs. Best-effort: a failure
+    /// only delays placeholders until the next sync pass.
+    /// </summary>
+    private async Task MaterializePlaceholdersAsync(
+        RunningContext runningContext,
+        IVirtualFileProvider vfsProvider,
+        SelectiveSyncConfig selectiveSync,
+        ISyncIgnoreParser syncIgnore,
+        IReadOnlyList<Guid> excludedFolderIds,
+        CancellationToken cancellationToken)
+    {
+        var registration = runningContext.Registration;
+        var syncContext = runningContext.SyncContext;
+
+        try
+        {
+            await EnsureAccessTokenAsync(runningContext, cancellationToken);
+
+            // Fetch the subtree this context actually syncs. A scoped context (added via
+            // "Add Folder") must only materialise its own server folder — passing null
+            // returned the whole account tree and dumped every folder into its local root.
+            var apiClient = runningContext.ApiClient;
+            if (apiClient is null)
+                return;
+
+            var tree = await apiClient.GetFolderTreeAsync(syncContext.ServerFolderId, cancellationToken);
+            if (tree is null)
+                return;
+
+            // Only materialise placeholders for the part of the tree this context syncs.
+            var filteredTree = PruneExcludedNodes(
+                tree,
+                string.Empty,
+                relativePath => selectiveSync.IsIncluded(registration.Id, relativePath)
+                                && !syncIgnore.IsIgnored(relativePath),
+                excludedFolderIds);
+
+            await vfsProvider.CreatePlaceholdersAsync(filteredTree, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown — placeholders are created on the next start.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex, "Failed to create virtual file placeholders for context {ContextId}.", registration.Id);
+        }
     }
 
     /// <summary>Best-effort shutdown + dispose of a per-context VFS provider.</summary>
@@ -1052,7 +1144,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         }
     }
 
-    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, IChunkedTransferClient transfer, SelectiveSyncConfig selectiveSync) CreateEngine(
+    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, IChunkedTransferClient transfer, SelectiveSyncConfig selectiveSync, ISyncIgnoreParser syncIgnore) CreateEngine(
         SyncContextRegistration registration)
     {
         var tokenStore = CreateTokenStore(registration.DataDirectory);
@@ -1156,7 +1248,34 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             VirtualFileMode = _virtualFileSettings?.StorageMode == VirtualFileStorageMode.FilesOnDemand,
         };
 
-        return (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync);
+        return (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync, syncIgnore);
+    }
+
+    /// <summary>
+    /// Returns a copy of <paramref name="node"/> with subtrees removed that are excluded from
+    /// this context (selective-sync rules, .syncignore, or folders owned by sibling contexts).
+    /// </summary>
+    private static SyncTreeNodeResponse PruneExcludedNodes(
+        SyncTreeNodeResponse node,
+        string relativePath,
+        Func<string, bool> isIncluded,
+        IReadOnlyList<Guid> excludedServerFolderIds)
+    {
+        var children = new List<SyncTreeNodeResponse>(node.Children.Count);
+        foreach (var child in node.Children)
+        {
+            var childPath = string.IsNullOrEmpty(relativePath) ? child.Name : $"{relativePath}/{child.Name}";
+
+            if (excludedServerFolderIds.Contains(child.NodeId))
+                continue;
+
+            if (!isIncluded(childPath))
+                continue;
+
+            children.Add(PruneExcludedNodes(child, childPath, isIncluded, excludedServerFolderIds));
+        }
+
+        return node with { Children = children };
     }
 
     private async Task MigrateLegacySelectiveSyncAsync(

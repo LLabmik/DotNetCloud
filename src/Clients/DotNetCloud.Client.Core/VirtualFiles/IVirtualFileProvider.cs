@@ -71,6 +71,23 @@ public interface IVirtualFileProvider : IAsyncDisposable
     Task<bool> IsHydratedAsync(string localPath, CancellationToken ct = default);
 
     /// <summary>
+    /// Gets whether the sync engine's local change scan can safely run against this provider's
+    /// mount. When <c>true</c>, the scan uses <see cref="IsPlaceholderInSync"/> to skip untouched
+    /// placeholders. Providers whose kernel handlers report local changes directly (FUSE) leave
+    /// this <c>false</c>.
+    /// </summary>
+    bool SupportsLocalChangeScan => false;
+
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="localPath"/> is a placeholder that the OS still
+    /// reports as in sync with the cloud — i.e. it was never modified locally. Must not open the
+    /// file (opening/hashing a cloud-only placeholder hydrates it). Providers that cannot report
+    /// placeholder state return <c>false</c>.
+    /// </summary>
+    /// <param name="localPath">Full local path to check.</param>
+    bool IsPlaceholderInSync(string localPath) => false;
+
+    /// <summary>
     /// Shuts down the provider — unregisters the sync root (Windows)
     /// or unmounts the FUSE filesystem (Linux).
     /// </summary>

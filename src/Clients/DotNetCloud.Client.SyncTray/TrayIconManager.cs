@@ -516,9 +516,13 @@ public sealed class TrayIconManager : IDisposable
             }
         });
 
+        // Safety net only: normal shutdown runs in App.OnExit -> RunShutdownCleanup and exits
+        // itself. Do not exit too early — StopAllAsync must be able to shut down VFS providers
+        // (Windows Cloud Filter unregister / Linux FUSE unmount) before the process dies.
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(2));
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            _logger.LogWarning("Shutdown cleanup did not complete within 30s; forcing exit.");
             Environment.Exit(0);
         });
     }

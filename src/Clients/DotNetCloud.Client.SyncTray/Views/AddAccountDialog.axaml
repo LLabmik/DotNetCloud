@@ -6,8 +6,9 @@
         x:Class="DotNetCloud.Client.SyncTray.Views.AddAccountDialog"
         x:DataType="vm:AddAccountDialogViewModel"
         Title="Add DotNetCloud Account"
-        Width="420"
-        Height="240"
+        Width="480"
+        MinWidth="420"
+        MinHeight="240"
         WindowStartupLocation="CenterOwner"
         CanResize="False"
         SizeToContent="Height">
