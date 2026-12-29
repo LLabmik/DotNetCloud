@@ -8618,7 +8618,7 @@ email addresses in logs) were not changed.
 
 ## SyncTray First-Run Sync-Mode Picker & Multi-Folder Virtual Sync (2026-12-28)
 
-**Status:** in-progress — implementation complete, awaiting manual verification
+**Status:** completed ✅ (2026-12-29) — implementation + live verification (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-29, PASS)
 **Plan:** `docs/SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md`
 **Branch:** `feat/synctray-setup-sync-mode-picker`
 
@@ -8633,14 +8633,14 @@ email addresses in logs) were not changed.
 - ✓ **Windows logoff teardown fix** — `App.OnExit` disposes the tray icon synchronously on the UI thread; `TrayIconManager.Dispose` is idempotent, `DetachFromApplication` / `DisposeCore` are UI-thread-guarded, posted callbacks null-guard `_trayIcon`.
 - ✓ **Tests** — `AddAccountDialogViewModelTests` (5), `SyncContextManagerVfsProviderTests` (7), `VirtualFileProviderFactoryTests` (4), `SettingsViewModelTests` (+5), `TrayIconManagerTests` (+3), `AddFolderDialogViewModelTests` (+1), Step 5b `SyncEngineTests` (+4).
 - ✓ **Docs** — `docs/user/SYNC_CLIENT.md`, `docs/clients/desktop/SETUP.md`, `docs/README.md`, `docs/IMPLEMENTATION_CHECKLIST.md`.
-- ☐ **Manual live verification** — first-run picker (virtual/physical), Linux FUSE multi-mount + SIGTERM/logout, virtual → physical switch, Windows logoff without `.NET Runtime` event 1026.
+- ✓ **Manual live verification** — first-run picker (virtual/physical), Linux FUSE multi-mount + SIGTERM/logout, virtual → physical switch, Windows logoff without `.NET Runtime` event 1026. Linux FUSE pass 2026-12-29: ✅ PASS — 13 client bugs found and fixed in the working tree (record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`).
 
 ### Verification
 
 - `dotnet build DotNetCloud.Client.Core.Tests` and `DotNetCloud.Client.SyncTray.Tests` — 0 warnings, 0 errors.
-- `DotNetCloud.Client.SyncTray.Tests` — 163/163 pass.
-- `DotNetCloud.Client.Core.Tests` — 354 passed, 7 skipped, 1 failed (`EncryptedFileTokenStoreTests.DeleteAsync_WhenExistingFileNotWritable_ThrowsUnauthorizedAccess` — pre-existing, unrelated Windows-only test failure).
+- `DotNetCloud.Client.SyncTray.Tests` — 170/170 pass (Release, 2026-12-29).
+- `DotNetCloud.Client.Core.Tests` — 381 passed, 1 skipped, 0 failed (Release, Linux 2026-12-29; the Windows-only `EncryptedFileTokenStoreTests.DeleteAsync_WhenExistingFileNotWritable_ThrowsUnauthorizedAccess` failure did not reproduce).
 
 ### Notes
 
-Not committed yet — awaiting approval and the manual verification pass required by the plan. Linux FUSE multi-mount and Windows logoff paths need live checks on the respective hosts.
+Live verification complete (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-29). The Linux FUSE pass added 13 client fixes on top of the branch — in the working tree, uncommitted, awaiting operator approval. Full record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`.

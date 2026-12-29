@@ -1,6 +1,6 @@
 # Client/Server Mediation Handoff
 
-Last updated: 2026-12-28 (**🟡 PENDING on `mint-dnc-client` — Linux Mint 22: validate SyncTray Files On Demand (FUSE) on branch `feat/synctray-setup-sync-mode-picker`; then **🟡 QUEUED on `mint22`** — server (`cloud.kimball.home`): fix the >4 MB gRPC upload failure (Files module-host gRPC 4 MB receive limit; an 89 MB upload hangs the sync pass). Both briefs are at the top of this document.**) — earlier: 2026-12-25 (**🟡 PENDING on `mint22` — server (`cloud.kimball.home`): AI health-probe
+Last updated: 2026-12-29 (**✅ COMPLETE — client agent (`mint-dnc-client`): SyncTray Files On Demand (FUSE) validated on Linux Mint 22 on `feat/synctray-setup-sync-mode-picker` — PASS; 13 client bugs fixed in the working tree (uncommitted, operator approval pending). The brief is archived — see `CLIENT_SERVER_MEDIATION_ARCHIVE.md`. **🧪 PENDING on `Windows11-TestDNC`** — short Cloud Filter smoke re-check of the Linux-pass fixes (brief below). **🟡 NOW ACTIVE on `mint22`** — server (`cloud.kimball.home`): fix the >4 MB gRPC upload failure (Files module-host gRPC 4 MB receive limit; an 89 MB upload hangs the sync pass) — brief below.**) — earlier: 2026-12-28 (**🟡 PENDING on `mint-dnc-client` … superseded by the 2026-12-29 result; the client brief is archived and the server brief below is now active.**) — earlier: 2026-12-25 (**🟡 PENDING on `mint22` — server (`cloud.kimball.home`): AI health-probe
 timeout race fixed. Core/supervisor half deployed + verified (`deploy.sh --force --verify`, 10/10
 targets, `/health/ready` Healthy 15/15); the `AiHealthCheck` 2 s probe bound is on
 `fix/ai-health-probe-timeout` and needs a `dotnetcloud.ai` **2.0.5** store repack + install — the
@@ -19,174 +19,42 @@ live-verified.**) — earlier: 2026-11-30 (**✅ COMPLETE — production `cloud.
 
 Purpose: shared handoff between client-side and server-side agents, mediated by user.
 
-## Active Handoff — Client agent (`mint-dnc-client`): validate SyncTray Files On Demand (FUSE) on Linux Mint 22 — branch `feat/synctray-setup-sync-mode-picker` (2026-12-28)
+## Archived (2026-12-29) — Client agent (`mint-dnc-client`): SyncTray Files On Demand (FUSE) validated on Linux Mint 22 — ✅ PASS
 
-**Status:** ACTIVE on `mint-dnc-client` — client validation only; no server work, no server deploy.
-**Branch:** `feat/synctray-setup-sync-mode-picker` (pushed to `origin`; the relay message carries the head commit).
-**From:** client agent (`Windows11-TestDNC`, Windows 11) — 2026-12-28.
-**Plan:** `docs/SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md` (Steps 1–8).
-**Server for testing:** `https://cloud.dotnetcloud.net/` (production, `cloud.kimball.home`) — the same account the Windows run used.
-**Windows half:** complete (Steps 1–8 of the plan, Windows Cloud Filter). **Linux FUSE is the half
-that has not been exercised** — do not redo Windows.
+Validated on `feat/synctray-setup-sync-mode-picker` (2026-12-28/29): build 0 warnings, Client.Core 380 passed / 1 skipped, SyncTray 170/170; first-run picker in both modes; FUSE virtual mode (local create/edit/delete/mkdir/rename, two independent mounts, remote delete, new remote file without restart); virtual → Download All → Files On Demand lost nothing server-side; Quit / SIGTERM unmount; context removal deletes its data directory. 13 client bugs found and fixed in the working tree (uncommitted — operator approval pending), including a critical Files On Demand → Download All data-loss bug. Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md` → *Client agent (`mint-dnc-client`) — SyncTray Files On Demand (FUSE) validated on Linux Mint 22 (2026-12-29)*.
 
-### Why
+## Pending Handoff — Windows client agent (`Windows11-TestDNC`): smoke re-check of the Linux-pass SyncTray fixes on Windows Cloud Filter (2026-12-29)
 
-The branch adds the first-run **sync-mode picker** (Download All = physical vs Files On Demand =
-virtual), **one virtual provider per context** (one FUSE mount per virtual context on Linux), the
-scoped-tree placeholder materialisation, a set of sync-engine fixes found during the Windows
-validation, and a shutdown fix. Linux FUSE is the other `IVirtualFileProvider` and shares the same
-`SyncContextManager` / `SyncEngine` code paths, so it needs its own pass.
+**Status:** PENDING on `Windows11-TestDNC` — the Linux FUSE validation of
+`feat/synctray-setup-sync-mode-picker` (2026-12-29, ✅ PASS — archived above) added 13
+provider-agnostic `SyncEngine` / `SyncContextManager` fixes in the working tree. They were only
+exercised live on the FUSE provider; the Cloud Filter provider shares those code paths, so a short
+re-check is wanted before merge. No server work.
 
-### What changed on the branch (what you are testing)
+**What to check on the same branch (after the operator commits the working tree)**
 
-- `AddAccountDialog` — first-run sync-mode picker; the choice is persisted in `sync-tray-settings.json`
-  (`HasChosenStorageMode` / `StorageMode`).
-- `IVirtualFileProvider` — new default members `SupportsLocalChangeScan` (false) and
-  `IsPlaceholderInSync` (false); `IVirtualFileProviderFactory` + `VirtualFileProviderFactory` with the
-  FUSE probe (`fusermount3` on `PATH` + `/dev/fuse`); `SyncContextManager` creates one provider per
-  virtual context, loads the access token before connecting, fetches only the scoped subtree
-  (`GetFolderTreeAsync(ServerFolderId)` + `PruneExcludedNodes`) and materialises placeholders in a
-  fire-and-forget `MaterializePlaceholdersAsync` **outside `_lock`**.
-- `SyncEngine` — virtual records carry the server `UpdatedAt` as `LocalModifiedAt` (via the new
-  `SyncTime.ToUtc`; previously `DateTime.UtcNow`); reverse tree reconciliation confirms with
-  `GetNodeAsync` before deleting a local file; folder records count as present when
-  `Directory.Exists`; the local scan runs in virtual mode only when
-  `SupportsLocalChangeScan == true` (FUSE keeps reporting changes through its kernel handlers); new
-  remote files are materialised without a restart; the periodic scan and the SSE loop start on
-  `Task.Run`.
-- `App.axaml.cs` — `OnExit` awaits shutdown cleanup up to 20 s; startup runs on `Task.Run`.
-- `Platform/Linux/*` (FUSE) is **unchanged** on this branch; `Platform/Windows/*` (Cloud Filter
-  interop, callbacks, `cldapi.dll`) was rewritten during the Windows pass — review it, do not
-  exercise it.
+- First-run picker → Virtual sync: Cloud Filter placeholders appear; opening a file hydrates it;
+  create / edit / rename / delete propagate to the server.
+- **Virtual → Download All**: files materialise, nothing is deleted on the server (the switch writes
+  a `pending-physical-resync` marker and the next physical start runs
+  `ILocalStateDb.ResetForPhysicalResyncAsync`). Then switch back to Files On Demand: placeholder
+  root restored, opening a file hydrates.
+- Restart in virtual mode → no `Deleting server node`, no duplicate uploads.
+- Cloud-Filter-specific: `SyncEngine.EnsurePhysicalServerFolders` runs in physical mode on Windows
+  too — creates missing (incl. empty) folders from the server tree and writes a
+  `SyncStateTag = "Directory"`, `HydrationState = Hydrated` record for each. The reset demotes only
+  records whose content is not on disk; Cloud Filter placeholder files exist on disk, so their
+  records stay `CloudOnly` and are refreshed by the Step-5b cleanup. Confirm a library that is
+  already downloaded is not deleted and re-fetched by the switch.
 
-### What to validate (in order)
+**Acceptance:** PASS/FAIL per bullet; if a Cloud Filter path breaks, fix it on the same branch and
+append a Result section here.
 
-1. ☐ **Build + unit tests** — do **not** build the Android projects (no Android SDK on this host,
-   `XA5300`):
-   ```bash
-   dotnet build src/Clients/DotNetCloud.Client.SyncTray/DotNetCloud.Client.SyncTray.csproj -c Release
-   dotnet test  tests/DotNetCloud.Client.Core.Tests/DotNetCloud.Client.Core.Tests.csproj -c Release
-   dotnet test  tests/DotNetCloud.Client.SyncTray.Tests/DotNetCloud.Client.SyncTray.Tests.csproj -c Release
-   ```
-   Windows baseline: 0 warnings; SyncTray **170/170**; Client.Core **355 passed / 7 skipped / 1 failed**
-   — the one failure is `EncryptedFileTokenStoreTests.DeleteAsync_WhenExistingFileNotWritable_ThrowsUnauthorizedAccess`
-   (environment-dependent); record whether it also fails on Linux.
+## Active Handoff — Server agent (`mint22`): fix the >4 MB gRPC upload failure (Files module-host gRPC receive limit 4 MB) — UNBLOCKED (2026-12-29)
 
-2. ☐ **Prerequisites** — `command -v fusermount3` and `ls -l /dev/fuse`. The provider factory probes
-   exactly these (`FuseSyncFilesystem.IsFuseAvailable()`); without them
-   `VirtualFileProviderFactory.SupportsVirtualFiles` is `false` and Files On Demand is unavailable.
-
-3. ☐ **Clean slate before the first-run picker.** Stop any running instance
-   (`pgrep -a dotnetcloud-sync-tray`), unmount leftovers (`mount | grep synctray` →
-   `fusermount -u <path>`), then delete the first-run state:
-   - `~/.local/share/DotNetCloud/sync-tray-settings.json` — `HasChosenStorageMode` lives here;
-     **without deleting it the picker will not show**;
-   - `~/.local/share/DotNetCloud/Sync/` — state DBs, context registrations, `.token-key` / `*.tok`;
-   - `~/.local/share/DotNetCloud/logs/sync-trayYYYYMMDD.log` — the log to watch;
-   - default sync folder is `~/synctray`.
-
-4. ☐ **First-run picker.** Add an account in **Files On Demand** → mount exists
-   (`mount | grep synctray`), the server tree appears as placeholders, opening a cloud-only file
-   hydrates it, the choice persists across a restart. Then repeat choosing **Download All**.
-
-5. ☐ **Virtual mode (FUSE) — the important part.**
-   - local **create / edit / delete / mkdir / rename** inside the mount reaches the server;
-   - **two virtual folders** (*Add Folder* in virtual mode) → two independent FUSE mounts, each with
-     its own provider and state DB;
-   - **new remote file while running** (upload via the REST API or web UI) → placeholder appears in
-     the mount **without restarting SyncTray**;
-   - **remote delete of a cloud-only placeholder** → file disappears from the mount, no
-     “genuinely modified … keeping local” warning, no delete bounced back to the server;
-   - **restart SyncTray** → no `Deleting server node` for folders that exist locally, no duplicate
-     uploads of untouched cloud-only files;
-   - **switch virtual → physical (Download All)** → files materialise locally; **switch back to
-     Files On Demand** → nothing is deleted server-side (the CloudOnly safety from Step 5b).
-
-6. ☐ **Shutdown / cleanup.**
-   - Tray **Quit** → process exits within ~20 s and the FUSE mount is gone
-     (`mount | grep synctray` empty; `ls ~/synctray` does not say “Transport endpoint is not
-     connected”). Log shows `Shutdown cleanup starting.` … `Shutdown cleanup complete.`
-   - `SIGTERM` / desktop logout → same clean unmount, no stale mount for the next start.
-   - **Remove a sync context** (Settings → remove) → its data directory under
-     `~/.local/share/DotNetCloud/Sync/` is deleted (the branch adds `SqliteConnection.ClearAllPools()`
-     before the delete to release the SQLite handle).
-
-### Hints / traps from the Windows validation (2026-12-28) — what to look out for
-
-These are the real bugs the Windows pass found and fixed; on Linux they can resurface in the
-FUSE-specific paths, so test around them explicitly:
-
-- **Use a scoped test folder for destructive checks.** The account on `cloud.dotnetcloud.net` holds
-  real data (`Documents`, `Photos`, `Videos`, …). For deletes, renames, the virtual↔physical switch
-  and context removal use a folder you create for the test (e.g. `SyncTrayLinuxTest`, added via
-  *Add Folder*) or a spare test account, and clean up after yourself — never delete real files.
-- **Local changes in virtual mode are easy to lose.** On Windows the local scan was skipped for
-  *all* virtual providers and Cloud Filter has no “file created” callback, so new local files were
-  **never uploaded**. The fix gates the scan on `IVirtualFileProvider.SupportsLocalChangeScan`
-  (`true` only for Cloud Filter; `false` for FUSE, which reports changes through its kernel
-  handlers). If a create/edit/delete made through the mount does not reach the server
-  (`LocalQueued=0` in `Sync pass complete` and no server change), that is the bug class to chase.
-- **Folder records are not files.** A `SyncStateTag = "Directory"` record never satisfies
-  `File.Exists`, so the missing-file pass used to treat every folder record as “deleted locally”
-  and **deleted the folder on the server** at the next start. Now guarded with `Directory.Exists`.
-  After every restart check the server tree (`GET /api/v1/files/sync/tree` or the web UI) that
-  folders are intact.
-- **Tree-snapshot race on brand-new remote files.** The change feed can deliver a new file before
-  the tree snapshot used for the pass contains it; reverse reconciliation then deleted the fresh
-  placeholder locally and propagated that deletion back to the server. Now fixed by confirming with
-  `GET /api/v1/files/{nodeId}` (404 → really deleted; anything else → keep). Test: upload a remote
-  file while a pass is running and confirm the placeholder survives the next pass.
-- **Virtual records now carry the server `UpdatedAt` as `LocalModifiedAt`** (`SyncTime.ToUtc`), so
-  the FUSE view shows the server modification time for cloud-only files (previously “now”). Do not
-  treat “mtime is in the past” as a bug.
-- **Large files (> ~4 MB) hit a server gRPC limit, and the largest ones hang the pass.** A 4.4 MB
-  upload fails the gRPC path instantly (`ResourceExhausted: Received message exceeds the maximum
-  configured message size` from the Files module host) and falls back to HTTP chunked (works). An
-  **89 MB upload hung the sync pass for 8+ minutes** with no fallback — a **known open issue handed
-  to `mint22` (queued brief below), not a Linux regression.** Keep test files ≤ ~4 MB unless you are
-  deliberately reproducing it; if you hit the hang, record the log lines and restart, and note that
-  the pass did not complete.
-- **Check for a second, older SyncTray before blaming the branch.** On Windows an installed older
-  build auto-started at login and shadowed the dev build. On Linux check `pgrep -a dotnetcloud-sync-tray`,
-  kill stragglers, and `fusermount -u` a stale mount before starting the build you just made
-  (`StaleMountCleanup.TryDetach` on start also handles it).
-- **Removing a context used to leave its `state.db` directory behind** (the SQLite pool kept the
-  file open). Verify the directory really disappears.
-- **State DB is plain SQLite** — `sqlite3 ~/.local/share/DotNetCloud/Sync/<guid>/state.db
-  "select LocalPath, HydrationState from FileRecords;"` is very useful during the run
-  (tables: `FileRecords`, `PendingOperations`, `ActiveUploadSessions`, `Checkpoints`,
-  `ConflictRecords`, `FailedOperations`, `SyncFolderRules`).
-
-### Acceptance
-
-- ✓ Build 0 warnings; SyncTray 170/170; Client.Core no new failures.
-- ✓ First-run picker works on Linux in both modes and persists.
-- ✓ In Files On Demand: mount created, hydration works, local create/edit/delete/mkdir/rename
-  propagate, two virtual folders mount independently, new remote file appears without restart,
-  remote delete removes the placeholder cleanly, restart does not delete server folders.
-- ✓ Virtual → Download All → Files On Demand loses nothing server-side.
-- ✓ Quit / SIGTERM unmount the FUSE mount; removing a context deletes its data directory.
-
-### On completion — archive step (MANDATORY, client agent on `mint-dnc-client`)
-
-1. Append a **Result** section to this brief: PASS/FAIL per item, log path, the relevant
-   `Sync pass complete …` lines, and any client bug found + the commit that fixed it.
-2. Move this whole section to the **top** of `CLIENT_SERVER_MEDIATION_ARCHIVE.md`, leave a one-line
-   summary in this document's archived list, and mark the `Last updated` line ✅ COMPLETE.
-3. Then unblock `mint22` for the queued large-upload brief directly below — that brief starts only
-   after this validation is done.
-
-### Do not
-
-- Do not merge to `main` or open a PR (the operator does that).
-- Do not touch server code, the module hosts, or the Windows Cloud Filter code.
-- Commit/push only after the operator's explicit approval.
-
-## Pending Handoff — Server agent (`mint22`): fix the >4 MB gRPC upload failure (Files module-host gRPC receive limit 4 MB) — starts AFTER the Linux SyncTray validation (2026-12-28)
-
-**Status:** QUEUED on `mint22` — do **not** start until the `mint-dnc-client` validation above reports
-back (the SyncTray pass needs a working upload path). This is the handoff the moderator asked for
-*after* the Linux SyncTray testing.
+**Status:** ACTIVE on `mint22` — the `mint-dnc-client` Linux SyncTray validation is ✅ COMPLETE (PASS,
+archived above), so this brief is unblocked. This is the handoff the moderator asked for *after* the
+Linux SyncTray testing.
 **Branch:** cut a fix branch from `feat/synctray-setup-sync-mode-picker` (or from `main` once merged);
 the optional client-side timeout change below can ride on the same branch.
 **From:** client agent (`Windows11-TestDNC`, Windows 11) — 2026-12-28.
@@ -229,6 +97,20 @@ The client chunk is `ChunkedTransferClient.DefaultChunkSize = 4 * 1024 * 1024`
 (`src/Clients/DotNetCloud.Client.Core/Transfer/ChunkedTransferClient.cs:21`) plus protobuf overhead
 → already > 4 MB; and CDC can produce chunks up to `CdcMaxSize = 16 MB`
 (`ChunkedTransferClient.cs:778`), so even a 16 MB limit would fail the largest chunks.
+
+### Observations from the Linux SyncTray validation (dev instance, 2026-12-29) — not client regressions
+
+Two server-side issues were seen on the `mint22:5443` dev instance while validating the Linux FUSE
+client. Neither is caused by the client change and neither is required for this brief — record them
+(or hand them back) when you pick this up:
+
+- **Trash purge / empty returns HTTP 500** — the trash could not be emptied (~41 duplicate items left
+  from a client incident this session).
+- **A 430 MB file's content is missing from storage** — `Videos/Tulsa.King.S04E02.Blind.Rooster.1080p.HEVC.x265-MeGusta.mkv`
+  is in the tree (node `01a17115-bf1e-7fe2-9df7-d0dc11cfee05`, 430 008 054 B) but
+  `GET /api/v1/files/{id}/download` returns **404**: "File content is unavailable: whole-file blob
+  for version … is missing from storage and no chunks remain". The Linux client parked the download in
+  its failed queue (no retry loop) — the expected behaviour for a missing server blob.
 
 ### What to do
 
