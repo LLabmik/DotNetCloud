@@ -1020,15 +1020,18 @@ Archived context:
 - Both client and server agents work autonomously — they do NOT ask the moderator for context or permission.
 - Agents pull the branch specified in the relay message, read the **Active Handoff** section, and execute the work described there independently.
 - All actionable items, blockers, and technical details go directly in this document.
-- **Active (client agent — `mint-dnc-client`, 2026-12-28):** `feat/synctray-setup-sync-mode-picker`
-  — validate SyncTray **Files On Demand (FUSE)** on Linux Mint 22 (first-run sync-mode picker,
-  per-context FUSE mounts, hydration, local changes via the mount, remote changes while running,
-  virtual↔physical switch, clean unmount on Quit/SIGTERM, context removal). Brief: **ACTIVE
-  HANDOFF** at the top of this document.
-- **Queued (server agent — `mint22`, 2026-12-28):** **after** the Linux SyncTray validation — fix
-  the >4 MB gRPC upload failure (Files module host gRPC receive limit 4 MB; a 4.4 MB upload falls
-  back to HTTP chunked, an 89 MB upload hangs the sync pass). Brief: **PENDING HANDOFF** at the top
-  of this document.
+- **Archived (client agent — `mint-dnc-client`, 2026-12-29):** `feat/synctray-setup-sync-mode-picker`
+  — SyncTray **Files On Demand (FUSE)** validated on Linux Mint 22: ✅ PASS (first-run sync-mode
+  picker, per-context FUSE mounts, hydration, local changes via the mount, remote changes while
+  running, virtual↔physical switch, clean unmount on Quit/SIGTERM, context removal); 13 client
+  fixes committed (`e0863711`) + docs (`ef098efb`). Full record: `CLIENT_SERVER_MEDIATION_ARCHIVE.md`;
+  one-line summary at the top of this document.
+- **Active (server agent — `mint22`, 2026-12-29):** fix the >4 MB gRPC upload failure (Files module
+  host gRPC receive limit 4 MB; a 4.4 MB upload falls back to HTTP chunked, an 89 MB upload hangs
+  the sync pass) — **unblocked** by the Linux validation. Brief: **ACTIVE HANDOFF** below (also
+  lists two server observations from the Linux client pass).
+- **Pending (client agent — `Windows11-TestDNC`, 2026-12-29):** short Windows Cloud Filter smoke
+  re-check of the Linux-pass fixes on the same branch. Brief: **PENDING HANDOFF** below.
 - **Active (server agent — `cloud.kimball.home`, 2026-12-14):** `dotnetcloud.chat`,
   `dotnetcloud.about` and `dotnetcloud.ai` report `processStatus: Failed`; `/health/ready` is 503.
   Client evidence: a module-level restart at `00:21:28–00:22:34` (file-chunk 503s + Files SSE drop)
