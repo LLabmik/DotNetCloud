@@ -5,6 +5,7 @@
 #pragma warning disable CA1416 // PosixResult is only supported on Linux — file is conditionally compiled
 
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text;
 using DotNetCloud.Client.Core.Api;
 using DotNetCloud.Client.Core.LocalState;
@@ -164,14 +165,27 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             DateTime.SpecifyKind(record.LocalModifiedAt, DateTimeKind.Utc)));
     }
 
+    // The mount is registered with -o default_permissions, so the kernel enforces the ownership
+    // and permission bits this filesystem reports. Reporting uid/gid 0 made every entry
+    // root-owned, leaving the user who mounted the filesystem read-only (EACCES on
+    // create/write/delete/mkdir/rename). Report the process's effective uid/gid instead.
+    private static readonly uint CurrentUid = NativeGetEuid();
+    private static readonly uint CurrentGid = NativeGetEgid();
+
+    [DllImport("libc", EntryPoint = "geteuid")]
+    private static extern uint NativeGetEuid();
+
+    [DllImport("libc", EntryPoint = "getegid")]
+    private static extern uint NativeGetEgid();
+
     private static FuseFileStat MakeDirectoryStat(TimeSpec ts)
     {
         return default(FuseFileStat) with
         {
             st_mode = PosixFileMode.Directory | PosixFileMode.OwnerAll | PosixFileMode.GroupReadExecute | PosixFileMode.OthersReadExecute,
             st_nlink = 2,
-            st_uid = 0,
-            st_gid = 0,
+            st_uid = CurrentUid,
+            st_gid = CurrentGid,
             st_atim = ts,
             st_mtim = ts,
             st_ctim = ts,
@@ -185,8 +199,8 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
             st_mode = PosixFileMode.Regular | PosixFileMode.OwnerReadWrite | PosixFileMode.GroupRead | PosixFileMode.OthersRead,
             st_nlink = 1,
             st_size = size,
-            st_uid = 0,
-            st_gid = 0,
+            st_uid = CurrentUid,
+            st_gid = CurrentGid,
             st_atim = ts,
             st_mtim = ts,
             st_ctim = ts,
@@ -232,6 +246,8 @@ public sealed class DotNetCloudFuseOperations : IFuseOperations
                 var isDir = record.SyncStateTag == "Directory";
 
                 var entryStat = default(FuseFileStat);
+                entryStat.st_uid = CurrentUid;
+                entryStat.st_gid = CurrentGid;
                 if (isDir)
                 {
                     entryStat.st_mode = PosixFileMode.Directory | PosixFileMode.OwnerAll | PosixFileMode.GroupReadExecute | PosixFileMode.OthersReadExecute;

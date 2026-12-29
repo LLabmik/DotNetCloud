@@ -88,6 +88,14 @@ public interface IVirtualFileProvider : IAsyncDisposable
     bool IsPlaceholderInSync(string localPath) => false;
 
     /// <summary>
+    /// Gets whether the provider's visible tree is synthesised from the state database (the FUSE
+    /// mount) rather than from real files on disk. For such a provider, dropping the state record
+    /// removes the entry; deleting the path through the filesystem would re-enter the provider's
+    /// own delete handler and queue a server deletion.
+    /// </summary>
+    bool ViewIsStateDbBacked => false;
+
+    /// <summary>
     /// Shuts down the provider — unregisters the sync root (Windows)
     /// or unmounts the FUSE filesystem (Linux).
     /// </summary>

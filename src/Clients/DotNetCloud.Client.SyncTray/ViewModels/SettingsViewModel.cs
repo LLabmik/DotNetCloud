@@ -468,12 +468,14 @@ public sealed class SettingsViewModel : ViewModelBase
                 _ = ShowModeSwitchConfirmationAsync(
                     "Switch to Download All",
                     "This will download all files from the server. " +
-                    "This may take a while for large accounts.",
+                    "This may take a while for large accounts. " +
+                    "Restart DotNetCloud Sync to apply the change.",
                     async () =>
                     {
                         _vfsSettings.StorageMode = value;
                         OnPropertyChanged();
                         await PersistVirtualFileSettingsAsync();
+                        await MarkContextsForPhysicalResyncAsync();
                     });
             }
         }
@@ -1418,6 +1420,34 @@ public sealed class SettingsViewModel : ViewModelBase
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to persist virtual file settings.");
+        }
+    }
+
+    /// <summary>
+    /// Flags every sync context for a full physical resync on the next start after switching from
+    /// Files On Demand to Download All. Virtual-mode records (files hydrated on demand, folders
+    /// created in the mount) have no file on disk in physical mode; without the reset the
+    /// physical scan treats them as local deletions and deletes the folders on the server.
+    /// <see cref="SyncContextManager"/> consumes the marker when it starts a physical context.
+    /// </summary>
+    private async Task MarkContextsForPhysicalResyncAsync()
+    {
+        try
+        {
+            var registrations = await _syncManager.GetContextsAsync();
+            foreach (var registration in registrations)
+            {
+                if (string.IsNullOrEmpty(registration.DataDirectory))
+                    continue;
+
+                File.WriteAllText(
+                    Path.Combine(registration.DataDirectory, SyncContextManager.PhysicalResyncMarkerFileName),
+                    DateTime.UtcNow.ToString("O"));
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not mark sync contexts for a physical resync.");
         }
     }
 

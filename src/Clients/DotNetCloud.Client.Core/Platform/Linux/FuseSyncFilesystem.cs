@@ -64,6 +64,9 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     public bool SupportsVirtualFiles => true;
 
     /// <inheritdoc/>
+    public bool ViewIsStateDbBacked => true;
+
+    /// <inheritdoc/>
     public async Task InitializeAsync(SyncContext context, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -147,8 +150,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         try
         {
-            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)>();
-            BuildPlaceholderList(tree, _syncRootPath!, placeholders);
+            var placeholders = new List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash, DateTime UpdatedAt)>();
+
+            // The tree root is an anchor, not an entry of the mount: for the whole account it is
+            // a virtual node named "/", and for a folder-scoped context it is the scoped folder
+            // itself (whose children live at the mount root). Walk its children — the Windows
+            // Cloud Filter provider does the same.
+            foreach (var child in tree.Children)
+            {
+                BuildPlaceholderList(child, _syncRootPath!, placeholders);
+            }
 
             if (placeholders.Count == 0)
             {
@@ -156,9 +167,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                 return;
             }
 
-            foreach (var (localPath, nodeId, isDir, size, contentHash) in placeholders)
+            var created = 0;
+            foreach (var (localPath, nodeId, isDir, size, contentHash, updatedAt) in placeholders)
             {
                 ct.ThrowIfCancellationRequested();
+
+                // The FUSE view is synthesised from the state DB, and the sync engine owns the
+                // records it creates (they may already be hydrated). Only seed missing metadata
+                // rows — never reset a hydrated record to cloud-only.
+                if (await _localStateDb.GetFileRecordAsync(_dbPath!, localPath, ct) is not null)
+                    continue;
 
                 var record = new LocalFileRecord
                 {
@@ -169,15 +187,16 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
                     ContentHash = isDir ? null : contentHash,
                     FileSize = isDir ? null : size,
                     LastSyncedAt = DateTime.UtcNow,
-                    LocalModifiedAt = DateTime.UtcNow,
+                    LocalModifiedAt = isDir ? DateTime.UtcNow : updatedAt,
                 };
 
                 await _localStateDb.UpsertFileRecordAsync(_dbPath!, record, ct);
+                created++;
             }
 
             _logger.LogInformation(
                 "Created {Count} placeholder metadata entries from server tree.",
-                placeholders.Count);
+                created);
         }
         catch (OperationCanceledException)
         {
@@ -671,7 +690,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
     private void BuildPlaceholderList(
         SyncTreeNodeResponse node,
         string parentLocalPath,
-        List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash)> result)
+        List<(string LocalPath, Guid NodeId, bool IsDirectory, long Size, string? ContentHash, DateTime UpdatedAt)> result)
     {
         // A server-supplied name is a single path segment. Reject anything that could escape the
         // mount point (rooted paths, separators, "..").
@@ -697,7 +716,11 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
 
         if (node.NodeType == "Folder" || node.Children?.Count > 0)
         {
-            result.Add((localPath, node.NodeId, true, 0, null));
+            // A folder node with no server id is a synthetic intermediate segment (built by the
+            // engine when a new remote file arrives while running). The real folder record
+            // already exists — never overwrite it with an empty node id.
+            if (node.NodeId != Guid.Empty)
+                result.Add((localPath, node.NodeId, true, 0, null, SyncTime.ToUtc(node.UpdatedAt)));
 
             if (node.Children != null)
             {
@@ -709,7 +732,7 @@ public sealed class FuseSyncFilesystem : IVirtualFileProvider
         }
         else
         {
-            result.Add((localPath, node.NodeId, false, node.Size, node.ContentHash));
+            result.Add((localPath, node.NodeId, false, node.Size, node.ContentHash, SyncTime.ToUtc(node.UpdatedAt)));
         }
     }
 

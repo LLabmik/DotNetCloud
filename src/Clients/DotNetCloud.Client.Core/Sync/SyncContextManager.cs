@@ -37,6 +37,14 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     private readonly SemaphoreSlim _lock = new(1, 1);
     private const string DataRootEnvVar = "DOTNETCLOUD_SYNC_DATA_ROOT";
 
+    /// <summary>
+    /// Marker file written into a context's data directory when the user switches Storage Mode
+    /// from Files On Demand to Download All. The next physical start resets the context's state
+    /// for a full resync (<see cref="ILocalStateDb.ResetForPhysicalResyncAsync"/>) before the
+    /// engine's first pass and deletes the marker.
+    /// </summary>
+    public const string PhysicalResyncMarkerFileName = "pending-physical-resync";
+
     /// <inheritdoc/>
     public event EventHandler<SyncProgressEventArgs>? SyncProgress;
 
@@ -843,6 +851,30 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         // tables (e.g. SyncFolderRules). SyncEngine.StartAsync runs this again later, which
         // is idempotent.
         await stateDb.InitializeAsync(stateDatabasePath, cancellationToken);
+
+        // A Files On Demand → Download All switch leaves virtual-mode records (files hydrated on
+        // demand, folders created in the mount) without a file on disk. Reset the context for a
+        // full physical resync before the engine's first pass — otherwise the physical scan reads
+        // those records as local deletions and deletes the folders on the server.
+        if (!engine.VirtualFileMode)
+        {
+            var resyncMarker = Path.Combine(registration.DataDirectory, PhysicalResyncMarkerFileName);
+            if (File.Exists(resyncMarker))
+            {
+                await stateDb.ResetForPhysicalResyncAsync(stateDatabasePath, cancellationToken);
+                try
+                { File.Delete(resyncMarker); }
+                catch (IOException ex)
+                {
+                    _logger.LogWarning(ex, "Could not delete the physical-resync marker {Path}.", resyncMarker);
+                }
+
+                _logger.LogInformation(
+                    "Reset context {ContextId} for a full physical resync after switching to Download All.",
+                    registration.Id);
+            }
+        }
+
         await selectiveSync.LoadAsync(stateDb, stateDatabasePath, registration.Id, cancellationToken);
 
         // One-time migration from the legacy per-folder .selective-sync.json file (if present).
