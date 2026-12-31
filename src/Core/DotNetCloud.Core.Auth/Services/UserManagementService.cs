@@ -292,45 +292,52 @@ public sealed class UserManagementService : IUserManagementService
         ApplicationUser user,
         Guid userId)
     {
-        // A single transaction keeps the cleanup and the identity delete together: if the
-        // delete still fails (some other constraint), the memberships come back instead of
-        // being silently stripped from a user that still exists. The in-memory provider used
-        // by unit tests does not support transactions, so only relational providers get one.
-        IDbContextTransaction? transaction = null;
-        if (db.Database.IsRelational())
+        // The core database context is configured with a retrying execution strategy, which
+        // rejects user-initiated transactions unless the whole unit of work runs through
+        // CreateExecutionStrategy().ExecuteAsync(...).
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
-            transaction = await db.Database.BeginTransactionAsync();
-        }
-
-        try
-        {
-            await RemoveRestrictedUserReferencesAsync(db, userId);
-
-            var result = await _userManager.DeleteAsync(user);
-            if (!result.Succeeded)
+            // A single transaction keeps the cleanup and the identity delete together: if the
+            // delete still fails (some other constraint), the memberships come back instead of
+            // being silently stripped from a user that still exists. The in-memory provider used
+            // by unit tests does not support transactions, so only relational providers get one.
+            IDbContextTransaction? transaction = null;
+            if (db.Database.IsRelational())
             {
+                transaction = await db.Database.BeginTransactionAsync();
+            }
+
+            try
+            {
+                await RemoveRestrictedUserReferencesAsync(db, userId);
+
+                var result = await _userManager.DeleteAsync(user);
+                if (!result.Succeeded)
+                {
+                    if (transaction is not null)
+                    {
+                        await transaction.RollbackAsync();
+                    }
+
+                    return result;
+                }
+
                 if (transaction is not null)
                 {
-                    await transaction.RollbackAsync();
+                    await transaction.CommitAsync();
                 }
 
                 return result;
             }
-
-            if (transaction is not null)
+            finally
             {
-                await transaction.CommitAsync();
+                if (transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
             }
-
-            return result;
-        }
-        finally
-        {
-            if (transaction is not null)
-            {
-                await transaction.DisposeAsync();
-            }
-        }
+        });
     }
 
     /// <summary>
