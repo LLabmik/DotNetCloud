@@ -2,10 +2,13 @@ using DotNetCloud.Core.Auth.Configuration;
 using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Constants;
+using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Identity;
+using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -1077,6 +1080,112 @@ public class AuthServiceTests
         {
             Assert.IsTrue(ex.Message.Contains("already in use", StringComparison.Ordinal));
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // RegisterAsync — Demo account limit
+    // ---------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task RegisterAsync_DemoModeAtCapacity_ThrowsFriendlyLimitMessage()
+    {
+        // Arrange — one enabled, unexpired demo account exists and the configured limit is 1.
+        var options = new DbContextOptionsBuilder<CoreDbContext>()
+            .UseInMemoryDatabase($"AuthDemoLimit_{Guid.CreateVersion7():N}")
+            .Options;
+        await using var db = new CoreDbContext(options, new PostgreSqlNamingStrategy());
+        db.Users.Add(new ApplicationUser
+        {
+            Id = Guid.CreateVersion7(),
+            UserName = "active-demo",
+            NormalizedUserName = "ACTIVE-DEMO",
+            DisplayName = "Active Demo",
+            IsDemoUser = true,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow.AddHours(-2),
+        });
+        await db.SaveChangesAsync();
+
+        _userManagerMock.Setup(m => m.Users).Returns(db.Users);
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(SystemSettingKeys.CoreModule, SystemSettingKeys.DemoModeEnabled))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoModeEnabled,
+                Value = "true",
+            });
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(SystemSettingKeys.CoreModule, SystemSettingKeys.DemoMaxActiveAccounts))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoMaxActiveAccounts,
+                Value = "1",
+            });
+
+        var request = new RegisterRequest
+        {
+            Username = "blocked-demo",
+            Email = "blocked@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "Blocked Demo",
+        };
+
+        // Act
+        var ex = await Assert.ThrowsExactlyAsync<DemoAccountLimitReachedException>(
+            () => _service.RegisterAsync(request, SystemCaller));
+
+        // Assert
+        StringAssert.Contains(ex.Message, "All 1 demo spots are currently in use");
+        _userManagerMock.Verify(
+            m => m.CreateAsync(It.IsAny<ApplicationUser>(), It.IsAny<string>()),
+            Times.Never,
+            "No account should be created while every demo slot is taken.");
+    }
+
+    [TestMethod]
+    public async Task RegisterAsync_DemoModeBelowDefaultCapacity_CreatesDemoUser()
+    {
+        // Arrange — demo mode on, no configured limit (the default of 50 applies), no active demo accounts.
+        var options = new DbContextOptionsBuilder<CoreDbContext>()
+            .UseInMemoryDatabase($"AuthDemoDefault_{Guid.CreateVersion7():N}")
+            .Options;
+        await using var db = new CoreDbContext(options, new PostgreSqlNamingStrategy());
+        _userManagerMock.Setup(m => m.Users).Returns(db.Users);
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(SystemSettingKeys.CoreModule, SystemSettingKeys.DemoModeEnabled))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoModeEnabled,
+                Value = "true",
+            });
+
+        ApplicationUser? createdUser = null;
+        _userManagerMock
+            .Setup(m => m.CreateAsync(It.IsAny<ApplicationUser>(), "P@ssw0rd!"))
+            .ReturnsAsync(IdentityResult.Success)
+            .Callback<ApplicationUser, string>((u, _) =>
+            {
+                u.Id = Guid.CreateVersion7();
+                createdUser = u;
+            });
+
+        var request = new RegisterRequest
+        {
+            Username = "new-demo",
+            Email = "new-demo@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "New Demo",
+        };
+
+        // Act
+        await _service.RegisterAsync(request, SystemCaller);
+
+        // Assert
+        Assert.IsNotNull(createdUser);
+        Assert.IsTrue(createdUser!.IsDemoUser);
     }
 
     // ---------------------------------------------------------------------------

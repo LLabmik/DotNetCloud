@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -48,13 +49,26 @@ public partial class Settings : ComponentBase
 
     // Dedicated "Online indicators" presence idle-threshold field
     // (system setting dotnetcloud.core / PresenceIdleTimeoutMinutes).
-    private const string PresenceModule = "dotnetcloud.core";
+    private const string CoreModule = SystemSettingKeys.CoreModule;
     private const string PresenceIdleTimeoutKey = "PresenceIdleTimeoutMinutes";
     private const int PresenceIdleMinutesDefault = 3;
     private const int PresenceIdleMinutesMin = 1;
     private const int PresenceIdleMinutesMax = 60;
 
     private int _presenceIdleMinutes = PresenceIdleMinutesDefault;
+
+    // Dedicated "Demo accounts" field (system setting dotnetcloud.core / DemoMaxActiveAccounts).
+    // Caps how many enabled, unexpired demo accounts may exist at the same time. The key,
+    // default and clamp bounds come from SystemSettingKeys so this form, DbInitializer and
+    // DemoAccountPolicy all agree on the same values.
+    private const string DemoMaxActiveAccountsKey = SystemSettingKeys.DemoMaxActiveAccounts;
+    private const int DemoMaxActiveAccountsMin = SystemSettingKeys.DemoMaxActiveAccountsMin;
+    private const int DemoMaxActiveAccountsMax = SystemSettingKeys.DemoMaxActiveAccountsMax;
+    private static readonly int DemoMaxActiveAccountsDefault =
+        int.Parse(SystemSettingKeys.DemoMaxActiveAccountsDefault, CultureInfo.InvariantCulture);
+
+    // Bound as a string so clearing the number input is representable; parsed and clamped on save.
+    private string _demoMaxActiveAccountsInput = SystemSettingKeys.DemoMaxActiveAccountsDefault;
 
     // Dedicated "Module store" field (system setting dotnetcloud.core / ModuleStoreIndexUrl).
     // The URL is fixed to the official store and shown read-only.
@@ -73,6 +87,69 @@ public partial class Settings : ComponentBase
         await LoadOidcKeyRotationStatusAsync();
         await LoadPresenceIdleAsync();
         await LoadMfaRequiredForAllUsersAsync();
+        await LoadDemoMaxActiveAccountsAsync();
+    }
+
+    private async Task LoadDemoMaxActiveAccountsAsync()
+    {
+        try
+        {
+            var setting = await Api.GetSettingAsync(CoreModule, DemoMaxActiveAccountsKey);
+            var limit = int.TryParse(
+                setting?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+                ? Math.Clamp(value, DemoMaxActiveAccountsMin, DemoMaxActiveAccountsMax)
+                : DemoMaxActiveAccountsDefault;
+            _demoMaxActiveAccountsInput = limit.ToString(CultureInfo.InvariantCulture);
+        }
+        catch
+        {
+            _demoMaxActiveAccountsInput = DemoMaxActiveAccountsDefault.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private async Task SaveDemoMaxActiveAccountsAsync()
+    {
+        if (!int.TryParse(
+                _demoMaxActiveAccountsInput, NumberStyles.Integer, CultureInfo.InvariantCulture, out var entered))
+        {
+            Toast.ShowError(
+                $"Enter a whole number between {DemoMaxActiveAccountsMin} and {DemoMaxActiveAccountsMax}.");
+            return;
+        }
+
+        var limit = Math.Clamp(entered, DemoMaxActiveAccountsMin, DemoMaxActiveAccountsMax);
+        _demoMaxActiveAccountsInput = limit.ToString(CultureInfo.InvariantCulture);
+        if (limit != entered)
+        {
+            Toast.ShowInfo(
+                $"Adjusted to the allowed range ({DemoMaxActiveAccountsMin}–{DemoMaxActiveAccountsMax}).");
+        }
+
+        _actionInProgress = true;
+        try
+        {
+            var dto = new UpsertSystemSettingDto
+            {
+                Value = limit.ToString(CultureInfo.InvariantCulture),
+                Description =
+                    $"Maximum number of enabled, unexpired demo accounts allowed at the same time " +
+                    $"(clamp {DemoMaxActiveAccountsMin}-{DemoMaxActiveAccountsMax})"
+            };
+
+            if (await Api.UpsertSettingAsync(CoreModule, DemoMaxActiveAccountsKey, dto))
+            {
+                Toast.ShowSuccess($"Maximum active demo accounts set to {limit}.");
+                await LoadSettingsAsync();
+            }
+            else
+            {
+                Toast.ShowError("Failed to save the demo accounts limit.");
+            }
+        }
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     private async Task LoadMfaRequiredForAllUsersAsync()
@@ -124,7 +201,7 @@ public partial class Settings : ComponentBase
     {
         try
         {
-            var setting = await Api.GetSettingAsync(PresenceModule, PresenceIdleTimeoutKey);
+            var setting = await Api.GetSettingAsync(CoreModule, PresenceIdleTimeoutKey);
             _presenceIdleMinutes = int.TryParse(setting?.Value, out var value)
                 ? Math.Clamp(value, PresenceIdleMinutesMin, PresenceIdleMinutesMax)
                 : PresenceIdleMinutesDefault;
@@ -148,7 +225,7 @@ public partial class Settings : ComponentBase
                 Description = "Presence idle threshold in minutes — a connected user with no real interaction for this long shows as Away/yellow (clamp 1-60)"
             };
 
-            if (await Api.UpsertSettingAsync(PresenceModule, PresenceIdleTimeoutKey, dto))
+            if (await Api.UpsertSettingAsync(CoreModule, PresenceIdleTimeoutKey, dto))
             {
                 Toast.ShowSuccess($"Online indicators idle threshold set to {minutes} minute(s).");
             }

@@ -664,6 +664,7 @@ When enabled, new self-registered accounts become **trial accounts** with the fo
 | **Email sending**    | Blocked — demo users cannot send emails                     |
 | **Account lifetime** | 5 days from creation                                        |
 | **Auto-deletion**    | Expired accounts are permanently deleted with all data      |
+| **Concurrent limit** | 50 enabled, unexpired demo accounts at once (configurable)  |
 | **UI banner**        | Non-dismissible banner on every page showing days remaining |
 
 **Key behaviors:**
@@ -682,6 +683,24 @@ When enabled, new self-registered accounts become **trial accounts** with the fo
 | 0 days (expired) | Danger (red) — "⚠️ Your demo account has expired"           |
 
 **Mutual exclusion:** Demo Mode cannot be enabled simultaneously with Closed System Mode. Attempting to do so returns a validation error.
+
+**Demo account limit (`DemoMaxActiveAccounts`):**
+
+At most **50** enabled, unexpired demo accounts may exist at the same time. Once every slot is taken, new demo sign-ups (web form and API) are refused with a friendly message that explains demo accounts are deleted 5 days after creation and when the next spot opens up. Expired or disabled demo accounts do not occupy a slot. The limit is editable by an administrator on **Admin → Settings → Demo accounts**.
+
+| Field    | Value                                                  |
+| -------- | ------------------------------------------------------ |
+| Key      | `DemoMaxActiveAccounts`                                |
+| Module   | `dotnetcloud.core`                                     |
+| Default  | `50` (clamped 1–10000)                                 |
+| Effect   | Applies immediately to the next demo registration — no restart needed |
+
+```bash
+curl -X PUT "https://localhost:5443/api/v1/core/admin/settings/dotnetcloud.core/DemoMaxActiveAccounts" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"value": "50", "description": "Maximum active demo accounts"}'
+```
 
 **Setting it via API:**
 

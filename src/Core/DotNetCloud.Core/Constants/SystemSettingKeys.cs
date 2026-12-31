@@ -57,6 +57,35 @@ public static class SystemSettingKeys
     /// </summary>
     public const string DemoModeEnabledDefault = "false";
 
+    /// <summary>
+    /// Setting key for the maximum number of enabled, unexpired demo accounts allowed at the
+    /// same time. When the limit is reached, self-registration of a new demo account is refused
+    /// with a friendly message until one of the existing demo accounts expires.
+    /// </summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>int</c> serialized as a decimal string, clamped 1–10000<br/>
+    /// <b>Default:</b> <c>"50"</c><br/>
+    /// <b>Effect:</b> Editable on the <c>/admin/settings</c> page. Takes effect immediately for
+    /// the next demo registration (no restart needed).
+    /// </remarks>
+    public const string DemoMaxActiveAccounts = "DemoMaxActiveAccounts";
+
+    /// <summary>
+    /// Default value for <see cref="DemoMaxActiveAccounts"/> when the setting is not present.
+    /// </summary>
+    public const string DemoMaxActiveAccountsDefault = "50";
+
+    /// <summary>
+    /// Lowest allowed value for <see cref="DemoMaxActiveAccounts"/> (values below are clamped up).
+    /// </summary>
+    public const int DemoMaxActiveAccountsMin = 1;
+
+    /// <summary>
+    /// Highest allowed value for <see cref="DemoMaxActiveAccounts"/> (values above are clamped down).
+    /// </summary>
+    public const int DemoMaxActiveAccountsMax = 10_000;
+
     // ──────────────────────────────────────────────
     //  Admin MFA Settings
     // ──────────────────────────────────────────────

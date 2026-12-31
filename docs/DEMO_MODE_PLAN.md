@@ -197,6 +197,35 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 
 ---
 
+### Phase 7: Demo Account Capacity Limit (Implemented)
+
+*Prevents abuse by capping how many demo accounts can be active at once.*
+
+#### Step 7.1 — `DemoMaxActiveAccounts` setting
+- New `SystemSettingKeys.DemoMaxActiveAccounts` (default `"50"`, clamped 1–10000), seeded in `DbInitializer`.
+- Editable on `/admin/settings` → **Demo accounts** card (number input, Save).
+
+#### Step 7.2 — Enforce the limit at registration
+- `DemoAccountPolicy` (`src/Core/DotNetCloud.Core.Auth/Services/DemoAccountPolicy.cs`) counts demo accounts that are
+  `IsDemoUser && IsActive && CreatedAt > UtcNow - 5 days`; expired or disabled demo accounts do not occupy a slot.
+- `DemoAccountPolicy.CreateAccountAsync` serializes the capacity check with `UserManager.CreateAsync`, throwing
+  `DemoAccountLimitReachedException` with a friendly message naming the limit and when the next spot opens.
+  The gate is process-local (the core runs as a single supervisor process) and bounded: a registration waits at
+  most 30 s for it before falling back to an unlocked capacity check, so one stuck create cannot block all
+  demo sign-ups. A multi-instance core would need a database-level lock instead.
+- The capacity check runs before the display-name lookup, so a full demo pool is reported as such rather than as
+  a display-name collision.
+- Enforced in both registration paths: `AuthService.RegisterAsync` (API returns `429 DEMO_LIMIT_REACHED`) and
+  `Register.razor.cs` (web form re-reads the settings on submit and shows the message inline).
+
+#### Step 7.3 — Cleanup fix
+- `UserManagementService.DeleteUserAsync` re-reads the tracked user after `IAccountCredentialInvalidator` runs.
+  `CoreDbContext` defaults to `NoTracking`, so deleting the detached instance threw
+  "another instance with the same key value for {'Id'} is already being tracked" — which is why expired demo
+  accounts (and admin deletions) failed.
+
+---
+
 ## Relevant Files
 
 | File | Action |
@@ -208,6 +237,7 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
 | `src/Core/DotNetCloud.Core.Data/Configuration/Identity/ApplicationUserConfiguration.cs` | **Modify** — configure `IsDemoUser` |
 | `src/Core/DotNetCloud.Core.Auth/Services/UserManagementService.cs` | **Modify** — publish `UserDeletedEvent` |
 | `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs` | **Modify** — set `IsDemoUser` on self-registration |
+| `src/Core/DotNetCloud.Core.Auth/Services/DemoAccountPolicy.cs` | **Create** — capacity limit (`DemoMaxActiveAccounts`), `DemoAccountLimitReachedException` |
 | `src/Core/DotNetCloud.Core.Auth/Services/AdminSettingsService.cs` | **Modify** — mutual exclusion validation |
 | `src/Core/DotNetCloud.Core.Server/Program.cs` | **Modify** — register `DemoAccountCleanupService` |
 | `src/Core/DotNetCloud.Core.Server/Services/DemoAccountCleanupService.cs` | **Create** — background cleanup service |

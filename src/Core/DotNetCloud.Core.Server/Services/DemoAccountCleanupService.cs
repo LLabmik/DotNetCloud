@@ -22,7 +22,7 @@ namespace DotNetCloud.Core.Server.Services;
 public sealed class DemoAccountCleanupService : BackgroundService
 {
     private static readonly TimeSpan PollingInterval = TimeSpan.FromHours(1);
-    private static readonly TimeSpan DemoAccountLifetime = TimeSpan.FromDays(5);
+    private static readonly TimeSpan DemoAccountLifetime = DotNetCloud.Core.Auth.Services.DemoAccountPolicy.AccountLifetime;
     private const string ServiceName = "Demo Account Cleanup";
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -100,10 +100,11 @@ public sealed class DemoAccountCleanupService : BackgroundService
 
         var expiryThreshold = DateTime.UtcNow.Subtract(DemoAccountLifetime);
 
-        // Query expired demo users
+        // Query expired demo users (only the id and timestamp — account emails are not needed
+        // here and must never be written to the logs).
         var expiredUsers = await userManager.Users
             .Where(u => u.IsDemoUser && u.CreatedAt < expiryThreshold)
-            .Select(u => new { u.Id, u.Email, u.CreatedAt })
+            .Select(u => new { u.Id, u.CreatedAt })
             .ToListAsync(cancellationToken);
 
         if (expiredUsers.Count == 0)
@@ -130,8 +131,8 @@ public sealed class DemoAccountCleanupService : BackgroundService
             {
                 var daysSinceCreation = (DateTime.UtcNow - user.CreatedAt).TotalDays;
                 _logger.LogInformation(
-                    "Deleting expired demo account {UserId} ({Email}), created {DaysAgo:F1} days ago",
-                    user.Id, user.Email, daysSinceCreation);
+                    "Deleting expired demo account {UserId}, created {DaysAgo:F1} days ago",
+                    user.Id, daysSinceCreation);
 
                 var deleted = await userManagementService.DeleteUserAsync(user.Id);
                 if (deleted)

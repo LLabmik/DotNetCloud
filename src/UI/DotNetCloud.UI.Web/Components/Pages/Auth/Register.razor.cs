@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Security.Claims;
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Entities.Identity;
 using DotNetCloud.Core.DTOs;
@@ -50,11 +51,22 @@ public partial class Register : ComponentBase
     private string? _errorMessage;
     private bool _closedSystemEnabled;
     private bool _demoModeEnabled;
+    private int _demoMaxActiveAccounts = DemoAccountPolicy.DefaultMaxActiveAccounts;
 
     protected override async Task OnInitializedAsync()
     {
         _model ??= new();
+        await LoadRegistrationSettingsAsync();
+    }
 
+    /// <summary>
+    /// Reads the registration flags (closed system, demo mode, demo capacity) from the settings
+    /// service. Called on page load and again on every submit so a change made by an administrator
+    /// while the page was open (for example enabling demo mode or lowering the demo limit) is
+    /// picked up without a reload.
+    /// </summary>
+    private async Task LoadRegistrationSettingsAsync()
+    {
         try
         {
             var closedSetting = await AdminSettingsService.GetSettingAsync(
@@ -64,12 +76,21 @@ public partial class Register : ComponentBase
             var demoSetting = await AdminSettingsService.GetSettingAsync(
                 SystemSettingKeys.CoreModule, SystemSettingKeys.DemoModeEnabled);
             _demoModeEnabled = demoSetting?.Value == "true";
+
+            _demoMaxActiveAccounts = DemoAccountPolicy.DefaultMaxActiveAccounts;
+            if (_demoModeEnabled)
+            {
+                var limitSetting = await AdminSettingsService.GetSettingAsync(
+                    SystemSettingKeys.CoreModule, SystemSettingKeys.DemoMaxActiveAccounts);
+                _demoMaxActiveAccounts = DemoAccountPolicy.ResolveMaxActiveAccounts(limitSetting?.Value);
+            }
         }
         catch
         {
             // If we can't reach the settings service, assume open registration
             _closedSystemEnabled = false;
             _demoModeEnabled = false;
+            _demoMaxActiveAccounts = DemoAccountPolicy.DefaultMaxActiveAccounts;
         }
     }
 
@@ -94,10 +115,28 @@ public partial class Register : ComponentBase
         _submitting = true;
         try
         {
+            // Re-read the flags on submit: an administrator may have enabled demo mode or changed
+            // the demo capacity while this page was open.
+            await LoadRegistrationSettingsAsync();
+
             var isDemoUser = _demoModeEnabled;
             var displayName = string.IsNullOrWhiteSpace(_model.DisplayName)
                 ? _model.Username
                 : _model.DisplayName.Trim();
+
+            // Fail fast with the friendly capacity message before the display-name lookup, so a
+            // full demo pool is reported as such instead of as a display-name collision.
+            if (isDemoUser)
+            {
+                var capacity = await DemoAccountPolicy.CheckCapacityAsync(
+                    UserManager.Users, _demoMaxActiveAccounts, DateTime.UtcNow);
+                if (!capacity.CanCreate)
+                {
+                    _errorMessage = DemoAccountPolicy.BuildLimitReachedMessage(
+                        _demoMaxActiveAccounts, capacity.NextSlotAvailableAtUtc);
+                    return;
+                }
+            }
 
             // Display names are what other users see — they must be unique (case-insensitive).
             var displayNameTaken = await UserManager.Users.AnyAsync(u =>
@@ -120,7 +159,15 @@ public partial class Register : ComponentBase
                 IsDemoUser = isDemoUser
             };
 
-            var result = await UserManager.CreateAsync(user, _model.Password);
+            var result = isDemoUser
+                ? await DemoAccountPolicy.CreateAccountAsync(
+                    UserManager.Users,
+                    UserManager,
+                    user,
+                    _model.Password,
+                    _demoMaxActiveAccounts,
+                    DateTime.UtcNow)
+                : await UserManager.CreateAsync(user, _model.Password);
             if (result.Succeeded)
             {
                 _success = true;
@@ -130,6 +177,10 @@ public partial class Register : ComponentBase
             {
                 _errorMessage = string.Join(" ", result.Errors.Select(e => e.Description));
             }
+        }
+        catch (DemoAccountLimitReachedException ex)
+        {
+            _errorMessage = ex.Message;
         }
         catch
         {

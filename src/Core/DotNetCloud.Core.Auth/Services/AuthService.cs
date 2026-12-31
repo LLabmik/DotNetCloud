@@ -101,6 +101,15 @@ public sealed class AuthService : IAuthService
 
         var isDemoUser = isDemoMode && !isAdmin;
 
+        // Demo slots are limited (admin-configurable, default 50 enabled unexpired accounts).
+        var maxDemoAccounts = DemoAccountPolicy.DefaultMaxActiveAccounts;
+        if (isDemoUser)
+        {
+            var limitSetting = await _adminSettingsService.GetSettingAsync(
+                SystemSettingKeys.CoreModule, SystemSettingKeys.DemoMaxActiveAccounts);
+            maxDemoAccounts = DemoAccountPolicy.ResolveMaxActiveAccounts(limitSetting?.Value);
+        }
+
         var user = new ApplicationUser
         {
             UserName = request.Username,
@@ -120,6 +129,24 @@ public sealed class AuthService : IAuthService
             user.PasswordChangeRequired = request.PasswordChangeRequired;
         }
 
+        // Demo slots are limited (admin-configurable, default 50 enabled unexpired accounts).
+        // Check capacity before the display-name lookup so a full demo pool is reported as such
+        // instead of as a display-name collision. DemoAccountPolicy.CreateAccountAsync re-checks
+        // under its gate when the account is actually created.
+        if (isDemoUser)
+        {
+            var capacity = await DemoAccountPolicy.CheckCapacityAsync(
+                _userManager.Users, maxDemoAccounts, DateTime.UtcNow);
+            if (!capacity.CanCreate)
+            {
+                _logger.LogWarning(
+                    "Registration blocked: demo account limit reached ({Limit} active demo accounts)",
+                    maxDemoAccounts);
+                throw new DemoAccountLimitReachedException(
+                    DemoAccountPolicy.BuildLimitReachedMessage(maxDemoAccounts, capacity.NextSlotAvailableAtUtc));
+            }
+        }
+
         // Display names are the names other users see — they must be unique (case-insensitive).
         var displayNameTaken = _userManager.Users.Any(u =>
             u.Id != user.Id &&
@@ -135,7 +162,32 @@ public sealed class AuthService : IAuthService
                 $"Display name '{user.DisplayName}' is already in use. Please choose a different display name.");
         }
 
-        var result = await _userManager.CreateAsync(user, request.Password);
+        IdentityResult result;
+        if (isDemoUser)
+        {
+            try
+            {
+                result = await DemoAccountPolicy.CreateAccountAsync(
+                    _userManager.Users,
+                    _userManager,
+                    user,
+                    request.Password,
+                    maxDemoAccounts,
+                    DateTime.UtcNow);
+            }
+            catch (DemoAccountLimitReachedException)
+            {
+                _logger.LogWarning(
+                    "Registration blocked: demo account limit reached ({Limit} active demo accounts)",
+                    maxDemoAccounts);
+                throw;
+            }
+        }
+        else
+        {
+            result = await _userManager.CreateAsync(user, request.Password);
+        }
+
         if (!result.Succeeded)
         {
             var errors = string.Join(", ", result.Errors.Select(e => $"{e.Code}: {e.Description}"));
