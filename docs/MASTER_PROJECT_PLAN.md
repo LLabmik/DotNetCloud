@@ -766,7 +766,7 @@ Content Security Policy directive` (logged as `ERR Error downloading album … J
 | Browser Ext — Phase 5                | 6       | 6         | 0           | 0       |
 | Browser Ext — Phase 6                | 3       | 3         | 0           | 0       |
 | Closed System Mode                   | 7       | 7         | 0           | 0       |
-| Demo Mode                            | 7       | 6         | 0           | 1       |
+| Demo Mode                            | 10      | 9         | 0           | 1       |
 | VFS Phase 1 (Server)                 | 2       | 2         | 0           | 0       |
 | VFS Phase 2 (Core)                   | 5       | 5         | 0           | 0       |
 | VFS Phase 3 (Windows)                | 3       | 3         | 0           | 0       |
@@ -6550,6 +6550,53 @@ re-enabling offers a choice between the previous configuration and a fresh one.
 - ☐ Dedicated Demo Mode toggle card — deferred, generic Settings page works
 
 **Notes:** Phase 6 complete. Admin settings enforce mutual exclusion between Demo Mode and Closed System Mode.
+
+### Phase 7: Demo Account Capacity Limit ✅
+
+**Status:** completed
+**Duration:** ~1 hour
+
+#### Step: demo-7.1 — Add `DemoMaxActiveAccounts` setting
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `SystemSettingKeys.DemoMaxActiveAccounts` + default (`50`)
+- ✓ Seeded in `DbInitializer` (`dotnetcloud.core / DemoMaxActiveAccounts`)
+- ✓ Edited on Admin Settings page ("Demo accounts" card, clamp 1–10000)
+
+**File:** `src/Core/DotNetCloud.Core/Constants/SystemSettingKeys.cs`
+**File:** `src/Core/DotNetCloud.Core.Data/Initialization/DbInitializer.cs`
+**File:** `src/UI/DotNetCloud.UI.Web.Client/Pages/Admin/Settings.razor`
+
+#### Step: demo-7.2 — Enforce the limit at registration
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `DemoAccountPolicy` counts enabled, unexpired demo accounts (expired/disabled do not count)
+- ✓ `CreateAccountAsync` checks capacity atomically with account creation (serialized)
+- ✓ `DemoAccountLimitReachedException` with friendly message (limit + next slot time)
+- ✓ Enforced in `AuthService.RegisterAsync` (API) and `Register.razor` (web UI)
+- ✓ API responds `429 DEMO_LIMIT_REACHED`
+
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/DemoAccountPolicy.cs`
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/AuthService.cs`
+**File:** `src/UI/DotNetCloud.UI.Web/Components/Pages/Auth/Register.razor.cs`
+
+#### Step: demo-7.3 — Fix expired demo account cleanup
+
+**Status:** completed
+**Deliverables:**
+
+- ✓ `UserManagementService.DeleteUserAsync` re-reads the tracked instance after credential invalidation
+  (CoreDbContext defaults to NoTracking, so deleting the detached instance threw a tracked-entity conflict)
+- ✓ Regression test against a real Identity stack with a NoTracking context
+
+**File:** `src/Core/DotNetCloud.Core.Auth/Services/UserManagementService.cs`
+**File:** `tests/DotNetCloud.Core.Auth.Tests/Services/DemoAccountPolicyTests.cs`
+
+**Notes:** Phase 7 complete. Demo accounts are now capped (default 50, admin-editable) and expired accounts are actually deleted.
 
 ### Verification Status
 

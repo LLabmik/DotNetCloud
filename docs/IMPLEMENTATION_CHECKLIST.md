@@ -3248,6 +3248,16 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 - ✓ Mutual exclusion validation in `AdminSettingsService.UpsertSettingAsync`
 - ✓ Cannot enable Demo Mode and Closed System simultaneously
 
+### Phase 7: Demo Account Capacity Limit
+
+- ✓ Add `DemoMaxActiveAccounts` system setting (default `50`, seeded in `DbInitializer`)
+- ✓ Enforce the limit in both registration paths via `DemoAccountPolicy` (`AuthService.RegisterAsync` and `Register.razor`)
+- ✓ Friendly limit-reached message (includes when the next spot opens up)
+- ✓ `DemoAccountLimitReachedException` mapped to HTTP 429 `DEMO_LIMIT_REACHED`
+- ✓ Admin Settings page "Demo accounts" card to edit the limit
+- ✓ Expired/disabled demo accounts do not occupy a slot
+- ✓ Fix `DeleteUserAsync` tracked-entity conflict (NoTracking context + credential invalidator)
+
 ### Verification
 
 - ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 10 MB

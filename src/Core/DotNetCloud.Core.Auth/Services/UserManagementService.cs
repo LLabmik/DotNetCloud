@@ -236,7 +236,15 @@ public sealed class UserManagementService : IUserManagementService
         // Revoke first: once the row is gone the tokens would otherwise stay valid until expiry.
         await _credentialInvalidator.InvalidateAsync(userId, "account deleted");
 
-        var result = await _userManager.DeleteAsync(user);
+        // CoreDbContext defaults to NoTracking, so the read above handed back a detached instance.
+        // InvalidateAsync rolls the security stamp through the same scoped UserManager, which leaves
+        // a *tracked* ApplicationUser for this key in its change tracker. Deleting the detached
+        // instance makes EF attach a second copy with the same key and throws
+        // "another instance with the same key value for {'Id'} is already being tracked".
+        // FindByIdAsync returns the tracked instance when one exists, so re-read before deleting.
+        var userToDelete = await _userManager.FindByIdAsync(userId.ToString()) ?? user;
+
+        var result = await _userManager.DeleteAsync(userToDelete);
         if (!result.Succeeded)
         {
             var errors = string.Join(", ", result.Errors.Select(e => $"{e.Code}: {e.Description}"));
@@ -355,7 +363,7 @@ public sealed class UserManagementService : IUserManagementService
             CreatedAt = user.CreatedAt,
             LastLoginAt = user.LastLoginAt,
             IsDemoUser = user.IsDemoUser,
-            DemoExpiresAt = user.IsDemoUser ? user.CreatedAt.AddDays(5) : null,
+            DemoExpiresAt = user.IsDemoUser ? user.CreatedAt.Add(DemoAccountPolicy.AccountLifetime) : null,
             Roles = roles.ToList(),
         };
     }

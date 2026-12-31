@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Auth.Services;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
@@ -61,6 +62,11 @@ public class AuthController : ApiControllerBase
         catch (Errors.ValidationException ex)
         {
             return BadRequest(new { success = false, error = new { code = "VALIDATION_ERROR", message = ex.Message } });
+        }
+        catch (DemoAccountLimitReachedException ex)
+        {
+            _logger.LogWarning("Registration blocked: all demo account slots are in use");
+            return StatusCode(429, new { success = false, error = new { code = "DEMO_LIMIT_REACHED", message = ex.Message } });
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("Self-registration is disabled"))
         {

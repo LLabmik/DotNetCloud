@@ -467,6 +467,15 @@ public class DbInitializer
             },
             new SystemSetting
             {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoMaxActiveAccounts,
+                Value = SystemSettingKeys.DemoMaxActiveAccountsDefault,
+                Description =
+                    $"Maximum number of enabled, unexpired demo accounts allowed at the same time " +
+                    $"(clamp {SystemSettingKeys.DemoMaxActiveAccountsMin}-{SystemSettingKeys.DemoMaxActiveAccountsMax})"
+            },
+            new SystemSetting
+            {
                 Module = "dotnetcloud.core",
                 Key = "MaxLoginAttempts",
                 Value = "5",
