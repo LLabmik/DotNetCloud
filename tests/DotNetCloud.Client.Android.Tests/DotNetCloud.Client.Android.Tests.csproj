@@ -117,6 +117,13 @@
     <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Services\CollaboraEditability.cs" Link="AndroidApp\Services\CollaboraEditability.cs" />
     <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\ViewModels\DocumentEditorViewModel.cs" Link="AndroidApp\ViewModels\DocumentEditorViewModel.cs" />
 
+    <!-- Built-in plain-text editor (the lightweight alternative to Collabora when it is not installed) -->
+    <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Services\TextFileEditability.cs" Link="AndroidApp\Services\TextFileEditability.cs" />
+    <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Services\TextEditHistory.cs" Link="AndroidApp\Services\TextEditHistory.cs" />
+    <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Services\TextEditorLimits.cs" Link="AndroidApp\Services\TextEditorLimits.cs" />
+    <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Services\TextFileTooLargeException.cs" Link="AndroidApp\Services\TextFileTooLargeException.cs" />
+    <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\ViewModels\TextEditorViewModel.cs" Link="AndroidApp\ViewModels\TextEditorViewModel.cs" />
+
     <!-- Messages -->
     <Compile Include="..\..\src\Clients\DotNetCloud.Client.Android\Messages\NoteSavedMessage.cs" Link="AndroidApp\Messages\NoteSavedMessage.cs" />
 

@@ -130,6 +130,9 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     private bool _showShareDialog;
     private bool _showPreview;
     private bool _showDocumentEditor;
+    private bool _showTextFileEditor;
+    private FileNodeViewModel? _textFileEditorNode;
+    private bool _contextMenuNodeCanEdit;
     private bool _showCreateDocument;
     private bool _showBulkTagAdd;
     private bool _showSingleTagDialog;
@@ -183,6 +186,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     ];
     private FileNodeViewModel? _shareTargetNode;
     private FileNodeViewModel? _previewNode;
+    private bool _previewStartEditing;
     private FileNodeViewModel? _editorNode;
     private bool _previewFromGallery;
     private bool _gallerySlideshow;
@@ -535,6 +539,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected bool IsShowShareDialog => _showShareDialog;
     protected bool IsShowPreview => _showPreview;
     protected bool IsShowDocumentEditor => _showDocumentEditor;
+    protected bool IsShowTextFileEditor => _showTextFileEditor;
     protected bool IsShowCreateDocument => _showCreateDocument;
     protected bool IsCollaboraAvailable => _isCollaboraAvailable;
     protected bool IsCurrentFolderReadOnly => _currentFolderIsReadOnly;
@@ -565,6 +570,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected bool IsGallerySlideshow => _gallerySlideshow;
 
     protected FileNodeViewModel? EditorNode => _editorNode;
+    protected FileNodeViewModel? TextFileEditorNode => _textFileEditorNode;
     protected int CurrentPage => _currentPage;
     protected int PageSize => _pageSize;
     protected int TotalCount => _totalCount;
@@ -872,6 +878,14 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             Logger.LogInformation("Showing audio native preview for {FileId}", node.Id);
             ShowPreview(node);
         }
+        else if (TextFileTypes.IsDefaultTextEditorFile(node))
+        {
+            // Text files open in the built-in plain-text editor by default — including .txt files
+            // when Collabora is installed. Markdown keeps its rendered preview on double-click and
+            // is reachable in the text editor from the context menu's Edit action.
+            Logger.LogInformation("Showing text editor for {FileId}", node.Id);
+            ShowTextFileEditor(node);
+        }
         else if (CanOpenInNativePreview(node))
         {
             Logger.LogInformation("Showing native preview for {FileId}", node.Id);
@@ -1025,6 +1039,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             {
                 ShowDocumentEditor(viewModel);
             }
+            else if (CanOpenInTextEditor(viewModel))
+            {
+                ShowTextFileEditor(viewModel);
+            }
             else if (CanOpenInNativePreview(viewModel))
             {
                 ShowPreview(viewModel);
@@ -1064,6 +1082,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             if (CanOpenInDocumentEditor(created.Name))
             {
                 ShowDocumentEditor(viewModel);
+            }
+            else if (CanOpenInTextEditor(viewModel))
+            {
+                ShowTextFileEditor(viewModel);
             }
             else if (CanOpenInNativePreview(viewModel))
             {
@@ -1164,6 +1186,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             _contextMenuNodeType = node?.NodeType ?? nodeType;
             _contextMenuNodeIsReadOnly = node?.IsReadOnly == true;
             _contextMenuNodeIsDefaultContent = node?.IsDefaultContent == true;
+            _contextMenuNodeCanEdit = node is not null && (CanOpenInTextEditor(node) || CanOpenInMarkdownEditor(node));
             _contextMenuX = x;
             _contextMenuY = y;
             _showContextMenu = true;
@@ -1185,6 +1208,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         _showContextMenu = false;
         _contextMenuNodeIsReadOnly = false;
         _contextMenuNodeIsDefaultContent = false;
+        _contextMenuNodeCanEdit = false;
     }
 
     /// <summary>Returns the node IDs a context-menu action should target.</summary>
@@ -1205,6 +1229,23 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             OpenFolder(node);
         else
             await OpenNodeAsync(node);
+    }
+
+    /// <summary>
+    /// Context menu: edit the file. Markdown opens in the markdown editor (the preview modal in
+    /// edit mode); other text files open in the built-in plain-text editor.
+    /// </summary>
+    protected void HandleContextEdit(Guid nodeId)
+    {
+        _showContextMenu = false;
+        var node = _nodes.FirstOrDefault(n => n.Id == nodeId);
+        if (node is null)
+            return;
+
+        if (CanOpenInMarkdownEditor(node))
+            ShowPreview(node, startEditing: true);
+        else if (CanOpenInTextEditor(node))
+            ShowTextFileEditor(node);
     }
 
     /// <summary>Context menu: Show the rename modal for the target item.</summary>
@@ -2322,10 +2363,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         };
     }
 
-    protected void ShowPreview(FileNodeViewModel node)
+    protected void ShowPreview(FileNodeViewModel node, bool startEditing = false)
     {
         _previewFromGallery = false;
         _previewNode = node;
+        _previewStartEditing = startEditing;
         _showPreview = true;
     }
 
@@ -2333,6 +2375,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected void OpenGalleryImage(FileNodeViewModel node)
     {
         _previewFromGallery = true;
+        _previewStartEditing = false;
         _previewNode = node;
         _showPreview = true;
     }
@@ -2341,6 +2384,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     {
         _showPreview = false;
         _previewFromGallery = false;
+        _previewStartEditing = false;
     }
 
     /// <summary>Toggles slideshow auto-advance for images opened from the gallery view.</summary>
@@ -2431,6 +2475,46 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
 
     protected bool CanOpenInDocumentEditor(FileNodeViewModel node) =>
         node.NodeType == "File" && !node.IsReadOnly && CanOpenInDocumentEditor(node.Name);
+
+    /// <summary>
+    /// True when the node can be opened in the built-in plain-text editor: a writable, non-Markdown
+    /// text file. Binary files are never offered to the text editor, even when Collabora is not
+    /// installed.
+    /// </summary>
+    protected bool CanOpenInTextEditor(FileNodeViewModel node) => TextFileTypes.IsEditableTextFile(node);
+
+    /// <summary>True when the node is a writable Markdown file (the markdown editor's domain).</summary>
+    protected bool CanOpenInMarkdownEditor(FileNodeViewModel node) =>
+        node.NodeType == "File"
+        && !node.IsReadOnly
+        && TextFileTypes.IsMarkdown(node.Name, node.MimeType);
+
+    /// <summary>Opens the full-screen plain-text editor modal for the node.</summary>
+    protected void ShowTextFileEditor(FileNodeViewModel node)
+    {
+        _textFileEditorNode = node;
+        _showTextFileEditor = true;
+    }
+
+    /// <summary>Hands a text file from the preview modal to the dedicated text editor.</summary>
+    protected void HandlePreviewEditInTextFile(FileNodeViewModel node)
+    {
+        HidePreview();
+        ShowTextFileEditor(node);
+    }
+
+    /// <summary>Closes the plain-text editor modal.</summary>
+    protected void HideTextFileEditor()
+    {
+        _showTextFileEditor = false;
+        _textFileEditorNode = null;
+    }
+
+    /// <summary>Refreshes the listing after the plain-text editor saved a new file version.</summary>
+    protected async Task HandleTextFileSaved(Guid nodeId)
+    {
+        await LoadCurrentFolderAsync();
+    }
 
     private bool CanOpenInDocumentEditor(string fileName)
     {
@@ -2678,6 +2762,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
                 _breadcrumbs.Clear();
                 _breadcrumbs.Add(new BreadcrumbItem(node.Id, node.Name));
                 NavigateToFolder(node.Id);
+            }
+            else if (TextFileTypes.IsDefaultTextEditorFile(node))
+            {
+                Logger.LogInformation("[SharedOpen] Opening in text editor");
+                ShowTextFileEditor(node);
             }
             else if (CanOpenInNativePreview(node))
             {

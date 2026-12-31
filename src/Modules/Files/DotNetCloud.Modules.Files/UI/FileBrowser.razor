@@ -499,7 +499,8 @@ else
 
                                         <FileContextMenu IsVisible="_showContextMenu" X="_contextMenuX" Y="_contextMenuY"
                                                          NodeId="_contextMenuNodeId" NodeType="_contextMenuNodeType" IsReadOnly="_contextMenuNodeIsReadOnly"
-                                                         OnOpen="HandleContextOpen" OnRename="HandleContextRename" OnMove="HandleContextMove"
+                                                         CanEdit="_contextMenuNodeCanEdit"
+                                                         OnOpen="HandleContextOpen" OnEdit="HandleContextEdit" OnRename="HandleContextRename" OnMove="HandleContextMove"
                                                          OnCopy="HandleContextCopy" OnShare="HandleContextShare" OnDownload="HandleContextDownload"
                                                          OnVersionHistory="HandleContextVersionHistory" OnComments="HandleContextComments"
                                                          OnDelete="HandleContextDelete" OnTag="HandleContextTag" OnDismiss="DismissContextMenu" />
@@ -619,9 +620,11 @@ else
                                         {
                                             <FilePreview Node="@PreviewNode" AllNodes="PreviewAllNodes" ApiBaseUrl="@ApiBaseUrl"
                                                          ShowCommentsButton="@(!PreviewNode.IsReadOnly)" ShowShareButton="@(!PreviewNode.IsVirtual)"
-                                                         StartSlideshow="@IsGallerySlideshow" ShowDeleteButton="true" ModalOpen="@_showDeleteConfirm"
+                                                         StartSlideshow="@IsGallerySlideshow" StartEditing="@_previewStartEditing"
+                                                         ShowDeleteButton="true" ModalOpen="@_showDeleteConfirm"
                                                          OnClose="HidePreview" OnShare="HandlePreviewShare" OnDownload="HandlePreviewDownload"
-                                                         OnComments="HandlePreviewComments" OnDelete="HandlePreviewDelete" />
+                                                         OnComments="HandlePreviewComments" OnDelete="HandlePreviewDelete"
+                                                         OnEditTextFile="HandlePreviewEditInTextFile" />
                                         }
 
                                         @if (IsShowDocumentEditor && EditorNode is not null)
@@ -629,6 +632,14 @@ else
                                             <div class="document-editor-overlay">
                                                 <DocumentEditor FileId="@EditorNode.Id" FileName="@EditorNode.Name" ApiBaseUrl="@ApiBaseUrl"
                                                                 OnClose="HideDocumentEditor" OnDownload="HandleEditorDownload" />
+                                            </div>
+                                        }
+
+                                        @if (IsShowTextFileEditor && TextFileEditorNode is not null)
+                                        {
+                                            <div class="document-editor-overlay">
+                                                <TextFileEditor Node="TextFileEditorNode" ApiBaseUrl="@ApiBaseUrl"
+                                                                OnClose="HideTextFileEditor" OnSaved="HandleTextFileSaved" />
                                             </div>
                                         }
 

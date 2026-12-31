@@ -1,8 +1,10 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DotNetCloud.Client.Android.Services;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Client.Android.Files;
@@ -243,6 +245,54 @@ internal sealed class HttpFileRestClient : IFileRestClient
             HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+    }
+
+    // ── Text content ─────────────────────────────────────────────────
+
+    /// <inheritdoc />
+    public async Task<string> GetTextContentAsync(
+        string serverBaseUrl, string accessToken,
+        Guid nodeId, CancellationToken ct = default)
+    {
+        SetAuth(accessToken);
+        using var response = await _http.GetAsync(
+            $"{Url(serverBaseUrl)}/api/v1/files/{nodeId}/content",
+            HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        // Refuse an oversized file before buffering it: the editor holds the whole text in memory
+        // and in a single Editor control.
+        if (response.Content.Headers.ContentLength is { } declaredSize
+            && TextEditorLimits.IsTooLargeToOpen(declaredSize))
+        {
+            throw new TextFileTooLargeException(declaredSize, TextEditorLimits.MaxEditableBytes);
+        }
+
+        var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        if (TextEditorLimits.IsTooLargeToOpen(bytes.Length))
+        {
+            throw new TextFileTooLargeException(bytes.Length, TextEditorLimits.MaxEditableBytes);
+        }
+
+        // Strip a UTF-8 BOM, matching HttpClient's ReadAsStringAsync.
+        var span = bytes.AsSpan();
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            span = span[3..];
+
+        return Encoding.UTF8.GetString(span);
+    }
+
+    /// <inheritdoc />
+    public async Task SaveTextContentAsync(
+        string serverBaseUrl, string accessToken,
+        Guid nodeId, string content,
+        CancellationToken ct = default)
+    {
+        SetAuth(accessToken);
+        using var body = new StringContent(content ?? string.Empty, Encoding.UTF8, "text/plain");
+        using var response = await _http.PutAsync(
+            $"{Url(serverBaseUrl)}/api/v1/files/{nodeId}/content", body, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
     }
 
     // ── Quota ────────────────────────────────────────────────────────

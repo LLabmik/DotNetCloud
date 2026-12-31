@@ -1,0 +1,101 @@
+@namespace DotNetCloud.UI.Shared.Components.Editors
+@using DotNetCloud.UI.Shared.Components.DataDisplay
+@inject IJSRuntime JS
+
+@*
+    Text editor component — a plain-text, monospaced editor with a line-number gutter and
+    text-only editing helpers (undo/redo, find, indent/outdent, word wrap). Unlike MarkdownEditor
+    it has no formatting toolbar and no rendered preview: it edits the raw text.
+    Code-behind: TextEditor.razor.cs
+*@
+
+<div class="text-editor @(FillHeight ? "fill-height" : "") @(WrapLines ? "wrap-lines" : "")">
+    <div class="text-editor-toolbar" role="toolbar" aria-label="Text editing tools">
+        <div class="toolbar-group">
+            <button type="button" class="toolbar-btn" title="Undo (Ctrl+Z)" aria-label="Undo"
+                    disabled="@(!CanUndo)" @onclick="UndoAsync">
+                <MaterialIcon Icon="undo" CssClass="toolbar-icon" />
+            </button>
+            <button type="button" class="toolbar-btn" title="Redo (Ctrl+Y)" aria-label="Redo"
+                    disabled="@(!CanRedo)" @onclick="RedoAsync">
+                <MaterialIcon Icon="redo" CssClass="toolbar-icon" />
+            </button>
+        </div>
+        <div class="toolbar-separator"></div>
+        <div class="toolbar-group">
+            <button type="button" class="toolbar-btn" title="Outdent (Shift+Tab)" aria-label="Outdent"
+                    disabled="@ReadOnly" @onclick="OutdentAsync">
+                <MaterialIcon Icon="format_indent_decrease" CssClass="toolbar-icon" />
+            </button>
+            <button type="button" class="toolbar-btn" title="Indent (Tab)" aria-label="Indent"
+                    disabled="@ReadOnly" @onclick="IndentAsync">
+                <MaterialIcon Icon="format_indent_increase" CssClass="toolbar-icon" />
+            </button>
+        </div>
+        <div class="toolbar-separator"></div>
+        <div class="toolbar-group">
+            <button type="button" class="toolbar-btn @(_findOpen ? "active" : "")" title="Find (Ctrl+F)"
+                    aria-label="Find" @onclick="OpenFindAsync">
+                <MaterialIcon Icon="search" CssClass="toolbar-icon" /> Find
+            </button>
+        </div>
+        <div class="toolbar-separator"></div>
+        <div class="toolbar-group toolbar-group-right">
+            <button type="button" class="toolbar-btn @(WrapLines ? "active" : "")" title="Toggle word wrap"
+                    aria-pressed="@(WrapLines ? "true" : "false")" @onclick="ToggleWrapLines">
+                <MaterialIcon Icon="wrap_text" CssClass="toolbar-icon" /> Wrap
+            </button>
+        </div>
+    </div>
+
+    @if (_findOpen)
+    {
+        <div class="text-editor-find" role="search">
+            <MaterialIcon Icon="search" CssClass="find-icon" />
+            <input @ref="_findInputRef" type="text" class="text-editor-find-input" placeholder="Find in file…"
+                   aria-label="Find in file" @bind="_findQuery" @bind:event="oninput"
+                   @bind:after="FindNextAsync" @onkeydown="HandleFindKeyDown" />
+            <button type="button" class="toolbar-btn" title="Previous match (Shift+Enter)"
+                    aria-label="Previous match" @onclick="FindPreviousAsync">
+                <MaterialIcon Icon="keyboard_arrow_up" CssClass="toolbar-icon" />
+            </button>
+            <button type="button" class="toolbar-btn" title="Next match (Enter)" aria-label="Next match"
+                    @onclick="FindNextAsync">
+                <MaterialIcon Icon="keyboard_arrow_down" CssClass="toolbar-icon" />
+            </button>
+            <button type="button" class="toolbar-btn @(_findCaseSensitive ? "active" : "")" title="Match case"
+                    aria-pressed="@(_findCaseSensitive ? "true" : "false")" @onclick="ToggleFindCaseSensitiveAsync">
+                Aa
+            </button>
+            <span class="text-editor-find-status" aria-live="polite">@_findStatus</span>
+            <button type="button" class="toolbar-btn" title="Close find (Esc)" aria-label="Close find"
+                    @onclick="CloseFind">
+                <MaterialIcon Icon="close" CssClass="toolbar-icon" />
+            </button>
+        </div>
+    }
+
+    <div class="text-editor-body">
+        <div class="text-editor-gutter" @ref="_gutterRef" aria-hidden="true">
+            @for (var line = 1; line <= LineCount; line++)
+            {
+                <div class="text-editor-line-number">@line</div>
+            }
+        </div>
+        <textarea @ref="_textareaRef" class="text-editor-textarea @(ReadOnly ? "is-readonly" : "")"
+                  rows="@Rows"
+                  wrap="@(WrapLines ? "soft" : "off")"
+                  spellcheck="@(SpellCheck ? "true" : "false")"
+                  placeholder="@Placeholder"
+                  aria-label="@(AriaLabel ?? "Text editor")"
+                  readonly="@ReadOnly"
+                  @bind="Content"
+                  @bind:event="oninput"
+                  @bind:after="OnContentChangedAsync"></textarea>
+    </div>
+
+    <div class="text-editor-status">
+        <span>@LineCount @(LineCount == 1 ? "line" : "lines")</span>
+        <span>@CharacterCount @(CharacterCount == 1 ? "character" : "characters")</span>
+    </div>
+</div>

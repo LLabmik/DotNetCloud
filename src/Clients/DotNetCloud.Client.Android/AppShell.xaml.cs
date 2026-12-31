@@ -29,6 +29,7 @@ public partial class AppShell : Shell
         Routing.RegisterRoute("ImageViewer", typeof(ImageViewerPage));
         Routing.RegisterRoute("ChatImageViewer", typeof(Views.ChatImageViewerPage));
         Routing.RegisterRoute("DocumentEditor", typeof(DocumentEditorPage));
+        Routing.RegisterRoute("TextEditor", typeof(TextEditorPage));
         Routing.RegisterRoute("NoteEdit", typeof(NoteEditPage));
         Routing.RegisterRoute("DmUserPicker", typeof(DmUserPickerPage));
 

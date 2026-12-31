@@ -29,6 +29,14 @@
             </button>
         }
 
+        @if (NodeType != "Folder" && !IsReadOnly && CanEdit)
+        {
+            <button class="context-menu-item" role="menuitem" @onclick="HandleEdit">
+                <MaterialIcon Icon="edit" Size="MaterialIconSize.Sm" CssClass="context-menu-icon" />
+                <span>Edit</span>
+            </button>
+        }
+
         @if (!IsReadOnly)
         {
             <div class="context-menu-separator" role="separator"></div>

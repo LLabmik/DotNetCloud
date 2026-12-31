@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage
+    x:Class="DotNetCloud.Client.Android.Views.TextEditorPage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    Shell.NavBarIsVisible="False"
+    Shell.FlyoutBehavior="Disabled"
+    BackgroundColor="#0F172A">
+
+    <Grid RowDefinitions="Auto,Auto,*">
+
+        <!-- Header: close + file name + save/status -->
+        <Border
+            Grid.Row="0"
+            BackgroundColor="#1E293B"
+            StrokeThickness="0"
+            Padding="8,8">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <ImageButton
+                    Grid.Column="0"
+                    BackgroundColor="Transparent"
+                    Clicked="OnCloseClicked"
+                    HeightRequest="40"
+                    WidthRequest="40">
+                    <ImageButton.Source>
+                        <FontImageSource
+                            FontFamily="OpenSansRegular"
+                            Glyph="←"
+                            Size="22"
+                            Color="#F1F5F9"/>
+                    </ImageButton.Source>
+                </ImageButton>
+
+                <Label
+                    Grid.Column="1"
+                    Text="{Binding FileName}"
+                    TextColor="#F1F5F9"
+                    FontSize="15"
+                    VerticalOptions="Center"
+                    LineBreakMode="TailTruncation"
+                    MaxLines="1"
+                    Margin="8,0"/>
+
+                <Button
+                    Grid.Column="2"
+                    Text="Save"
+                    Command="{Binding SaveCommand}"
+                    IsEnabled="{Binding CanSave}"
+                    BackgroundColor="#7C3AED"
+                    TextColor="#F1F5F9"
+                    FontSize="13"
+                    Padding="14,6"
+                    HeightRequest="36"
+                    VerticalOptions="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- Toolbar: undo / redo + status -->
+        <Border
+            Grid.Row="1"
+            BackgroundColor="#172033"
+            StrokeThickness="0"
+            Padding="8,4">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+                <Button
+                    Grid.Column="0"
+                    Text="↶ Undo"
+                    Command="{Binding UndoCommand}"
+                    IsEnabled="{Binding CanUndo}"
+                    BackgroundColor="Transparent"
+                    TextColor="#CBD5E1"
+                    FontSize="13"
+                    Padding="8,4"
+                    HeightRequest="32"/>
+                <Button
+                    Grid.Column="1"
+                    Text="↷ Redo"
+                    Command="{Binding RedoCommand}"
+                    IsEnabled="{Binding CanRedo}"
+                    BackgroundColor="Transparent"
+                    TextColor="#CBD5E1"
+                    FontSize="13"
+                    Padding="8,4"
+                    HeightRequest="32"/>
+                <Label
+                    Grid.Column="3"
+                    Text="{Binding StatusMessage}"
+                    TextColor="#94A3B8"
+                    FontSize="12"
+                    VerticalOptions="Center"
+                    Margin="8,0"/>
+            </Grid>
+        </Border>
+
+        <!-- Plain-text editor: monospaced font with a dotted zero (0 vs O distinguishable) -->
+        <Editor
+            Grid.Row="2"
+            Text="{Binding Content}"
+            FontFamily="JetBrainsMono"
+            FontSize="14"
+            TextColor="#F1F5F9"
+            BackgroundColor="#0F172A"
+            PlaceholderColor="#64748B"
+            AutoSize="Disabled"
+            HorizontalOptions="Fill"
+            VerticalOptions="Fill"/>
+
+        <!-- Loading overlay -->
+        <Grid
+            Grid.Row="2"
+            BackgroundColor="#0F172A"
+            IsVisible="{Binding IsLoading}">
+            <VerticalStackLayout
+                HorizontalOptions="Center"
+                VerticalOptions="Center"
+                Spacing="14">
+                <ActivityIndicator
+                    IsRunning="True"
+                    Color="#7C3AED"
+                    HeightRequest="40"
+                    WidthRequest="40"/>
+                <Label
+                    Text="Opening…"
+                    TextColor="#94A3B8"
+                    FontSize="13"
+                    HorizontalOptions="Center"/>
+            </VerticalStackLayout>
+        </Grid>
+
+        <!-- Error overlay -->
+        <Grid
+            Grid.Row="2"
+            BackgroundColor="#0F172A"
+            IsVisible="{Binding ShowError}">
+            <VerticalStackLayout
+                HorizontalOptions="Center"
+                VerticalOptions="Center"
+                Padding="32"
+                Spacing="14">
+                <Label
+                    FontSize="32"
+                    HorizontalOptions="Center"
+                    Text="⚠️"/>
+                <Label
+                    Text="{Binding ErrorMessage}"
+                    TextColor="#FCA5A5"
+                    FontSize="14"
+                    HorizontalTextAlignment="Center"
+                    HorizontalOptions="Center"/>
+                <Button
+                    Text="Retry"
+                    Command="{Binding InitializeCommand}"
+                    BackgroundColor="#7C3AED"
+                    TextColor="#F1F5F9"
+                    HorizontalOptions="Center"/>
+            </VerticalStackLayout>
+        </Grid>
+
+    </Grid>
+
+</ContentPage>

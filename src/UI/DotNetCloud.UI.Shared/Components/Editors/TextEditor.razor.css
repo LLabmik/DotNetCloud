@@ -1,0 +1,250 @@
+/* ────────────────────────────────────────────────────────────
+   TextEditor — plain-text monospaced editor with line numbers
+   and text-only editing helpers. Uses app-level CSS custom
+   properties for theme support.
+   ──────────────────────────────────────────────────────────── */
+
+.text-editor {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 8px;
+  overflow: clip;
+  background: var(--color-surface, #fff);
+  min-height: 300px;
+}
+
+/* ── Toolbar ─────────────────────────────────────────────── */
+
+.text-editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border, #e2e8f0);
+  background: var(--color-bg, #f5f7fa);
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.text-editor-toolbar .toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.text-editor-toolbar .toolbar-group-right {
+  margin-left: auto;
+}
+
+.text-editor-toolbar .toolbar-separator {
+  width: 1px;
+  height: 20px;
+  background: var(--color-border, #e2e8f0);
+  margin: 0 6px;
+}
+
+.text-editor-toolbar .toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 30px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text, #1e293b);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+  white-space: nowrap;
+  gap: 4px;
+}
+
+.text-editor-toolbar .toolbar-btn:hover:not(:disabled) {
+  background: var(--color-border, #e2e8f0);
+}
+
+.text-editor-toolbar .toolbar-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.text-editor-toolbar .toolbar-btn.active {
+  background: var(--color-primary, #3b82f6);
+  color: #fff;
+  font-weight: 600;
+}
+
+.toolbar-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* ── Find bar ────────────────────────────────────────────── */
+
+.text-editor-find {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border, #e2e8f0);
+  background: var(--color-surface, #fff);
+  flex-wrap: wrap;
+}
+
+.text-editor-find .find-icon {
+  font-size: 18px;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.text-editor-find .text-editor-find-input {
+  flex: 1 1 160px;
+  min-width: 120px;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 6px;
+  background: var(--color-bg, #f8fafc);
+  color: var(--color-text, #1e293b);
+  font-size: 13px;
+  outline: none;
+}
+
+.text-editor-find .text-editor-find-input:focus {
+  border-color: var(--color-primary, #3b82f6);
+}
+
+.text-editor-find .text-editor-find-status {
+  font-size: 12px;
+  color: var(--color-text-secondary, #64748b);
+  min-width: 56px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ── Editor body: line-number gutter + textarea ──────────── */
+
+/*
+ * The gutter and the textarea must share the exact same font metrics so line numbers line up
+ * with the lines they number: same family, size, line-height and top padding, and no wrapping
+ * in the gutter (line numbers are single-line, one per text line).
+ *
+ * Font: JetBrains Mono is bundled by DotNetCloud.UI.Shared (shared-components.css @font-face).
+ * It draws a dotted zero and a distinctive uppercase O, so "0" and "O" can never be confused —
+ * each fallback in the stack has the same property (slashed or dotted zero). The OpenType
+ * "zero" feature is switched on for fonts that support the feature but default to a plain zero,
+ * and ligatures are off so code never renders as glyph substitutions.
+ */
+.text-editor-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-surface, #fff);
+}
+
+.text-editor-gutter,
+.text-editor-textarea {
+  font-family:
+    "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Fira Code",
+    "Source Code Pro", Consolas, "DejaVu Sans Mono", "Liberation Mono",
+    monospace;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  letter-spacing: normal;
+  font-variant-ligatures: none;
+  font-feature-settings: "zero" 1;
+  tab-size: 4;
+  -moz-tab-size: 4;
+}
+
+.text-editor-gutter {
+  flex: 0 0 auto;
+  min-width: 3ch;
+  padding: 16px 8px 16px 12px;
+  overflow: hidden;
+  text-align: right;
+  color: var(--color-text-secondary, #64748b);
+  background: var(--color-bg-subtle, #f8fafc);
+  border-right: 1px solid var(--color-border, #e2e8f0);
+  user-select: none;
+  white-space: pre;
+}
+
+.text-editor-gutter .text-editor-line-number {
+  height: 1.6em;
+  line-height: 1.6;
+}
+
+.text-editor-textarea {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 16px;
+  border: none;
+  outline: none;
+  resize: none;
+  color: var(--color-text, #1e293b);
+  background: transparent;
+  white-space: pre;
+  overflow: auto;
+}
+
+.text-editor-textarea::placeholder {
+  color: var(--color-text-secondary, #64748b);
+}
+
+.text-editor-textarea.is-readonly {
+  color: var(--color-text-secondary, #64748b);
+}
+
+/* Word wrap: let long lines wrap instead of scrolling horizontally. */
+.text-editor.wrap-lines .text-editor-textarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── Status bar ──────────────────────────────────────────── */
+
+.text-editor-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  padding: 4px 16px 8px;
+  border-top: 1px solid var(--color-border, #e2e8f0);
+  font-size: 11px;
+  color: var(--color-text-secondary, #64748b);
+  user-select: none;
+}
+
+/* ── Fill-height mode ────────────────────────────────────── */
+/* The editor takes the height its parent hands it and scrolls internally, so a modal/page
+   fits the screen instead of growing past it. */
+
+.text-editor.fill-height {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 220px;
+}
+
+.text-editor.fill-height .text-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.text-editor.fill-height .text-editor-textarea {
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.text-editor.fill-height .text-editor-gutter {
+  height: 100%;
+}

@@ -31,6 +31,8 @@ internal static class ApiExceptionHelper
         HttpRequestException =>
             "A connection error occurred. The server may be temporarily unavailable.",
 
+        TextFileTooLargeException => TextEditorLimits.TooLargeMessage,
+
         InvalidOperationException ioe when ioe.Message.Contains("No active server", StringComparison.OrdinalIgnoreCase) =>
             "Not connected to a server. Please log in first.",
 
