@@ -43,6 +43,12 @@ public partial class FilePreview : ComponentBase, IAsyncDisposable
     /// <summary>When true, the preview starts in slideshow mode and auto-advances through images.</summary>
     [Parameter] public bool StartSlideshow { get; set; }
 
+    /// <summary>
+    /// When true, a Markdown file opens directly in the markdown editor's edit view (used by the
+    /// file list's Edit action on .md files).
+    /// </summary>
+    [Parameter] public bool StartEditing { get; set; }
+
     /// <summary>Initial seconds between slideshow advances (clamped to 2–60 seconds).</summary>
     [Parameter] public int SlideshowIntervalSeconds { get; set; } = 5;
 
@@ -69,6 +75,16 @@ public partial class FilePreview : ComponentBase, IAsyncDisposable
 
     /// <summary>Invoked when the user clicks the Comments button.</summary>
     [Parameter] public EventCallback<FileNodeViewModel> OnComments { get; set; }
+
+    /// <summary>
+    /// Invoked when the user clicks Edit on a plain-text or code file. When supplied, the host
+    /// opens the file in its dedicated text editor (the built-in plain-text editor) instead of the
+    /// inline textarea — so <c>.txt</c> files edit in the text editor by default.
+    /// </summary>
+    [Parameter] public EventCallback<FileNodeViewModel> OnEditTextFile { get; set; }
+
+    /// <summary>True when Edit should hand the file to the host's dedicated text editor.</summary>
+    protected bool UseDedicatedTextEditor => OnEditTextFile.HasDelegate;
 
     private ElementReference _overlayRef;
     private ElementReference _codeRef;
@@ -179,6 +195,13 @@ public partial class FilePreview : ComponentBase, IAsyncDisposable
         try
         {
             _textContent = await Js.InvokeAsync<string>("dotnetcloudFilePreview.fetchTextContent", GetContentUrl());
+
+            // The file list's Edit action on a .md file opens the markdown editor's edit view.
+            if (StartEditing && IsMarkdown)
+            {
+                _isEditingText = true;
+                _editableText = _textContent;
+            }
         }
         catch
         {
@@ -198,6 +221,24 @@ public partial class FilePreview : ComponentBase, IAsyncDisposable
         _isEditingText = !_isEditingText;
         if (_isEditingText)
             _editableText = _textContent;
+    }
+
+    /// <summary>
+    /// Handles the Edit button on a plain-text/code file: opens the host's dedicated text editor
+    /// when it is wired up, otherwise falls back to the inline textarea.
+    /// </summary>
+    protected async Task HandleEditTextClickAsync()
+    {
+        if (DisplayNode is null)
+            return;
+
+        if (OnEditTextFile.HasDelegate)
+        {
+            await OnEditTextFile.InvokeAsync(DisplayNode);
+            return;
+        }
+
+        ToggleTextEdit();
     }
 
     /// <summary>Saves the edited text content back to the server via PUT.</summary>

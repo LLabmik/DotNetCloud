@@ -3,8 +3,42 @@
 > **Document Version:** 1.0  
 > **Purpose:** Comprehensive task breakdown for implementing the DotNetCloud architecture  
 > **Scope:** All phases from Foundation (Phase 0) through Auto-Updates (Phase 11)  
-> **Last Updated:** 2026-12-26
+> **Last Updated:** 2026-12-30
 > **Audience:** Development team, project managers, technical leads
+
+---
+
+## Recent Feature — Built-in plain-text editor for when Collabora is not installed (2026-12-30, `feat/simple-text-editor`)
+
+- ✓ **Shared `TextEditor` component** (`DotNetCloud.UI.Shared/Components/Editors`) — text-only editor
+  borrowed from `MarkdownEditor`'s patterns: monospaced textarea, line-number gutter, undo/redo
+  (`TextEditorHistory`), find (`TextEditorEditing.Find`), indent/outdent, word-wrap toggle,
+  Ctrl+Z/Y/F/S and Tab shortcuts; JS interop `wwwroot/js/text-editor.js` (`dotnetcloudTextEditor`)
+  registered in `App.razor`.
+- ✓ **Monospaced font with a dotted zero** — JetBrains Mono (OFL) bundled as woff2 for the web
+  (`UI.Shared/wwwroot/fonts/jetbrains-mono`) and TTF for Android (`Resources/Fonts`); fallback stack
+  of slashed/dotted-zero monospace fonts + `font-feature-settings: "zero" 1`; new Material icon paths
+  for the toolbar (`redo`, `format_indent_increase/decrease`, `wrap_text`, `keyboard_arrow_up/down`).
+- ✓ **Blazor Files UI** — full-screen `TextFileEditor` modal (loads/saves through
+  `GET`/`PUT /api/v1/files/{id}/content`, dirty indicator, discard confirm); `.txt` opens in the text
+  editor by default **even when Collabora is installed**; `.md` opens in the markdown editor; any
+  other writable **text** file offers "Edit" (context menu) and the preview's Edit button hands off
+  to the text editor. Binary files are never offered to the text editor.
+- ✓ **Android client** — `TextEditorViewModel`/`TextEditorPage` (JetBrains Mono editor, Save/Undo/Redo,
+  discard confirm), `TextEditHistory`, `TextFileEditability`, `IFileRestClient.GetTextContentAsync`/
+  `SaveTextContentAsync`, route `TextEditor`; `.txt` opens in the editor by default (same rule as the
+  web UI), other text files offer "Open in text editor" / "Download & open", binary files download.
+- ✓ **Size limits** — `TextEditorLimits` (web module + server + Android): open limit **2 MB**
+  (`MaxEditableBytes`), save limit **10 MB** (`MaxSaveBytes`, now also the controller's
+  `[RequestSizeLimit]`). Oversized files show a clear message instead of loading.
+- ✓ **Review fixes** — save race (text typed during a save stays dirty), cancellation not shown as an
+  error, Tab escapes a read-only editor, extensionless config names (`Dockerfile`, `.gitignore`,
+  `.editorconfig`, …), drift-guard test comparing the web and Android classifier lists.
+- ✓ **Tests** — UI.Shared (`TextEditor*`) **410 pass**; Files (`TextFileTypes`, `TextEditorLimits`)
+  **1164 pass / 2 skip**; Android (`TextEditHistory`, `TextFileEditability`, `TextEditorLimits`,
+  `TextEditorViewModel`, `HttpFileRestClient` text content) **616 pass / 1 skip**; CI solution +
+  Android arm64 Debug builds clean (0 warnings).
+- ☐ Live browser/device verification (awaiting approval).
 
 ---
 

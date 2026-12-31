@@ -1,0 +1,105 @@
+.text-file-editor-container {
+    width: min(1400px, 100%);
+    height: calc(100vh - 2rem);
+    background: var(--color-surface, #fff);
+    border-radius: 12px;
+    box-shadow: 0 22px 60px rgba(2, 6, 23, 0.35);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    outline: none;
+}
+
+.text-file-editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--color-border, #dbe2ea);
+    background: var(--color-bg, #f8fafc);
+    flex-wrap: wrap;
+}
+
+.text-file-editor-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.text-file-editor-title h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--color-text, #0f172a);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.text-file-editor-dirty {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-warning-text, #92400e);
+    background: var(--color-warning-subtle, #fef3c7);
+    border-radius: 999px;
+    padding: 0.1rem 0.5rem;
+    white-space: nowrap;
+}
+
+.text-file-editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.text-file-editor-status {
+    font-size: 0.8125rem;
+    color: var(--color-text-secondary, #475569);
+    white-space: nowrap;
+}
+
+.text-file-editor-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0.75rem;
+    overflow: hidden;
+}
+
+.text-file-editor-body .text-editor {
+    flex: 1;
+    min-height: 0;
+}
+
+.text-file-editor-notice {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 0.75rem;
+    text-align: center;
+    padding: 2rem;
+    color: var(--color-text-secondary, #334155);
+}
+
+.text-file-editor-error {
+    color: var(--color-danger-text, #991b1b);
+}
+
+.text-file-editor-notice-actions {
+    display: flex;
+    gap: 0.5rem;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+@media (max-width: 800px) {
+    .text-file-editor-container {
+        height: 100vh;
+        border-radius: 0;
+    }
+}

@@ -4,6 +4,18 @@
    reusable components.
    ============================================================ */
 
+/* Bundled monospace font for the text editor. JetBrains Mono draws a dotted zero
+   (and a distinctive uppercase O), so 0 and O can never be confused — the
+   system monospace stacks do not guarantee that. Licensed under the SIL Open Font
+   License 1.1 (see fonts/jetbrains-mono/OFL.txt). */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* --- Checkbox & Radio --- */
 .form-group-check {
   display: flex;
