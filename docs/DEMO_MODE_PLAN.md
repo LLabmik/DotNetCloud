@@ -223,6 +223,11 @@ Add a `DemoModeEnabled` system setting that, when active, makes self-registered 
   `CoreDbContext` defaults to `NoTracking`, so deleting the detached instance threw
   "another instance with the same key value for {'Id'} is already being tracked" — which is why expired demo
   accounts (and admin deletions) failed.
+- `DeleteUserAsync` also clears the rows that hold a `Restrict` foreign key onto the user row before the identity
+  delete, inside one transaction: organization, group and team memberships are removed (including those of
+  soft-deleted parents, via `IgnoreQueryFilters`) and module capability-grant audit columns
+  (`GrantedByUserId` / `RejectedByUserId`) are set to `null`. Without this, deleting any user who belongs to an
+  organization failed with `23503 ... FK_OrganizationMembers_AspNetUsers_UserId`.
 
 ---
 
