@@ -5,6 +5,7 @@ using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
@@ -21,6 +22,7 @@ public sealed class UserManagementService : IUserManagementService
     private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<UserManagementService> _logger;
     private readonly CoreDbContext? _dbContext;
+    private readonly IUserStore<ApplicationUser>? _userStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UserManagementService"/>.
@@ -30,13 +32,15 @@ public sealed class UserManagementService : IUserManagementService
         IEventBus eventBus,
         IAccountCredentialInvalidator credentialInvalidator,
         ILogger<UserManagementService> logger,
-        CoreDbContext? dbContext = null)
+        CoreDbContext? dbContext = null,
+        IUserStore<ApplicationUser>? userStore = null)
     {
         _userManager = userManager;
         _eventBus = eventBus;
         _credentialInvalidator = credentialInvalidator;
         _logger = logger;
         _dbContext = dbContext;
+        _userStore = userStore;
     }
 
     /// <inheritdoc/>
@@ -245,9 +249,33 @@ public sealed class UserManagementService : IUserManagementService
         // FindByIdAsync returns the tracked instance when one exists, so re-read before deleting.
         var userToDelete = await _userManager.FindByIdAsync(userId.ToString()) ?? user;
 
-        var result = _dbContext is null
-            ? await _userManager.DeleteAsync(userToDelete)
-            : await DeleteWithRestrictedReferenceCleanupAsync(_dbContext, userToDelete, userId);
+        // CoreDbContext is registered as transient (Blazor Server workaround), so the injected
+        // _dbContext and the context behind UserManager's UserStore are usually two different
+        // instances on two different connections. Clean up on the store's own context so the
+        // restricted references and the identity delete share one connection and transaction:
+        // a cleanup transaction on the other connection holds a FK KEY SHARE lock on the user
+        // row and deadlocks the DELETE until the command timeout.
+        var storeContext = TryGetUserStoreContext(_userStore);
+        var cleanupContext = storeContext ?? _dbContext;
+
+        IdentityResult result;
+        if (cleanupContext is null)
+        {
+            result = await _userManager.DeleteAsync(userToDelete);
+        }
+        else if (storeContext is not null)
+        {
+            result = await DeleteWithRestrictedReferenceCleanupAsync(storeContext, userToDelete, userId);
+        }
+        else
+        {
+            // The cleanup context is not the store's context (custom store), so the two cannot
+            // share a transaction. Commit the cleanup first — SaveChanges releases the FK locks
+            // on the user row — then delete through the UserManager.
+            await RemoveRestrictedUserReferencesAsync(cleanupContext, userId);
+            result = await _userManager.DeleteAsync(userToDelete);
+        }
+
         if (!result.Succeeded)
         {
             var errors = string.Join(", ", result.Errors.Select(e => $"{e.Code}: {e.Description}"));
@@ -278,12 +306,25 @@ public sealed class UserManagementService : IUserManagementService
     }
 
     /// <summary>
+    /// Gets the <see cref="CoreDbContext"/> the Identity user store is bound to, when the store
+    /// is the standard Entity Framework store.
+    /// </summary>
+    /// <param name="userStore">The Identity user store registered for <see cref="ApplicationUser"/>.</param>
+    /// <returns>The store's database context, or <c>null</c> for a custom store.</returns>
+    private static CoreDbContext? TryGetUserStoreContext(IUserStore<ApplicationUser>? userStore)
+        => userStore is UserStore<ApplicationUser, ApplicationRole, CoreDbContext, Guid,
+            IdentityUserClaim<Guid>, IdentityUserRole<Guid>, IdentityUserLogin<Guid>,
+            IdentityUserToken<Guid>, IdentityRoleClaim<Guid>> store
+            ? store.Context
+            : null;
+
+    /// <summary>
     /// Deletes the identity row after clearing the rows whose restricted foreign keys point at
     /// the user. Organization/group/team memberships and module capability-grant references use
     /// <see cref="DeleteBehavior.Restrict"/>, so leaving them in place makes the user delete fail
     /// with a 23503 foreign-key violation (this is what kept expired demo accounts alive).
     /// </summary>
-    /// <param name="db">The scoped core database context shared with the identity store.</param>
+    /// <param name="db">The context the identity user store is bound to.</param>
     /// <param name="user">The tracked user instance to delete.</param>
     /// <param name="userId">The id of the user being deleted.</param>
     /// <returns>The identity result of the delete.</returns>

@@ -54,8 +54,8 @@ public class UserManagementServiceDeleteUserTests
             context.ChangeTracker.Clear(); // simulate a fresh request/scope
 
             using var services = new ServiceCollection().BuildServiceProvider();
-            var userManager = CreateUserManager(context, services);
-            var service = CreateService(userManager, context, out var eventBus);
+            var (userManager, userStore) = CreateUserManager(context, services);
+            var service = CreateService(userManager, userStore, context, out var eventBus);
 
             // Act — before the fix this threw "another instance with the same key value for
             // {'Id'} is already being tracked" (the invalidator's security-stamp update tracked
@@ -153,8 +153,8 @@ public class UserManagementServiceDeleteUserTests
             context.ChangeTracker.Clear(); // simulate a fresh request/scope
 
             using var services = new ServiceCollection().BuildServiceProvider();
-            var userManager = CreateUserManager(context, services);
-            var service = CreateService(userManager, context, out _);
+            var (userManager, userStore) = CreateUserManager(context, services);
+            var service = CreateService(userManager, userStore, context, out _);
 
             // Act
             var deleted = await service.DeleteUserAsync(user.Id);
@@ -181,13 +181,15 @@ public class UserManagementServiceDeleteUserTests
         }
     }
 
-    private static UserManager<ApplicationUser> CreateUserManager(CoreDbContext context, IServiceProvider services)
+    private static (UserManager<ApplicationUser> UserManager, IUserStore<ApplicationUser> Store) CreateUserManager(
+        CoreDbContext context,
+        IServiceProvider services)
     {
         var store = new UserStore<ApplicationUser, ApplicationRole, CoreDbContext, Guid,
             IdentityUserClaim<Guid>, IdentityUserRole<Guid>, IdentityUserLogin<Guid>,
             IdentityUserToken<Guid>, IdentityRoleClaim<Guid>>(context);
 
-        return new UserManager<ApplicationUser>(
+        var userManager = new UserManager<ApplicationUser>(
             store,
             Options.Create(new IdentityOptions()),
             new PasswordHasher<ApplicationUser>(),
@@ -197,10 +199,13 @@ public class UserManagementServiceDeleteUserTests
             new IdentityErrorDescriber(),
             services,
             NullLogger<UserManager<ApplicationUser>>.Instance);
+
+        return (userManager, store);
     }
 
     private static UserManagementService CreateService(
         UserManager<ApplicationUser> userManager,
+        IUserStore<ApplicationUser> userStore,
         CoreDbContext context,
         out Mock<IEventBus> eventBus)
     {
@@ -220,7 +225,8 @@ public class UserManagementServiceDeleteUserTests
             eventBus.Object,
             invalidator,
             NullLogger<UserManagementService>.Instance,
-            context);
+            context,
+            userStore);
     }
 
     private static async IAsyncEnumerable<object> NoTokens()
