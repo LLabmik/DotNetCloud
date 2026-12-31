@@ -3257,6 +3257,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 - ✓ Admin Settings page "Demo accounts" card to edit the limit
 - ✓ Expired/disabled demo accounts do not occupy a slot
 - ✓ Fix `DeleteUserAsync` tracked-entity conflict (NoTracking context + credential invalidator)
+- ✓ Clear restricted user references (org/group/team memberships, capability-grant audit columns) before delete
 
 ### Verification
 

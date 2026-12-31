@@ -6,6 +6,7 @@ using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Auth.Services;
@@ -244,7 +245,9 @@ public sealed class UserManagementService : IUserManagementService
         // FindByIdAsync returns the tracked instance when one exists, so re-read before deleting.
         var userToDelete = await _userManager.FindByIdAsync(userId.ToString()) ?? user;
 
-        var result = await _userManager.DeleteAsync(userToDelete);
+        var result = _dbContext is null
+            ? await _userManager.DeleteAsync(userToDelete)
+            : await DeleteWithRestrictedReferenceCleanupAsync(_dbContext, userToDelete, userId);
         if (!result.Succeeded)
         {
             var errors = string.Join(", ", result.Errors.Select(e => $"{e.Code}: {e.Description}"));
@@ -272,6 +275,132 @@ public sealed class UserManagementService : IUserManagementService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Deletes the identity row after clearing the rows whose restricted foreign keys point at
+    /// the user. Organization/group/team memberships and module capability-grant references use
+    /// <see cref="DeleteBehavior.Restrict"/>, so leaving them in place makes the user delete fail
+    /// with a 23503 foreign-key violation (this is what kept expired demo accounts alive).
+    /// </summary>
+    /// <param name="db">The scoped core database context shared with the identity store.</param>
+    /// <param name="user">The tracked user instance to delete.</param>
+    /// <param name="userId">The id of the user being deleted.</param>
+    /// <returns>The identity result of the delete.</returns>
+    private async Task<IdentityResult> DeleteWithRestrictedReferenceCleanupAsync(
+        CoreDbContext db,
+        ApplicationUser user,
+        Guid userId)
+    {
+        // A single transaction keeps the cleanup and the identity delete together: if the
+        // delete still fails (some other constraint), the memberships come back instead of
+        // being silently stripped from a user that still exists. The in-memory provider used
+        // by unit tests does not support transactions, so only relational providers get one.
+        IDbContextTransaction? transaction = null;
+        if (db.Database.IsRelational())
+        {
+            transaction = await db.Database.BeginTransactionAsync();
+        }
+
+        try
+        {
+            await RemoveRestrictedUserReferencesAsync(db, userId);
+
+            var result = await _userManager.DeleteAsync(user);
+            if (!result.Succeeded)
+            {
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync();
+                }
+
+                return result;
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync();
+            }
+
+            return result;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes the rows that hold a restricted foreign key onto the user row.
+    /// </summary>
+    /// <param name="db">The scoped core database context.</param>
+    /// <param name="userId">The id of the user being deleted.</param>
+    private static async Task RemoveRestrictedUserReferencesAsync(CoreDbContext db, Guid userId)
+    {
+        // IgnoreQueryFilters: a membership of a soft-deleted organization, group or team is
+        // hidden from normal queries but still holds the restricted constraint.
+        var organizationMemberships = await db.OrganizationMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+        var groupMemberships = await db.GroupMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+        var teamMemberships = await db.TeamMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+
+        // Capability grants keep their audit trail; only the reference to the deleted
+        // administrator is cleared (both columns are optional, but the FK is Restrict).
+        var grants = await db.ModuleCapabilityGrants
+            .Where(g => g.GrantedByUserId == userId || g.RejectedByUserId == userId)
+            .ToListAsync();
+
+        if (organizationMemberships.Count == 0 && groupMemberships.Count == 0 &&
+            teamMemberships.Count == 0 && grants.Count == 0)
+        {
+            return;
+        }
+
+        if (organizationMemberships.Count > 0)
+        {
+            db.OrganizationMembers.RemoveRange(organizationMemberships);
+        }
+
+        if (groupMemberships.Count > 0)
+        {
+            db.GroupMembers.RemoveRange(groupMemberships);
+        }
+
+        if (teamMemberships.Count > 0)
+        {
+            db.TeamMembers.RemoveRange(teamMemberships);
+        }
+
+        foreach (var grant in grants)
+        {
+            if (grant.GrantedByUserId == userId)
+            {
+                grant.GrantedByUserId = null;
+            }
+
+            if (grant.RejectedByUserId == userId)
+            {
+                grant.RejectedByUserId = null;
+            }
+        }
+
+        if (grants.Count > 0)
+        {
+            db.ModuleCapabilityGrants.UpdateRange(grants);
+        }
+
+        await db.SaveChangesAsync();
     }
 
     /// <inheritdoc/>
