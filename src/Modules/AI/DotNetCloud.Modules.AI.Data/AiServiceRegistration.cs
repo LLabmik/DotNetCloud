@@ -31,6 +31,19 @@ public static class AiServiceRegistration
 
         services.AddSingleton<AiCompactionTracker>();
         services.AddScoped<IAiContextManager, AiContextManager>();
+
+        // Deterministic tools: registered as IAiTool, resolved per request by the registry
+        // (availability is checked for the acting user and conversation mode, never cached).
+        services.AddScoped<IAiTool, CalculateTool>();
+        services.AddScoped<IAiTool, FilesListTool>();
+        services.AddScoped<IAiTool, FilesSearchTool>();
+        services.AddScoped<IAiTool, FilesGetMetaTool>();
+        services.AddScoped<IAiTool, FilesReadTool>();
+        services.AddScoped<IAiTool, TableSumTool>();
+        services.AddScoped<IAiTool, AdminOperationsTool>();
+        services.AddScoped<IAiToolRegistry, AiToolRegistry>();
+        services.AddScoped<IAiToolExecutor, AiToolExecutor>();
+
         services.AddScoped<IAiChatService, AiChatService>();
 
         return services;

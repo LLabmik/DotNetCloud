@@ -23,6 +23,7 @@
 - `DotNetCloud.Core.Data` — Core data access and EF Core setup
 - `DotNetCloud.Core.Server` — Server infrastructure and DbContext schema coordination
 - `DotNetCloud.Core.ServiceDefaults` — Logging configuration
+- `DotNetCloud.Admin.Operations` — allowlisted administration operations (the same allowlist the core's `IAdminOperations` capability runs for the AI Assistant; the CLI's `module` commands remain the human path and are not rewired onto the library yet)
 
 ### Direct Dependencies (Module Data Assemblies — all 15)
 Every module's `.Data` project is referenced for runtime migration discovery and execution.

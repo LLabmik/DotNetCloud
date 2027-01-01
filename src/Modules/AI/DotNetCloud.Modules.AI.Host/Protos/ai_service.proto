@@ -24,30 +24,82 @@ enum AiStreamStatus {
   AI_STREAM_STATUS_DONE = 3;
   AI_STREAM_STATUS_COMPACTING = 4;
   AI_STREAM_STATUS_CONTEXT = 5;
+  AI_STREAM_STATUS_TOOL_CALL = 6;
 }
 
-message CreateConversationRequest { string user_id = 1; string title = 2; string system_prompt = 4; }
-message GetConversationRequest { string conversation_id = 1; string user_id = 2; }
-message ListConversationsRequest { string user_id = 1; }
-message DeleteConversationRequest { string conversation_id = 1; string user_id = 2; }
-message RenameConversationRequest { string conversation_id = 1; string user_id = 2; string new_title = 3; }
-message SendMessageRequest { string conversation_id = 1; string user_id = 2; string message = 3; }
-message ListModelsRequest { string user_id = 1; }
-message GetSettingsRequest { string user_id = 1; }
-message UpdateSettingsRequest { string user_id = 1; string provider = 2; string api_base_url = 3; string api_key = 4; string default_model = 5; int32 max_tokens = 6; int32 request_timeout_seconds = 7; }
-message GetOllamaHealthRequest { string user_id = 1; }
+// Identity is never carried in a message field: the acting user comes from the core-signed
+// end-user assertion (the same accessor the REST path uses). The legacy `user_id` slots are
+// reserved so a future edit cannot reintroduce a caller-supplied identity.
+message CreateConversationRequest {
+  reserved 1;
+  reserved "user_id";
+  string title = 2;
+  string system_prompt = 4;
+}
+message GetConversationRequest {
+  reserved 2;
+  reserved "user_id";
+  string conversation_id = 1;
+}
+message ListConversationsRequest {
+  reserved 1;
+  reserved "user_id";
+}
+message DeleteConversationRequest {
+  reserved 2;
+  reserved "user_id";
+  string conversation_id = 1;
+}
+message RenameConversationRequest {
+  reserved 2;
+  reserved "user_id";
+  string conversation_id = 1;
+  string new_title = 3;
+}
+message SendMessageRequest {
+  reserved 2;
+  reserved "user_id";
+  string conversation_id = 1;
+  string message = 3;
+}
+message ListModelsRequest {
+  reserved 1;
+  reserved "user_id";
+}
+message GetSettingsRequest {
+  reserved 1;
+  reserved "user_id";
+}
+message UpdateSettingsRequest {
+  reserved 1;
+  reserved "user_id";
+  string provider = 2;
+  string api_base_url = 3;
+  string api_key = 4;
+  string default_model = 5;
+  int32 max_tokens = 6;
+  int32 request_timeout_seconds = 7;
+}
+message GetOllamaHealthRequest {
+  reserved 1;
+  reserved "user_id";
+}
 message OllamaHealthResponse { bool healthy = 1; }
 
 message ConversationResponse { bool success = 1; string error_message = 2; ConversationMessage conversation = 3; }
-message ConversationMessage { string id = 1; string title = 2; string model = 3; string system_prompt = 4; string created_at = 5; string updated_at = 6; repeated MessageDtoMessage messages = 7; int32 context_tokens = 8; }
-message MessageDtoMessage { string id = 1; string role = 2; string content = 3; string created_at = 4; int32 token_count = 5; int32 prompt_tokens = 6; }
+message ConversationMessage { string id = 1; string title = 2; string model = 3; string system_prompt = 4; string created_at = 5; string updated_at = 6; repeated MessageDtoMessage messages = 7; int32 context_tokens = 8; string mode = 9; }
+message MessageDtoMessage { string id = 1; string role = 2; string content = 3; string created_at = 4; int32 token_count = 5; int32 prompt_tokens = 6; string tool_calls_json = 7; string tool_call_id = 8; string tool_name = 9; }
 message ListConversationsResponse { bool success = 1; string error_message = 2; repeated ConversationSummaryMessage conversations = 3; }
 message ConversationSummaryMessage { string id = 1; string title = 2; string model = 3; string created_at = 4; string updated_at = 5; }
 message DeleteConversationResponse { bool success = 1; string error_message = 2; bool deleted = 3; }
 message ChatResponse { bool success = 1; string error_message = 2; string model = 3; string content = 4; bool done = 5; int32 prompt_eval_count = 6; int32 eval_count = 7; }
-message MessageChunk { string content = 1; bool done = 2; int32 eval_count = 3; AiStreamStatus status = 4; int32 queued_position = 5; int32 queue_total = 6; string thinking = 7; int32 prompt_eval_count = 8; int32 context_tokens = 9; int32 context_window_tokens = 10; int32 high_water_tokens = 11; string compaction_state = 12; string summary_through_message_id = 13; bool can_compact = 14; }
+message ToolCallMessage { string id = 1; string name = 2; string arguments = 3; }
+message MessageChunk { string content = 1; bool done = 2; int32 eval_count = 3; AiStreamStatus status = 4; int32 queued_position = 5; int32 queue_total = 6; string thinking = 7; int32 prompt_eval_count = 8; int32 context_tokens = 9; int32 context_window_tokens = 10; int32 high_water_tokens = 11; string compaction_state = 12; string summary_through_message_id = 13; bool can_compact = 14; repeated ToolCallMessage tool_calls = 15; }
 message ListModelsResponse { bool success = 1; string error_message = 2; repeated ModelInfoMessage models = 3; }
 message ModelInfoMessage { string name = 1; string provider = 2; }
 message SettingsResponse { bool success = 1; string error_message = 2; string provider = 3; string api_base_url = 4; string default_model = 5; int32 max_tokens = 6; int32 request_timeout_seconds = 7; }
-message GetConversationStatsRequest { string user_id = 1; }
+message GetConversationStatsRequest {
+  reserved 1;
+  reserved "user_id";
+}
 message GetConversationStatsResponse { bool success = 1; string error_message = 2; int32 total_conversations = 3; string last_activity_utc = 4; }

@@ -76,7 +76,12 @@ public static class CapabilityCatalog
     [
         nameof(IUserManager),
         nameof(IBackupProvider),
-        nameof(IAdminSharedFolderCleanup)
+        nameof(IAdminSharedFolderCleanup),
+
+        // Allowlisted server administration (module lifecycle, log tail, version) on behalf of a
+        // verified administrator. Privileged: the grant is the module's, the role check is the
+        // user's, and mutating operations require the administrator's explicit confirmation.
+        nameof(IAdminOperations)
     ];
 
     /// <summary>Interfaces a module may never be granted.</summary>
@@ -136,6 +141,7 @@ public static class CapabilityCatalog
         [Rpc(ModuleApiService, "BroadcastRealtimeEvent")] = nameof(IRealtimeBroadcaster),
         [Rpc(ModuleApiService, "LogAudit")] = nameof(IAuditLogger),
         [Rpc(ModuleApiService, "SubmitSearchIndex")] = nameof(ISearchProvider),
+        [Rpc(ModuleApiService, "ExecuteAdminOperation")] = nameof(IAdminOperations),
 
         // Files: reading and writing the acting user's files are separate capabilities so a module
         // that only exports can be granted read-only access. Both are brokered to the Files module

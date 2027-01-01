@@ -480,6 +480,14 @@ internal sealed class FileService : IFileService
             cancellationToken);
     }
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<FileNodeDto>> ListSharedWithMeAsync(
+        CallerContext caller, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        return ListSharedWithMeFileNodesAsync(caller, cancellationToken);
+    }
+
     /// <summary>
     /// Lists the file nodes surfaced under the virtual "Shared With Me" folder: the nodes the caller
     /// can reach through team/group mounted access plus the nodes shared with the caller directly

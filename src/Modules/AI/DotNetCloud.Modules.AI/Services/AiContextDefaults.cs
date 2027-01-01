@@ -26,6 +26,10 @@ public static class AiContextDefaults
     /// <summary>Default maximum tokens returned by a single tool call.</summary>
     public const int ToolResultMaxTokens = 1_500;
 
-    /// <summary>Default maximum characters read from a file excerpt.</summary>
-    public const int FileExcerptMaxChars = 8_000;
+    /// <summary>
+    /// Default maximum characters read from a file excerpt. Sized so the excerpt fits inside
+    /// <see cref="ToolResultMaxTokens"/> at the prose estimate (5 000 / 3.8 ≈ 1 316 tokens): a
+    /// default read is never truncated by the per-tool result cap.
+    /// </summary>
+    public const int FileExcerptMaxChars = 5_000;
 }

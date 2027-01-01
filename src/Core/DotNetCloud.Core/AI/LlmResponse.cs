@@ -22,4 +22,7 @@ public sealed record LlmResponse
 
     /// <summary>Number of tokens generated in the response.</summary>
     public int? EvalCount { get; init; }
+
+    /// <summary>Tool invocations requested by the assistant message, if any.</summary>
+    public IReadOnlyList<LlmToolCall>? ToolCalls { get; init; }
 }

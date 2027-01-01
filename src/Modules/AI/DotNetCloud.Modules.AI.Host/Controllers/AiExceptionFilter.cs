@@ -1,3 +1,4 @@
+using DotNetCloud.Modules.AI.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -27,6 +28,10 @@ public sealed class AiExceptionFilter : IExceptionFilter
 
             case ArgumentException:
                 context.Result = new BadRequestObjectResult(new { success = false, error = new { code = "INVALID_REQUEST", message = context.Exception.Message } });
+                break;
+
+            case AiToolLoopException:
+                context.Result = new UnprocessableEntityObjectResult(new { success = false, error = new { code = "TOOL_LOOP_ABORTED", message = context.Exception.Message } });
                 break;
 
             default:

@@ -14,6 +14,7 @@ using DotNetCloud.Core.Server.Services;
 using DotNetCloud.Core.Server.Supervisor;
 using DotNetCloud.Core.Services;
 using DotNetCloud.ModulePackaging;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -218,6 +219,28 @@ internal static class SupervisorServiceExtensions
         services.AddSingleton<ModuleHealthRegistry>();
         services.AddSingleton<ModuleApiV1Service>();
         services.AddSingleton<TokenIntrospectionServiceImpl>();
+
+        // IAdminOperations: the allowlisted administration operations the AI module runs on behalf
+        // of an administrator. Registered beside the module API because the RPC handler is the gate
+        // (capability grant + Administrator role + audit); this service only executes.
+        // The log directory comes from the same Serilog file path the core writes, resolved the
+        // same way (relative to the process working directory) — not from AppContext.BaseDirectory,
+        // which can differ when the service manager picks another working directory.
+        services.AddSingleton<DotNetCloud.Admin.Operations.IAdminOperationsService>(provider =>
+        {
+            var serilogOptions = new DotNetCloud.Core.ServiceDefaults.Logging.SerilogOptions();
+            provider.GetService<IConfiguration>()?.GetSection("Serilog").Bind(serilogOptions);
+
+            var options = new DotNetCloud.Admin.Operations.AdminOperationsOptions
+            {
+                LogDirectory = Path.GetDirectoryName(Path.GetFullPath(serilogOptions.FilePath)),
+            };
+
+            return new DotNetCloud.Admin.Operations.AdminOperationsService(
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                provider.GetRequiredService<ILogger<DotNetCloud.Admin.Operations.AdminOperationsService>>(),
+                options);
+        });
 
         // IFileDirectory / IFileWriter: the core brokers a module's file request to the Files module
         // on the acting user's behalf. Registered beside the API because both the gRPC service and

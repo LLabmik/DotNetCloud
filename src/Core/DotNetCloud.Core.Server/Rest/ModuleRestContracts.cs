@@ -60,6 +60,22 @@ internal static class ModuleRestContracts
         };
     }
 
+    /// <summary>Body of <c>POST /admin-operations</c>.</summary>
+    /// <param name="Operation">Allowlisted operation name (for example <c>module.list</c>).</param>
+    /// <param name="ModuleId">Target module id for module-scoped operations.</param>
+    /// <param name="Lines">Line count for <c>logs.tail</c>.</param>
+    public sealed record AdminOperationRequest(string? Operation, string? ModuleId, int? Lines)
+    {
+        /// <summary>Maps the request onto the canonical message.</summary>
+        /// <returns>The canonical request.</returns>
+        public Api.ExecuteAdminOperationRequest ToProto() => new()
+        {
+            Operation = Operation ?? string.Empty,
+            TargetModuleId = ModuleId ?? string.Empty,
+            Lines = Lines ?? 0,
+        };
+    }
+
     /// <summary>Body of <c>POST /search/index</c>.</summary>
     /// <param name="EntityId">The entity being indexed.</param>
     /// <param name="Action">0 = index/upsert, 1 = remove.</param>

@@ -387,6 +387,65 @@ public class DncModuleRestClientTests
         Assert.AreEqual(0, await api.DeleteModuleFileSharesAsync(node.Id, "User", targetId));
     }
 
+    [TestMethod]
+    public async Task ExecuteAdminOperationAsync_PostsTheOperationAndMapsTheOutcome()
+    {
+        string? body = null;
+        var handler = new RecordingHandler(request =>
+        {
+            // The client disposes the request (and its content) once the call returns, so capture
+            // the body while the request is still in flight.
+            body = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json("""{"success":true,"output":"2.0.4","errorCode":"","errorMessage":"","durationMs":9}""");
+        });
+
+        using var client = CreateClient(handler);
+
+        var result = await client.ExecuteAdminOperationAsync("logs.tail", null, 25);
+
+        Assert.IsTrue(result.Success);
+        Assert.AreEqual("2.0.4", result.Output);
+        Assert.AreEqual(9, result.DurationMs);
+        Assert.AreEqual(HttpMethod.Post, handler.LastRequest!.Method);
+        StringAssert.EndsWith(handler.LastRequest.RequestUri!.AbsolutePath, "/admin-operations");
+        StringAssert.Contains(body!, "logs.tail");
+        StringAssert.Contains(body!, "25");
+    }
+
+    [TestMethod]
+    public async Task ExecuteAdminOperationAsync_NonAdmin403_ThrowsWithStableCode()
+    {
+        var handler = new RecordingHandler(_ => Json(
+            """{"code":"ADMIN_REQUIRED","message":"Administrator role is required."}""",
+            HttpStatusCode.Forbidden));
+
+        using var client = CreateClient(handler);
+
+        var ex = await Assert.ThrowsExactlyAsync<DncModuleApiException>(
+            () => client.ExecuteAdminOperationAsync("version"));
+
+        Assert.AreEqual("ADMIN_REQUIRED", ex.Code);
+        Assert.AreEqual(403, ex.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task InMemoryHarness_RecordsAdminOperations()
+    {
+        var api = new InMemoryDncModuleApi
+        {
+            AdminOperationHandler = (operation, moduleId, lines) =>
+                new DncAdminOperationResult(true, $"{operation}:{moduleId}:{lines}", string.Empty, string.Empty, 0),
+        };
+
+        var result = await api.ExecuteAdminOperationAsync("module.info", "dotnetcloud.notes");
+
+        Assert.IsTrue(result.Success);
+        Assert.AreEqual("module.info:dotnetcloud.notes:", result.Output);
+        CollectionAssert.AreEqual(
+            new (string, string?, int?)[] { ("module.info", "dotnetcloud.notes", null) },
+            api.AdminOperations);
+    }
+
     private static DncModuleRestClient CreateClient(RecordingHandler handler, string? assertion = null) =>
         new(
             new Uri("https://core.example/internal/moduleapi/v1"),

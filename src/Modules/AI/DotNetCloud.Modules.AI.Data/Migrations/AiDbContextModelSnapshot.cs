@@ -39,6 +39,13 @@ namespace DotNetCloud.Modules.AI.Data.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("normal");
+
                     b.Property<string>("Model")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -90,6 +97,7 @@ namespace DotNetCloud.Modules.AI.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("Content")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -111,6 +119,17 @@ namespace DotNetCloud.Modules.AI.Data.Migrations
 
                     b.Property<int?>("TokenCount")
                         .HasColumnType("integer");
+
+                    b.Property<string>("ToolCallId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ToolCallsJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ToolName")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.HasKey("Id");
 

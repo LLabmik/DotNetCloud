@@ -26,6 +26,13 @@ public interface IFileService
     /// </summary>
     Task<IReadOnlyList<FileNodeDto>> ListMountedAccessAsync(CallerContext caller, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Lists the nodes shared with the caller: direct user shares plus team/group shares
+    /// (not the caller's own nodes), excluding expired shares and de-duplicated by node id.
+    /// Visibility is the same rule <c>IPermissionService</c> applies per node.
+    /// </summary>
+    Task<IReadOnlyList<FileNodeDto>> ListSharedWithMeAsync(CallerContext caller, CancellationToken cancellationToken = default);
+
     /// <summary>Resolves a mounted admin shared-folder node from its source folder and relative path.</summary>
     Task<FileNodeDto?> ResolveMountedNodeAsync(Guid sharedFolderId, string? relativePath, CallerContext caller, CancellationToken cancellationToken = default);
 

@@ -390,6 +390,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        FileListScope scope = FileListScope.Own,
         CancellationToken cancellationToken = default)
     {
         var response = await _client.ListFilesAsync(
@@ -398,6 +399,12 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
                 ParentId = parentId ?? string.Empty,
                 Page = page,
                 PageSize = pageSize,
+                Scope = scope switch
+                {
+                    FileListScope.Shared => "shared",
+                    FileListScope.Visible => "visible",
+                    _ => "own",
+                },
             },
             Metadata(),
             cancellationToken: cancellationToken);
@@ -742,6 +749,33 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         return response.Success && response.Link is not null
             ? ToAnonymousShareLink(response.Link)
             : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        string operation,
+        string? moduleId = null,
+        int? lines = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+
+        var response = await _client.ExecuteAdminOperationAsync(
+            new ModuleApiV1.ExecuteAdminOperationRequest
+            {
+                Operation = operation,
+                TargetModuleId = moduleId ?? string.Empty,
+                Lines = lines ?? 0,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncAdminOperationResult(
+            response.Success,
+            response.Output,
+            response.ErrorCode,
+            response.ErrorMessage,
+            response.DurationMs);
     }
 
     private Metadata Metadata() => _environment.CreateMetadata();

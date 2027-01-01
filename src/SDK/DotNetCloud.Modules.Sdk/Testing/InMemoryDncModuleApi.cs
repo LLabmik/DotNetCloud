@@ -201,8 +201,11 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        FileListScope scope = FileListScope.Own,
         CancellationToken cancellationToken = default)
     {
+        // The in-memory harness has no share model: every node it holds is "owned" by the acting
+        // user, so own / shared / visible all list the same nodes.
         var matches = Files.Values
             .Where(node => string.Equals(node.ParentId, parentId ?? string.Empty, StringComparison.Ordinal))
             .OrderBy(node => node.NodeType == "Folder" ? 0 : 1)
@@ -568,6 +571,31 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         IReadOnlyList<Api.DncMediaLibrarySource> sources,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncMediaLibraryOperationResult(true, MediaItemsPruned, null));
+
+    /// <summary>
+    /// Gets the administration operations the module executed, as (operation, module id, lines) tuples.
+    /// </summary>
+    public List<(string Operation, string? ModuleId, int? Lines)> AdminOperations { get; } = [];
+
+    /// <summary>Gets or sets the handler that answers administration operations.</summary>
+    public Func<string, string?, int?, Api.DncAdminOperationResult>? AdminOperationHandler { get; set; }
+
+    /// <inheritdoc />
+    public Task<Api.DncAdminOperationResult> ExecuteAdminOperationAsync(
+        string operation,
+        string? moduleId = null,
+        int? lines = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+
+        AdminOperations.Add((operation, moduleId, lines));
+
+        var result = AdminOperationHandler?.Invoke(operation, moduleId, lines)
+            ?? new Api.DncAdminOperationResult(false, string.Empty, "UNKNOWN_OPERATION", "No admin operation handler is configured.", 0);
+
+        return Task.FromResult(result);
+    }
 }
 
 /// <summary>

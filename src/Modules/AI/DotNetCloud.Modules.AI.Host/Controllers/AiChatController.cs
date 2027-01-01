@@ -91,8 +91,12 @@ public sealed class AiChatController : ControllerBase
                 Content = m.Content,
                 TokenCount = m.TokenCount,
                 PromptTokens = m.PromptTokens,
+                ToolCalls = ParseToolCalls(m.ToolCallsJson),
+                ToolCallId = m.ToolCallId,
+                ToolName = m.ToolName,
                 CreatedAt = m.CreatedAt
-            }).ToList()
+            }).ToList(),
+            Mode = conversation.Mode,
         }, usage));
     }
 
@@ -108,6 +112,7 @@ public sealed class AiChatController : ControllerBase
             Id = c.Id,
             Title = c.Title,
             Model = c.Model,
+            Mode = c.Mode,
             CreatedAt = c.CreatedAt,
             UpdatedAt = c.UpdatedAt,
             ContextTokens = c.ContextTokens
@@ -261,6 +266,7 @@ public sealed class AiChatController : ControllerBase
                         LlmStreamStatus.Compacting => "compacting",
                         LlmStreamStatus.Context => "context",
                         LlmStreamStatus.Done => "done",
+                        LlmStreamStatus.ToolCall => "tool",
                         _ => "generating"
                     },
                     position = chunk.QueuedPosition,
@@ -275,7 +281,13 @@ public sealed class AiChatController : ControllerBase
                     highWaterTokens = chunk.HighWaterTokens,
                     compactionState = chunk.CompactionState,
                     summaryThroughMessageId = chunk.SummaryThroughMessageId,
-                    canCompact = chunk.CanCompact
+                    canCompact = chunk.CanCompact,
+                    toolCalls = chunk.ToolCalls?.Select(c => new
+                    {
+                        id = c.Id,
+                        name = c.Name,
+                        arguments = c.ArgumentsJson
+                    }).ToArray()
                 });
 
                 await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
@@ -288,6 +300,20 @@ public sealed class AiChatController : ControllerBase
         catch (InvalidOperationException)
         {
             Response.StatusCode = 404;
+        }
+        catch (AiToolLoopException ex)
+        {
+            // The stream is already open: report the abort as an error frame the UI shows.
+            var data = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                status = "error",
+                error = ex.Message,
+                done = true
+            });
+            await Response.WriteAsync($"data: {data}\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+            await Response.WriteAsync("data: [DONE]\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
         }
     }
 
@@ -336,6 +362,86 @@ public sealed class AiChatController : ControllerBase
         return renamed ? Ok(new { success = true }) : NotFound();
     }
 
+    /// <summary>
+    /// Switches a conversation between normal mode (files and arithmetic tools) and admin mode
+    /// (allowlisted administration operations, shown only to administrators).
+    /// </summary>
+    [HttpPost("conversations/{conversationId:guid}/mode")]
+    public async Task<IActionResult> SetConversationMode(
+        Guid conversationId,
+        [FromBody] SetConversationModeRequest request,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        var result = await _chatService.SetConversationModeAsync(
+            caller, conversationId, request.Mode ?? string.Empty, cancellationToken);
+
+        return result.Outcome switch
+        {
+            AiConversationModeOutcome.Updated => Ok(new { mode = result.Mode }),
+            AiConversationModeOutcome.AdministratorRequired => StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "ADMIN_REQUIRED", message = "Administrator role is required for admin mode." }),
+            AiConversationModeOutcome.InvalidMode => BadRequest(new
+            {
+                error = "INVALID_MODE",
+                message = "The mode must be 'normal' or 'admin'.",
+            }),
+            _ => NotFound(),
+        };
+    }
+
+    /// <summary>
+    /// Confirms or declines a mutating administration operation the assistant proposed. Approving
+    /// runs exactly the recorded proposal; declining changes nothing.
+    /// </summary>
+    [HttpPost("conversations/{conversationId:guid}/confirmations/{toolCallId}")]
+    public async Task<IActionResult> ConfirmAdminOperation(
+        Guid conversationId,
+        string toolCallId,
+        [FromBody] AdminConfirmationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var caller = GetCallerContext();
+        var result = await _chatService.ConfirmAdminOperationAsync(
+            caller, conversationId, toolCallId, request.Approved, cancellationToken);
+
+        return result.Outcome switch
+        {
+            AiAdminConfirmationOutcome.Executed => Ok(new
+            {
+                outcome = "executed",
+                operation = result.Operation,
+                success = result.Success,
+                message = result.Message,
+            }),
+            AiAdminConfirmationOutcome.Declined => Ok(new
+            {
+                outcome = "declined",
+                operation = result.Operation,
+                success = false,
+                message = "The operation was declined. Nothing was changed.",
+            }),
+            AiAdminConfirmationOutcome.AdministratorRequired => StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "ADMIN_REQUIRED", message = "Administrator role is required." }),
+            AiAdminConfirmationOutcome.NotInAdminMode => StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "NOT_ADMIN_MODE", message = "Confirmations are only accepted in an admin-mode conversation." }),
+            AiAdminConfirmationOutcome.AlreadyDecided => Conflict(new
+            {
+                error = "ALREADY_DECIDED",
+                message = "This proposal was already confirmed or declined.",
+            }),
+            AiAdminConfirmationOutcome.InvalidProposal => BadRequest(new
+            {
+                error = "INVALID_PROPOSAL",
+                message = "The recorded proposal is not a valid administration operation.",
+            }),
+            _ => NotFound(),
+        };
+    }
+
     private static ConversationDto ApplyUsage(ConversationDto dto, AiContextUsage usage)
     {
         dto.ContextTokens = usage.ContextTokens;
@@ -347,6 +453,24 @@ public sealed class AiChatController : ControllerBase
         return dto;
     }
 
+    private static System.Text.Json.JsonElement? ParseToolCalls(string? toolCallsJson)
+    {
+        if (string.IsNullOrWhiteSpace(toolCallsJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(toolCallsJson);
+            return document.RootElement.Clone();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     private CallerContext GetCallerContext()
     {
         var accessor = HttpContext.RequestServices.GetService<IModuleUserAssertionAccessor>();
@@ -356,7 +480,8 @@ public sealed class AiChatController : ControllerBase
         }
 
         // The acting user comes from the core-signed assertion, never from the payload. Roles are
-        // not part of the assertion, so the module never grants anything role-based.
+        // not part of the assertion: the module never grants anything role-based — admin tool
+        // availability is resolved by the core (GetCurrentUserAsync roles) on every call.
         return new CallerContext(userId, [], CallerType.User);
     }
 }
@@ -383,6 +508,20 @@ public sealed class RenameConversationRequest
 {
     /// <summary>The new title.</summary>
     public required string Title { get; set; }
+}
+
+/// <summary>Request to switch a conversation's mode.</summary>
+public sealed class SetConversationModeRequest
+{
+    /// <summary><c>normal</c> or <c>admin</c>.</summary>
+    public string? Mode { get; set; }
+}
+
+/// <summary>Request to confirm or decline a proposed admin operation.</summary>
+public sealed class AdminConfirmationRequest
+{
+    /// <summary>True to execute the recorded proposal; false to decline it.</summary>
+    public bool Approved { get; set; }
 }
 
 /// <summary>DTO for conversation data.</summary>
@@ -424,6 +563,9 @@ public sealed class ConversationDto
     /// <summary>Whether a manual compaction is available for this conversation.</summary>
     public bool CanCompact { get; set; }
 
+    /// <summary>Conversation mode: <c>normal</c> or <c>admin</c>.</summary>
+    public string Mode { get; set; } = "normal";
+
     /// <summary>Messages in the conversation (when retrieved with detail).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<MessageDto>? Messages { get; set; }
@@ -446,6 +588,16 @@ public sealed class MessageDto
 
     /// <summary>Number of prompt tokens reported when this assistant message was generated.</summary>
     public int? PromptTokens { get; set; }
+
+    /// <summary>Tool calls requested by this assistant message, if any (JSON array of id/name/arguments).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public System.Text.Json.JsonElement? ToolCalls { get; set; }
+
+    /// <summary>The tool call id a tool-result message answers, if any.</summary>
+    public string? ToolCallId { get; set; }
+
+    /// <summary>The tool name a tool-result message answers, if any.</summary>
+    public string? ToolName { get; set; }
 
     /// <summary>When created.</summary>
     public DateTime CreatedAt { get; set; }

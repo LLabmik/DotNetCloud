@@ -50,7 +50,7 @@ public class ModuleApiFilesRpcTests
 
         var harness = new Harness();
         harness.Files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScope.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult
             {
                 Status = FilesAccessStatus.Success,
@@ -78,6 +78,41 @@ public class ModuleApiFilesRpcTests
         Assert.AreEqual(nodeId.ToString(), response.Nodes[0].Id);
         Assert.AreEqual("application/pdf", response.Nodes[0].MimeType);
         Assert.AreEqual(string.Empty, response.Nodes[0].ParentId, "root-level nodes have no parent id on the wire");
+    }
+
+    [TestMethod]
+    public async Task ListFiles_SharedScope_PassesSharedScopeToTheFilesClient()
+    {
+        var harness = new Harness();
+        harness.Files
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScope.Shared, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileListResult
+            {
+                Status = FilesAccessStatus.Success,
+                TotalCount = 1,
+                Nodes = [new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "shared.pdf", NodeType = "File" }],
+            });
+
+        var response = await harness.Service.ListFiles(
+            new Api.ListFilesRequest { Scope = "shared" },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ListFiles"));
+
+        Assert.AreEqual(1, response.TotalCount);
+        Assert.AreEqual("shared.pdf", response.Nodes[0].Name);
+    }
+
+    [TestMethod]
+    public async Task ListFiles_UnknownScope_ThrowsInvalidArgument()
+    {
+        var harness = new Harness();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => harness.Service.ListFiles(
+                new Api.ListFilesRequest { Scope = "everything" },
+                UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ListFiles")));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        harness.Files.VerifyNoOtherCalls();
     }
 
     [TestMethod]

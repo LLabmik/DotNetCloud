@@ -196,6 +196,19 @@ service ModuleApi {
 
   // Removes indexed items that are reachable only through sources no longer configured.
   rpc PruneMediaLibraryItemsNotInSources (PruneMediaLibraryItemsNotInSourcesRequest) returns (PruneMediaLibraryItemsNotInSourcesResponse);
+
+  // --- Administration (IAdminOperations) ------------------------------------------------------
+  //
+  // Executes one allowlisted DotNetCloud administration operation for the acting user. The
+  // capability is Privileged (the module needs an explicit grant) and every call additionally
+  // requires the acting user to hold the Administrator role in the core — the role is the grant;
+  // there is no per-user consent scope. Read-only operations run directly; a mutating operation is
+  // only proposed to the user by the assistant and executed after their explicit confirmation.
+  // Output is length-capped and credential-scrubbed, and every call (including refusals) is
+  // audited.
+
+  // Executes one allowlisted admin operation (see AdminOperationCatalog).
+  rpc ExecuteAdminOperation (ExecuteAdminOperationRequest) returns (ExecuteAdminOperationResponse);
 }
 
 // --- Lifecycle --------------------------------------------------------------------------------
@@ -516,12 +529,17 @@ message ListFilesRequest {
   reserved 1;
   reserved "caller";
 
-  // Folder to list; empty = the root of the acting user's files.
+  // Folder to list; empty = the root selected by `scope`.
   string parent_id = 2;
   // One-based page number (0 is treated as 1).
   int32 page = 3;
   // Requested page size; the core caps it.
   int32 page_size = 4;
+  // Which tree to list: "own" (default, the acting user's own files), "shared" (files shared
+  // with the acting user: user/team/group shares and folder inheritance, excluding expired
+  // shares) or "visible" (own plus shared). Visibility is resolved by the Files module's
+  // permission service; a folder outside this scope answers as empty.
+  string scope = 5;
 }
 
 message ModuleFileNode {
@@ -908,4 +926,32 @@ message PruneMediaLibraryItemsNotInSourcesResponse {
   bool success = 1;
   int32 removed = 2;
   string error_message = 3;
+}
+
+// --- Administration ---------------------------------------------------------------------------
+
+message ExecuteAdminOperationRequest {
+  reserved 1;
+  reserved "caller";
+
+  // Allowlisted operation name, e.g. "module.list", "module.restart" or "logs.tail".
+  string operation = 2;
+  // Target module id for module.* operations; empty when the operation takes none. Named
+  // target_module_id (not module_id) because module_id is reserved for caller identity, which
+  // never travels in a request — the transport credential is the only module identity.
+  string target_module_id = 3;
+  // Line count for logs.tail (clamped by the core; 0 = core default).
+  int32 lines = 4;
+}
+
+message ExecuteAdminOperationResponse {
+  // True when the operation ran and completed successfully.
+  bool success = 1;
+  // Length-capped, credential-scrubbed result text.
+  string output = 2;
+  // Stable error code when success = false (e.g. ADMIN_REQUIRED, UNKNOWN_OPERATION, NOT_FOUND).
+  string error_code = 3;
+  string error_message = 4;
+  // Wall-clock duration of the operation in milliseconds.
+  int64 duration_ms = 5;
 }

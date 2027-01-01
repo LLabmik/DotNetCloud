@@ -11,11 +11,25 @@ public sealed class ConversationMessage
     /// <summary>The conversation this message belongs to.</summary>
     public Guid ConversationId { get; set; }
 
-    /// <summary>The role of the message author: "system", "user", or "assistant".</summary>
+    /// <summary>
+    /// The role of the message author: "system", "user", "assistant" or "tool".
+    /// </summary>
     public string Role { get; set; } = string.Empty;
 
-    /// <summary>The text content of the message.</summary>
+    /// <summary>The text content of the message (for "tool": the tool result payload).</summary>
     public string Content { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Tool invocations requested by an assistant message, serialized as a JSON array of
+    /// <c>{ id, name, arguments }</c>; null when the message made no tool calls.
+    /// </summary>
+    public string? ToolCallsJson { get; set; }
+
+    /// <summary>The id of the tool call a "tool" message answers; null for other roles.</summary>
+    public string? ToolCallId { get; set; }
+
+    /// <summary>The name of the tool a "tool" message answers; null for other roles.</summary>
+    public string? ToolName { get; set; }
 
     /// <summary>Number of tokens in this message, if known (generated tokens for assistant messages).</summary>
     public int? TokenCount { get; set; }

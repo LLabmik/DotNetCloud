@@ -44,6 +44,13 @@ public sealed class Conversation
     /// <summary>When the rolling summary (or a hard-drop watermark) was last updated.</summary>
     public DateTime? SummaryUpdatedAt { get; set; }
 
+    /// <summary>
+    /// Conversation mode: <c>normal</c> (default) or <c>admin</c>. Admin mode is enabled by an
+    /// explicit user action visible only to administrators and re-checked on every use; admin and
+    /// file tools have disjoint tool sets.
+    /// </summary>
+    public string Mode { get; set; } = "normal";
+
     /// <summary>Whether this conversation has been soft-deleted.</summary>
     public bool IsDeleted { get; set; }
 

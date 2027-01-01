@@ -31,7 +31,7 @@ public class ModuleFileAccessServiceTests
         var service = CreateService(files, grantedScopes: []);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, FileListScope.Own, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode);
         Assert.AreEqual("MODULE_CONSENT_REQUIRED", ex.Trailers.GetValue("error-code"));
@@ -46,7 +46,7 @@ public class ModuleFileAccessServiceTests
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, Guid.Empty, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, Guid.Empty, parentId: null, page: 1, pageSize: 50, FileListScope.Own, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.Unauthenticated, ex.StatusCode);
         files.VerifyNoOtherCalls();
@@ -62,12 +62,12 @@ public class ModuleFileAccessServiceTests
 
         var files = new Mock<IFilesApiClient>();
         files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 50, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 50, FileListScope.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Success, Nodes = nodes, TotalCount = 1 });
 
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
-        var result = await service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None);
+        var result = await service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, FileListScope.Own, CancellationToken.None);
 
         Assert.AreEqual(1, result.TotalCount);
         Assert.AreEqual("Report.pdf", result.Nodes[0].Name);
@@ -78,13 +78,13 @@ public class ModuleFileAccessServiceTests
     {
         var files = new Mock<IFilesApiClient>();
         files
-            .Setup(client => client.ListChildrenAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<FileListScope>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Unavailable, ErrorMessage = "not running" });
 
         var service = CreateService(files, grantedScopes: [ModuleScopes.FilesRead]);
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, CancellationToken.None));
+            () => service.ListAsync(ModuleId, UserId, parentId: null, page: 1, pageSize: 50, FileListScope.Own, CancellationToken.None));
 
         Assert.AreEqual(StatusCode.Unavailable, ex.StatusCode);
     }

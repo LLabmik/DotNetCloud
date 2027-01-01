@@ -1,7 +1,9 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
+using DotNetCloud.Admin.Operations;
 using DotNetCloud.CLI.Infrastructure;
+using DotNetCloud.Core.Admin;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.DTOs;
@@ -11,6 +13,7 @@ using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.ModulePackaging;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -381,94 +384,60 @@ internal static class ModuleCommands
         }
     }
 
-    private static async Task<int> ChangeModuleStatusAsync(string moduleId, string newStatus, string verb)
+    private static Task<int> ChangeModuleStatusAsync(string moduleId, string newStatus, string verb)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
 
-        if (newStatus == "Disabled" && DotNetCloud.Core.Modules.RequiredModules.IsRequired(moduleId))
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' is architecturally required and cannot be stopped or disabled.");
-            return 1;
-        }
+        // Both commands go through the shared administration library — the same code the AI
+        // assistant's admin tool runs — so the CLI and the assistant cannot disagree about
+        // required modules or the persisted lifecycle status.
+        var operation = newStatus == ModuleInstallStatus.Disabled
+            ? AdminOperationCatalog.ModuleStop
+            : AdminOperationCatalog.ModuleStart;
 
-        await using var provider = ServiceProviderFactory.CreateFromConfig();
-        if (provider is null)
-            return 1;
-
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        if (!await TrySetLifecycleStatusAsync(db, moduleId, newStatus))
-        {
-            ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
-            return 1;
-        }
-
-        ConsoleOutput.WriteSuccess($"Module '{moduleId}' {verb}.");
-        ConsoleOutput.WriteInfo(
-            $"A running server applies this within {DescribeReconcileLatency()}; no restart is required.");
-        return 0;
+        return RunLifecycleOperationAsync(operation, moduleId, $"Module '{moduleId}' {verb}.");
     }
 
-    private static async Task<int> RestartModuleAsync(string moduleId)
+    private static Task<int> RestartModuleAsync(string moduleId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
-
-        await using var provider = ServiceProviderFactory.CreateFromConfig();
-        if (provider is null)
-            return 1;
-
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
         // The supervisor reconciles this flag: it restarts the process (minting a fresh launch
         // credential) and resets the row to Enabled.
-        if (!await TrySetLifecycleStatusAsync(db, moduleId, ModuleInstallStatus.RestartPending))
+        return RunLifecycleOperationAsync(
+            AdminOperationCatalog.ModuleRestart,
+            moduleId,
+            $"Restart of module '{moduleId}' requested.");
+    }
+
+    private static async Task<int> RunLifecycleOperationAsync(string operation, string moduleId, string successMessage)
+    {
+        await using var provider = ServiceProviderFactory.CreateFromConfig();
+        if (provider is null)
+            return 1;
+
+        var adminOperations = new AdminOperationsService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AdminOperationsService>.Instance);
+
+        var result = await adminOperations.ExecuteAsync(new AdminOperationInvocation(operation, moduleId));
+
+        if (!result.Success)
         {
-            ConsoleOutput.WriteError($"Module '{moduleId}' not found.");
+            ConsoleOutput.WriteError(
+                result.ErrorCode == AdminOperationResult.NotFound
+                    ? $"Module '{moduleId}' not found."
+                    : result.ErrorMessage);
             return 1;
         }
 
-        ConsoleOutput.WriteSuccess($"Restart of module '{moduleId}' requested.");
+        ConsoleOutput.WriteSuccess(successMessage);
         ConsoleOutput.WriteInfo(
-            $"A running server applies this within {DescribeReconcileLatency()}. " +
-            "If it is not running, start it with 'dotnetcloud serve'.");
+            operation == AdminOperationCatalog.ModuleRestart
+                ? $"A running server applies this within {DescribeReconcileLatency()}. " +
+                  "If it is not running, start it with 'dotnetcloud serve'."
+                : $"A running server applies this within {DescribeReconcileLatency()}; no restart is required.");
         return 0;
-    }
-
-    /// <summary>
-    /// Writes a module's persisted lifecycle status.
-    /// </summary>
-    /// <remarks>
-    /// The tracking call is not an optimisation. <see cref="CoreDbContext"/> sets
-    /// <c>QueryTrackingBehavior.NoTracking</c> globally, so an ordinary load returns a detached entity:
-    /// mutating it and saving changes nothing, without an exception and without a non-zero row count.
-    /// <c>module start|stop|restart</c> all reported success this way while the database kept its old
-    /// value. <c>ModuleLifecycleStatusTests</c> pins this path against a no-tracking context.
-    /// </remarks>
-    /// <param name="db">The context to write through.</param>
-    /// <param name="moduleId">The module whose status changes.</param>
-    /// <param name="status">The status to persist.</param>
-    /// <returns><see langword="true"/> when a row was found and the new status was written.</returns>
-    internal static async Task<bool> TrySetLifecycleStatusAsync(
-        CoreDbContext db, string moduleId, string status)
-    {
-        ArgumentNullException.ThrowIfNull(db);
-        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
-
-        var module = await db.InstalledModules
-            .AsTracking()
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
-
-        if (module is null)
-        {
-            return false;
-        }
-
-        module.Status = status;
-        module.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        return true;
     }
 
     /// <summary>

@@ -41,6 +41,9 @@ public sealed record AiConversationDto
     /// <summary>Gets a value indicating whether a manual compaction is available.</summary>
     public bool CanCompact { get; init; }
 
+    /// <summary>Gets the conversation mode: <c>normal</c> or <c>admin</c>.</summary>
+    public string Mode { get; init; } = "normal";
+
     /// <summary>Gets the conversation's messages; empty for the list endpoint.</summary>
     public IReadOnlyList<AiMessageDto> Messages { get; init; } = [];
 }
@@ -77,8 +80,47 @@ public sealed record AiMessageDto
     /// <summary>Gets the message text. Assistant text is Markdown.</summary>
     public string Content { get; init; } = string.Empty;
 
+    /// <summary>Gets the tool call id a tool-result message answers, if any.</summary>
+    public string? ToolCallId { get; init; }
+
+    /// <summary>Gets the tool name a tool-result message answers, if any.</summary>
+    public string? ToolName { get; init; }
+
     /// <summary>Gets when the message was created.</summary>
     public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The acting user's identity as the module UI sees it.</summary>
+public sealed record AiMeDto
+{
+    /// <summary>Gets the acting user id.</summary>
+    public string? UserId { get; init; }
+
+    /// <summary>Gets a value indicating whether the acting user holds the Administrator role.</summary>
+    public bool IsAdministrator { get; init; }
+}
+
+/// <summary>The result of switching a conversation's mode.</summary>
+public sealed record AiConversationModeDto
+{
+    /// <summary>Gets the conversation's mode after the change (<c>normal</c> or <c>admin</c>).</summary>
+    public string? Mode { get; init; }
+}
+
+/// <summary>The result of confirming or declining a proposed admin operation.</summary>
+public sealed record AiAdminConfirmationDto
+{
+    /// <summary>Gets what happened: <c>executed</c> or <c>declined</c>.</summary>
+    public string? Outcome { get; init; }
+
+    /// <summary>Gets the operation that was confirmed.</summary>
+    public string? Operation { get; init; }
+
+    /// <summary>Gets a value indicating whether the executed operation succeeded.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the result text or failure reason.</summary>
+    public string? Message { get; init; }
 }
 
 /// <summary>

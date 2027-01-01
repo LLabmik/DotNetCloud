@@ -206,5 +206,19 @@ public enum AuditAction
     /// An administrator created, changed or deleted a module setting in the module settings plane.
     /// Secret values are never recorded in the audit description.
     /// </summary>
-    ModuleSettingChanged
+    ModuleSettingChanged,
+
+    /// <summary>
+    /// A module ran an allowlisted administration operation on behalf of an administrator
+    /// (either read-only, or a mutating operation the administrator confirmed). The description
+    /// records the module, operation, arguments and outcome, never the operation output.
+    /// </summary>
+    AdminOperationExecuted,
+
+    /// <summary>
+    /// A module asked for an administration operation and was refused — the acting user is not an
+    /// administrator, the operation is not on the allowlist, the arguments are invalid, or policy
+    /// refused it (for example stopping a required module).
+    /// </summary>
+    AdminOperationDenied
 }

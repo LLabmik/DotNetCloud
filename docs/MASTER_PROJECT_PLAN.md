@@ -4964,19 +4964,19 @@ The sync engine follows junction contents transparently. Caveat: deleting the ju
 
 ### Section: Phase 9.10 — Context management, file access and admin operations
 
-**Status:** in-progress 🔄 (2026-12-25)
+**Status:** in-progress 🔄 (2026-12-31)
 **Deliverables:**
 
 - ✓ Phase 1: `AI:Context:*` settings, `ConversationMessage.PromptTokens` / `Conversation.ContextTokens` (+ PostgreSQL and SQL Server migrations), token estimator/budget with oversized-newest truncation notice, `think=false` default and no `num_ctx`, plus tests
 - ☐ Part A: Ollama host settings and GPU/VRAM verification on monolith
 - ✓ `IAiContextManager`: compaction triggers, session state, summary watermark, background queue lane
 - ✓ Context visibility UI, SSE `context` frames, **Compact now** button
-- ☐ Files permission-based module-facing list/download + `IFileDirectory` / `files:read` consent
-- ☐ Tool-calling plumbing and AI file tools
-- ☐ `AiGrpcService` onto the assertion accessor
-- ☐ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability
+- ✓ Files permission-based module-facing list/download + `IFileDirectory` / `files:read` consent (scope-aware listing, shared/folder-inherited visibility, `FilesGrpcServiceAccessScopeTests`)
+- ✓ Tool-calling plumbing (Core `LlmToolDefinition`/tool-call fields, proto, `ConversationMessage` tool columns + migrations, `OllamaClient` tools/streaming, `AiToolRegistry`/`AiToolExecutor`, `calculate` and `table_sum` tools)
+- ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted wrapping and audit; `AiGrpcService` onto the assertion accessor (no `user_id` in the payload)
+- ✓ `DotNetCloud.Admin.Operations` + `IAdminOperations` capability (Administrator role check per call, closed allowlist, 30 s bound, capped/scrubbed output, audit including refusals), two-phase confirmation endpoint, admin conversation mode, admin-only UI toggle and Confirm/Decline cards
 
-**Notes:** Code work is on `fix/ai-health-probe-timeout`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`.
+**Notes:** Code work is on `docs/ai-context-and-access-plan`; full plan in `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`. Remaining: Part A Ollama host settings and live-server verification of B9/C5/F4. Code-review fixes applied (tool-loop compaction guard, atomic confirmation claim via a `Content` concurrency token, per-message tool-call cap, projection counts tool results, 4 MB `files.read` cap, zip-bomb cap, `logs.tail` directory from `Serilog:FilePath`, process uptime, `table_sum` reconciliation header matching, excerpt default 5 000, CLI `module start|stop|restart` on the shared `AdminOperationsService`, shared `VisibleFileListing` helper). Tests: AI 223, Core.Server 2037, Files 1081, CLI 270 — all green.
 
 ---
 

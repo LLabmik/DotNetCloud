@@ -28,4 +28,10 @@ public sealed record LlmRequest
     /// (Ollama requests explicitly disable thinking with <c>think=false</c>).
     /// </summary>
     public bool? Think { get; init; }
+
+    /// <summary>
+    /// Tools the model may call in this request, if any. Tool availability is decided
+    /// server-side per request; content never adds a tool.
+    /// </summary>
+    public IReadOnlyList<LlmToolDefinition>? Tools { get; init; }
 }

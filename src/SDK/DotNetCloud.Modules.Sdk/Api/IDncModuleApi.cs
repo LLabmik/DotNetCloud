@@ -201,6 +201,19 @@ public sealed record DncMediaScanStatus(
 /// <param name="ErrorMessage">A caller-safe reason when <paramref name="Success"/> is not set.</param>
 public sealed record DncMediaLibraryOperationResult(bool Success, int Count, string? ErrorMessage);
 
+/// <summary>The outcome of one allowlisted administration operation.</summary>
+/// <param name="Success">Whether the operation ran and completed successfully.</param>
+/// <param name="Output">Result text, already length-capped and credential-scrubbed by the core.</param>
+/// <param name="ErrorCode">Stable error code when <paramref name="Success"/> is not set; empty otherwise.</param>
+/// <param name="ErrorMessage">A caller-safe failure reason; empty on success.</param>
+/// <param name="DurationMs">Wall-clock duration of the operation in milliseconds.</param>
+public sealed record DncAdminOperationResult(
+    bool Success,
+    string Output,
+    string ErrorCode,
+    string ErrorMessage,
+    long DurationMs);
+
 /// <summary>
 /// The core API surface a module uses, independent of transport.
 /// </summary>
@@ -306,31 +319,37 @@ public interface IDncModuleApi
 
     /// <summary>
     /// Lists one folder of the acting user's files. Requires the <c>IFileDirectory</c> capability and
-    /// the user's consent to <c>files:read</c>.
+    /// the user's consent to <c>files:read</c>. Visibility is resolved by the Files module: own
+    /// nodes, direct user shares, team/group shares and folder inheritance all count, and expired
+    /// shares do not. <see cref="FileListScope.Shared"/> or <see cref="FileListScope.Visible"/>
+    /// with a <paramref name="parentId"/> lists that folder when the acting user can read it.
     /// </summary>
-    /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the roots selected by <paramref name="scope"/>.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Requested page size (the core caps it).</param>
+    /// <param name="scope">Which tree to list: own, shared-with-me, or both (visible).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder's children.</returns>
     Task<IReadOnlyList<DncFileNode>> ListFilesAsync(
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
+        FileListScope scope = FileListScope.Own,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Resolves metadata for one node in the acting user's files (for example to verify a folder id).
-    /// Requires the <c>IFileDirectory</c> capability and the user's consent to <c>files:read</c>.
-    /// Returns the same node shape as <see cref="ListFilesAsync"/>.
+    /// Resolves metadata for one node the acting user can reach (own, shared with them, or a
+    /// virtual root). Requires the <c>IFileDirectory</c> capability and the user's consent to
+    /// <c>files:read</c>. Returns the same node shape as <see cref="ListFilesAsync"/>.
     /// </summary>
     /// <param name="nodeId">The file or folder node id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The node, or <see langword="null"/> when it is unknown or not owned by the user.</returns>
+    /// <returns>The node, or <see langword="null"/> when it is unknown or not visible to the user.</returns>
     Task<DncFileNode?> GetNodeInfoAsync(string nodeId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Opens the current content of one of the acting user's files. Requires <c>files:read</c> consent.
+    /// Opens the current content of one of the acting user's files or a file shared with them.
+    /// Requires <c>files:read</c> consent and read permission on the node.
     /// </summary>
     /// <param name="nodeId">The file node id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -550,5 +569,29 @@ public interface IDncModuleApi
     /// <returns>The removed count, or a caller-safe error.</returns>
     Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(
         IReadOnlyList<DncMediaLibrarySource> sources,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes one allowlisted DotNetCloud administration operation on behalf of the acting user.
+    /// Requires the <c>IAdminOperations</c> Privileged capability grant plus the acting user's
+    /// Administrator role in the core. A non-administrator is refused with
+    /// <see cref="DncModuleApiException"/> (<c>ADMIN_REQUIRED</c>, HTTP 403 on the REST transport)
+    /// or a gRPC <c>PermissionDenied</c>. The operation allowlist is closed: an operation that is
+    /// not listed, has invalid arguments, or is refused by policy (for example stopping a required
+    /// module) returns <c>Success = false</c> with a stable <c>ErrorCode</c>. A mutating operation
+    /// changes server state, so a caller must only invoke it after the administrator explicitly
+    /// confirmed.<br/>
+    /// Operations are bounded by the core: a single call is cancelled after 30 seconds, the output
+    /// is length-capped and credential-scrubbed, and every call (including refusals) is audited.
+    /// </summary>
+    /// <param name="operation">Allowlisted operation name (see <c>AdminOperationCatalog</c>), for example <c>module.list</c>.</param>
+    /// <param name="moduleId">Target module id for module-scoped operations; <see langword="null"/> otherwise.</param>
+    /// <param name="lines">Line count for <c>logs.tail</c>; <see langword="null"/> for the core default.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The capped, scrubbed outcome.</returns>
+    Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        string operation,
+        string? moduleId = null,
+        int? lines = null,
         CancellationToken cancellationToken = default);
 }

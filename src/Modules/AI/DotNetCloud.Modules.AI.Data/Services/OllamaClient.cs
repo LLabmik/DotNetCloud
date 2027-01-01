@@ -90,11 +90,15 @@ public sealed class OllamaClient : IOllamaClient
         return new LlmResponse
         {
             Model = ollamaResponse.Model ?? request.Model,
-            Message = new LlmMessage("assistant", ollamaResponse.Message?.Content ?? string.Empty),
+            Message = new LlmMessage("assistant", ollamaResponse.Message?.Content ?? string.Empty)
+            {
+                ToolCalls = ToToolCalls(ollamaResponse.Message?.ToolCalls),
+            },
             Done = ollamaResponse.Done,
             TotalDurationNs = ollamaResponse.TotalDuration,
             PromptEvalCount = ollamaResponse.PromptEvalCount,
-            EvalCount = ollamaResponse.EvalCount
+            EvalCount = ollamaResponse.EvalCount,
+            ToolCalls = ToToolCalls(ollamaResponse.Message?.ToolCalls),
         };
     }
 
@@ -167,7 +171,8 @@ public sealed class OllamaClient : IOllamaClient
                 Done = chunk.Done,
                 TotalDurationNs = chunk.Done ? chunk.TotalDuration : null,
                 EvalCount = chunk.Done ? chunk.EvalCount : null,
-                PromptEvalCount = chunk.Done ? chunk.PromptEvalCount : null
+                PromptEvalCount = chunk.Done ? chunk.PromptEvalCount : null,
+                ToolCalls = ToToolCalls(chunk.Message?.ToolCalls),
             };
         }
     }
@@ -213,7 +218,20 @@ public sealed class OllamaClient : IOllamaClient
         messages.AddRange(request.Messages.Select(m => new OllamaChatMessage
         {
             Role = m.Role,
-            Content = m.Content
+            Content = m.Content,
+            ToolCalls = m.ToolCalls is { Count: > 0 }
+                ? m.ToolCalls.Select(c => new OllamaToolCall
+                {
+                    Id = c.Id,
+                    Function = new OllamaToolCallFunction
+                    {
+                        Name = c.Name,
+                        Arguments = ParseArgumentsElement(c.ArgumentsJson),
+                    },
+                }).ToList()
+                : null,
+            ToolCallId = m.ToolCallId,
+            ToolName = m.ToolName,
         }));
 
         var chatRequest = new OllamaChatRequest
@@ -226,6 +244,20 @@ public sealed class OllamaClient : IOllamaClient
             Think = request.Think ?? false
         };
 
+        if (request.Tools is { Count: > 0 })
+        {
+            chatRequest.Tools = request.Tools.Select(tool => new OllamaTool
+            {
+                Type = "function",
+                Function = new OllamaToolFunction
+                {
+                    Name = tool.Name,
+                    Description = tool.Description,
+                    Parameters = ParseArgumentsElement(tool.ParametersJsonSchema),
+                },
+            }).ToList();
+        }
+
         if (request.Temperature.HasValue || request.MaxTokens.HasValue)
         {
             chatRequest.Options = new OllamaOptions
@@ -236,6 +268,60 @@ public sealed class OllamaClient : IOllamaClient
         }
 
         return chatRequest;
+    }
+
+    private static readonly JsonElement EmptyObjectElement = ParseArgumentsElement("{}");
+
+    /// <summary>Parses a raw JSON fragment into an element the serializer can embed verbatim.</summary>
+    private static JsonElement ParseArgumentsElement(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return EmptyObjectElement;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return EmptyObjectElement;
+        }
+    }
+
+    /// <summary>
+    /// Converts Ollama tool calls to the core DTOs. Ollama carries arguments as a JSON object while
+    /// OpenAI-style providers use a JSON string, so the arguments are always re-serialized as text.
+    /// </summary>
+    private static IReadOnlyList<LlmToolCall>? ToToolCalls(List<OllamaToolCall>? calls)
+    {
+        if (calls is null || calls.Count == 0)
+        {
+            return null;
+        }
+
+        var result = new List<LlmToolCall>(calls.Count);
+        foreach (var call in calls)
+        {
+            var name = call.Function?.Name;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            var arguments = call.Function!.Arguments.ValueKind == JsonValueKind.Undefined
+                ? "{}"
+                : call.Function.Arguments.GetRawText();
+
+            result.Add(new LlmToolCall(
+                string.IsNullOrWhiteSpace(call.Id) ? Guid.CreateVersion7().ToString("N") : call.Id,
+                name,
+                arguments));
+        }
+
+        return result.Count == 0 ? null : result;
     }
 
     private static bool IsContextLengthError(string body)
@@ -286,6 +372,7 @@ public sealed class OllamaClient : IOllamaClient
         public bool Stream { get; set; }
         public bool? Think { get; set; }
         public OllamaOptions? Options { get; set; }
+        public List<OllamaTool>? Tools { get; set; }
     }
 
     private sealed class OllamaChatMessage
@@ -293,6 +380,34 @@ public sealed class OllamaClient : IOllamaClient
         public string Role { get; set; } = string.Empty;
         public string Content { get; set; } = string.Empty;
         public string? Thinking { get; set; }
+        public List<OllamaToolCall>? ToolCalls { get; set; }
+        public string? ToolCallId { get; set; }
+        public string? ToolName { get; set; }
+    }
+
+    private sealed class OllamaTool
+    {
+        public string Type { get; set; } = "function";
+        public OllamaToolFunction Function { get; set; } = new();
+    }
+
+    private sealed class OllamaToolFunction
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public JsonElement Parameters { get; set; }
+    }
+
+    private sealed class OllamaToolCall
+    {
+        public string? Id { get; set; }
+        public OllamaToolCallFunction? Function { get; set; }
+    }
+
+    private sealed class OllamaToolCallFunction
+    {
+        public string? Name { get; set; }
+        public JsonElement Arguments { get; set; }
     }
 
     private sealed class OllamaOptions

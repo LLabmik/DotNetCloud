@@ -228,6 +228,119 @@ public class OllamaClientTests
     }
 
     [TestMethod]
+    public async Task ChatAsync_WithTools_SendsToolDefinitionsAndReplaysToolMessages()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages =
+            [
+                new LlmMessage("user", "What is 17*23?"),
+                new LlmMessage("assistant", string.Empty)
+                {
+                    ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"17*23\"}")],
+                },
+                new LlmMessage("tool", "{\"value\":391}") { ToolCallId = "call-1", ToolName = "calculate" },
+            ],
+            Tools = [new LlmToolDefinition("calculate", "Does arithmetic.", "{\"type\":\"object\"}")],
+        };
+
+        await _client.ChatAsync(request);
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        var root = document.RootElement;
+
+        var tool = root.GetProperty("tools")[0];
+        Assert.AreEqual("function", tool.GetProperty("type").GetString());
+        var function = tool.GetProperty("function");
+        Assert.AreEqual("calculate", function.GetProperty("name").GetString());
+        Assert.AreEqual("Does arithmetic.", function.GetProperty("description").GetString());
+        Assert.AreEqual("object", function.GetProperty("parameters").GetProperty("type").GetString());
+
+        var assistantCall = root.GetProperty("messages")[1].GetProperty("tool_calls")[0];
+        Assert.AreEqual("call-1", assistantCall.GetProperty("id").GetString());
+        Assert.AreEqual("calculate", assistantCall.GetProperty("function").GetProperty("name").GetString());
+        Assert.AreEqual("17*23", assistantCall.GetProperty("function").GetProperty("arguments").GetProperty("expression").GetString());
+
+        var toolMessage = root.GetProperty("messages")[2];
+        Assert.AreEqual("tool", toolMessage.GetProperty("role").GetString());
+        Assert.AreEqual("calculate", toolMessage.GetProperty("tool_name").GetString());
+        Assert.AreEqual("call-1", toolMessage.GetProperty("tool_call_id").GetString());
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_ToolCallsResponse_IsParsedIntoCoreDtos()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new
+            {
+                role = "assistant",
+                content = string.Empty,
+                tool_calls = new[]
+                {
+                    new { function = new { name = "calculate", arguments = new { expression = "17*23" } } }
+                }
+            },
+            done = true,
+            prompt_eval_count = 20,
+            eval_count = 5
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var response = await _client.ChatAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "What is 17*23?")]
+        });
+
+        Assert.IsNotNull(response.ToolCalls);
+        Assert.AreEqual(1, response.ToolCalls!.Count);
+        Assert.AreEqual("calculate", response.ToolCalls[0].Name);
+        Assert.AreEqual("{\"expression\":\"17*23\"}", response.ToolCalls[0].ArgumentsJson);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(response.ToolCalls[0].Id));
+        Assert.IsNotNull(response.Message.ToolCalls);
+    }
+
+    [TestMethod]
+    public async Task ChatStreaming_ToolCallsFinalChunk_AreSurfacedOnTheChunk()
+    {
+        var lines =
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-4o",
+                message = new
+                {
+                    role = "assistant",
+                    content = string.Empty,
+                    tool_calls = new[]
+                    {
+                        new { function = new { name = "calculate", arguments = new { expression = "1+1" } } }
+                    }
+                },
+                done = true
+            }) + "\n";
+        SetupResponse(HttpStatusCode.OK, lines, "/api/chat");
+
+        IReadOnlyList<LlmToolCall>? calls = null;
+        await foreach (var chunk in _client.ChatStreamingAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "1+1?")]
+        }))
+        {
+            calls = chunk.ToolCalls ?? calls;
+        }
+
+        Assert.IsNotNull(calls);
+        Assert.AreEqual("calculate", calls![0].Name);
+    }
+
+    [TestMethod]
     public async Task ChatStreaming_FinalChunk_ReportsPromptEvalCount()
     {
         var lines =

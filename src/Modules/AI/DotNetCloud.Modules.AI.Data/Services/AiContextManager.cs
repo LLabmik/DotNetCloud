@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using DotNetCloud.Core.AI;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Modules.AI.Models;
@@ -708,13 +709,43 @@ public sealed class AiContextManager : IAiContextManager
     {
         if (conversation.ContextTokens is { } contextTokens)
         {
+            var ordered = conversation.Messages.OrderBy(m => m.CreatedAt).ToList();
             var lastAssistant = assistantMessage
-                ?? conversation.Messages
+                ?? ordered
                     .Where(m => string.Equals(m.Role, "assistant", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(m => m.CreatedAt)
                     .LastOrDefault();
             var pending = pendingMessage is null ? 0 : AiTokenEstimator.EstimateTokens(pendingMessage.Content);
+
+            // ContextTokens measured the prompt that produced the last assistant message.
+            // Everything recorded after it — its own reply, tool results, a new user message — is
+            // not in that figure and must be added, or a tool-heavy iteration is projected far too
+            // low and compaction never triggers.
+            int start;
+            if (lastAssistant is null || assistantMessage is not null)
+            {
+                // No assistant message yet, or the just-generated reply is the newest message.
+                start = ordered.Count;
+            }
+            else
+            {
+                var index = ordered.FindIndex(m => m.Id == lastAssistant.Id);
+                start = index < 0 ? ordered.Count : index + 1;
+            }
+
+            var since = 0;
+            for (var i = start; i < ordered.Count; i++)
+            {
+                var message = ordered[i];
+                if (pendingMessage is not null && message.Id == pendingMessage.Id)
+                {
+                    continue; // counted through `pending`, never twice
+                }
+
+                since += AiTokenEstimator.EstimateTokens(message.Content);
+            }
+
             return contextTokens
+                + since
                 + AiTokenEstimator.EstimateTokens(lastAssistant?.Content)
                 + pending
                 + settings.ToolResultMaxTokens;
@@ -784,10 +815,80 @@ public sealed class AiContextManager : IAiContextManager
         return growth >= settings.MinGrowthSinceCompaction;
     }
 
+    /// <summary>
+    /// True when the tail of the active history is a tool call that has no result yet. A tool
+    /// message whose result was recorded is history, not a pending call: a conversation that has
+    /// ever used a tool must still be able to compact at the top of an agent-loop iteration.
+    /// </summary>
     private static bool HasPendingToolCall(Conversation conversation)
-        => conversation.Messages.Any(m =>
-            string.Equals(m.Role, "tool_call", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase));
+    {
+        var active = AiContextPromptBuilder.GetActiveMessages(conversation, pendingMessage: null);
+        for (var i = active.Count - 1; i >= 0; i--)
+        {
+            var message = active[i];
+            if (IsToolMessage(message) || string.Equals(message.Role, "tool_call", StringComparison.OrdinalIgnoreCase))
+            {
+                // A record of a result belongs to the assistant call before it; keep walking back.
+                continue;
+            }
+
+            if (!string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(message.ToolCallsJson))
+            {
+                return false; // the newest non-tool message is an ordinary answer: nothing is pending
+            }
+
+            var requested = ReadToolCallIds(message.ToolCallsJson);
+            if (requested.Count == 0)
+            {
+                return false;
+            }
+
+            var answered = new HashSet<string>(StringComparer.Ordinal);
+            for (var j = i + 1; j < active.Count; j++)
+            {
+                var result = active[j];
+                if (IsToolMessage(result) && !string.IsNullOrWhiteSpace(result.ToolCallId))
+                {
+                    answered.Add(result.ToolCallId!);
+                }
+            }
+
+            return requested.Any(id => !answered.Contains(id));
+        }
+
+        return false;
+    }
+
+    private static List<string> ReadToolCallIds(string toolCallsJson)
+    {
+        var ids = new List<string>();
+        try
+        {
+            using var document = JsonDocument.Parse(toolCallsJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return ids;
+            }
+
+            foreach (var element in document.RootElement.EnumerateArray())
+            {
+                if (element.ValueKind == JsonValueKind.Object
+                    && element.TryGetProperty("id", out var idElement)
+                    && idElement.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(idElement.GetString()))
+                {
+                    ids.Add(idElement.GetString()!);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return ids;
+        }
+
+        return ids;
+    }
 
     private static List<MessageUnit> BuildUnits(IReadOnlyList<ConversationMessage> messages)
     {

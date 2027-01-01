@@ -68,6 +68,12 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private int? _compactionTotal;
     private CancellationTokenSource? _compactionPoll;
 
+    private bool _isAdministrator;
+    private string _mode = "normal";
+    private readonly List<PendingConfirmation> _pendingConfirmations = [];
+    private bool _confirmationBusy;
+    private string? _confirmationNotice;
+
     private DotNetObjectReference<Ai>? _self;
 
     [Inject]
@@ -131,6 +137,16 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
         {
             // A missing settings read only costs the model label.
+        }
+
+        try
+        {
+            var me = await Api.GetMeAsync();
+            _isAdministrator = me?.IsAdministrator ?? false;
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // The admin toggle stays hidden; every admin operation is still refused server-side.
         }
 
         _modelHealthy = await Api.IsModelHealthyAsync();
@@ -197,6 +213,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _conversations.Insert(0, conversation with { Title = "New Conversation" });
             _activeId = conversation.Id;
             _messages.Clear();
+            _pendingConfirmations.Clear();
+            _confirmationNotice = null;
+            ApplyMode(conversation);
             ApplyContext(conversation);
             _compactedChip = false;
             CancelCompactionPoll();
@@ -233,7 +252,10 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             _activeId = detail.Id;
             _messages.Clear();
-            _messages.AddRange(detail.Messages.Select(ToChatMessage));
+            _messages.AddRange(detail.Messages.Where(message => !IsToolMessage(message)).Select(ToChatMessage));
+            RebuildPendingConfirmations(detail.Messages);
+            _confirmationNotice = null;
+            ApplyMode(detail);
             ApplyContext(detail);
             _compactedChip = false;
             CancelCompactionPoll();
@@ -490,9 +512,176 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _ = StartCompactionPollingAsync();
         }
 
+        // Tool results (including a pending admin confirmation) are only known after the server
+        // persisted them, so refresh the conversation once the answer is done.
+        _ = RefreshPendingConfirmationsAsync();
+
         _scrollPending = true;
         _ = InvokeAsync(StateHasChanged);
     }
+
+    // ── Admin mode and confirmations ────────────────────────
+
+    private async Task ToggleAdminModeAsync()
+    {
+        if (!_isAdministrator || _streaming || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        var target = _mode == "admin" ? "normal" : "admin";
+        _error = null;
+
+        try
+        {
+            var result = await Api.SetConversationModeAsync(conversationId, target);
+            _mode = string.IsNullOrWhiteSpace(result?.Mode) ? target : result!.Mode!;
+            ReplaceConversation(conversationId, item => item with { Mode = _mode });
+            _confirmationNotice = _mode == "admin"
+                ? "Admin mode is on: the assistant can run allowlisted server administration operations. Mutating operations still wait for your Confirm."
+                : "Admin mode is off: the assistant can use your files again, not administer the server.";
+
+            if (_mode != "admin")
+            {
+                _pendingConfirmations.Clear();
+            }
+
+            StateHasChanged();
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+    }
+
+    private async Task ConfirmOperationAsync(string toolCallId, bool approved)
+    {
+        if (_confirmationBusy || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _confirmationBusy = true;
+        _error = null;
+        _confirmationNotice = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.ConfirmAdminOperationAsync(conversationId, toolCallId, approved);
+            _pendingConfirmations.RemoveAll(pending => pending.ToolCallId == toolCallId);
+
+            if (!approved || result is null || string.Equals(result.Outcome, "declined", StringComparison.OrdinalIgnoreCase))
+            {
+                _confirmationNotice = "The operation was declined. Nothing was changed.";
+            }
+            else if (result.Success)
+            {
+                _confirmationNotice = $"Operation {result.Operation} completed:\n{result.Message}";
+            }
+            else
+            {
+                _confirmationNotice = $"Operation {result.Operation} failed: {result.Message}";
+            }
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _confirmationBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RefreshPendingConfirmationsAsync()
+    {
+        if (_activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        try
+        {
+            var detail = await Api.GetConversationAsync(conversationId);
+            if (detail is null)
+            {
+                return;
+            }
+
+            await InvokeAsync(() =>
+            {
+                if (_activeId == conversationId)
+                {
+                    RebuildPendingConfirmations(detail.Messages);
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        {
+            // A transient refresh failure leaves the previous confirmation list in place.
+        }
+    }
+
+    private void RebuildPendingConfirmations(IReadOnlyList<AiMessageDto> messages)
+    {
+        _pendingConfirmations.Clear();
+
+        foreach (var message in messages)
+        {
+            if (!IsToolMessage(message)
+                || !string.Equals(message.ToolName, "admin.operation", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(message.ToolCallId)
+                || string.IsNullOrWhiteSpace(message.Content))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(message.Content);
+                var root = document.RootElement;
+
+                if (root.ValueKind != JsonValueKind.Object
+                    || !string.Equals(GetString(root, "status"), "confirmation_required", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var operation = GetString(root, "operation");
+                if (string.IsNullOrWhiteSpace(operation))
+                {
+                    continue;
+                }
+
+                _pendingConfirmations.Add(new PendingConfirmation(
+                    message.ToolCallId!,
+                    operation!,
+                    GetString(root, "module"),
+                    GetInt(root, "lines")));
+            }
+            catch (JsonException)
+            {
+                // Not a proposal payload: nothing to confirm.
+            }
+        }
+    }
+
+    private static bool IsToolMessage(AiMessageDto message) =>
+        string.Equals(message.Role, "tool", StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyMode(AiConversationDto conversation) =>
+        _mode = string.IsNullOrWhiteSpace(conversation.Mode) ? "normal" : conversation.Mode;
 
     // ── Context ─────────────────────────────────────────────
 
@@ -830,4 +1019,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             : null;
 
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
+
+    private sealed record PendingConfirmation(string ToolCallId, string Operation, string? Module, int? Lines)
+    {
+        public string Summary => string.IsNullOrWhiteSpace(Module) ? Operation : $"{Operation} · {Module}";
+    }
 }

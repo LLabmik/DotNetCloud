@@ -131,6 +131,9 @@ internal static class ModuleRestMethods
     /// <summary><c>POST /media-library/prune-not-in-sources</c>.</summary>
     public const string PruneMediaLibraryItemsNotInSources = Service + "PruneMediaLibraryItemsNotInSources";
 
+    /// <summary><c>POST /admin-operations</c>.</summary>
+    public const string ExecuteAdminOperation = Service + "ExecuteAdminOperation";
+
     /// <summary><c>POST /health</c>.</summary>
     public const string ReportHealth = Service + "ReportHealth";
 }
@@ -467,13 +470,14 @@ internal sealed class ModuleRestApiService
 
     // --- Files (IFileDirectory / IFileWriter) ----------------------------------------------------
 
-    /// <summary>Handles <c>GET /files?parentId=</c>: lists one folder of the acting user's files.</summary>
+    /// <summary>Handles <c>GET /files?parentId=&amp;scope=</c>: lists one folder of the acting user's files.</summary>
     /// <param name="http">The HTTP request.</param>
-    /// <param name="parentId">Folder to list; empty or absent lists the user's root.</param>
+    /// <param name="parentId">Folder to list; empty or absent lists the root selected by scope.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Requested page size (the core caps it).</param>
+    /// <param name="scope">Which tree to list: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
     /// <returns>The folder listing.</returns>
-    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize) =>
+    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize, string? scope) =>
         ExecuteAsync(http, ModuleRestMethods.ListFiles, async context =>
         {
             var response = await _api.ListFiles(
@@ -482,6 +486,7 @@ internal sealed class ModuleRestApiService
                     ParentId = parentId ?? string.Empty,
                     Page = page ?? 1,
                     PageSize = pageSize ?? 200,
+                    Scope = scope ?? string.Empty,
                 },
                 context);
 
@@ -929,6 +934,26 @@ internal sealed class ModuleRestApiService
                 success = response.Success,
                 removed = response.Removed,
                 errorMessage = response.ErrorMessage,
+            });
+        });
+
+    /// <summary>Handles <c>POST /admin-operations</c>: runs one allowlisted administration operation.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The requested operation and its arguments.</param>
+    /// <returns>The response.</returns>
+    public Task<IResult> ExecuteAdminOperationAsync(
+        HttpContext http,
+        ModuleRestContracts.AdminOperationRequest request) =>
+        ExecuteAsync(http, ModuleRestMethods.ExecuteAdminOperation, async context =>
+        {
+            var response = await _api.ExecuteAdminOperation(request.ToProto(), context);
+            return Json(new
+            {
+                success = response.Success,
+                output = response.Output,
+                errorCode = response.ErrorCode,
+                errorMessage = response.ErrorMessage,
+                durationMs = response.DurationMs,
             });
         });
 

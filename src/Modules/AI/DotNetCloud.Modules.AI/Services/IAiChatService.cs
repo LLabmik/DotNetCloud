@@ -37,6 +37,30 @@ public interface IAiChatService
     Task<AiCompactionRequestResult> RequestCompactionAsync(CallerContext caller, Guid conversationId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Switches a conversation between <c>normal</c> (files and arithmetic tools) and <c>admin</c>
+    /// mode (allowlisted administration operations). Switching to admin mode requires the caller to
+    /// hold the Administrator role in the core; the role is re-checked on every admin tool call.
+    /// </summary>
+    Task<AiConversationModeResult> SetConversationModeAsync(
+        CallerContext caller,
+        Guid conversationId,
+        string mode,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Confirms or declines a mutating administration operation the assistant proposed in this
+    /// conversation. The proposal is looked up by tool-call id and re-validated against the
+    /// allowlist; approving runs exactly the recorded proposal, declining changes nothing. Both
+    /// are recorded on the proposal message so a confirmation cannot be replayed.
+    /// </summary>
+    Task<AiAdminConfirmationResult> ConfirmAdminOperationAsync(
+        CallerContext caller,
+        Guid conversationId,
+        string toolCallId,
+        bool approved,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Sends a user message to the conversation and returns the full assistant response.
     /// The message and response are persisted to the conversation history.
     /// </summary>

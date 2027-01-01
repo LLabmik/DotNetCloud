@@ -24,15 +24,18 @@ namespace DotNetCloud.Core.Capabilities;
 public interface IFileDirectory : ICapabilityInterface
 {
     /// <summary>
-    /// Lists the children of a folder (or root-level files if <paramref name="parentId"/> is null).
+    /// Lists the children of a folder (or the roots selected by <paramref name="scope"/> when
+    /// <paramref name="parentId"/> is null).
     /// </summary>
-    /// <param name="userId">The user whose files to list.</param>
-    /// <param name="parentId">Optional parent folder ID. Null lists root-level files.</param>
+    /// <param name="userId">The acting user; files are listed for this user.</param>
+    /// <param name="parentId">Optional parent folder ID. Null lists the roots selected by scope.</param>
+    /// <param name="scope">Which tree to list: own, shared-with-me, or both (visible).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>List of file/folder info items.</returns>
     Task<IReadOnlyList<FileNodeInfo>> ListChildrenAsync(
         Guid userId,
         Guid? parentId,
+        FileListScope scope = FileListScope.Own,
         CancellationToken cancellationToken = default);
 
     /// <summary>

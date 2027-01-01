@@ -89,6 +89,7 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
         Guid? parentId,
         int page = 1,
         int pageSize = 200,
+        FileListScope scope = FileListScope.Own,
         CancellationToken cancellationToken = default)
     {
         try
@@ -102,6 +103,12 @@ public sealed class FilesGrpcApiClient : IFilesApiClient
                     ParentId = parentId?.ToString() ?? string.Empty,
                     Page = page > 0 ? page : 1,
                     PageSize = pageSize > 0 ? pageSize : 200,
+                    Scope = scope switch
+                    {
+                        FileListScope.Shared => "shared",
+                        FileListScope.Visible => "visible",
+                        _ => "own",
+                    },
                 },
                 UserHeaders(ownerId, "files.read"),
                 deadline: DateTime.UtcNow.Add(_options.Timeout),

@@ -61,12 +61,13 @@ internal sealed class ModuleFileAccessService
         _logger = logger;
     }
 
-    /// <summary>Lists one folder of the acting user's files.</summary>
+    /// <summary>Lists one folder of the acting user's files (or the roots selected by scope).</summary>
     /// <param name="moduleId">The authenticated module.</param>
     /// <param name="userId">The acting user, from the verified assertion.</param>
-    /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the roots selected by scope.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Page size.</param>
+    /// <param name="scope">Which tree to list: own, shared-with-me, or both (visible).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder listing.</returns>
     public async Task<FileListResult> ListAsync(
@@ -75,6 +76,7 @@ internal sealed class ModuleFileAccessService
         Guid? parentId,
         int page,
         int pageSize,
+        FileListScope scope,
         CancellationToken cancellationToken)
     {
         await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesRead, cancellationToken);
@@ -84,10 +86,16 @@ internal sealed class ModuleFileAccessService
         var safePage = page > 0 ? page : 1;
         var safePageSize = pageSize > 0 ? Math.Min(pageSize, MaxPageSize) : DefaultPageSize;
 
-        using var scope = _scopeFactory.CreateScope();
-        var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+        using var requestScope = _scopeFactory.CreateScope();
+        var files = requestScope.ServiceProvider.GetRequiredService<IFilesApiClient>();
 
-        var result = await files.ListChildrenAsync(userId, parentId, safePage, safePageSize, cancellationToken);
+        var result = await files.ListChildrenAsync(
+            userId,
+            parentId,
+            safePage,
+            safePageSize,
+            scope,
+            cancellationToken);
         ThrowIfFailed(result.Status, result.ErrorMessage, "list files");
 
         return result;

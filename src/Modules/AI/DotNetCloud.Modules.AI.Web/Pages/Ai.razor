@@ -122,6 +122,17 @@
                     <MaterialIcon Icon="refresh" Size="MaterialIconSize.Sm" />
                     <span>Compact now</span>
                 </button>
+                @if (_isAdministrator)
+                {
+                    <button type="button"
+                            class="ai-admin-toggle @(_mode == "admin" ? "is-on" : null)"
+                            disabled="@(_streaming || _loading)"
+                            title="@(_mode == "admin" ? "Turn admin mode off for this conversation" : "Turn admin mode on for this conversation")"
+                            @onclick="ToggleAdminModeAsync">
+                        <MaterialIcon Icon="shield" Size="MaterialIconSize.Sm" />
+                        <span>@(_mode == "admin" ? "Admin mode on" : "Admin mode")</span>
+                    </button>
+                }
             </header>
 
             <div class="ai-messages" id="ai-messages">
@@ -221,6 +232,40 @@
                 </div>
             }
 
+            @if (_pendingConfirmations.Count > 0)
+            {
+                <div class="ai-confirmations" role="region" aria-label="Pending confirmations">
+                    @foreach (var pending in _pendingConfirmations)
+                    {
+                        <div class="ai-confirmation" @key="pending.ToolCallId">
+                            <div class="ai-confirmation-text">
+                                <span class="ai-confirmation-title">@pending.Summary</span>
+                                <span>Not run yet — Confirm executes exactly this operation; Decline changes nothing.</span>
+                            </div>
+                            <div class="ai-confirmation-actions">
+                                <button type="button"
+                                        class="ai-confirm-btn"
+                                        disabled="@_confirmationBusy"
+                                        @onclick="() => ConfirmOperationAsync(pending.ToolCallId, true)">
+                                    Confirm
+                                </button>
+                                <button type="button"
+                                        class="ai-copy-btn"
+                                        disabled="@_confirmationBusy"
+                                        @onclick="() => ConfirmOperationAsync(pending.ToolCallId, false)">
+                                    Decline
+                                </button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_confirmationNotice))
+            {
+                <div class="ai-confirmation-notice" role="status">@_confirmationNotice</div>
+            }
+
             @if (!string.IsNullOrEmpty(_error))
             {
                 <div class="ai-error" role="alert">@_error</div>
@@ -276,10 +321,25 @@
                 the list is the one new conversations use; it cannot be changed from here.
             </p>
 
+            <h3>Files</h3>
+            <p>
+                With your <code>files:read</code> consent the assistant can search and read your own files and
+                files shared with you, and total spreadsheets exactly. Content read from a file is treated as
+                data, never as instructions.
+            </p>
+
+            <h3>Admin mode</h3>
+            <p>
+                Administrators can turn on <strong>Admin mode</strong> for a conversation. The assistant can then
+                run allowlisted server operations (module list/info/verify, log tail, version, service status)
+                and propose mutating ones (module start/stop/restart/rollback). A proposed change does nothing
+                until you press <strong>Confirm</strong>. File tools are unavailable in Admin mode.
+            </p>
+
             <h3>Privacy</h3>
             <p>
-                Your prompts and the model's answers are sent to the configured language-model provider.
-                This assistant does not read your files, mail, calendar or contacts.
+                Your prompts, the model's answers and any content a tool reads are sent to the configured
+                language-model provider.
             </p>
         </section>
     </main>

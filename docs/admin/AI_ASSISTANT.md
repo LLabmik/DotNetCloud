@@ -21,15 +21,23 @@ The AI module is discovered automatically via its `manifest.json` (v2). No manua
 
 ### Required Core Capabilities
 
-| Capability | Purpose |
-|---|---|
-| `IAuditLogger` | Log AI operations for compliance and debugging |
-| `IModuleSettings` | Read and write module-scoped settings |
+| Capability | Tier | Purpose |
+|---|---|---|
+| `IAuditLogger` | Restricted | Log AI operations for compliance and debugging |
+| `IModuleSettings` | Restricted | Read and write module-scoped settings |
+| `IFileDirectory` | Restricted | Read the acting user's files and files shared with them; each call also needs that user's `files:read` consent |
+| `IAdminOperations` | Privileged | Run allowlisted server administration operations for an acting administrator |
 
-The module declares both capabilities listed above. Conversations live in the module's own isolated
+The module declares the four capabilities listed above. Conversations live in the module's own isolated
 schema, provider settings come from the module settings plane, and the module raises no cross-module
-events. If the capability cannot be granted, the module will not start — check the module's capability
-grant on the admin page.
+events. If a required capability cannot be granted, the module will not start — check the module's
+capability grant on the admin page.
+
+`IAdminOperations` is **Privileged**, so a store-installed module is never granted it automatically:
+grant it explicitly in the module's **Capabilities** panel if you want the assistant's admin mode to
+work. The grant is necessary but not sufficient — every call also re-checks that the acting user holds
+the **Administrator** role, and there is no per-user consent scope for administration. The
+`files:read` scope is a per-user consent the user grants themselves.
 
 ---
 
@@ -112,7 +120,7 @@ Settings are located in the AI module's host configuration file:
 | `AI:Context:LowWaterTokens` | `30000` | Target prompt size after compaction. |
 | `AI:Context:MinGrowthSinceCompaction` | `4000` | Minimum growth before another compaction is due. |
 | `AI:Context:ToolResultMaxTokens` | `1500` | Maximum tokens returned by a single tool call. |
-| `AI:Context:FileExcerptMaxChars` | `8000` | Default size of a file excerpt read by a tool. |
+| `AI:Context:FileExcerptMaxChars` | `5000` | Default size of a file excerpt read by a tool (sized to fit `ToolResultMaxTokens`). |
 
 For Ollama requests the module sends `think=false` by default (overridable per request) and never
 sends `num_ctx`: the context window is an Ollama runner setting, and changing it per request would
@@ -150,6 +158,60 @@ granted there; the grant is audited. A bundled module is granted it from its man
 > deletes the stale rows, so the values you configured before the upgrade keep working.
 
 Changes take effect immediately after clicking **Save Settings**. Use **Reset to Defaults** to restore built-in values.
+
+---
+
+## Admin mode and administration operations
+
+An administrator can switch a conversation into **Admin mode** from the shield button in the chat
+header (visible only to administrators; `POST api/v1/ai/conversations/{id}/mode`). The mode is stored on
+the conversation and re-checked on every admin tool call: a conversation summarised or reloaded can
+never turn into admin mode on its own.
+
+### Allowlist
+
+The assistant reaches the server only through the `IAdminOperations` capability, which executes a
+closed allowlist of named operations with typed arguments (`AdminOperationCatalog` in
+`DotNetCloud.Core.Admin`; executed by `DotNetCloud.Admin.Operations`). There is no shell, no
+`run(command)` tool and no arbitrary argument string.
+
+| Operation | Kind | Use |
+|---|---|---|
+| `module.list` | read-only | Installed modules and their lifecycle status |
+| `module.info` | read-only | One module's record (version, status, trust tier, grants) |
+| `module.verify` | read-only | Check a module's manifest against its persisted record |
+| `logs.tail` | read-only | Newest lines (1–200) of the current core log file |
+| `version` | read-only | Core version |
+| `service.status` | read-only | Uptime and module counts by status |
+| `module.start` | mutating, confirmed | Ask the supervisor to start a module |
+| `module.stop` | mutating, confirmed | Ask the supervisor to stop a module (required modules are refused) |
+| `module.restart` | mutating, confirmed | Ask the supervisor to restart a module |
+| `module.rollback` | mutating, confirmed | Roll a module back to its previous version |
+
+Never available through the assistant: `module install/uninstall`, store trust changes, `files
+default-content`, `backup`/`restore`, certificates, `setup`, `migrate`, `datastore` and `update`. Use
+the CLI or the admin pages for those.
+
+### Confirmation, limits and audit
+
+- **Two-phase mutating operations:** the model only proposes. The tool returns a
+  `confirmation_required` proposal; the chat shows **Confirm** and **Decline** bound to the tool-call
+  id. Confirm (`POST api/v1/ai/conversations/{id}/confirmations/{toolCallId}` with
+  `{"approved":true}`) re-validates the recorded proposal against the allowlist and executes exactly
+  that; Decline changes nothing. A decided proposal cannot be replayed (409 `ALREADY_DECIDED`).
+- **Limits:** at most 3 administration operations per user message, 30 seconds per operation (a
+  hanging operation is cancelled), output capped at 16 000 characters (about 1 500 tokens after the
+  tool cap) and credential/connection-string scrubbed before the model sees it.
+- **Audit:** every call — including refusals (non-administrator, unknown operation, invalid
+  arguments, policy refusal, timeout) — writes one audit row (`AdminOperationExecuted` or
+  `AdminOperationDenied`) with the module id, operation, target module and outcome. Confirming or
+  declining is audited from the AI module side as well.
+- **Isolation:** mode separation is enforced in code — in admin mode the file and table tools are not
+  offered, and `admin.operation` is not offered outside admin mode or to a non-administrator.
+- The AI module never receives the core config directory, the database connection or a token: it only
+  calls the core's `ExecuteAdminOperation` RPC with the user's assertion.
+- The CLI (`dotnetcloud module …`) remains the human path with the same handlers. It has not been
+  rewired onto the library yet; its behaviour is unchanged.
 
 ---
 
@@ -276,8 +338,8 @@ or default schema (SQL Server) decides where the tables and `__EFMigrationsHisto
 
 | Table | Purpose |
 |---|---|
-| `Conversations` | Chat conversations: owner, title, model, system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete |
-| `ConversationMessages` | Messages within conversations: role, content, token count, prompt token count, timestamp |
+| `Conversations` | Chat conversations: owner, title, model, mode (`normal`/`admin`), system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete |
+| `ConversationMessages` | Messages within conversations: role (incl. `tool`), content, tool calls / tool-call id / tool name, token count, prompt token count, timestamp |
 
 ### Migrations
 
@@ -313,6 +375,9 @@ The AI module exposes a REST API on port configured in the host. Base route: `/a
 | `POST` | `/api/ai/conversations/{id}/messages/stream` | Send a message (streaming SSE) |
 | `GET` | `/api/ai/models` | List available models from the configured provider |
 | `GET` | `/api/ai/health/ollama` | Health check for Ollama connectivity |
+| `POST` | `/api/ai/conversations/{id}/mode` | Switch `normal` / `admin` mode (admin only) |
+| `POST` | `/api/ai/conversations/{id}/confirmations/{toolCallId}` | Confirm or decline a proposed mutating admin operation |
+| `GET` | `/api/v1/me` | Acting user id and `isAdministrator` |
 | `GET` | `/` | Module info (name, version, status) |
 
 All endpoints require authentication. Conversation endpoints enforce per-user ownership.

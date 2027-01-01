@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Host.Protos;
 using DotNetCloud.Modules.AI.Services;
 using Grpc.Core;
@@ -9,11 +10,17 @@ namespace DotNetCloud.Modules.AI.Host.Services;
 /// gRPC service for the AI module — provides LLM-powered chat, conversation management,
 /// model listing, and settings via gRPC.
 /// </summary>
+/// <remarks>
+/// The acting user comes from the core-signed end-user assertion
+/// (<see cref="IModuleUserAssertionAccessor"/>), exactly like the REST path — never from a request
+/// field. A call without a verified assertion is rejected with <see cref="StatusCode.Unauthenticated"/>.
+/// </remarks>
 public sealed class AiGrpcService : AiService.AiServiceBase
 {
     private readonly IAiChatService _chatService;
     private readonly IAiSettingsProvider _settingsProvider;
     private readonly IOllamaClient _ollamaClient;
+    private readonly IModuleUserAssertionAccessor _assertions;
     private readonly ILogger<AiGrpcService> _logger;
 
     /// <summary>
@@ -23,11 +30,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         IAiChatService chatService,
         IAiSettingsProvider settingsProvider,
         IOllamaClient ollamaClient,
+        IModuleUserAssertionAccessor assertions,
         ILogger<AiGrpcService> logger)
     {
         _chatService = chatService;
         _settingsProvider = settingsProvider;
         _ollamaClient = ollamaClient;
+        _assertions = assertions;
         _logger = logger;
     }
 
@@ -37,7 +46,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     {
         try
         {
-            var caller = ToCaller(request.UserId);
+            var caller = RequireCaller();
             var conversation = await _chatService.CreateConversationAsync(
                 caller,
                 string.IsNullOrWhiteSpace(request.Title) ? null : request.Title,
@@ -50,7 +59,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 Conversation = MapConversation(conversation)
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "CreateConversation failed");
             return new ConversationResponse { Success = false, ErrorMessage = ex.Message };
@@ -64,7 +73,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var conversation = await _chatService.GetConversationAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 Guid.Parse(request.ConversationId),
                 context.CancellationToken);
 
@@ -77,7 +86,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 Conversation = MapConversationWithMessages(conversation)
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "GetConversation failed");
             return new ConversationResponse { Success = false, ErrorMessage = ex.Message };
@@ -91,7 +100,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var list = await _chatService.ListConversationsAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 context.CancellationToken);
 
             var response = new ListConversationsResponse { Success = true };
@@ -100,7 +109,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
 
             return response;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "ListConversations failed");
             return new ListConversationsResponse { Success = false, ErrorMessage = ex.Message };
@@ -113,11 +122,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     {
         try
         {
-            if (!Guid.TryParse(request.UserId, out var userId) || userId == Guid.Empty)
-            {
-                return new GetConversationStatsResponse { Success = false, ErrorMessage = "Invalid user id." };
-            }
-
+            var userId = RequireCaller().UserId;
             var stats = await _chatService.GetConversationStatsAsync(userId, context.CancellationToken);
 
             return new GetConversationStatsResponse
@@ -127,7 +132,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 LastActivityUtc = stats.LastActivityAt?.ToString("O") ?? string.Empty
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "GetConversationStats failed");
             return new GetConversationStatsResponse { Success = false, ErrorMessage = ex.Message };
@@ -141,13 +146,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var deleted = await _chatService.DeleteConversationAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 Guid.Parse(request.ConversationId),
                 context.CancellationToken);
 
             return new DeleteConversationResponse { Success = true, Deleted = deleted };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "DeleteConversation failed");
             return new DeleteConversationResponse { Success = false, ErrorMessage = ex.Message };
@@ -161,14 +166,14 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var ok = await _chatService.RenameConversationAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 Guid.Parse(request.ConversationId),
                 request.NewTitle,
                 context.CancellationToken);
 
             return new ConversationResponse { Success = ok };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "RenameConversation failed");
             return new ConversationResponse { Success = false, ErrorMessage = ex.Message };
@@ -182,7 +187,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var response = await _chatService.SendMessageAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 Guid.Parse(request.ConversationId),
                 request.Message,
                 context.CancellationToken);
@@ -197,7 +202,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 EvalCount = response.EvalCount ?? 0
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "SendMessage failed");
             return new ChatResponse { Success = false, ErrorMessage = ex.Message };
@@ -211,12 +216,12 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         ServerCallContext context)
     {
         await foreach (var chunk in _chatService.SendMessageStreamingAsync(
-            ToCaller(request.UserId),
+            RequireCaller(),
             Guid.Parse(request.ConversationId),
             request.Message,
             context.CancellationToken))
         {
-            await stream.WriteAsync(new MessageChunk
+            var message = new MessageChunk
             {
                 Content = chunk.Content,
                 Done = chunk.Done,
@@ -232,7 +237,18 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 CompactionState = chunk.CompactionState ?? string.Empty,
                 SummaryThroughMessageId = chunk.SummaryThroughMessageId?.ToString("D") ?? string.Empty,
                 CanCompact = chunk.CanCompact ?? false
-            });
+            };
+            if (chunk.ToolCalls is { Count: > 0 })
+            {
+                message.ToolCalls.AddRange(chunk.ToolCalls.Select(c => new ToolCallMessage
+                {
+                    Id = c.Id,
+                    Name = c.Name,
+                    Arguments = c.ArgumentsJson
+                }));
+            }
+
+            await stream.WriteAsync(message);
         }
     }
 
@@ -243,7 +259,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
         try
         {
             var models = await _chatService.ListModelsAsync(
-                ToCaller(request.UserId),
+                RequireCaller(),
                 context.CancellationToken);
 
             var response = new ListModelsResponse { Success = true };
@@ -252,7 +268,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
 
             return response;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "ListModels failed");
             return new ListModelsResponse { Success = false, ErrorMessage = ex.Message };
@@ -263,12 +279,13 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<OllamaHealthResponse> GetOllamaHealth(
         GetOllamaHealthRequest request, ServerCallContext context)
     {
+        RequireCaller();
         try
         {
             var healthy = await _ollamaClient.IsHealthyAsync(context.CancellationToken);
             return new OllamaHealthResponse { Healthy = healthy };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "GetOllamaHealth failed");
             return new OllamaHealthResponse { Healthy = false };
@@ -279,6 +296,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override async Task<SettingsResponse> GetSettings(
         GetSettingsRequest request, ServerCallContext context)
     {
+        RequireCaller();
         try
         {
             return new SettingsResponse
@@ -291,7 +309,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
                 RequestTimeoutSeconds = await _settingsProvider.GetRequestTimeoutSecondsAsync(context.CancellationToken)
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RpcException)
         {
             _logger.LogError(ex, "GetSettings failed");
             return new SettingsResponse { Success = false, ErrorMessage = ex.Message };
@@ -302,6 +320,7 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     public override Task<SettingsResponse> UpdateSettings(
         UpdateSettingsRequest request, ServerCallContext context)
     {
+        RequireCaller();
         return Task.FromResult(new SettingsResponse
         {
             Success = true,
@@ -314,13 +333,21 @@ public sealed class AiGrpcService : AiService.AiServiceBase
     }
 
     /// <summary>
-    /// Builds a real user <see cref="CallerContext"/> from the request's <c>user_id</c>.
-    /// Ownership filtering in <see cref="IAiChatService"/> depends on the correct user id.
+    /// Resolves the acting user from the verified end-user assertion. A call without one is
+    /// rejected; the module never falls back to a system caller.
     /// </summary>
-    private static CallerContext ToCaller(string? userId)
-        => Guid.TryParse(userId, out var id) && id != Guid.Empty
-            ? new CallerContext(id, Array.Empty<string>(), CallerType.User)
-            : CallerContext.CreateSystemContext();
+    private CallerContext RequireCaller()
+    {
+        var userId = _assertions.GetCurrentUserId();
+        if (userId is not { } id || id == Guid.Empty)
+        {
+            throw new RpcException(new Status(
+                StatusCode.Unauthenticated,
+                "A verified end-user assertion is required."));
+        }
+
+        return new CallerContext(id, Array.Empty<string>(), CallerType.User);
+    }
 
     private static ConversationMessage MapConversation(Models.Conversation c)
         => new()
@@ -331,7 +358,8 @@ public sealed class AiGrpcService : AiService.AiServiceBase
             SystemPrompt = c.SystemPrompt ?? "",
             CreatedAt = c.CreatedAt.ToString("O"),
             UpdatedAt = c.UpdatedAt.ToString("O"),
-            ContextTokens = c.ContextTokens ?? 0
+            ContextTokens = c.ContextTokens ?? 0,
+            Mode = c.Mode
         };
 
     private static ConversationMessage MapConversationWithMessages(Models.Conversation c)
@@ -344,7 +372,10 @@ public sealed class AiGrpcService : AiService.AiServiceBase
             Content = x.Content,
             CreatedAt = x.CreatedAt.ToString("O"),
             TokenCount = x.TokenCount ?? 0,
-            PromptTokens = x.PromptTokens ?? 0
+            PromptTokens = x.PromptTokens ?? 0,
+            ToolCallsJson = x.ToolCallsJson ?? string.Empty,
+            ToolCallId = x.ToolCallId ?? string.Empty,
+            ToolName = x.ToolName ?? string.Empty
         }));
         return msg;
     }

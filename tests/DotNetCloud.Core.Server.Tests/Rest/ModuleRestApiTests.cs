@@ -36,7 +36,7 @@ public class ModuleRestApiTests
         harness.Identity.UserId = userId;
 
         harness.Files
-            .Setup(client => client.ListChildrenAsync(userId, null, 1, 200, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(userId, null, 1, 200, FileListScope.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DotNetCloud.Core.Services.ModuleApis.FileListResult
             {
                 Status = DotNetCloud.Core.Services.ModuleApis.FilesAccessStatus.Success,
@@ -56,7 +56,7 @@ public class ModuleRestApiTests
 
         var http = CreateAuthenticatedHttp(harness, harness.KeyRing.Mint(userId, ModuleId));
 
-        var (status, body) = await ExecuteAsync(await harness.Api.ListFilesAsync(http, null, null, null), http);
+        var (status, body) = await ExecuteAsync(await harness.Api.ListFilesAsync(http, null, null, null, null), http);
 
         Assert.AreEqual(StatusCodes.Status200OK, status);
         using var json = JsonDocument.Parse(body);
@@ -124,7 +124,7 @@ public class ModuleRestApiTests
         harness.Identity.UserId = userId;
         var http = CreateAuthenticatedHttp(harness, harness.KeyRing.Mint(userId, ModuleId));
 
-        var (status, body) = await ExecuteAsync(await harness.Api.ListFilesAsync(http, null, null, null), http);
+        var (status, body) = await ExecuteAsync(await harness.Api.ListFilesAsync(http, null, null, null, null), http);
 
         Assert.AreEqual(StatusCodes.Status403Forbidden, status);
         StringAssert.Contains(body, "CAP_NOT_GRANTED");

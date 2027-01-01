@@ -99,6 +99,77 @@ public class AiContextManagerTests
     }
 
     [TestMethod]
+    public async Task EnsureFitsAsync_AgentLoopIteration_CompletedToolHistory_StillCompacts()
+    {
+        SetupSettings(highWater: 300, lowWater: 250, minGrowth: 0);
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SummaryResponse("Goal: tool turn\nState: compacted"));
+
+        var messages = Enumerable.Range(0, 6)
+            .Select(i => MakeMessage(i % 2 == 0 ? "user" : "assistant", new string('a', 380), offsetMinutes: i - 8))
+            .ToList();
+        messages.Add(MakeToolCallMessage("call-1", offsetMinutes: -2));
+        messages.Add(MakeToolResultMessage("call-1", new string('r', 380), offsetMinutes: -1));
+        var conversation = await SeedConversationAsync("Tool history", [.. messages]);
+        var pending = MakeMessage("user", "continue");
+
+        var result = await _manager.EnsureFitsAsync(conversation, pending, AiContextCallSite.AgentLoopIteration);
+
+        Assert.AreEqual(AiContextDecision.Compact, result.Decision);
+        Assert.IsNotNull(conversation.Summary);
+        StringAssert.Contains(conversation.Summary, "compacted");
+        Assert.IsNotNull(conversation.SummaryThroughMessageId);
+    }
+
+    [TestMethod]
+    public async Task EnsureFitsAsync_AgentLoopIteration_PendingToolCall_DoesNotCompact()
+    {
+        SetupSettings(highWater: 300, lowWater: 250, minGrowth: 0);
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SummaryResponse("Goal: never used\nState: must not run"));
+
+        var messages = Enumerable.Range(0, 6)
+            .Select(i => MakeMessage(i % 2 == 0 ? "user" : "assistant", new string('a', 380), offsetMinutes: i - 8))
+            .ToList();
+        messages.Add(MakeToolCallMessage("call-pending", offsetMinutes: -1));
+        var conversation = await SeedConversationAsync("Pending call", [.. messages]);
+        var pending = MakeMessage("user", "continue");
+
+        var result = await _manager.EnsureFitsAsync(conversation, pending, AiContextCallSite.AgentLoopIteration);
+
+        Assert.AreEqual(AiContextDecision.Trim, result.Decision);
+        Assert.IsNull(conversation.Summary);
+        _ollamaMock.Verify(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task EnsureFitsAsync_AgentLoopIteration_CountsToolResultsSinceLastPrompt_TriggersCompaction()
+    {
+        // ContextTokens (250) alone is below the 300 high-water mark; the 380-char tool result that
+        // was recorded after that prompt pushes the projection over it.
+        SetupSettings(highWater: 300, lowWater: 250, minGrowth: 0);
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SummaryResponse("Goal: projection\nState: compacted"));
+
+        var messages = Enumerable.Range(0, 6)
+            .Select(i => MakeMessage(i % 2 == 0 ? "user" : "assistant", new string('a', 380), offsetMinutes: i - 8))
+            .ToList();
+        messages.Add(MakeToolCallMessage("call-2", offsetMinutes: -2));
+        messages.Add(MakeToolResultMessage("call-2", new string('r', 380), offsetMinutes: -1));
+        var conversation = await SeedConversationAsync("Projection", [.. messages]);
+        conversation.ContextTokens = 250;
+        var pending = MakeMessage("user", "continue");
+
+        var result = await _manager.EnsureFitsAsync(conversation, pending, AiContextCallSite.AgentLoopIteration);
+
+        Assert.IsTrue(
+            result.ProjectedTokens > 300,
+            $"Expected the tool result to be counted in the projection, got {result.ProjectedTokens}.");
+        Assert.AreEqual(AiContextDecision.Compact, result.Decision);
+        Assert.IsNotNull(conversation.Summary);
+    }
+
+    [TestMethod]
     public async Task EnsureFitsAsync_ChatTurn_AboveHighWater_DoesNotCompactSynchronously()
     {
         SetupSettings(highWater: 100, lowWater: 50, minGrowth: 0);
@@ -524,6 +595,27 @@ public class AiContextManagerTests
             Id = Guid.CreateVersion7(),
             Role = role,
             Content = content,
+            CreatedAt = DateTime.UtcNow.AddMinutes(offsetMinutes - 10)
+        };
+
+    private static ConversationMessage MakeToolCallMessage(string callId, double offsetMinutes = 0)
+        => new()
+        {
+            Id = Guid.CreateVersion7(),
+            Role = "assistant",
+            Content = string.Empty,
+            ToolCallsJson = $$"""[{"id":"{{callId}}","name":"calculate","arguments":"{}"}]""",
+            CreatedAt = DateTime.UtcNow.AddMinutes(offsetMinutes - 10)
+        };
+
+    private static ConversationMessage MakeToolResultMessage(string callId, string content, double offsetMinutes = 0)
+        => new()
+        {
+            Id = Guid.CreateVersion7(),
+            Role = "tool",
+            Content = content,
+            ToolCallId = callId,
+            ToolName = "calculate",
             CreatedAt = DateTime.UtcNow.AddMinutes(offsetMinutes - 10)
         };
 

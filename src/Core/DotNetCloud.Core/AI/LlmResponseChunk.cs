@@ -52,4 +52,10 @@ public sealed record LlmResponseChunk
 
     /// <summary>Whether the user can request a manual compaction (only on Context status chunks).</summary>
     public bool? CanCompact { get; init; }
+
+    /// <summary>
+    /// Tool invocations reported by the model in this chunk, if any. Ollama reports them on the
+    /// final chunk of a tool-using response.
+    /// </summary>
+    public IReadOnlyList<LlmToolCall>? ToolCalls { get; init; }
 }

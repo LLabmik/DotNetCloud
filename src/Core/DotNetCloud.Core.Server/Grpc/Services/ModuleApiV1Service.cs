@@ -1,7 +1,13 @@
+using System.Diagnostics;
 using System.Globalization;
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
 using Legacy = DotNetCloud.Core.Grpc.Capabilities;
+using DotNetCloud.Admin.Operations;
+using DotNetCloud.Core.Admin;
+using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.Constants;
+using DotNetCloud.Core.Data.Entities.Identity;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.ShareLinks;
@@ -9,6 +15,8 @@ using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.Services;
 using DotNetCloud.Core.Services.ModuleApis;
 using Grpc.Core;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Server.Grpc.Services;
@@ -37,12 +45,17 @@ namespace DotNetCloud.Core.Server.Grpc.Services;
 /// </remarks>
 internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
 {
+    /// <summary>Upper bound on one administration operation; a hanging operation is cancelled.</summary>
+    public TimeSpan AdminOperationTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private readonly CoreCapabilitiesServiceImpl _legacy;
     private readonly ModuleHealthRegistry _health;
     private readonly ModuleConsentPolicy _consentPolicy;
     private readonly ModuleFileAccessService _files;
     private readonly ModuleMediaLibraryService? _media;
     private readonly IModuleShareLinkService? _shareLinks;
+    private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IAdminOperationsService? _adminOperations;
     private readonly ILogger<ModuleApiV1Service> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModuleApiV1Service"/> class.</summary>
@@ -58,6 +71,13 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
     /// <param name="shareLinks">
     /// Core anonymous share-link service, or <see langword="null"/> in hosts that do not wire it.
     /// </param>
+    /// <param name="scopeFactory">
+    /// Scope factory used to resolve the per-call user store, audit logger and admin operations
+    /// service, or <see langword="null"/> in hosts that do not wire administration operations.
+    /// </param>
+    /// <param name="adminOperations">
+    /// Allowlisted administration operations, or <see langword="null"/> in hosts that do not wire them.
+    /// </param>
     public ModuleApiV1Service(
         CoreCapabilitiesServiceImpl legacy,
         ModuleHealthRegistry health,
@@ -65,7 +85,9 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         ModuleFileAccessService files,
         ILogger<ModuleApiV1Service> logger,
         ModuleMediaLibraryService? media = null,
-        IModuleShareLinkService? shareLinks = null)
+        IModuleShareLinkService? shareLinks = null,
+        IServiceScopeFactory? scopeFactory = null,
+        IAdminOperationsService? adminOperations = null)
     {
         _legacy = legacy;
         _health = health;
@@ -74,6 +96,8 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
         _logger = logger;
         _media = media;
         _shareLinks = shareLinks;
+        _scopeFactory = scopeFactory;
+        _adminOperations = adminOperations;
     }
 
     /// <inheritdoc />
@@ -476,12 +500,35 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             ParseOptionalGuid(request.ParentId),
             request.Page,
             request.PageSize,
+            ParseFileScope(request.Scope),
             context.CancellationToken);
 
         var response = new Api.ListFilesResponse { TotalCount = result.TotalCount };
         response.Nodes.AddRange(result.Nodes.Select(ToModuleFileNode));
 
         return response;
+    }
+
+    /// <summary>
+    /// Maps the wire <c>scope</c> value onto <see cref="FileListScope"/>. Unknown values are
+    /// rejected rather than silently treated as the widest scope.
+    /// </summary>
+    private static FileListScope ParseFileScope(string? scope)
+    {
+        if (string.IsNullOrWhiteSpace(scope))
+        {
+            return FileListScope.Own;
+        }
+
+        return scope.Trim().ToLowerInvariant() switch
+        {
+            "own" => FileListScope.Own,
+            "shared" => FileListScope.Shared,
+            "visible" => FileListScope.Visible,
+            _ => throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "scope must be one of: own, shared, visible.")),
+        };
     }
 
     /// <inheritdoc />
@@ -1170,6 +1217,156 @@ internal sealed class ModuleApiV1Service : Api.ModuleApi.ModuleApiBase
             Removed = removed,
             ErrorMessage = error ?? string.Empty,
         };
+    }
+
+    /// <inheritdoc />
+    public override async Task<Api.ExecuteAdminOperationResponse> ExecuteAdminOperation(
+        Api.ExecuteAdminOperationRequest request,
+        ServerCallContext context)
+    {
+        var moduleId = GetModuleId(context);
+        var userId = RequireActingUser(context);
+
+        if (_adminOperations is null || _scopeFactory is null)
+        {
+            throw new RpcException(new Status(
+                StatusCode.Unimplemented,
+                "Administration operations are not wired in this host."));
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var services = scope.ServiceProvider;
+
+        // Gate: the acting user must hold the Administrator role on every call. The module's
+        // Privileged capability grant alone never exposes administration.
+        if (!await IsAdministratorAsync(services, userId, context.CancellationToken))
+        {
+            await AuditAdminAsync(
+                services,
+                userId,
+                moduleId,
+                denied: true,
+                AdminAuditDescription(request, outcome: "denied:not-administrator", durationMs: 0),
+                context.CancellationToken);
+
+            throw new RpcException(
+                new Status(StatusCode.PermissionDenied, "Administrator role is required for administration operations."),
+                new Metadata { { "error-code", "ADMIN_REQUIRED" } });
+        }
+
+        var invocation = new AdminOperationInvocation(
+            request.Operation,
+            string.IsNullOrWhiteSpace(request.TargetModuleId) ? null : request.TargetModuleId,
+            request.Lines > 0 ? request.Lines : null);
+
+        var stopwatch = Stopwatch.StartNew();
+        AdminOperationResult result;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        timeoutCts.CancelAfter(AdminOperationTimeout);
+
+        try
+        {
+            result = await _adminOperations.ExecuteAsync(invocation, timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            stopwatch.Stop();
+            result = AdminOperationResult.Error(
+                "TIMEOUT",
+                $"The operation did not complete within {AdminOperationTimeout.TotalSeconds:0} seconds.");
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller disconnected: nothing was completed, so there is nothing to report.
+            throw;
+        }
+
+        stopwatch.Stop();
+        var durationMs = stopwatch.ElapsedMilliseconds;
+
+        await AuditAdminAsync(
+            services,
+            userId,
+            moduleId,
+            denied: !result.Success,
+            AdminAuditDescription(
+                request,
+                result.Success ? "ok" : "error:" + result.ErrorCode,
+                durationMs),
+            context.CancellationToken);
+
+        return new Api.ExecuteAdminOperationResponse
+        {
+            Success = result.Success,
+            Output = result.Output,
+            ErrorCode = result.ErrorCode,
+            ErrorMessage = result.ErrorMessage,
+            DurationMs = durationMs,
+        };
+    }
+
+    private static async Task<bool> IsAdministratorAsync(
+        IServiceProvider services,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var userManager = services.GetService<UserManager<ApplicationUser>>();
+        if (userManager is null)
+        {
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var user = await userManager.FindByIdAsync(userId.ToString());
+        return user is not null && await userManager.IsInRoleAsync(user, SystemRoleNames.Administrator);
+    }
+
+    private static string AdminAuditDescription(
+        Api.ExecuteAdminOperationRequest request,
+        string outcome,
+        long durationMs)
+        => string.Create(
+            CultureInfo.InvariantCulture,
+            $"operation={request.Operation} module={request.TargetModuleId} lines={request.Lines} outcome={outcome} durationMs={durationMs}");
+
+    private async Task AuditAdminAsync(
+        IServiceProvider services,
+        Guid userId,
+        string moduleId,
+        bool denied,
+        string description,
+        CancellationToken cancellationToken)
+    {
+        var audit = services.GetService<IAuditLogger>();
+        if (audit is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await audit.LogAsync(
+                new AuditEntry
+                {
+                    Caller = new CallerContext(userId, [SystemRoleNames.Administrator], CallerType.User),
+                    ModuleId = moduleId,
+                    Action = denied ? AuditAction.AdminOperationDenied : AuditAction.AdminOperationExecuted,
+                    EntityType = "AdminOperation",
+                    EntityId = Guid.Empty,
+                    Description = description,
+                },
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Auditing must never break the operation; the failure is logged instead.
+            _logger.LogWarning(
+                ex,
+                "Could not write the audit entry for an administration operation from module {ModuleId}",
+                LogSanitizer.Sanitize(moduleId));
+        }
     }
 
     private ModuleMediaLibraryService RequireMediaBroker() =>
