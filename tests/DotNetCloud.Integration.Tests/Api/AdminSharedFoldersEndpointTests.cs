@@ -147,7 +147,13 @@ public sealed class AdminSharedFoldersEndpointTests
             var nestedBrowse = DataOrRoot(await ApiAssert.SuccessAsync(nestedBrowseResponse, HttpStatusCode.OK));
 
             Assert.AreEqual(Path.GetFullPath(photos), nestedBrowse.GetProperty("currentPath").GetString());
-            Assert.AreEqual(Path.GetFullPath(photos).TrimStart(Path.DirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/'), nestedBrowse.GetProperty("relativePath").GetString());
+            // The endpoint returns the path relative to the filesystem root (no drive letter and no
+            // leading separator), with forward slashes — build the same expectation on either OS.
+            var expectedRelativePath = Path.GetRelativePath(
+                    Path.GetPathRoot(Path.GetFullPath(photos))!,
+                    Path.GetFullPath(photos))
+                .Replace(Path.DirectorySeparatorChar, '/');
+            Assert.AreEqual(expectedRelativePath, nestedBrowse.GetProperty("relativePath").GetString());
             Assert.AreEqual("raw", nestedBrowse.GetProperty("directories")[0].GetProperty("name").GetString());
             Assert.AreEqual(Path.GetFullPath(raw), nestedBrowse.GetProperty("directories")[0].GetProperty("sourcePath").GetString());
             Assert.AreEqual(Path.GetFullPath(designAssets), scopedBrowse.GetProperty("directories")[0].GetProperty("sourcePath").GetString());

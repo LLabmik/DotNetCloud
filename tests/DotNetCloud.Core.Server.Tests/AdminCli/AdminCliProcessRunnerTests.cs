@@ -50,7 +50,11 @@ public sealed class AdminCliProcessRunnerTests
         var output = new List<string>();
         runner.OutputReceived += (_, text) => output.Add(text);
 
-        var exitCode = await runner.RunAsync(CreateEchoStartInfo("echo hello; echo err 1>&2; exit 3"));
+        var script = OperatingSystem.IsWindows()
+            ? "echo hello & echo err 1>&2 & exit /b 3"
+            : "echo hello; echo err 1>&2; exit 3";
+
+        var exitCode = await runner.RunAsync(CreateEchoStartInfo(script));
 
         Assert.AreEqual(3, exitCode);
         Assert.IsTrue(output.Any(t => t.Contains("hello")));
@@ -61,7 +65,9 @@ public sealed class AdminCliProcessRunnerTests
     public async Task WriteInputAsync_SendsLineToProcessStdin()
     {
         var script = OperatingSystem.IsWindows()
-            ? "set /p line= & echo got:%line%"
+            // `call` defers %line% expansion until after set /p has run (cmd expands the whole
+            // line up front otherwise, so the echo would print an empty value).
+            ? "set /p line= & call echo got:%line%"
             : "read line; echo got:$line";
 
         await using var runner = new AdminCliProcessRunner();

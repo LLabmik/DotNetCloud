@@ -39,7 +39,9 @@ public class ModuleConfigurationLoaderTests
         var logger = new CapturingLogger<ModuleConfigurationLoader>();
         var loader = CreateLoader(logger);
         var moduleId = "test.module\r\nFORGED-LOG-ENTRY-ONE";
-        var moduleDirectory = CreateModuleDirectory("module\nFORGED-LOG-ENTRY-TWO");
+        // Windows forbids newline characters in file names, so the hostile path is used as a
+        // string only: the loader logs it when appsettings.json is absent.
+        var moduleDirectory = Path.Combine(_tempRoot, "module\nFORGED-LOG-ENTRY-TWO");
 
         await loader.LoadConfigurationAsync(moduleId, moduleDirectory);
 
@@ -53,7 +55,9 @@ public class ModuleConfigurationLoaderTests
         var logger = new CapturingLogger<ModuleConfigurationLoader>();
         var loader = CreateLoader(logger);
         var moduleId = "test.module\r\nFORGED-LOG-ENTRY";
-        var moduleDirectory = CreateModuleDirectory("module\r");
+        // The invalid appsettings.json has to exist: Windows cannot create a directory whose name
+        // contains CR/LF, so the path-newline case runs on Unix only.
+        var moduleDirectory = CreateModuleDirectory(OperatingSystem.IsWindows() ? "module-invalid" : "module\r");
         await File.WriteAllTextAsync(Path.Combine(moduleDirectory, "appsettings.json"), "{ not valid json");
 
         await loader.LoadConfigurationAsync(moduleId, moduleDirectory);

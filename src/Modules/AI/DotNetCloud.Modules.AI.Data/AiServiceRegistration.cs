@@ -55,6 +55,11 @@ public static class AiServiceRegistration
         services.AddScoped<IAiTool, FilesAppendTool>();
         services.AddScoped<IAiTool, FilesUpdateTool>();
 
+        // Deterministic arithmetic tools: the model has no arithmetic unit, so every total comes
+        // from a tool result (`calculate` for expressions, `table_sum` for tabular data).
+        services.AddScoped<IAiTool, CalculateTool>();
+        services.AddScoped<IAiTool, TableSumTool>();
+
         // Allowlisted administration tools: only available in admin mode to an administrator.
         // Domain-grouped tools keep the admin tool surface inside the schema cap; the operation
         // argument is validated against the shared operation catalogue.

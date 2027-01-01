@@ -5,8 +5,11 @@ namespace DotNetCloud.Modules.AI.Services;
 /// </summary>
 public static class AiToolDefaults
 {
-    /// <summary>Maximum number of tools advertised to the model in one request.</summary>
-    public const int MaxSchemaTools = 12;
+    /// <summary>
+    /// Maximum number of tools advertised to the model in one request. Chat mode advertises the
+    /// file tools plus the two deterministic arithmetic tools; admin mode the admin tools.
+    /// </summary>
+    public const int MaxSchemaTools = 14;
 
     /// <summary>Estimated token budget for the full tool schema surface.</summary>
     public const int MaxSchemaTokens = 2_000;

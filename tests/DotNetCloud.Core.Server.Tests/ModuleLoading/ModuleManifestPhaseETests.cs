@@ -13,6 +13,9 @@ public class ModuleManifestPhaseETests
     private static string ValidManifest(string extraFields = "")
     {
         var fields = string.IsNullOrEmpty(extraFields) ? string.Empty : ", " + extraFields;
+
+        // Raw string literals keep the checkout's line endings (CRLF on Windows); the tests'
+        // multi-line Replace patterns use "\n", so normalise the line endings.
         return $$"""
             {
               "manifestVersion": 2,
@@ -45,7 +48,7 @@ public class ModuleManifestPhaseETests
                 }
               ]{{fields}}
             }
-            """;
+            """.ReplaceLineEndings("\n");
     }
 
     private ManifestValidationResult Load(string json)

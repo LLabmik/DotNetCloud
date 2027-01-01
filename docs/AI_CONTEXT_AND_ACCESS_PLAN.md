@@ -1,6 +1,6 @@
 # AI Assistant — context management, file access and admin operations
 
-> **Status:** In progress (2026-12-26) — Part A applied and measured on monolith (65536 context, q8_0 KV, 100% GPU; warm-reload measurement pending). Phases 1–7 code implemented (token settings, token budget/truncation, `PromptTokens`/`ContextTokens`, `IAiContextManager` compaction triggers, session state, rolling summary/watermark, background queue lane + migrations, context usage indicator, SSE `context` frames and **Compact now**, permission-based module file listing with `own`/`shared`/`visible` scopes, tool-calling plumbing: Core DTOs, proto, entity columns + migrations, `OllamaChatRequest.tools`, tool executor caps/trimming and the agent loop, the read-only AI file tools behind `IFileDirectory` + `files:read` consent, per-access audit, untrusted document wrapping and the consent-required SSE frame, and `AiGrpcService` moved onto the user-assertion accessor with payload `user_id` fields removed). Phase 8 code implemented (shared `DotNetCloud.Admin.Operations` library + CLI front end, privileged `IAdminOperations` capability with a per-call Administrator check and audit, the allowlisted admin tools with two-phase tool-call-bound confirmation, `Conversation.Mode` + `AdminOperationConfirmations` PostgreSQL/SQL Server migrations, the admin-mode toggle and Confirm/Decline UI, and `admin_confirmation` SSE/gRPC frames). Automated tests cover the AI and core admin paths (all green); the live admin chat flow and the Part A warm-reload measurement are still pending.
+> **Status:** In progress (2026-12-26) — Part A applied and measured on monolith (65536 context, q8_0 KV, 100% GPU; warm-reload measurement pending). Phases 1–7 code implemented (token settings, token budget/truncation, `PromptTokens`/`ContextTokens`, `IAiContextManager` compaction triggers, session state, rolling summary/watermark, background queue lane + migrations, context usage indicator, SSE `context` frames and **Compact now**, permission-based module file listing with `own`/`shared`/`visible` scopes, tool-calling plumbing: Core DTOs, proto, entity columns + migrations, `OllamaChatRequest.tools`, tool executor caps/trimming and the agent loop, the read-only AI file tools behind `IFileDirectory` + `files:read` consent, per-access audit, untrusted document wrapping and the consent-required SSE frame, and `AiGrpcService` moved onto the user-assertion accessor with payload `user_id` fields removed). Phase 8 code implemented (shared `DotNetCloud.Admin.Operations` library + CLI front end, privileged `IAdminOperations` capability with a per-call Administrator check and audit, the allowlisted admin tools with two-phase tool-call-bound confirmation, `Conversation.Mode` + `AdminOperationConfirmations` PostgreSQL/SQL Server migrations, the admin-mode toggle and Confirm/Decline UI, and `admin_confirmation` SSE/gRPC frames). Automated tests cover the AI and core admin paths (all green); the live admin chat flow is still pending. **Updated 2026-12-31:** Part A fully verified on monolith (warm reload 8.2 s; 581 MiB free VRAM with Samsung Magician exited), and the branch was merged with `main` (main's AI 2.2.0 implementation) with Part F ported on top — `calculate` and `table_sum` implemented as `IAiTool`s on the main contract (`Services/Tools/`), registered in `AiServiceRegistration`, prompt rule in `AiContextPromptBuilder`, `AiToolDefaults.MaxSchemaTools` 12 → 14.
 > **Module:** `dotnetcloud.ai` 2.1.0 (`src\Modules\AI`) · sandboxed, isolated data store, process-isolated host.
 > **Host:** Windows, Xeon W-2135 (6C/12T), 128 GB RAM, GTX 1080 Ti 11 GB (Pascal, compute 6.1, CUDA 12 libs).
 > **Model:** `gemma4:12b` (gemma4 11.9B, Q4_K_M, native context 262 144, vision+audio, tools, thinking default on).
@@ -140,15 +140,26 @@ server). Set the same values as user env vars only if the server is ever started
   **decode 42.0 tok/s** (cross-checks: 5006 tok → 474.4 / 39.8; 2871 tok → 505.8 / 48.0).
 - Two concurrent identical chats serialized on slot 0 (`n_slots = 1`), no reload: wall
   **4.26 s** and **7.92 s**.
-- Warm reload after the 30-minute keep-alive idle period: **pending measurement** (model unloads
-  at 2026-12-26 01:43:58; load_duration_ms + wall_s to be appended).
+
+**Re-measured 2026-12-31 on monolith (same host, Ollama 0.40.26, server started 17:15):**
+
+- `ollama ps`: `gemma4:12b`, **100% GPU**, **CONTEXT 65536**; runner log `offloaded 49/49 layers to GPU`,
+  `n_ctx 65536`, `n_slots = 1`, KV `q8_0` 544 MiB (8 full-attention layers) + 255 MiB (40 SWA layers).
+- Cold load (first request after the app restart): **28.2 s**.
+- **Warm reload** (`ollama stop gemma4:12b`, then request): **8.2 s** `load_duration`.
+- Prefill **491 tok/s** on a 3 084-token uncached prompt; decode **62.2 tok/s** (200 tokens, `think=false`).
+- Two parallel requests serialized: 1.90 s then 3.90 s from the same start; `n_slots = 1` in the log.
+- Free VRAM: **268–338 MiB** with Samsung Magician running (its D3D UI surfaces + WebView2 hosts), **581 MiB**
+  after exiting it and removing it from the Windows startup apps — the ≥ 500 MiB margin holds with it gone.
+  Per-process dedicated GPU: `llama-server` 8 995, `dwm` 1 915, VS Code ~300, WebView2 hosts ~200, `msedge` ~115.
 
 ### A4. Acceptance criteria (A)
 
 - ✓ 100 % GPU at 65 536 with q8_0 KV and ≥ 500 MiB free VRAM on load (520 MiB; 489 MiB in a later
-  sample while desktop applications grew).
-- ✓ Decode ≥ 30 tok/s, prefill ≥ 450 tok/s on a 3 000-token prompt (42.0 / 498.9).
-- ☐ Warm reload ≤ 12 s after the keep-alive idle period (measurement pending).
+  sample while desktop applications grew; **581 MiB** on 2026-12-31 once Samsung Magician is exited).
+- ✓ Decode ≥ 30 tok/s, prefill ≥ 450 tok/s on a 3 000-token prompt (42.0 / 498.9; 62.2 / 491 on 2026-12-31).
+- ✓ Warm reload ≤ 12 s after the keep-alive idle period — **8.2 s** after `ollama stop` (2026-12-31;
+  cold load 28.2 s).
 - ✓ Two concurrent chats queue (`n_slots = 1` in the log), never split the window (4.26 s / 7.92 s).
 
 ---

@@ -364,14 +364,16 @@ public class FileContentToolsTests
                     new DotNetCloud.Modules.AI.Data.Services.AiFileWriteService(
                         _api.Object, _auditLogger.Object, NullLogger<DotNetCloud.Modules.AI.Data.Services.AiFileWriteService>.Instance),
                     new Mock<IAiFileWriteConfirmationService>().Object,
-                    NullLogger<AiFileToolBase>.Instance)
+                    NullLogger<AiFileToolBase>.Instance),
+                new CalculateTool(),
+                new TableSumTool(_api.Object, _auditLogger.Object, NullLogger<AiFileToolBase>.Instance)
             ],
             settings.Object,
             NullLogger<AiToolExecutor>.Instance);
 
         var definitions = executor.GetToolDefinitions(_context);
 
-        Assert.HasCount(11, definitions, "Every chat-mode tool must fit the schema surface.");
+        Assert.HasCount(13, definitions, "Every chat-mode tool must fit the schema surface.");
         var tokens = definitions.Sum(d => AiTokenEstimator.EstimateTokens(
             string.Concat(d.Name, "\n", d.Description, "\n", d.ParametersJson)));
         Assert.IsTrue(

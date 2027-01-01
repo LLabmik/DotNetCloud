@@ -388,6 +388,49 @@ explicit confirmation before any bytes are written.
 
 ---
 
+## 7.2 Administration operations (IAdminOperations)
+
+A module that needs to administer the server on behalf of an administrator reaches an **allowlisted**
+set of operations through the core, never a shell, a process spawn or the core configuration:
+
+```proto
+rpc ExecuteAdminOperation (ExecuteAdminOperationRequest) returns (ExecuteAdminOperationResponse);
+// IAdminOperations. Request: operation, target_module_id, lines.
+```
+
+REST facade: `POST /internal/moduleapi/v1/admin-operations`.
+
+The allowlist is closed and lives in `DotNetCloud.Core.Admin.AdminOperationCatalog` (shared by the
+core, the module SDK and the AI module): read-only `module.list`, `module.info`, `module.verify`,
+`logs.tail`, `version`, `service.status`; mutating `module.start`, `module.stop`, `module.restart`,
+`module.rollback`. Arguments are typed and validated server-side; an operation not on the list, a
+malformed module id or an out-of-range line count is refused before anything runs.
+
+**Three gates, in order.**
+
+1. **Transport** — the module credential proves which process is calling.
+2. **Capability** — the RPC maps to `IAdminOperations`, a **Privileged** capability: an explicit grant
+   is required and a store-installed module is never granted it automatically.
+3. **Role** — the acting user must come from a verified assertion **and** hold the core
+   `Administrator` role, checked on **every** call. There is no consent scope: the role is the grant.
+   A non-administrator is answered `PermissionDenied` (`error-code: ADMIN_REQUIRED`; REST 403).
+
+**Bounds and audit.** One operation is cancelled after 30 seconds; a required module cannot be
+stopped (`REFUSED`); output is capped (16 000 characters) and credential/connection-string values are
+scrubbed before it is returned; every call — including refusals and timeouts — writes one audit row
+(`AdminOperationExecuted` / `AdminOperationDenied`) naming the module, operation, target module and
+outcome. The core records `target_module_id` (never `module_id`, which is reserved for caller
+identity) and no request may carry the caller identity.
+
+**Two-phase for mutating operations.** The core cannot see whether the administrator confirmed a
+proposal, so the confirmation gate lives in the consuming module and the UI: the AI module's
+`admin.operation` tool returns a `confirmation_required` proposal for a mutating operation and never
+calls the core for it; the chat's **Confirm** endpoint re-validates the recorded proposal and only
+then calls the capability. Both the tool call and the confirmation are audited, and the conversation
+mode plus the Administrator role are re-checked on every call.
+
+---
+
 ## 8. Account erasure (F12)
 
 Deleting an account must delete the user's data everywhere, including module schemas and

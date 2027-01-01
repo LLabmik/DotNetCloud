@@ -56,9 +56,14 @@ public sealed class AdminCliEnvironmentTests
     [TestMethod]
     public void CreateStartInfo_PassesArgumentsWithoutShellAndSetsEnv()
     {
-        var options = new AdminCliOptions { ConfigDir = "/tmp/custom-config" };
+        // Absolute paths built for the running OS: Windows normalises '/' to '\' in
+        // Path.GetDirectoryName, so POSIX literals would not round-trip there.
+        var installDir = Path.Combine(Path.GetTempPath(), "dotnetcloud-install");
+        var cliPath = Path.Combine(installDir, OperatingSystem.IsWindows() ? "dotnetcloud.exe" : "dotnetcloud");
+        var configDir = Path.Combine(Path.GetTempPath(), "custom-config");
+        var options = new AdminCliOptions { ConfigDir = configDir };
         var startInfo = AdminCliEnvironment.CreateStartInfo(
-            "/opt/dotnetcloud/dotnetcloud",
+            cliPath,
             ["module", "list"],
             options,
             out var workingDirectory);
@@ -67,12 +72,12 @@ public sealed class AdminCliEnvironmentTests
         Assert.IsTrue(startInfo.RedirectStandardInput);
         Assert.IsTrue(startInfo.RedirectStandardOutput);
         Assert.IsTrue(startInfo.RedirectStandardError);
-        Assert.AreEqual("/opt/dotnetcloud", workingDirectory);
+        Assert.AreEqual(installDir, workingDirectory);
         Assert.AreEqual("1", startInfo.Environment["DOTNETCLOUD_NO_SUDO"]);
         Assert.AreEqual("1", startInfo.Environment["DOTNETCLOUD_FORCE_COLOR"]);
-        Assert.AreEqual("/tmp/custom-config", startInfo.Environment["DOTNETCLOUD_CONFIG_DIR"]);
+        Assert.AreEqual(configDir, startInfo.Environment["DOTNETCLOUD_CONFIG_DIR"]);
         CollectionAssert.AreEqual(
-            new[] { "--config-dir", "/tmp/custom-config", "module", "list" },
+            new[] { "--config-dir", configDir, "module", "list" },
             startInfo.ArgumentList.ToArray());
     }
 

@@ -6862,13 +6862,13 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 
 ### Step 9.10 — Context management, file access and admin operations (in progress — `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`, 2026-12-25)
 
-- ☐ Ollama settings applied (q8_0 KV cache, fit target 512 MiB, keep-alive 30m, explicit parallel / loaded-model limits) and verified
+- ✓ Ollama settings applied (q8_0 KV cache, fit target 512 MiB, keep-alive 30m, explicit parallel / loaded-model limits) and verified — 2026-12-31 on monolith: 49/49 layers on GPU at 65 536 ctx, KV q8_0 (544 + 255 MiB), prefill 491 tok/s, decode 62.2 tok/s, warm reload 8.2 s, `n_slots = 1`; 581 MiB free VRAM with Samsung Magician exited (268–338 MiB with it running); `OLLAMA_HOST` kept at `0.0.0.0` for the cloud module host
 - ✓ Token-based context budget replacing the 48 000-char truncation; `prompt_eval_count` persisted per message
 - ✓ `IAiContextManager`: four compaction trigger points, session-state block, rolling summary, watermark; background queue lane
 - ✓ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
 - ✓ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
 - ✓ Tool-calling plumbing (Core DTOs, proto, entity columns + PostgreSQL/SQL Server migrations, `OllamaChatRequest.tools`, capped tool executor with result trimming, `AiChatService` agent loop, Ollama round-trip tests)
-- ☐ Arithmetic tools: `IAiTool` registry, `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/XLSX/ODS), tool loop, audit, prompt rule (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F)
+- ✓ Arithmetic tools (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F): `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/TSV, ODS, XLSX, reconciliation flag) — 2026-12-31 merged `main` into the branch and ported both onto the main `IAiTool` contract (`Services/Tools/CalculateTool.cs`, `TableSumTool.cs`, `DecimalExpressionEvaluator`, `SpreadsheetModel`, `SpreadsheetReaders`), registered in `AiServiceRegistration`, prompt rule `ArithmeticToolsKnowledge` in `AiContextPromptBuilder`, `AiToolDefaults.MaxSchemaTools` 12 → 14; AI tests 327 pass. Live F4 acceptance still pending
 - ☐ Default grounding system prompt — the B10 text in `docs\AI_CONTEXT_AND_ACCESS_PLAN.md`
 - ☐ `web_search` + Tier-1 tools (`current_datetime`, `extract_text`, `my_profile`)
 - ☐ `web_search` tool-loop evidence (18/18 Woolaroc with tools vs 0/21 without; checkbook 6/6 with `table_sum`)

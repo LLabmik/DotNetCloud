@@ -216,6 +216,22 @@ Immediately removes access. The `LinkToken` becomes invalid.
 
 ---
 
+## Shared files in apps and modules
+
+A module granted `IFileDirectory` reaches the acting user's files through the core, which asserts the
+user to the Files module — so the Files module's own permission checks decide what is visible: the
+user's own nodes, direct user shares, team/group shares and folder-inherited shares all count, and
+expired shares do not. The module never sees another user's private files, and the core never accepts
+a user id from the module payload.
+
+Every read (`ListFiles`, `GetFileInfo`, `DownloadFile`) additionally needs the user's **`files:read`**
+consent, which a module declares in its manifest (`userConsentScopes`). A listing can ask for
+`own`, `shared` (files shared with the user) or `visible` (both); the AI Assistant is the first
+consumer: with `files:read` granted, its file tools search and read files the user can see, and a
+file it cannot see answers exactly like a file that does not exist.
+
+---
+
 ## Module-owned resource share links
 
 Modules that own rich content (for example Whiteboard) can create core-issued, revocable, read-only

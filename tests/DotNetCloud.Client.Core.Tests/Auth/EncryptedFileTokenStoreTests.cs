@@ -120,7 +120,8 @@ public class EncryptedFileTokenStoreTests
         var tokens = new TokenInfo { AccessToken = "tok", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) };
         await _store.SaveAsync("to-delete", tokens);
 
-        var tokFile = Directory.EnumerateFiles(_tempDir).Single();
+        // The store directory also holds the encryption key file (.token-key) — pick the token file.
+        var tokFile = Directory.EnumerateFiles(_tempDir).Single(f => f.EndsWith(".tok", StringComparison.Ordinal));
         File.SetAttributes(tokFile, FileAttributes.ReadOnly);
         try
         {

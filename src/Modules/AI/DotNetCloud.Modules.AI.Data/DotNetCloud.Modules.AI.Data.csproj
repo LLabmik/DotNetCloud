@@ -23,6 +23,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
     <!-- AddHttpClient for the Ollama HTTP client registered by AddAiServices. -->
     <PackageReference Include="Microsoft.Extensions.Http" />
+    <!-- table_sum reads XLSX workbooks deterministically. -->
+    <PackageReference Include="DocumentFormat.OpenXml" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
   </ItemGroup>
 

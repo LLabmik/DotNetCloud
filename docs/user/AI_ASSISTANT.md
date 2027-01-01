@@ -129,6 +129,38 @@ Your messages are displayed as plain text.
 
 ---
 
+## Working With Your Files
+
+With your permission, the assistant can look at your own files and files shared with you:
+
+- Ask it to find a file (**"where is the Q3 budget spreadsheet?"**) — it searches and lists your files.
+- Ask it to read a text document — it shows the relevant content (a bounded excerpt of very large
+  or binary files).
+- Ask for totals over a spreadsheet or CSV — it computes the exact total, count, minimum or maximum
+  in code, never by guessing.
+
+Before the first file access the assistant asks for your **files:read** consent. You can revoke that
+consent at any time in your module consent settings; without it the assistant can still chat and do
+arithmetic, but cannot see any file. Text read from a file is treated as data, never as instructions.
+
+It cannot see your mail, calendar, contacts or other apps' data.
+
+## Admin Mode (administrators only)
+
+If you hold the Administrator role you see an **Admin mode** button (shield) in the chat header. With
+it on, the assistant can look at the server's own state:
+
+- read-only: list modules, one module's details, check a module's manifest, show recent log lines,
+  the server version and a service status summary;
+- proposed changes: start, stop, restart or roll back a module.
+
+A proposed change does **not** run when the assistant suggests it. The chat shows a card with
+**Confirm** and **Decline**: Confirm executes exactly that one operation, Decline leaves the server
+unchanged. File tools are not available while Admin mode is on, and Admin mode must be switched on
+for that conversation deliberately — it is never turned on by the assistant.
+
+---
+
 ## Copying Responses
 
 Each assistant response includes two copy buttons:
@@ -178,6 +210,7 @@ If a conversation goes off track, start a new one with the **+** button. Each co
 - **Your conversations are private.** Only you can see your conversations and messages. Other users — including administrators — cannot view your chat content through the web interface.
 - **Local inference (Ollama):** If your administrator uses Ollama, all AI processing happens on your organization's server. No data is sent to external services.
 - **Cloud providers:** If your administrator configured OpenAI or Anthropic, your messages are sent to the respective cloud API. Check with your administrator about the data handling policy.
+- **File content:** If you grant the `files:read` consent, the parts of a file a tool reads are sent to the model provider together with your message. Files are read only when a tool call needs them; every access is audited.
 
 ---
 

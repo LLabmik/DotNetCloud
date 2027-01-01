@@ -35,9 +35,9 @@ public class AiToolExecutorTests
     }
 
     [TestMethod]
-    public void GetToolDefinitions_CapsToolCountAtTwelve()
+    public void GetToolDefinitions_CapsToolCountAtMaxSchemaTools()
     {
-        var tools = Enumerable.Range(0, 14)
+        var tools = Enumerable.Range(0, AiToolDefaults.MaxSchemaTools + 2)
             .Select(i => new FakeAiTool
             {
                 Definition = new LlmToolDefinition
@@ -54,7 +54,7 @@ public class AiToolExecutorTests
 
         Assert.HasCount(AiToolDefaults.MaxSchemaTools, definitions);
         Assert.AreEqual("tool0", definitions[0].Name);
-        Assert.AreEqual("tool11", definitions[^1].Name);
+        Assert.AreEqual($"tool{AiToolDefaults.MaxSchemaTools - 1}", definitions[^1].Name);
     }
 
     [TestMethod]
