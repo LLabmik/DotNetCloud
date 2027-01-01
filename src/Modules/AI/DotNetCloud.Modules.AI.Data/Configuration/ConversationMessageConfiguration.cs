@@ -18,12 +18,8 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
             .IsRequired()
             .HasMaxLength(20);
 
-        // Concurrency token: a pending admin-operation proposal is claimed by writing its new
-        // Content; the UPDATE matches only while the row still holds the pending proposal, so two
-        // confirmations cannot both execute it.
         builder.Property(m => m.Content)
-            .IsRequired()
-            .IsConcurrencyToken();
+            .IsRequired();
 
         builder.Property(m => m.CreatedAt)
             .IsRequired()
@@ -31,10 +27,11 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
 
         builder.Property(m => m.TokenCount);
         builder.Property(m => m.PromptTokens);
-
         builder.Property(m => m.ToolCallsJson);
+
         builder.Property(m => m.ToolCallId)
-            .HasMaxLength(64);
+            .HasMaxLength(128);
+
         builder.Property(m => m.ToolName)
             .HasMaxLength(128);
 

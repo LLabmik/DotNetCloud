@@ -29,36 +29,27 @@ public interface IAiChatService
     Task<bool> RenameConversationAsync(CallerContext caller, Guid conversationId, string newTitle, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Queues a manual context compaction for a conversation owned by the caller. Returns
-    /// <see cref="AiCompactionRequestOutcome.NotFound"/> when the conversation is not the caller's,
-    /// <see cref="AiCompactionRequestOutcome.AlreadyBusy"/> when one is queued/running, and
-    /// <see cref="AiCompactionRequestOutcome.NothingToCompact"/> when there is too little history.
+    /// Changes a conversation's mode (<c>chat</c> or <c>admin</c>). Switching to <c>admin</c> requires
+    /// the caller's Administrator role, resolved per request from the core identity store.
     /// </summary>
-    Task<AiCompactionRequestResult> RequestCompactionAsync(CallerContext caller, Guid conversationId, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Switches a conversation between <c>normal</c> (files and arithmetic tools) and <c>admin</c>
-    /// mode (allowlisted administration operations). Switching to admin mode requires the caller to
-    /// hold the Administrator role in the core; the role is re-checked on every admin tool call.
-    /// </summary>
-    Task<AiConversationModeResult> SetConversationModeAsync(
+    /// <param name="caller">The asserted caller.</param>
+    /// <param name="conversationId">The conversation to change.</param>
+    /// <param name="mode">The requested mode.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The outcome of the change.</returns>
+    Task<AiConversationModeOutcome> SetConversationModeAsync(
         CallerContext caller,
         Guid conversationId,
         string mode,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Confirms or declines a mutating administration operation the assistant proposed in this
-    /// conversation. The proposal is looked up by tool-call id and re-validated against the
-    /// allowlist; approving runs exactly the recorded proposal, declining changes nothing. Both
-    /// are recorded on the proposal message so a confirmation cannot be replayed.
+    /// Queues a manual context compaction for a conversation owned by the caller. Returns
+    /// <see cref="AiCompactionRequestOutcome.NotFound"/> when the conversation is not the caller's,
+    /// <see cref="AiCompactionRequestOutcome.AlreadyBusy"/> when one is queued/running, and
+    /// <see cref="AiCompactionRequestOutcome.NothingToCompact"/> when there is too little history.
     /// </summary>
-    Task<AiAdminConfirmationResult> ConfirmAdminOperationAsync(
-        CallerContext caller,
-        Guid conversationId,
-        string toolCallId,
-        bool approved,
-        CancellationToken cancellationToken = default);
+    Task<AiCompactionRequestResult> RequestCompactionAsync(CallerContext caller, Guid conversationId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Sends a user message to the conversation and returns the full assistant response.

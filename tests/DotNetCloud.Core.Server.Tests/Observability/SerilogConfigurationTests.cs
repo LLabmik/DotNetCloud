@@ -1,9 +1,13 @@
 using DotNetCloud.Core.ServiceDefaults.Logging;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Serilog;
 using Serilog.Events;
 
 namespace DotNetCloud.Core.Server.Tests.Observability;
 
 [TestClass]
+[DoNotParallelize]
 public class SerilogConfigurationTests
 {
     [TestMethod]
@@ -18,6 +22,82 @@ public class SerilogConfigurationTests
         Assert.AreEqual(31, options.RetainedFileCountLimit);
         Assert.AreEqual(100 * 1024 * 1024, options.FileSizeLimitBytes);
         Assert.IsTrue(options.UseStructuredFormat);
+    }
+
+    [TestMethod]
+    public void ConfigureSerilog_Production_WritesInformationToFileSink()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "dnc-serilog-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var options = new SerilogOptions
+            {
+                FilePath = Path.Combine(tempRoot, "dotnetcloud-.log"),
+                FileMinimumLevel = LogEventLevel.Information,
+                RollingDaily = false,
+                UseStructuredFormat = true
+            };
+            var configuration = new LoggerConfiguration();
+            SerilogConfigurationExtensions.ConfigureSerilog(configuration, new FakeHostEnvironment("Production"), options);
+            using (var logger = configuration.CreateLogger())
+            {
+                logger.Information("file sink probe");
+            }
+
+            var files = Directory.GetFiles(tempRoot);
+            Assert.AreEqual(1, files.Length);
+            Assert.IsTrue(File.ReadAllText(files[0]).Contains("file sink probe"));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private sealed class FakeHostEnvironment(string environmentName) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = environmentName;
+        public string ApplicationName { get; set; } = "DotNetCloud.Tests";
+        public string ContentRootPath { get; set; } = Path.GetTempPath();
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    [TestMethod]
+    public void ApplyLogDirectoryOverride_WhenEnvSet_RedirectsRelativePaths()
+    {
+        var previous = Environment.GetEnvironmentVariable("DOTNETCLOUD_LOG_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", "/var/log/dotnetcloud");
+            var options = new SerilogOptions();
+            SerilogConfigurationExtensions.ApplyLogDirectoryOverride(options);
+
+            Assert.AreEqual(Path.Combine("/var/log/dotnetcloud", "dotnetcloud-.log"), options.FilePath);
+            Assert.AreEqual(Path.Combine("/var/log/dotnetcloud", "audit-sync-.log"), options.AuditFilePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", previous);
+        }
+    }
+
+    [TestMethod]
+    public void ApplyLogDirectoryOverride_WhenEnvUnset_KeepsDefaults()
+    {
+        var previous = Environment.GetEnvironmentVariable("DOTNETCLOUD_LOG_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", null);
+            var options = new SerilogOptions();
+            SerilogConfigurationExtensions.ApplyLogDirectoryOverride(options);
+
+            Assert.AreEqual("logs/dotnetcloud-.log", options.FilePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNETCLOUD_LOG_DIR", previous);
+        }
     }
 
     [TestMethod]

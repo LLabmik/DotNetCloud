@@ -311,6 +311,14 @@ public class SystemdServiceHelperTests
         Directory.CreateDirectory(root);
         try
         {
+            if (!OperatingSystem.IsLinux())
+            {
+                // The module-directory helper is systemd/Linux-only; elsewhere it is a documented
+                // no-op and leaves the directory untouched.
+                Assert.IsFalse(SystemdServiceHelper.EnsureModuleDirectoriesWritable(root));
+                return;
+            }
+
             SystemdServiceHelper.EnsureModuleDirectoriesWritable(root);
 
             Assert.IsTrue(Directory.Exists(Path.Combine(root, ".staging")), ".staging must exist");

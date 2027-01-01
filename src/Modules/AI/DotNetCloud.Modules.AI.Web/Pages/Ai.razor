@@ -125,12 +125,13 @@
                 @if (_isAdministrator)
                 {
                     <button type="button"
-                            class="ai-admin-toggle @(_mode == "admin" ? "is-on" : null)"
-                            disabled="@(_streaming || _loading)"
-                            title="@(_mode == "admin" ? "Turn admin mode off for this conversation" : "Turn admin mode on for this conversation")"
+                            class="ai-mode-btn @(IsAdminMode ? "is-admin" : null)"
+                            disabled="@(CanToggleAdminMode is false)"
+                            aria-pressed="@(IsAdminMode ? "true" : "false")"
+                            title="@(IsAdminMode ? "Admin mode is on — switch back to chat mode" : "Enable admin mode (administrators only)")"
                             @onclick="ToggleAdminModeAsync">
                         <MaterialIcon Icon="shield" Size="MaterialIconSize.Sm" />
-                        <span>@(_mode == "admin" ? "Admin mode on" : "Admin mode")</span>
+                        <span>@(IsAdminMode ? "Admin mode: on" : "Admin mode")</span>
                     </button>
                 }
             </header>
@@ -232,38 +233,78 @@
                 </div>
             }
 
-            @if (_pendingConfirmations.Count > 0)
+            @if (_adminPrompt is { } prompt)
             {
-                <div class="ai-confirmations" role="region" aria-label="Pending confirmations">
-                    @foreach (var pending in _pendingConfirmations)
-                    {
-                        <div class="ai-confirmation" @key="pending.ToolCallId">
-                            <div class="ai-confirmation-text">
-                                <span class="ai-confirmation-title">@pending.Summary</span>
-                                <span>Not run yet — Confirm executes exactly this operation; Decline changes nothing.</span>
-                            </div>
-                            <div class="ai-confirmation-actions">
-                                <button type="button"
-                                        class="ai-confirm-btn"
-                                        disabled="@_confirmationBusy"
-                                        @onclick="() => ConfirmOperationAsync(pending.ToolCallId, true)">
-                                    Confirm
-                                </button>
-                                <button type="button"
-                                        class="ai-copy-btn"
-                                        disabled="@_confirmationBusy"
-                                        @onclick="() => ConfirmOperationAsync(pending.ToolCallId, false)">
-                                    Decline
-                                </button>
-                            </div>
-                        </div>
-                    }
+                <div class="ai-admin-prompt" role="alertdialog" aria-label="Confirm administration operation">
+                    <div class="ai-admin-prompt-head">
+                        <MaterialIcon Icon="warning" Size="MaterialIconSize.Sm" />
+                        <span>Confirm administration operation</span>
+                    </div>
+                    <p class="ai-admin-prompt-summary">@prompt.Summary</p>
+                    <p class="ai-admin-prompt-detail">@prompt.Operation</p>
+                    <div class="ai-admin-prompt-actions">
+                        <button type="button"
+                                class="ai-admin-confirm"
+                                disabled="@_adminDecisionBusy"
+                                @onclick="ConfirmAdminOperationAsync">
+                            <MaterialIcon Icon="check" Size="MaterialIconSize.Sm" />
+                            <span>Confirm</span>
+                        </button>
+                        <button type="button"
+                                class="ai-admin-decline"
+                                disabled="@_adminDecisionBusy"
+                                @onclick="DeclineAdminOperationAsync">
+                            <MaterialIcon Icon="close" Size="MaterialIconSize.Sm" />
+                            <span>Decline</span>
+                        </button>
+                    </div>
                 </div>
             }
 
-            @if (!string.IsNullOrEmpty(_confirmationNotice))
+            @if (_fileWritePrompt is { } writePrompt)
             {
-                <div class="ai-confirmation-notice" role="status">@_confirmationNotice</div>
+                <div class="ai-admin-prompt" role="alertdialog" aria-label="Confirm file write">
+                    <div class="ai-admin-prompt-head">
+                        <MaterialIcon Icon="edit" Size="MaterialIconSize.Sm" />
+                        <span>Confirm file write</span>
+                    </div>
+                    <p class="ai-admin-prompt-summary">@writePrompt.Summary</p>
+                    <p class="ai-admin-prompt-detail">@writePrompt.Action · @writePrompt.FileName</p>
+                    <div class="ai-admin-prompt-actions">
+                        <button type="button"
+                                class="ai-admin-confirm"
+                                disabled="@_fileWriteDecisionBusy"
+                                @onclick="ConfirmFileWriteAsync">
+                            <MaterialIcon Icon="check" Size="MaterialIconSize.Sm" />
+                            <span>Confirm</span>
+                        </button>
+                        <button type="button"
+                                class="ai-admin-decline"
+                                disabled="@_fileWriteDecisionBusy"
+                                @onclick="DeclineFileWriteAsync">
+                            <MaterialIcon Icon="close" Size="MaterialIconSize.Sm" />
+                            <span>Decline</span>
+                        </button>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_fileWriteDecisionNotice))
+            {
+                <div class="ai-admin-notice" role="status">
+                    <span>@_fileWriteDecisionNotice</span>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_adminDecisionNotice))
+            {
+                <div class="ai-admin-notice" role="status">
+                    <span>@_adminDecisionNotice</span>
+                    @if (!string.IsNullOrEmpty(_adminDecisionOutput))
+                    {
+                        <pre class="ai-admin-output">@_adminDecisionOutput</pre>
+                    }
+                </div>
             }
 
             @if (!string.IsNullOrEmpty(_error))
@@ -321,25 +362,11 @@
                 the list is the one new conversations use; it cannot be changed from here.
             </p>
 
-            <h3>Files</h3>
-            <p>
-                With your <code>files:read</code> consent the assistant can search and read your own files and
-                files shared with you, and total spreadsheets exactly. Content read from a file is treated as
-                data, never as instructions.
-            </p>
-
-            <h3>Admin mode</h3>
-            <p>
-                Administrators can turn on <strong>Admin mode</strong> for a conversation. The assistant can then
-                run allowlisted server operations (module list/info/verify, log tail, version, service status)
-                and propose mutating ones (module start/stop/restart/rollback). A proposed change does nothing
-                until you press <strong>Confirm</strong>. File tools are unavailable in Admin mode.
-            </p>
-
             <h3>Privacy</h3>
             <p>
-                Your prompts, the model's answers and any content a tool reads are sent to the configured
-                language-model provider.
+                Your prompts and the model's answers are sent to the configured language-model provider.
+                The assistant can read your files only after you approve the <code>files:read</code> permission,
+                and every file change is proposed first and happens only when you press <strong>Confirm</strong>.
             </p>
         </section>
     </main>

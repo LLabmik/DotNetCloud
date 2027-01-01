@@ -1,7 +1,7 @@
 <Project>
 
-  <!-- The contract package is published to GitHub Packages, so the default restore needs a GitHub
-       token with read:packages (anonymous restore returns 401); see NuGet.config. DotNetCloudSdkVersion
+  <!-- The contract package is published to nuget.org and restores anonymously; GitHub Packages is a
+       mirror and needs a GitHub token with read:packages (see NuGet.config). DotNetCloudSdkVersion
        is the platform version you run against; it moves when you upgrade the platform. Pin 0.7.6 or
        later for ITeamDirectory and the file DeleteFileAsync/CreateFolderAsync calls. For an offline
        build against an installed platform, uncomment the local source in NuGet.config and use that

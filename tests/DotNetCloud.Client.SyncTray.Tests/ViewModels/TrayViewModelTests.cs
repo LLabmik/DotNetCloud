@@ -761,7 +761,51 @@ public sealed class TrayViewModelTests
         Assert.IsTrue(fired);
     }
 
-    private static (TrayViewModel vm, Mock<ISyncContextManager> syncMock, Mock<IChatSignalRClient> chatMock, Mock<INotificationService> notifMock) BuildVm()
+    // ── VFS status timer lifecycle ────────────────────────────────────────
+
+    [TestMethod]
+    public void RefreshVfsMode_WhenFilesOnDemand_StartsTimer()
+    {
+        var (vm, _, _, _) = BuildVm(new VirtualFileSettings { StorageMode = VirtualFileStorageMode.FilesOnDemand });
+
+        Assert.IsTrue(vm.HasVfsStatusTimer);
+    }
+
+    [TestMethod]
+    public void RefreshVfsMode_WhenDownloadAll_DoesNotStartTimer()
+    {
+        var (vm, _, _, _) = BuildVm();
+
+        Assert.IsFalse(vm.HasVfsStatusTimer);
+        vm.RefreshVfsMode();
+        Assert.IsFalse(vm.HasVfsStatusTimer);
+    }
+
+    [TestMethod]
+    public void RefreshVfsMode_WhenAlreadyRunning_KeepsTimerRunning()
+    {
+        var (vm, _, _, _) = BuildVm(new VirtualFileSettings { StorageMode = VirtualFileStorageMode.FilesOnDemand });
+
+        vm.RefreshVfsMode();
+
+        Assert.IsTrue(vm.HasVfsStatusTimer);
+    }
+
+    [TestMethod]
+    public void RefreshVfsMode_WhenSwitchedToDownloadAll_DisposesTimer()
+    {
+        var settings = new VirtualFileSettings { StorageMode = VirtualFileStorageMode.FilesOnDemand };
+        var (vm, _, _, _) = BuildVm(settings);
+        Assert.IsTrue(vm.HasVfsStatusTimer);
+
+        settings.StorageMode = VirtualFileStorageMode.DownloadAll;
+        vm.RefreshVfsMode();
+
+        Assert.IsFalse(vm.HasVfsStatusTimer);
+    }
+
+    private static (TrayViewModel vm, Mock<ISyncContextManager> syncMock, Mock<IChatSignalRClient> chatMock, Mock<INotificationService> notifMock) BuildVm(
+        VirtualFileSettings? vfsSettings = null)
     {
         var syncMock = new Mock<ISyncContextManager>();
         syncMock.Setup(s => s.GetContextsAsync()).ReturnsAsync(new List<SyncContextRegistration>());
@@ -770,7 +814,7 @@ public sealed class TrayViewModelTests
         chatMock.Setup(c => c.ConnectAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var notifMock = new Mock<INotificationService>();
-        var vfsSettings = new VirtualFileSettings();
+        vfsSettings ??= new VirtualFileSettings();
         var stateDbMock = new Mock<ILocalStateDb>();
         var vm = new TrayViewModel(
             syncMock.Object, chatMock.Object, notifMock.Object,

@@ -143,7 +143,7 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation("Folder '{Name}' created by {UserId} under {ParentId}",
-            LogSanitizer.Sanitize(dto.Name), caller.UserId, dto.ParentId);
+            LogSanitizer.Sanitize(dto.Name), caller.UserId, LogSanitizer.Sanitize(dto.ParentId?.ToString()));
 
         await _eventBus.PublishAsync(new SearchIndexRequestEvent
         {
@@ -415,6 +415,241 @@ internal sealed class FileService : IFileService
     }
 
     /// <inheritdoc />
+    public async Task<PagedResult<FileNodeDto>> ListVisibleAsync(
+        CallerContext caller,
+        Guid? parentId,
+        string scope,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+
+        if (!DotNetCloud.Core.Capabilities.FileListScopes.TryNormalize(scope, out var normalizedScope))
+        {
+            throw new Core.Errors.ValidationException(
+                "scope", "scope must be 'own', 'shared' or 'visible'.");
+        }
+
+        var safePage = page > 0 ? page : 1;
+        var safePageSize = pageSize > 0 ? Math.Min(pageSize, MaxVisiblePageSize) : 200;
+        // Computed in long: (page - 1) * pageSize overflows int for large page numbers.
+        var skip = (long)(safePage - 1) * safePageSize;
+        var skipCount = (int)Math.Min(skip, int.MaxValue);
+
+        if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Own)
+        {
+            var ownQuery = _db.FileNodes
+                .AsNoTrackingWithIdentityResolution()
+                .Include(n => n.Tags)
+                .Where(n => !n.IsDeleted && n.OwnerId == caller.UserId && n.ParentId == parentId)
+                .OrderBy(n => n.NodeType)
+                .ThenBy(n => n.Name);
+
+            var ownTotal = await ownQuery.CountAsync(cancellationToken);
+            var ownNodes = await ownQuery
+                .Skip(skipCount)
+                .Take(safePageSize)
+                .ToListAsync(cancellationToken);
+
+            return new PagedResult<FileNodeDto>
+            {
+                Items = ownNodes.Select(n => ToDto(n)).ToList(),
+                TotalCount = ownTotal,
+                Page = safePage,
+                PageSize = safePageSize
+            };
+        }
+
+        if (parentId is { } folderId)
+        {
+            if (await _permissions.GetEffectivePermissionAsync(folderId, caller, cancellationToken) is null)
+            {
+                return EmptyVisiblePage(safePage, safePageSize);
+            }
+
+            if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Shared)
+            {
+                // 'shared' lists the shared subtrees the caller can reach. Browsing a folder the
+                // caller owns under it would silently return own children, so reject it and let
+                // the caller use 'own' or 'visible' instead.
+                var ownedByCaller = await _db.FileNodes
+                    .AsNoTracking()
+                    .AnyAsync(
+                        n => n.Id == folderId && n.OwnerId == caller.UserId && !n.IsDeleted,
+                        cancellationToken);
+                if (ownedByCaller)
+                {
+                    throw new Core.Errors.ValidationException(
+                        "scope",
+                        "'shared' scope cannot browse a folder you own; use 'own' or 'visible'.");
+                }
+            }
+
+            var childrenQuery = _db.FileNodes
+                .AsNoTrackingWithIdentityResolution()
+                .Include(n => n.Tags)
+                .Where(n => !n.IsDeleted && n.ParentId == folderId)
+                .OrderBy(n => n.NodeType)
+                .ThenBy(n => n.Name);
+
+            var total = await childrenQuery.CountAsync(cancellationToken);
+            var children = await childrenQuery
+                .Skip(skipCount)
+                .Take(safePageSize)
+                .ToListAsync(cancellationToken);
+
+            return new PagedResult<FileNodeDto>
+            {
+                Items = children.Select(n => ToDto(n)).ToList(),
+                TotalCount = total,
+                Page = safePage,
+                PageSize = safePageSize
+            };
+        }
+
+        var sharedRoots = await ListSharedRootNodesAsync(caller, cancellationToken);
+        List<FileNode> nodes;
+        if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Shared)
+        {
+            nodes = sharedRoots;
+        }
+        else
+        {
+            var ownRoots = await _db.FileNodes
+                .AsNoTrackingWithIdentityResolution()
+                .Include(n => n.Tags)
+                .Where(n => !n.IsDeleted && n.OwnerId == caller.UserId && n.ParentId == null)
+                .ToListAsync(cancellationToken);
+
+            var byId = new Dictionary<Guid, FileNode>(ownRoots.Count + sharedRoots.Count);
+            foreach (var node in ownRoots)
+            {
+                byId[node.Id] = node;
+            }
+
+            foreach (var node in sharedRoots)
+            {
+                byId.TryAdd(node.Id, node);
+            }
+
+            nodes = byId.Values
+                .OrderBy(n => n.NodeType)
+                .ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        if (normalizedScope == DotNetCloud.Core.Capabilities.FileListScopes.Shared)
+        {
+            nodes = nodes
+                .OrderBy(n => n.NodeType)
+                .ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        var totalCount = nodes.Count;
+        var pageItems = nodes
+            .Skip(skipCount)
+            .Take(safePageSize)
+            .Select(n => ToDto(n))
+            .ToList();
+
+        return new PagedResult<FileNodeDto>
+        {
+            Items = pageItems,
+            TotalCount = totalCount,
+            Page = safePage,
+            PageSize = safePageSize
+        };
+    }
+
+    private const int MaxVisiblePageSize = 500;
+
+    private static PagedResult<FileNodeDto> EmptyVisiblePage(int page, int pageSize) => new()
+    {
+        Items = [],
+        TotalCount = 0,
+        Page = page,
+        PageSize = pageSize
+    };
+
+    /// <summary>
+    /// Lists the roots of shared subtrees (the nodes the caller can reach through a non-expired
+    /// user, team or group share but does not own), hiding children already covered by a shared or
+    /// owned ancestor. Folder shares therefore expose their descendants by listing the folder.
+    /// </summary>
+    private async Task<List<FileNode>> ListSharedRootNodesAsync(
+        CallerContext caller,
+        CancellationToken cancellationToken)
+    {
+        var memberships = _shareAccessMembershipResolver is null
+            ? ShareAccessMembership.Empty
+            : await _shareAccessMembershipResolver.ResolveAsync(caller.UserId, cancellationToken);
+
+        var teamIds = memberships.TeamIds.ToArray();
+        var groupIds = memberships.GroupIds.ToArray();
+        var now = DateTime.UtcNow;
+
+        var candidateIds = await _db.FileShares
+            .AsNoTracking()
+            .Where(s =>
+                s.ShareType != ShareType.PublicLink
+                && (s.ExpiresAt == null || s.ExpiresAt > now)
+                && ((s.ShareType == ShareType.User && s.SharedWithUserId == caller.UserId)
+                    || (teamIds.Length > 0 && s.ShareType == ShareType.Team && s.SharedWithTeamId.HasValue && teamIds.Contains(s.SharedWithTeamId.Value))
+                    || (groupIds.Length > 0 && s.ShareType == ShareType.Group && s.SharedWithGroupId.HasValue && groupIds.Contains(s.SharedWithGroupId.Value))))
+            .Select(s => s.FileNodeId)
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+
+        if (candidateIds.Length == 0)
+        {
+            return [];
+        }
+
+        var candidates = await _db.FileNodes
+            .AsNoTrackingWithIdentityResolution()
+            .Include(n => n.Tags)
+            .Where(n => candidateIds.Contains(n.Id) && !n.IsDeleted && n.OwnerId != caller.UserId)
+            .ToListAsync(cancellationToken);
+
+        if (candidates.Count == 0)
+        {
+            return [];
+        }
+
+        var candidateSet = candidates.Select(n => n.Id).ToHashSet();
+        var ancestorIds = candidates
+            .SelectMany(n => ParseNodeIds(n.MaterializedPath).Where(id => id != n.Id))
+            .ToHashSet();
+
+        var coveredAncestors = new HashSet<Guid>();
+        if (ancestorIds.Count > 0)
+        {
+            var covered = await _db.FileNodes
+                .AsNoTracking()
+                .Where(n => ancestorIds.Contains(n.Id)
+                    && (n.OwnerId == caller.UserId || candidateSet.Contains(n.Id)))
+                .Select(n => n.Id)
+                .ToListAsync(cancellationToken);
+
+            coveredAncestors = covered.ToHashSet();
+        }
+
+        return candidates
+            .Where(n => !ParseNodeIds(n.MaterializedPath)
+                .Any(id => id != n.Id && coveredAncestors.Contains(id)))
+            .ToList();
+    }
+
+    private static IEnumerable<Guid> ParseNodeIds(string? materializedPath) =>
+        (materializedPath ?? string.Empty)
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(segment => Guid.TryParse(segment, out var id) ? id : (Guid?)null)
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<FileNodeDto>> ListRootAsync(CallerContext caller, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(caller);
@@ -478,14 +713,6 @@ internal sealed class FileService : IFileService
         return await EnrichListAsync(
             nodes.Select(n => ToDto(n, childCounts.GetValueOrDefault(n.Id), subtreeSizes.GetValueOrDefault(n.Id))).ToList(),
             cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task<IReadOnlyList<FileNodeDto>> ListSharedWithMeAsync(
-        CallerContext caller, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(caller);
-        return ListSharedWithMeFileNodesAsync(caller, cancellationToken);
     }
 
     /// <summary>
@@ -739,7 +966,7 @@ internal sealed class FileService : IFileService
         }, caller, cancellationToken);
 
         _logger.LogInformation("Node {NodeId} moved to parent {ParentId} by {UserId}",
-            nodeId, dto.TargetParentId, caller.UserId);
+            nodeId, LogSanitizer.Sanitize(dto.TargetParentId?.ToString()), caller.UserId);
 
         return ToDto(node);
     }
@@ -836,7 +1063,7 @@ internal sealed class FileService : IFileService
         }
 
         _logger.LogInformation("Node {SourceId} copied to {TargetParentId} as {CopyId} by {UserId}",
-            nodeId, targetParentId, copy.Id, caller.UserId);
+            nodeId, LogSanitizer.Sanitize(targetParentId?.ToString()), copy.Id, caller.UserId);
 
         return ToDto(copy);
     }
@@ -1335,7 +1562,7 @@ internal sealed class FileService : IFileService
                 return null;
             }
             _logger.LogWarning("VIRTUAL_DEBUG: Recovery SUCCEEDED for {NodeId}: folder={Folder} path={Path}",
-                nodeId, desc.SharedFolderId, desc.RelativePath);
+                nodeId, desc.SharedFolderId, LogSanitizer.Sanitize(desc.RelativePath));
         }
 
         var definition = await GetAccessibleAdminSharedFolderByIdAsync(desc.SharedFolderId, caller, cancellationToken);
@@ -1370,7 +1597,7 @@ internal sealed class FileService : IFileService
                 RegisterMountedAncestorDescriptors(definition.Id, descriptor.RelativePath);
                 _logger.LogInformation(
                     "Recovered virtual mounted node descriptor {NodeId} for shared folder {SharedFolderId} at '{RelativePath}'",
-                    nodeId, definition.Id, descriptor.RelativePath);
+                    nodeId, definition.Id, LogSanitizer.Sanitize(descriptor.RelativePath));
                 return descriptor;
             }
         }
@@ -1932,7 +2159,10 @@ internal sealed class FileService : IFileService
             ? root
             : root + Path.DirectorySeparatorChar;
 
-        if (!combined.Equals(root, StringComparison.Ordinal) && !combined.StartsWith(rootPrefix, StringComparison.Ordinal))
+        // IndexOf on the full path, not StartsWith: the containment check must run on the same
+        // resolved variable the filesystem call uses.
+        if (!string.Equals(combined, root, StringComparison.Ordinal)
+            && combined.IndexOf(rootPrefix, StringComparison.Ordinal) != 0)
         {
             throw new Core.Errors.ValidationException("RelativePath", "Mounted path escapes the configured shared-folder root.");
         }

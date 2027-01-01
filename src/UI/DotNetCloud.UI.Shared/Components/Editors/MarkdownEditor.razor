@@ -172,7 +172,7 @@
         @if (_activeView != EditorView.Edit)
         {
             <div class="preview-pane">
-                <div class="preview-content markdown-body">
+                <div @ref="_previewRef" class="preview-content markdown-body">
                     @((MarkupString)_renderedHtml)
                 </div>
             </div>

@@ -1,10 +1,6 @@
 using Api = DotNetCloud.Core.Grpc.ModuleApi.V1;
-using DotNetCloud.Admin.Operations;
-using DotNetCloud.Core.Admin;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
-using DotNetCloud.Core.Constants;
-using DotNetCloud.Core.Data.Entities.Identity;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Server.Grpc.Services;
 using DotNetCloud.Core.Server.ModuleLoading;
@@ -13,7 +9,6 @@ using DotNetCloud.Core.Server.Tests.Consent;
 using DotNetCloud.Core.Server.Tests.Services;
 using DotNetCloud.Core.Services.ModuleApis;
 using Grpc.Core;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -21,161 +16,132 @@ using Moq;
 namespace DotNetCloud.Core.Server.Tests.Grpc;
 
 /// <summary>
-/// Tests for <c>ExecuteAdminOperation</c> on the canonical module API: the acting user must hold
-/// the Administrator role on every call, every call (including refusals) is audited, a hanging
-/// operation is bounded by the timeout, and the validated invocation reaches the operations service.
+/// Tests for the <c>ExecuteAdminOperation</c> RPC on the canonical module API: the acting user
+/// comes from the verified assertion, the request arguments map onto the typed operation, and
+/// result statuses are translated for the module.
 /// </summary>
 [TestClass]
 public class ModuleApiAdminOperationRpcTests
 {
     private const string ModuleId = "dotnetcloud.ai";
-    private const string Method = "/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation";
-
     private static readonly Guid UserId = Guid.CreateVersion7();
-    private static readonly Guid AdminUserId = Guid.CreateVersion7();
 
     [TestMethod]
-    public async Task ExecuteAdminOperation_NoUserAssertion_ThrowsUnauthenticated()
+    public async Task ExecuteAdminOperation_ForwardsAssertedUserAndTypedRequest()
     {
         var harness = new Harness();
-        var context = new TestServerCallContext(Method, []);
-        context.UserState["ModuleId"] = ModuleId;
-        context.UserState["CallerContext"] = CallerContext.CreateSystemContext();
-
-        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => harness.Service.ExecuteAdminOperation(
-                new Api.ExecuteAdminOperationRequest { Operation = "version" },
-                context));
-
-        Assert.AreEqual(StatusCode.Unauthenticated, ex.StatusCode);
-        harness.Admin.VerifyNoOtherCalls();
-        Assert.AreEqual(0, harness.Entries.Count);
-    }
-
-    [TestMethod]
-    public async Task ExecuteAdminOperation_NonAdministrator_ThrowsPermissionDeniedAndAuditsRefusal()
-    {
-        var harness = new Harness { IsAdmin = false };
-
-        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => harness.Service.ExecuteAdminOperation(
-                new Api.ExecuteAdminOperationRequest { Operation = "version" },
-                UserContext()));
-
-        Assert.AreEqual(StatusCode.PermissionDenied, ex.StatusCode, "a non-admin is refused with 403");
-        Assert.AreEqual("ADMIN_REQUIRED", ex.Trailers.GetValue("error-code"));
-        harness.Admin.VerifyNoOtherCalls();
-
-        var entry = harness.Entries.Single();
-        Assert.AreEqual(AuditAction.AdminOperationDenied, entry.Action);
-        StringAssert.Contains(entry.Description, "outcome=denied:not-administrator");
-    }
-
-    [TestMethod]
-    public async Task ExecuteAdminOperation_Administrator_ReadOnlyOperation_ReturnsOutput()
-    {
-        var harness = new Harness { IsAdmin = true };
+        Guid? actingUser = null;
+        AdminOperationRequest? captured = null;
         harness.Admin
-            .Setup(service => service.ExecuteAsync(
-                It.Is<AdminOperationInvocation>(invocation =>
-                    invocation.Operation == "version" && invocation.ModuleId == null),
+            .Setup(a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(AdminOperationResult.Ok("2.0.4"));
-
-        var response = await harness.Service.ExecuteAdminOperation(
-            new Api.ExecuteAdminOperationRequest { Operation = "version" },
-            UserContext(AdminUserId));
-
-        Assert.IsTrue(response.Success);
-        Assert.AreEqual("2.0.4", response.Output);
-        Assert.AreEqual(string.Empty, response.ErrorCode);
-
-        var entry = harness.Entries.Single();
-        Assert.AreEqual(AuditAction.AdminOperationExecuted, entry.Action);
-        Assert.AreEqual(AdminUserId, entry.Caller.UserId);
-        StringAssert.Contains(entry.Description, "operation=version");
-        StringAssert.Contains(entry.Description, "outcome=ok");
-    }
-
-    [TestMethod]
-    public async Task ExecuteAdminOperation_Administrator_MutatingOperation_PassesModuleAndLines()
-    {
-        var harness = new Harness { IsAdmin = true };
-        harness.Admin
-            .Setup(service => service.ExecuteAsync(
-                It.Is<AdminOperationInvocation>(invocation =>
-                    invocation.Operation == "module.restart"
-                    && invocation.ModuleId == "dotnetcloud.notes"),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(AdminOperationResult.Ok("restart requested"));
+            .Callback<Guid, AdminOperationRequest, CancellationToken>((user, request, _) =>
+            {
+                actingUser = user;
+                captured = request;
+            })
+            .ReturnsAsync(AdminOperationResult.Success(AdminOperationNames.ModuleRestart, "restarted"));
+        var conversationId = Guid.CreateVersion7();
 
         var response = await harness.Service.ExecuteAdminOperation(
             new Api.ExecuteAdminOperationRequest
             {
-                Operation = "module.restart",
-                TargetModuleId = "dotnetcloud.notes",
+                Operation = AdminOperationNames.ModuleRestart,
+                TargetModuleId = "dotnetcloud.files",
+                ConversationId = conversationId.ToString()
             },
-            UserContext(AdminUserId));
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation"));
 
-        Assert.IsTrue(response.Success);
-        Assert.AreEqual("restart requested", response.Output);
-        harness.Admin.Verify(
-            service => service.ExecuteAsync(
-                It.Is<AdminOperationInvocation>(invocation =>
-                    invocation.Operation == "module.restart"
-                    && invocation.ModuleId == "dotnetcloud.notes"
-                    && invocation.Lines == null),
-                It.IsAny<CancellationToken>()),
-            Times.Once);
+        Assert.IsTrue(response.Succeeded);
+        Assert.AreEqual(Api.AdminOperationResultStatus.Succeeded, response.Status);
+        Assert.AreEqual("restarted", response.Output);
+        Assert.AreEqual(UserId, actingUser);
+        Assert.IsNotNull(captured);
+        Assert.AreEqual(AdminOperationNames.ModuleRestart, captured.Operation);
+        Assert.AreEqual("dotnetcloud.files", captured.ModuleId);
+        Assert.AreEqual(conversationId, captured.ConversationId);
     }
 
     [TestMethod]
-    public async Task ExecuteAdminOperation_OperationRefused_ReturnsStableCodeAndAuditsFailure()
+    public async Task ExecuteAdminOperation_ForwardsComponentArgument()
     {
-        var harness = new Harness { IsAdmin = true };
+        var harness = new Harness();
+        AdminOperationRequest? captured = null;
         harness.Admin
-            .Setup(service => service.ExecuteAsync(It.IsAny<AdminOperationInvocation>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(AdminOperationResult.Error(
-                AdminOperationResult.Refused,
-                "Module 'dotnetcloud.files' is architecturally required and cannot be stopped."));
+            .Setup(a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, AdminOperationRequest, CancellationToken>((_, request, _) => captured = request)
+            .ReturnsAsync(AdminOperationResult.Success(AdminOperationNames.ComponentStatus, "Database: Healthy"));
 
         var response = await harness.Service.ExecuteAdminOperation(
-            new Api.ExecuteAdminOperationRequest { Operation = "module.stop", TargetModuleId = "dotnetcloud.files" },
-            UserContext(AdminUserId));
-
-        Assert.IsFalse(response.Success);
-        Assert.AreEqual("REFUSED", response.ErrorCode);
-        StringAssert.Contains(response.ErrorMessage, "architecturally required");
-
-        var entry = harness.Entries.Single();
-        Assert.AreEqual(AuditAction.AdminOperationDenied, entry.Action);
-        StringAssert.Contains(entry.Description, "outcome=error:REFUSED");
-    }
-
-    [TestMethod]
-    public async Task ExecuteAdminOperation_HangingOperation_TimesOutAtTheBound()
-    {
-        var harness = new Harness { IsAdmin = true };
-        harness.Service.AdminOperationTimeout = TimeSpan.FromMilliseconds(50);
-        harness.Admin
-            .Setup(service => service.ExecuteAsync(It.IsAny<AdminOperationInvocation>(), It.IsAny<CancellationToken>()))
-            .Returns(async (AdminOperationInvocation _, CancellationToken ct) =>
+            new Api.ExecuteAdminOperationRequest
             {
-                await Task.Delay(Timeout.Infinite, ct);
-                return AdminOperationResult.Ok(string.Empty);
-            });
+                Operation = AdminOperationNames.ComponentStatus,
+                Component = "database"
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation"));
+
+        Assert.IsTrue(response.Succeeded);
+        Assert.IsNotNull(captured);
+        Assert.AreEqual(AdminOperationNames.ComponentStatus, captured.Operation);
+        Assert.AreEqual("database", captured.Component);
+    }
+
+    [TestMethod]
+    public async Task ExecuteAdminOperation_ForbiddenResult_MapsStatusAndMessage()
+    {
+        var harness = new Harness();
+        harness.Admin
+            .Setup(a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AdminOperationResult.Denied(
+                AdminOperationNames.ModuleList,
+                AdminOperationStatus.Forbidden,
+                "The Administrator role is required."));
 
         var response = await harness.Service.ExecuteAdminOperation(
-            new Api.ExecuteAdminOperationRequest { Operation = "logs.tail", Lines = 10 },
-            UserContext(AdminUserId));
+            new Api.ExecuteAdminOperationRequest { Operation = AdminOperationNames.ModuleList },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation"));
 
-        Assert.IsFalse(response.Success);
-        Assert.AreEqual("TIMEOUT", response.ErrorCode);
-        Assert.AreEqual(string.Empty, response.Output);
+        Assert.IsFalse(response.Succeeded);
+        Assert.AreEqual(Api.AdminOperationResultStatus.Forbidden, response.Status);
+        Assert.AreEqual("The Administrator role is required.", response.ErrorMessage);
+    }
 
-        var entry = harness.Entries.Single();
-        Assert.AreEqual(AuditAction.AdminOperationDenied, entry.Action);
-        StringAssert.Contains(entry.Description, "outcome=error:TIMEOUT");
+    [TestMethod]
+    public async Task ExecuteAdminOperation_ModuleScopedCall_IsRejectedAsUnauthenticated()
+    {
+        var harness = new Harness();
+        harness.Admin
+            .Setup(a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AdminOperationResult.Denied(
+                AdminOperationNames.ModuleList,
+                AdminOperationStatus.Forbidden,
+                "The Administrator role is required."));
+        var context = UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation");
+        context.UserState["CallerContext"] = CallerContext.CreateSystemContext();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
+            () => harness.Service.ExecuteAdminOperation(
+                new Api.ExecuteAdminOperationRequest { Operation = AdminOperationNames.ModuleList },
+                context));
+
+        Assert.AreEqual(StatusCode.Unauthenticated, ex.StatusCode);
+        harness.Admin.Verify(
+            a => a.ExecuteAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<AdminOperationRequest>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [TestMethod]
@@ -185,20 +151,17 @@ public class ModuleApiAdminOperationRpcTests
 
         var ex = await Assert.ThrowsExactlyAsync<RpcException>(
             () => harness.Service.ExecuteAdminOperation(
-                new Api.ExecuteAdminOperationRequest { Operation = "version" },
-                UserContext(AdminUserId)));
+                new Api.ExecuteAdminOperationRequest { Operation = AdminOperationNames.ModuleList },
+                UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation")));
 
         Assert.AreEqual(StatusCode.Unimplemented, ex.StatusCode);
     }
 
-    private static TestServerCallContext UserContext(Guid? userId = null)
+    private static TestServerCallContext UserContext(string method)
     {
-        var context = new TestServerCallContext(Method, []);
+        var context = new TestServerCallContext(method, []);
         context.UserState["ModuleId"] = ModuleId;
-        context.UserState["CallerContext"] = new CallerContext(
-            userId ?? UserId,
-            [],
-            CallerType.User);
+        context.UserState["CallerContext"] = new CallerContext(UserId, [], CallerType.User);
         return context;
     }
 
@@ -206,26 +169,8 @@ public class ModuleApiAdminOperationRpcTests
     {
         public Harness(bool includeAdminOperations = true)
         {
-            var userManagerStore = new Mock<IUserStore<ApplicationUser>>();
-            UserManager = new Mock<UserManager<ApplicationUser>>(
-                userManagerStore.Object, null!, null!, null!, null!, null!, null!, null!, null!);
-
-            UserManager
-                .Setup(manager => manager.FindByIdAsync(It.IsAny<string>()))
-                .ReturnsAsync((string id) => new ApplicationUser { Id = Guid.Parse(id), UserName = "user", DisplayName = "User" });
-            UserManager
-                .Setup(manager => manager.IsInRoleAsync(It.IsAny<ApplicationUser>(), It.IsAny<string>()))
-                .ReturnsAsync((ApplicationUser _, string role) =>
-                    IsAdmin && string.Equals(role, SystemRoleNames.Administrator, StringComparison.Ordinal));
-
-            Audit
-                .Setup(logger => logger.LogAsync(It.IsAny<AuditEntry>(), It.IsAny<CancellationToken>()))
-                .Callback((AuditEntry entry, CancellationToken _) => Entries.Add(entry))
-                .Returns(Task.CompletedTask);
-
             var services = new ServiceCollection();
-            services.AddScoped(_ => UserManager.Object);
-            services.AddScoped(_ => Audit.Object);
+            services.AddScoped(_ => Files.Object);
             var provider = services.BuildServiceProvider();
 
             var manifests = new ModuleManifestRegistry();
@@ -235,9 +180,13 @@ public class ModuleApiAdminOperationRpcTests
                 Name = "AI Assistant",
                 Version = "2.0.4",
                 ManifestVersion = 2,
+                UserConsentScopes = [ModuleScopes.FilesRead]
             });
 
-            var policy = ConsentTestDoubles.Policy(manifests, new ConsentTestDoubles.FakeConsentService([]));
+            var policy = ConsentTestDoubles.Policy(
+                manifests,
+                new ConsentTestDoubles.GrantingConsentService([ModuleScopes.FilesRead]));
+
             var fileAccess = new ModuleFileAccessService(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 policy,
@@ -249,7 +198,7 @@ public class ModuleApiAdminOperationRpcTests
                 provider,
                 null!,
                 null!,
-                policy);
+                ConsentTestDoubles.NoConsent());
 
             Service = new ModuleApiV1Service(
                 legacy.Object,
@@ -257,21 +206,12 @@ public class ModuleApiAdminOperationRpcTests
                 policy,
                 fileAccess,
                 NullLogger<ModuleApiV1Service>.Instance,
-                media: null,
-                shareLinks: null,
-                scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),
                 adminOperations: includeAdminOperations ? Admin.Object : null);
         }
 
-        public bool IsAdmin { get; set; } = true;
+        public Mock<IFilesApiClient> Files { get; } = new();
 
-        public Mock<IAdminOperationsService> Admin { get; } = new();
-
-        public Mock<UserManager<ApplicationUser>> UserManager { get; private set; } = null!;
-
-        public Mock<IAuditLogger> Audit { get; } = new();
-
-        public List<AuditEntry> Entries { get; } = [];
+        public Mock<IAdminOperations> Admin { get; } = new();
 
         public ModuleApiV1Service Service { get; }
     }

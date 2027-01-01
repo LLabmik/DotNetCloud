@@ -32,6 +32,28 @@ public class CliConfigTests
     }
 
     [TestMethod]
+    public void CliConfig_ReverseProxyKnownProxies_RoundTrips()
+    {
+        const string json = """
+            {
+              "configSchemaVersion": 2,
+              "reverseProxy": {
+                "knownProxies": ["192.0.2.10"]
+              }
+            }
+            """;
+
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+        var config = JsonSerializer.Deserialize<CliConfig>(json, options)!;
+        var roundTripped = JsonSerializer.Serialize(config, options);
+
+        CollectionAssert.AreEqual(new[] { "192.0.2.10" }, config.ReverseProxy.KnownProxies);
+        Assert.IsTrue(roundTripped.Contains("\"knownProxies\"", StringComparison.Ordinal));
+        Assert.IsTrue(roundTripped.Contains("192.0.2.10", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public void NewCliConfig_HasDefaultHttpPort()
     {
         var config = new CliConfig();

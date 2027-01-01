@@ -38,6 +38,19 @@ public class ModuleAppPageLayoutTests
             "app.css is served with a long cache; keep a ?v=yyyyMMdd-nn query so edits reach browsers");
     }
 
+    [TestMethod]
+    public void ShellMarkup_VersionsBothScopedStyleBundles()
+    {
+        var app = ReadShellMarkup();
+
+        Assert.IsTrue(
+            System.Text.RegularExpressions.Regex.IsMatch(app, @"DotNetCloud\.Core\.Server\.styles\.css\?v=\d{8}-\d{2}"),
+            "the RCL scoped-CSS bundle carries module .razor.css edits; version it so browsers refetch");
+        Assert.IsTrue(
+            System.Text.RegularExpressions.Regex.IsMatch(app, @"DotNetCloud\.UI\.Web\.Client\.styles\.css\?v=\d{8}-\d{2}"),
+            "the WASM client scoped-CSS bundle carries Client .razor.css edits; version it too");
+    }
+
     private static string ReadShellCss() => Read("wwwroot", "css", "app.css");
 
     private static string ReadShellMarkup() => Read("Components", "App.razor");

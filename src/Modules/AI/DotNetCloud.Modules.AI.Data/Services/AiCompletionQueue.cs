@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DotNetCloud.Core.AI;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Services;
 
 namespace DotNetCloud.Modules.AI.Data.Services;
@@ -18,6 +19,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly TimeSpan _cooldown;
     private readonly Task _worker;
+    private int _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AiCompletionQueue"/> class
@@ -31,7 +33,15 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
     public AiCompletionQueue(TimeSpan? cooldown = null)
     {
         _cooldown = cooldown ?? TimeSpan.FromMilliseconds(500);
-        _worker = Task.Run(ProcessLoopAsync);
+
+        // The loop must not inherit the ambient user assertion of whichever request happened
+        // to resolve this singleton: the worker outlives that request, so every item it ran
+        // would otherwise carry a stale (soon expired) assertion to the core and be rejected
+        // with UNAUTHENTICATED. Each item captures its own assertion at enqueue instead.
+        using (ExecutionContext.SuppressFlow())
+        {
+            _worker = Task.Run(ProcessLoopAsync);
+        }
     }
 
     /// <inheritdoc />
@@ -42,6 +52,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             Work = work,
             Out = Channel.CreateUnbounded<LlmResponseChunk>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = true })
@@ -59,6 +70,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         var item = new QueueItem
         {
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             TaskWork = async token =>
             {
                 try
@@ -73,8 +85,10 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         };
 
         // If the caller cancels while queued, the item is removed and never runs —
-        // complete the returned task with cancellation so the caller doesn't hang.
-        item.Cts.Token.Register(() => tcs.TrySetCanceled(item.Cts.Token));
+        // complete the returned task with cancellation so the caller doesn't hang. Capture the
+        // token so the callback survives the item's CTS being disposed afterwards.
+        var cancelToken = item.Cts.Token;
+        cancelToken.Register(() => tcs.TrySetCanceled(cancelToken));
 
         Enqueue(item);
         return tcs.Task;
@@ -96,6 +110,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         {
             IsBackground = true,
             Cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
+            AssertionHolder = ModuleUserAssertionContext.Holder,
             TaskWork = async token =>
             {
                 try
@@ -110,7 +125,8 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             }
         };
 
-        item.Cts.Token.Register(() => tcs.TrySetCanceled(item.Cts.Token));
+        var cancelToken = item.Cts.Token;
+        cancelToken.Register(() => tcs.TrySetCanceled(cancelToken));
 
         Enqueue(item);
         return new AiQueuedBackground(tcs.Task, () => item.Position, () => item.Total);
@@ -125,15 +141,25 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             _signal.Release();
         }
 
-        // Remove from the queue if the caller cancels before its turn.
-        item.Cts.Token.Register(() =>
+        // Remove from the queue if the caller cancels before its turn, and complete the
+        // streaming reader so a waiting consumer cannot hang on a channel nobody will write to.
+        var token = item.Cts.Token;
+        token.Register(() =>
         {
+            var removed = false;
             lock (_gate)
             {
                 if (!item.Started && _queue.Remove(item))
                 {
                     RecomputeLocked();
+                    removed = true;
                 }
+            }
+
+            if (removed)
+            {
+                item.Out?.Writer.TryComplete(new OperationCanceledException(token));
+                DisposeItem(item);
             }
         });
     }
@@ -182,7 +208,10 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         {
             if (!_queue[i].Started && _queue[i].Cts.IsCancellationRequested)
             {
+                var dropped = _queue[i];
                 _queue.RemoveAt(i);
+                dropped.Out?.Writer.TryComplete(new OperationCanceledException(dropped.Cts.Token));
+                DisposeItem(dropped);
             }
         }
 
@@ -231,6 +260,12 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
 
             try
             {
+                // Run the item under the assertion its caller was serving, so the core
+                // calls it makes still name the right user (and not this worker's own
+                // launch-time context). The holder is shared with the caller's request, so a
+                // keep-alive renewal made while the item was queued is visible here.
+                using var assertionScope = ModuleUserAssertionContext.SetHolder(item.AssertionHolder);
+
                 if (item.Out is not null)
                 {
                     // Generating marker, then content chunks.
@@ -264,6 +299,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
             finally
             {
                 item.Out?.Writer.TryComplete();
+                DisposeItem(item);
             }
 
             // Small cooldown between requests so the LLM provider fully releases the
@@ -280,12 +316,41 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         }
     }
 
+    /// <summary>Disposes an item's cancellation source once nothing can use it any more.</summary>
+    private static void DisposeItem(QueueItem item)
+    {
+        try
+        {
+            item.Cts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed by the other cancellation path.
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _shutdown.Cancel();
-        _shutdown.Dispose();
-        _signal.Dispose();
+
+        // Wait for the worker to observe the shutdown before releasing its primitives. An in-flight
+        // generation is not cancelled by shutdown, so the release is deferred until it exits rather
+        // than disposing a semaphore the worker may still be waiting on.
+        _ = _worker.ContinueWith(
+            _ =>
+            {
+                _shutdown.Dispose();
+                _signal.Dispose();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private sealed class QueueItem
@@ -296,6 +361,7 @@ public sealed class AiCompletionQueue : IAiCompletionQueue, IDisposable
         public int Position = 1;
         public int Total = 1;
         public Channel<LlmResponseChunk>? Out;
+        public ModuleUserAssertionHolder? AssertionHolder { get; init; }
         public Func<CancellationToken, IAsyncEnumerable<LlmResponseChunk>>? Work;
         public Func<CancellationToken, Task>? TaskWork;
     }

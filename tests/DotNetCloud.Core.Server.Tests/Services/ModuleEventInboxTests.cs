@@ -42,6 +42,20 @@ public class ModuleEventInboxTests
         return (inbox, eventBus);
     }
 
+    private static (ModuleEventInbox Inbox, Mock<IEventBus> EventBus) CreateInboxWithLogger(
+        Microsoft.Extensions.Logging.ILogger<ModuleEventInbox> logger,
+        params string[] declaredEvents)
+    {
+        var eventBus = new Mock<IEventBus>();
+        var manifests = new Mock<IModuleManifestRegistry>();
+        manifests
+            .Setup(m => m.GetPublishedEvents(It.IsAny<string>()))
+            .Returns(declaredEvents);
+
+        var inbox = new ModuleEventInbox(eventBus.Object, manifests.Object, logger);
+        return (inbox, eventBus);
+    }
+
     /// <summary>Inbox whose manifest registry knows nothing about the calling module.</summary>
     private static (ModuleEventInbox Inbox, Mock<IEventBus> EventBus) CreateInboxWithoutManifest()
     {
@@ -348,5 +362,58 @@ public class ModuleEventInboxTests
             indexingService,
             inbox,
             ConsentTestDoubles.NoConsent());
+    }
+
+    [TestMethod]
+    public async Task TryPublishAsync_CrlfInModuleId_DoesNotWriteLineBreaksToLog()
+    {
+        var logger = new CapturingLogger<ModuleEventInbox>();
+        var (inbox, _) = CreateInboxWithLogger(logger, nameof(ReminderTriggeredEvent));
+        const string hostile = "dotnetcloud.calendar\r\nforged line";
+
+        // Non-module caller path.
+        await inbox.TryPublishAsync(
+            nameof(ReminderTriggeredEvent),
+            Serialize(CreateReminder()),
+            new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User),
+            hostile);
+
+        // Payload over the limit path.
+        await inbox.TryPublishAsync(
+            nameof(ReminderTriggeredEvent),
+            new string('x', ModuleEventInbox.MaxPayloadBytes + 1),
+            ModuleCaller(),
+            hostile);
+
+        // Malformed payload path.
+        await inbox.TryPublishAsync(
+            nameof(ReminderTriggeredEvent),
+            "{ not json",
+            ModuleCaller(),
+            hostile);
+
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "log entries must not contain line breaks: " + string.Join(" | ", logger.Messages));
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("dotnetcloud.calendar forged line", StringComparison.Ordinal)),
+            "the sanitized values should still be logged");
+    }
+
+    private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 }

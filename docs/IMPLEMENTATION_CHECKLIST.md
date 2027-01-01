@@ -3,8 +3,129 @@
 > **Document Version:** 1.0  
 > **Purpose:** Comprehensive task breakdown for implementing the DotNetCloud architecture  
 > **Scope:** All phases from Foundation (Phase 0) through Auto-Updates (Phase 11)  
-> **Last Updated:** 2026-12-25
+> **Last Updated:** 2026-12-30
 > **Audience:** Development team, project managers, technical leads
+
+---
+
+## Recent Feature — Built-in plain-text editor for when Collabora is not installed (2026-12-30, `feat/simple-text-editor`)
+
+- ✓ **Shared `TextEditor` component** (`DotNetCloud.UI.Shared/Components/Editors`) — text-only editor
+  borrowed from `MarkdownEditor`'s patterns: monospaced textarea, line-number gutter, undo/redo
+  (`TextEditorHistory`), find (`TextEditorEditing.Find`), indent/outdent, word-wrap toggle,
+  Ctrl+Z/Y/F/S and Tab shortcuts; JS interop `wwwroot/js/text-editor.js` (`dotnetcloudTextEditor`)
+  registered in `App.razor`.
+- ✓ **Monospaced font with a dotted zero** — JetBrains Mono (OFL) bundled as woff2 for the web
+  (`UI.Shared/wwwroot/fonts/jetbrains-mono`) and TTF for Android (`Resources/Fonts`); fallback stack
+  of slashed/dotted-zero monospace fonts + `font-feature-settings: "zero" 1`; new Material icon paths
+  for the toolbar (`redo`, `format_indent_increase/decrease`, `wrap_text`, `keyboard_arrow_up/down`).
+- ✓ **Blazor Files UI** — full-screen `TextFileEditor` modal (loads/saves through
+  `GET`/`PUT /api/v1/files/{id}/content`, dirty indicator, discard confirm); `.txt` opens in the text
+  editor by default **even when Collabora is installed**; `.md` opens in the markdown editor; any
+  other writable **text** file offers "Edit" (context menu) and the preview's Edit button hands off
+  to the text editor. Binary files are never offered to the text editor.
+- ✓ **Android client** — `TextEditorViewModel`/`TextEditorPage` (JetBrains Mono editor, Save/Undo/Redo,
+  discard confirm), `TextEditHistory`, `TextFileEditability`, `IFileRestClient.GetTextContentAsync`/
+  `SaveTextContentAsync`, route `TextEditor`; `.txt` opens in the editor by default (same rule as the
+  web UI), other text files offer "Open in text editor" / "Download & open", binary files download.
+- ✓ **Size limits** — `TextEditorLimits` (web module + server + Android): open limit **2 MB**
+  (`MaxEditableBytes`), save limit **10 MB** (`MaxSaveBytes`, now also the controller's
+  `[RequestSizeLimit]`). Oversized files show a clear message instead of loading.
+- ✓ **Review fixes** — save race (text typed during a save stays dirty), cancellation not shown as an
+  error, Tab escapes a read-only editor, extensionless config names (`Dockerfile`, `.gitignore`,
+  `.editorconfig`, …), drift-guard test comparing the web and Android classifier lists.
+- ✓ **Tests** — UI.Shared (`TextEditor*`) **410 pass**; Files (`TextFileTypes`, `TextEditorLimits`)
+  **1164 pass / 2 skip**; Android (`TextEditHistory`, `TextFileEditability`, `TextEditorLimits`,
+  `TextEditorViewModel`, `HttpFileRestClient` text content) **616 pass / 1 skip**; CI solution +
+  Android arm64 Debug builds clean (0 warnings).
+- ☐ Live browser/device verification (awaiting approval).
+
+---
+
+## Recent Fix — Music import from a shared mount crawled per file (2026-12-27, `fix/music-ogg-import`)
+
+- ✓ **Root cause** — the shared-mount media scan (`FilesGrpcService.ScanMediaFolders` →
+  `WalkFilesystemForMediaAsync`) builds candidate ids with `VirtualMountedNodeRegistry.GetMountedNodeId`
+  but never records the descriptors. On import, `DownloadService.DownloadCurrentAsync` →
+  `TryDownloadMountedFileAsync` found no registry/DB entry and fell back to `TryRecoverMountedNodeAsync`,
+  a breadth-first walk of the **entire shared folder** (two SHA-256 ids per entry) for **every imported
+  file** — one full tree walk per file on the mounted drive, so new files (e.g. an OGG batch) crawled
+  per file while already-indexed FLAC/MP3 were skipped.
+- ✓ **Subfolder source id bug** — with `MediaLibrarySource.RelativePath` set, candidate ids were derived
+  from the source-relative path instead of the shared-folder-relative path Files uses, so the recovery
+  walk could never resolve them: download failed and the track imported with no metadata and
+  `DurationTicks = 0` (re-imported every scan after the 7-day retry window).
+- ✓ **Fix** — the walk carries the shared-folder-relative prefix for ids (`SubFolderPath` stays
+  source-relative) and persists descriptors for every candidate file and its folders into
+  `core.MountedNodeEntries` in batches (existing ids skipped after one lookup), so import resolves each
+  file with a single indexed lookup.
+- ✓ **OGG metadata hardening** — `MusicMetadataService.TryReadFirstPicture` now catches picture-parse
+  failures (Ogg Vorbis stores art as base64 `METADATA_BLOCK_PICTURE`; ffmpeg-style records that keep
+  the FLAC metadata-block header or truncated base64 make TagLib throw). Previously that exception
+  discarded the tags and duration; now only the artwork is lost.
+- ✓ **Tests** — Files: scan persists candidate + folder descriptors, repeated scans insert nothing,
+  subfolder source uses the shared-folder-relative id (`Files.Tests` **1101 pass / 2 skip / 0 fail**).
+  Music: Ogg with foreign picture record keeps title/artist/duration; valid picture record returns art
+  (`MusicMetadataServiceTests` **11 pass**).
+- ☐ Live re-measure of the shared-mount library import (awaiting approval).
+
+---
+
+## Recent Fix — Admin module store page showed no packages while the store was reachable (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — server-side Blazor `DotNetCloudApiClient` was registered with `AddHttpClient<T>()`, so its
+  `CookieForwardingHandler` was built in `IHttpClientFactory`'s own DI scope with a fresh, empty
+  `CookieCaptureStore`. Admin pages run `InteractiveAuto(prerender: false)`; on the server circuit the loopback
+  call to `https://localhost:5443/api/v1/core/admin/modules/store` went out without the auth cookie → `401` →
+  `ListStorePackagesAsync` swallowed it into `[]` and the page blamed the store.
+- ✓ **Fix** — `DotNetCloudApiClient`, `IContactsApiClient`, `ICalendarApiClient` and `INotesApiClient` are now
+  registered scoped with a loopback `HttpClient` built by `CreateLoopbackApiHttpClient(sp, httpsPort)` using the
+  caller scope's `CookieForwardingHandler`, so the circuit's cookie is forwarded. `ListStorePackagesAsync` no
+  longer swallows errors; `Store.razor` shows the failure (`_catalogueError`) instead of the empty-store text.
+- ✓ **Tests** — `DotNetCloud.Core.Server` builds 0 warnings; `Core.Server.Tests` **2010 pass / 2 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, assembly hashes verified; the admin module store page lists the live catalogue.
+
+---
+
+## Recent Fix — AI Assistant parked in terminal `Failed` after a transient Ollama outage (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — `AiHealthCheck` reports `Degraded` when Ollama is unreachable (the module and its
+  database are healthy). `ProcessSupervisor.CheckModuleHealthAsync` treated any non-`Healthy` answer as
+  a failed probe, so it force-killed the AI host every 3 probes, exhausted the 5-restart budget, and
+  parked the module in terminal `Failed` even after Ollama recovered. Every 15s tick then logged
+  `process has exited unexpectedly` + `exceeded max restart attempts`, forever.
+- ✓ **Supervisor fix** — `ProbeHealthAsync` now returns the real tri-state health (`Healthy` /
+  `Degraded` / `Unhealthy`). `Degraded` records `RecordDegradedCheck` (clears failure count, keeps
+  status `Degraded`) and **never** restarts the process; only an unreachable host or `Unhealthy`
+  counts toward `UnhealthyThreshold`. Startup also accepts `Degraded` instead of waiting the full
+  60s `StartupTimeout`.
+- ✓ **Terminal `Failed` modules** are skipped by the health monitor and `CheckModuleHealthAsync`, so no
+  per-tick crash/log spam until an operator starts them.
+- ✓ **Tests** — `ProcessSupervisorHealthTests` (Degraded stays running across 4 probes; Unhealthy still
+  restarts at 3/3 and hands to its restart policy; Failed module is not re-probed) +
+  `ModuleProcessHandleTests.RecordDegradedCheck_ResetsFailuresAndLeavesStatusDegraded`.
+  `Core.Server.Tests` **2010 pass / 3 skip / 0 fail**.
+- ✓ **Deployed and live-verified** — `deploy.sh --force --verify` 10/10 targets, all assembly hashes
+  verified; after the restart `dotnetcloud.ai` is `Running` (PID 89142) and reports `Healthy` in
+  `/health/ready` (`modules-aggregate`), with no new restart/exit lines.
+
+---
+
+## Recent Fix — Bookmarks Home widget showed "Unable to load bookmarks." while the module app worked (2026-12-20, `fix/ai-start-bookmarks-widget`)
+
+- ✓ **Root cause** — the installed store package `dotnetcloud.bookmarks` 1.2.2 (built 2026-11-30)
+  still shipped `widget/widget.js` with `fetch(..., { credentials: "include" })`. The widget frame is
+  an opaque-origin sandbox and the module proxy deliberately answers `Access-Control-Allow-Origin:
+  null` without `Access-Control-Allow-Credentials`, so the browser rejected the response and the
+  widget fell back to its generic error text (no bookmark API request ever reached the module).
+- ✓ **Source** — `credentials: "include"` was already removed in commit `33355376` (2026-12-15), but
+  the store package version was never bumped. Bookmarks manifest/assembly version now **1.2.3**
+  (`src/Modules/Bookmarks/manifest.json`, `BookmarksModuleManifest.cs`) with a 1.2.3 CHANGELOG entry.
+- ✓ **Guards** — `Sdk.Tests.WidgetFrameAssetsTests.EveryWidgetScript_UsesNoCredentialedFetch` scans
+  every module widget script; `Bookmarks.Tests.BookmarksUiAssetsTests.WidgetScript_DoesNotUseCredentialedFetch`
+  stays module-local. `Sdk.Tests` **77/77**, `Bookmarks.Tests` **73/73**.
+- ☐ **Publish Bookmarks 1.2.3 and install from the store**, then verify the Home card renders
+  bookmarks (requires the module-store release flow — source change is on `fix/ai-start-bookmarks-widget`).
 
 ---
 
@@ -229,6 +350,65 @@ page and thumbnails rendered normally.
 - ✓ **Host verification** — deployed (`--force --verify`): 5 module directories re-owned; Email 1.2.4
   installed from the store, `.previous` slot owned by `dotnetcloud`, 15/15 modules healthy, Blazor
   asset 200; CLI `SystemdServiceHelperTests` 23/23.
+
+---
+
+## Recent Work — Email startup sync race, new-mail chime, Email 1.2.7 (2026-12-24, `fix/email-sync`)
+
+- ✓ **Startup sync no longer lost** — `EmailSyncScheduler` treated a just-spawned module process as
+  ready, so `ListSyncCandidates` hit a gRPC endpoint that was not listening yet, the Debug-level
+  failure was swallowed and `nextCycleAt` jumped a full 5 minutes. The cycle now reports whether the
+  module answered; the sync-all stays pending and retries every 2 s until it does. Live: module
+  started `15:17:59`, `ListSyncCandidates` `15:18:03`, cycle complete `15:18:09`.
+- ✓ **Sync failures propagate** — `EmailSyncService.SyncAccountAsync` returns `false` for a missing
+  provider or a thrown sync (was always `true`), `TriggerSync` replies generically and REST
+  `POST /accounts/{id}/sync` returns `502 EMAIL_SYNC_FAILED`.
+- ✓ **New-mail chime** — `sounds/email_received.mp3` + `js/email-sound.js` in the Email UI,
+  `IEmailSoundPlayer`/`JsEmailSoundPlayer`, and `EmailState` detection of new threads or higher
+  message counts in incoming folders (inbox polled from other views; baseline on folder open; no
+  chime for Sent/Drafts/Trash/Spam/Archive).
+- ✓ **Frame proxy audio assets** — `.mp3/.wav/.ogg/.m4a` added to
+  `ModuleAppProxy.AnonymousAssetExtensions`; `Audio` cannot attach the frame ticket header, so the
+  mp3 was 401ing while the JS loaded. Live: `sounds/email_received.mp3` 200 `audio/mpeg` 33,062 bytes.
+- ✓ **Tests** — Email **130**, `Core.Server.Tests` proxy + scheduler **97**.
+- ✓ **Store release 1.2.7** — packed and signed with `store-2027` (sha256 `b802aaed…`), catalogue
+  rebuilt (`index.json` `bf9cdbcb…`), pushed and uploaded; live index, package, signature and
+  `store.json` hashes verified; installed on the instance (`1.2.4 → 1.2.7`).
+- ✓ **Follow-up 1.2.8 (`fix/email-sync2`)** — a message still waited for the 5-minute core cycle
+  until the user pressed **Sync now**, and that manual reload reset the chime baseline. The 30 s
+  poll now starts a background sync when the account's newest mailbox sync is older than
+  `SyncIfStaleAfter` (default 2 min → 1 min), `LoadThreadsAsync` chimes when a reload brings new
+  mail, and the Help page shows the module version (`api/info` now reads the manifest instead of
+  the hard-coded `1.1.0`). Email tests **133**. Packed/signed (sha256 `563c0aee…`), published
+  (index `5c8e5e45…`, `all-hashes-ok`), installed (`1.2.7 → 1.2.8`); module healthy.
+- ✓ **IMAP IDLE, Email 1.2.9 (`fix/email-sync2`)** — `ImapIdleWatcher` keeps one IDLE connection per
+  IMAP account (MailKit `IdleAsync`, re-issued every 9 min, 5 s → 5 min reconnect backoff), watches
+  the INBOX count and pushes `NewMailSignal` over a new `WatchNewMail` gRPC stream. The core
+  validates the owner, mints an assertion and runs `TriggerSync` (shared `SyncAccountForUserAsync`);
+  IDLE-watched accounts are excluded from the poller (`ListSyncCandidatesAsync`: pending flag or
+  15-minute safety pass only) and the UI skips its poll-sync (`EmailAccount.IsIdleWatched`); servers
+  without IDLE stay on polling. Email tests **141**; `Core.Server` proxy/scheduler **97**. Packed/
+  signed (sha256 `f0cb8066…`), published (index `f5c3263c…`, `all-hashes-ok`), installed
+  (`1.2.8 → 1.2.9`); core deployed; live: `IMAP IDLE listener started` for the account and the
+  60-second poll returned no candidate (no `TriggerSync`).
+- ✓ **60-second poll cadence (runtime config)** — `Email:Sync.ScanIntervalSeconds = 60`,
+  `MinAgeSeconds = 30` in `/etc/dotnetcloud/config.json` for servers without IDLE (cycles ~60 s
+  apart verified).
+- ✓ **5-second UI refresh, Email 1.2.10 (`fix/email-sync2`)** — the IDLE sync reached the module
+  in seconds, but the open frame re-read its folder only every 30 s, so a new message waited for
+  the next tick (or **Sync now**). `EmailState.AutoRefreshInterval` lowered 30 s → 5 s (a local
+  database read; IMAP is not polled). Email tests **142**. Packed/signed (sha256 `367ec8a7…`),
+  published (index `5f8d35e5…`, `all-hashes-ok`), installed (`1.2.9 → 1.2.10`); live: the new
+  message appeared in the list on the next 5 s poll with no click.
+- ✓ **Chime without a prior click, Email 1.2.11 (`fix/email-sync2`)** — the chime is invoked, but
+  the module UI runs in a sandboxed iframe with an opaque origin, which gets no autoplay
+  permission: Chrome rejected `play()` with `NotAllowedError` unless the user had already clicked
+  inside the frame (which is why the chime worked after **Sync now** but not on the automatic
+  poll). `ModuleAppHost` now delegates `allow="autoplay"` to the iframe, and `email-sound.js`
+  unlocks the shared audio element (muted) on the first `pointerdown`/`keydown` for browsers that
+  ignore the delegation (Safari). Email tests **143**, `Core.Server` `ModuleAppHost` **11**.
+  Packed/signed (sha256 `1058edcf…`), published (index `2bd6ebda…`, `all-hashes-ok`), installed
+  (`1.2.10 → 1.2.11`); core deployed (`--force --verify` 10/10).
 
 ---
 
@@ -3019,7 +3199,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 
 ## Demo Mode — Restricted Trial Accounts
 
-**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 750 MB storage, no email sending, and auto-deletion after 5 days.
+**Goal:** Add a `DemoModeEnabled` system setting for self-registered trial accounts with 10 MB storage, no email sending, and auto-deletion after 5 days.
 
 ### Phase 0: User Deletion Cascade Infrastructure
 
@@ -3043,7 +3223,7 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 ### Phase 2: Registration Gate
 
 - ✓ Modify `AuthService.RegisterAsync` to set `IsDemoUser` for self-registered users when demo mode is active
-- ✓ Set 750 MB quota for demo users via runtime `IQuotaService` resolution
+- ✓ Set 10 MB quota for demo users via runtime `IQuotaService` resolution
 - ✓ Update `Register.razor` to show demo mode notice and set `IsDemoUser`
 - ✓ Defense-in-depth mutual exclusion validation (Demo Mode + Closed System)
 
@@ -3068,9 +3248,20 @@ Core platform boots, authenticates a user, loads a module, serves the Blazor UI.
 - ✓ Mutual exclusion validation in `AdminSettingsService.UpsertSettingAsync`
 - ✓ Cannot enable Demo Mode and Closed System simultaneously
 
+### Phase 7: Demo Account Capacity Limit
+
+- ✓ Add `DemoMaxActiveAccounts` system setting (default `50`, seeded in `DbInitializer`)
+- ✓ Enforce the limit in both registration paths via `DemoAccountPolicy` (`AuthService.RegisterAsync` and `Register.razor`)
+- ✓ Friendly limit-reached message (includes when the next spot opens up)
+- ✓ `DemoAccountLimitReachedException` mapped to HTTP 429 `DEMO_LIMIT_REACHED`
+- ✓ Admin Settings page "Demo accounts" card to edit the limit
+- ✓ Expired/disabled demo accounts do not occupy a slot
+- ✓ Fix `DeleteUserAsync` tracked-entity conflict (NoTracking context + credential invalidator)
+- ✓ Clear restricted user references (org/group/team memberships, capability-grant audit columns) before delete
+
 ### Verification
 
-- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 750MB
+- ☐ Integration test: register demo user → verify `IsDemoUser=true` → verify quota 10 MB
 - ☐ Integration test: demo user sends email → blocked with clear error
 - ☐ Integration test: expired demo account auto-deleted by cleanup service
 - ☐ Manual test: demo banner displays with correct days remaining
@@ -4426,6 +4617,9 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (phase A0). Branch `fe
   - ✓ Module SDK feed: `scripts/pack-module-sdk.ps1` packs `DotNetCloud.Core`, `.Core.Data`, `.Core.Grpc`, `.Modules.Sdk`, `.Modules.Sdk.Web` (now packable) and `.UI.Shared`; the store repository pins the version in `DotNetCloudSdkVersion`
   - ✓ SDK distribution (2026-12-12): `DotNetCloud.Modules.Sdk` is published to **GitHub Packages** from `release.yml` after tests pass, using the workflow's `GITHUB_TOKEN` (`packages: write`) — no NuGet.org API key — with a matching `sdk-v<version>` tag; the install-adjacent `sdk-feed` remains the offline/version-locked path
   - ✓ `scripts/sync-sdk-feed.ps1` resolves the contract from `-From`, `DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed`, or GitHub Packages (`GITHUB_TOKEN` with `read:packages`), and its failure message names the next command
+  - ✓ SDK on nuget.org (2026-12-27): `release.yml` publishes `DotNetCloud.Modules.Sdk` to **nuget.org** via Trusted Publishing (`NuGet/login@v1`, OIDC `id-token: write`, `NUGET_USER` secret, policy `dotnetcloud-release`) after tests pass, alongside the GitHub Packages mirror; SDK README, module docs, template and comments updated
+  - ✓ First live nuget.org publish (2026-12-27): `DotNetCloud.Modules.Sdk` 0.8.8 listed on nuget.org from the `v0.8.8` Release run (`52188482011`, success); anonymous restore verified; `sdk-v0.8.8` tag created
+  - ☐ `DotNetCloud.*` ID prefix reservation — request emailed to `account@nuget.org` (2026-12-27), awaiting reply
   - ✓ `scripts/pack-module-sdk.ps1` defaults to `.sdk-feed`, accepts `-RepoRoot` (pack a released tag with the current script) and scopes `NuGetAudit=false` to pack only, so a tag stays packable after a post-release advisory
   - ✓ Version guidance: **0.7.6** is the minimum for `ITeamDirectory`, `IDncModuleApi.DeleteFileAsync`/`CreateFolderAsync` and `IFileWriter.DeleteAsync`/`CreateFolderAsync`; 0.8.0+ is recommended for the 10.0.16 dependency security fixes
   - ✓ Removed the obsolete NuGet audit suppressions (AngleSharp 1.8.5 and NPOI 2.8.1 no longer need them); `DotNetCloud.CI.slnf` and `DotNetCloud.Modules.slnf` restore with auditing on
@@ -6668,17 +6862,25 @@ content-addressed chunks, so reads stream the blob directly with no temp-file re
 
 ### Step 9.10 — Context management, file access and admin operations (in progress — `docs/AI_CONTEXT_AND_ACCESS_PLAN.md`, 2026-12-25)
 
-- ☐ Ollama settings applied (q8_0 KV cache, fit target 512 MiB, keep-alive 30m, explicit parallel / loaded-model limits) and verified
+- ✓ Ollama settings applied (q8_0 KV cache, fit target 512 MiB, keep-alive 30m, explicit parallel / loaded-model limits) and verified — 2026-12-31 on monolith: 49/49 layers on GPU at 65 536 ctx, KV q8_0 (544 + 255 MiB), prefill 491 tok/s, decode 62.2 tok/s, warm reload 8.2 s, `n_slots = 1`; 581 MiB free VRAM with Samsung Magician exited (268–338 MiB with it running); `OLLAMA_HOST` kept at `0.0.0.0` for the cloud module host
 - ✓ Token-based context budget replacing the 48 000-char truncation; `prompt_eval_count` persisted per message
 - ✓ `IAiContextManager`: four compaction trigger points, session-state block, rolling summary, watermark; background queue lane
 - ✓ Context usage indicator (current / allowed total) in the chat UI, SSE `context` frames and the **Compact now** button
 - ✓ Files prerequisite: module-facing list/download resolve through `IPermissionService` (shares visible, incl. folder inheritance)
-- ✓ Tool-calling plumbing (Core DTOs, proto, entities, `OllamaChatRequest.tools`, executor caps)
-- ✓ Arithmetic tools: `IAiTool` registry, `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/XLSX/ODS), tool loop, audit, prompt rule (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F)
-- ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted wrapping and audit
+- ✓ Tool-calling plumbing (Core DTOs, proto, entity columns + PostgreSQL/SQL Server migrations, `OllamaChatRequest.tools`, capped tool executor with result trimming, `AiChatService` agent loop, Ollama round-trip tests)
+- ✓ Arithmetic tools (`docs\AI_CONTEXT_AND_ACCESS_PLAN.md` Part F): `calculate(expression)` (decimal, in-module) and `table_sum(source, sheet, column)` (CSV/TSV, ODS, XLSX, reconciliation flag) — 2026-12-31 merged `main` into the branch and ported both onto the main `IAiTool` contract (`Services/Tools/CalculateTool.cs`, `TableSumTool.cs`, `DecimalExpressionEvaluator`, `SpreadsheetModel`, `SpreadsheetReaders`), registered in `AiServiceRegistration`, prompt rule `ArithmeticToolsKnowledge` in `AiContextPromptBuilder`, `AiToolDefaults.MaxSchemaTools` 12 → 14; AI tests 327 pass. Live F4 acceptance still pending
+- ☐ Default grounding system prompt — the B10 text in `docs\AI_CONTEXT_AND_ACCESS_PLAN.md`
+- ☐ `web_search` + Tier-1 tools (`current_datetime`, `extract_text`, `my_profile`)
+- ☐ `web_search` tool-loop evidence (18/18 Woolaroc with tools vs 0/21 without; checkbook 6/6 with `table_sum`)
+- ✓ AI file tools (`files.search/list/get_meta/read`) behind `IFileDirectory` + `files:read` consent, untrusted document wrapping, per-access audit, bounded text reads and consent-required SSE prompt
 - ✓ `AiGrpcService` moved onto the user-assertion accessor
-- ✓ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode
-- ✓ Code-review fixes: tool-loop compaction guard, 4 MB `files.read` cap, `logs.tail` directory, process uptime, atomic confirmation claim, per-message tool-call cap, projection counts tool results, reconciliation header matching, decompressed-size cap, excerpt default 5 000, CLI on the shared admin library, shared visible-listing helper
+- ✓ `DotNetCloud.Admin.Operations` library + `IAdminOperations` capability (Administrator role check), allowlist, confirmation, audit, admin mode, admin-mode toggle/confirmation UI, `Conversation.Mode` + `AdminOperationConfirmations` migrations, AI + core tests
+- ✓ AI access & tools plan Part A (`docs/AI_ACCESS_AND_TOOLS_PLAN.md`): `files.create` / `files.append` / `files.update` behind `IFileWriter` + `files:write` consent with two-phase `FileWriteConfirmations` (PostgreSQL + SQL Server migrations), SSE/REST/UI prompt card, audit, bounds, payload hash, 3-write budget; manifest 2.2.0 + CHANGELOG
+- ✓ Part B: shared `AdminOperationCatalog` (23 allowlisted ops, ReadOnly/Mutating/Destructive risk tiers, typed module/component arguments, no shell/path args), core extended handlers (data stores, default content, backups), grouped admin tools (`admin.module`, `admin.logs`, `admin.system`, `admin.maintenance`) + `admin.cli.help`, session-state hint, schema cap test
+- ✓ Part C: user-assertion renewal (`RenewUserAssertion` RPC, `iat` + `Renew`, 12 h `ui` / 1 h chain caps, SDK refresh interceptor + 45 s keep-alive, AI completion queue carries the holder)
+- ✓ Part D: `ExtractFileText` / `ExtractSheet` / `SearchContent` RPCs (+ REST façade), `files.read_document` / `files.sheet` / `files.search_content` / `files.read_many` tools, 6-read budget, 11-tool chat schema cap
+- ✓ CI test fixes after AI 2.2.0 (2026-12-27): shipped-manifest guard expects `IFileWriter` for `dotnetcloud.ai`; `EnqueueBackgroundAsync_NeverJumpsAnInteractiveItem` keeps the second interactive item gated while asserting, so the background item cannot start before the continuation is scheduled
+- ☐ Live verification of the above (pack `dotnetcloud.ai` 2.2.0, grant `IFileWriter`, approve `files:write`, end-to-end chat checks)
 
 ---
 
@@ -8869,6 +9071,7 @@ A module page throwing (unhandled exception during render/lifecycle) left the en
 > Work package on branch `feature/module-widgets`. Canonical plan: `docs/MODULE_WIDGETS_PLAN.md`.
 
 - ✓ Files widget UX refinement (branch `fix/file-widget`): storage quota bar moved to the **bottom** of the widget (below the recent-files list) and clearly labeled — "Storage Quota" title + usage caption ("X used of Y") + percent, styled as a separated footer (`app.css` `.widget-quota` now uses top border/margin; bar gets `role="progressbar"` with `aria-valuenow` via new `FilesWidget.PercentValue`)
+- ✓ Files widget file click opens the file (branch `fix/files-widget`): widget link appends `open=true`, `Files.razor` forwards it as `OpenFile`, and `FileBrowser` opens the node through `HandleNodeDoubleClick` (preview, document editor, or owning module) after Collabora discovery — previously the deep link stopped at the containing folder (search-result behaviour), so nested files never opened
 
 ### Shared Infrastructure
 
@@ -9548,3 +9751,28 @@ Plan: `docs/THIRD_PARTY_MODULE_SANDBOX_AND_STORE_PLAN.md` (Track D).
 - ✓ **Tests** — `DotNetCloud.Modules.Email.Tests` 126/126 (new `EmailModuleManifestTests`); `DotNetCloud.Core.Packaging.Tests` 56/56; `DotNetCloud.CLI.Tests` pack tests 2/2.
 - ✓ **Store release 1.2.5 (published through the automated flow)** — `dotnetcloud.email` 1.2.5 (51,310,620 B, sha256 `c3a51a98…f9b373`, signed `store-2027`) approved and published by the Gitea `publish-module.yml` workflow; live in the catalogue since 2026-12-18T06:01Z. Review exceptions were recorded for the upload warnings (see 1.2.6).
 - ✓ **Store release 1.2.6 (warning-free prep)** — removed the unused `mail:read`/`mail:write` consent scopes (no declared service requires them), Gmail OAuth uses a named `IHttpClientFactory` client instead of `new HttpClient`, and attachment/DataProtection/temp directory operations use `DirectoryInfo`/`FileInfo` under the module data dir. Re-scan of the rebuilt package + source: no warnings (only info findings). Tests: Email 126/126.
+
+#### Notes Module — List Continuation & Clickable Viewer Tasks (2026-12-23)
+
+- ✓ **Markdown editor Enter continuation** — pressing Enter on a bullet, ordered, ordered-task, or task-list line inserts the next list marker (`- `, `* `, `+ `, incremented `N. ` / `N. [ ] `, or unchecked `- [ ] `) and preserves indentation; pressing Enter on an empty list item removes its marker instead. JS chains Enter edits so rapid key presses do not read stale text.
+- ✓ **Toolbar list buttons on empty lines** — clicking Unordered list, Ordered list, or Task while the caret is on an empty editor line (including a new/blank note) inserts `- `, `1. `, or `- [ ] ` and places the caret after it.
+- ✓ **Markdown viewer task toggling** — preview-only `MarkdownEditor` instances can opt in with `AllowTaskToggle`; clicking a rendered task checkbox toggles the matching Markdown task (`[ ]`/`[x]`) and invokes `ContentChanged`. Read-only previews keep checkboxes disabled, and the JS helper disables them again when the flag turns off.
+- ✓ **Notes page wiring** — the note detail viewer toggles tasks for editors (owner or ReadWrite share), coalesces rapid clicks per note into one lightweight `UpdateNoteAsync` call with `SkipVersionSnapshot`, and refreshes the note list; the edit form’s split preview also toggles tasks in the draft.
+- ✓ **Shared editor scope** — continuation and viewer enhancements live in `DotNetCloud.UI.Shared` (`MarkdownTextFormatter`, `MarkdownEditor`, `markdown-editor.js`), so every consumer can use them.
+- ✓ Tests: `DotNetCloud.UI.Shared.Tests` 355/355, `DotNetCloud.Modules.Notes.Tests` 167/167; `DotNetCloud.Modules.Notes` and `DotNetCloud.UI.Web` build clean.
+
+#### SyncTray — First-Run Sync-Mode Picker & Multi-Folder Virtual Sync (2026-12-28)
+
+Plan: `docs/SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md` — branch `feat/synctray-setup-sync-mode-picker`.
+
+- ✓ **Step 1 — Capability flag** — `IVirtualFileProvider.SupportsVirtualFiles` (`CloudFilterSyncProvider` and `FuseSyncFilesystem` return `true`; `NoOpVirtualFileProvider` returns `false`).
+- ✓ **Step 2 — Persisted choice** — `SyncTrayLocalSettings.HasChosenStorageMode` set only after the account add succeeds (never on cancel); `LoadLocalSettings` / `PersistLocalSettingsAsync` round-trip it.
+- ✓ **Step 3 — Setup dialog picker** — `AddAccountDialog` shows Physical sync (default) / Virtual sync radio buttons when `showStorageModePicker` is true; Virtual is disabled with a note when unsupported; `AddAccountResult.StorageMode` carries the choice (`null` when hidden, forced to `DownloadAll` when unsupported).
+- ✓ **Step 4 — Add-account wiring** — `SettingsViewModel` applies the chosen mode in memory before `AddContextAsync`, records `HasChosenStorageMode` and persists after success, surfaces `SyncState.Error` status as `AddAccountError`, calls `TrayViewModel.RefreshVfsMode()`; `CanAddFolder` stays enabled.
+- ✓ **Step 5 — Per-context VFS providers** — `IVirtualFileProviderFactory` / `VirtualFileProviderFactory` (runtime Linux FUSE probe, cached `SupportsVirtualFiles`); `SyncContextManager` creates and initialises a provider per virtual context before engine start, shuts down and disposes on removal (`RemoveContextAsync`) and in `StopAllAsync` (parallel); `ISyncEngine.VirtualFileMode`; `App.axaml.cs` no longer initialises or shuts down a singleton provider; Linux FUSE `fsname` gets a per-folder discriminator; Windows hydration uses `context.TransferClient ?? _chunkedTransfer`.
+- ✓ **Step 5b — Virtual → Physical safety** — physical-mode `ScanLocalDirectoryAsync` never queues a `PendingDelete` for `CloudOnly` records and deletes leftover placeholders instead of uploading them; `ReconcileServerTreeAsync` re-downloads `CloudOnly` records whose local file is missing.
+- ✓ **Step 6 — Tray VFS timer** — `TrayViewModel.RefreshVfsMode()` starts/disposes the 30-second VFS status timer and is called after the first-run choice.
+- ✓ **Step 7 — Windows logoff teardown** — `App.OnExit` disposes the tray icon synchronously on the UI thread before background cleanup; `TrayIconManager.Dispose` is idempotent, UI-thread-guarded `DisposeCore` / `DetachFromApplication`, posted callbacks null-guard `_trayIcon`.
+- ✓ **Step 8 — Tests** — new `AddAccountDialogViewModelTests` (5), `SyncContextManagerVfsProviderTests` (7), `VirtualFileProviderFactoryTests` (4); extended `SettingsViewModelTests` (5), `TrayIconManagerTests` (3), `AddFolderDialogViewModelTests` (1); Step 5b `SyncEngineTests` (4). `DotNetCloud.Client.SyncTray.Tests` 163/163 pass; `DotNetCloud.Client.Core.Tests` 354 passed / 7 skipped / 1 failed (pre-existing, unrelated `EncryptedFileTokenStoreTests.DeleteAsync_WhenExistingFileNotWritable_ThrowsUnauthorizedAccess` on Windows). `WINDOWS_BUILD` is now defined for the Client.Core test project on Windows so Linux-only FUSE tests are excluded.
+- ✓ **Step 9 — Documentation** — `docs/user/SYNC_CLIENT.md`, `docs/clients/desktop/SETUP.md`, `docs/README.md` entry, this checklist and `MASTER_PROJECT_PLAN.md`.
+- ✓ **Manual verification** — Windows Cloud Filter pass (2026-12-28) and Linux FUSE pass (2026-12-29, ✅ PASS — all six handoff items): picker in both modes, FUSE mount + hydration + local create/edit/delete/mkdir/rename, two independent virtual mounts (removing one keeps the sibling), remote delete, new remote file without restart, restart restores, virtual → Download All → Files On Demand with zero server-side loss, Quit / SIGTERM unmount, context removal deletes its data directory. **13 client bugs found on Linux and fixed in the working tree** (FUSE stat ownership, placeholder seeding, folder 409, local rename, scoped-context path fallback, remote-delete bounce-back, Files On Demand → Download All data-loss reset, `UNIQUE` upsert race, virtual-mode download queueing, deleted-change resolution, engine lifetime token, empty-folder materialisation). Record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`.

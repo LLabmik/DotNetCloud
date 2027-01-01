@@ -3,21 +3,21 @@ using DotNetCloud.Core.AI;
 namespace DotNetCloud.Modules.AI.Services;
 
 /// <summary>
-/// Validates and runs the tool calls requested by the model in one assistant message, trims each
-/// result to the per-tool token cap and audits every call.
+/// Owns the tool schema surface and executes tool calls with server-side caps.
 /// </summary>
 public interface IAiToolExecutor
 {
     /// <summary>
-    /// Executes each requested tool call and returns the tool-result messages (one per call,
-    /// role <c>tool</c>). Never throws for tool-level failures: unknown tools, invalid arguments
-    /// and tool errors become error results the model is told about.
+    /// Gets the tool definitions to advertise to the model, capped to the schema surface budget.
     /// </summary>
-    /// <param name="context">The request context (acting user, conversation mode).</param>
-    /// <param name="calls">The tool calls requested by the model.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    Task<AiToolExecutionOutcome> ExecuteAsync(
-        AiToolRequestContext context,
-        IReadOnlyList<LlmToolCall> calls,
+    /// <param name="context">Optional request context used to filter unavailable tools.</param>
+    IReadOnlyList<LlmToolDefinition> GetToolDefinitions(AiToolExecutionContext? context = null);
+
+    /// <summary>
+    /// Executes a model-requested tool call and applies the configured result cap.
+    /// </summary>
+    Task<AiToolExecutionResult> ExecuteAsync(
+        LlmToolCall call,
+        AiToolExecutionContext context,
         CancellationToken cancellationToken = default);
 }

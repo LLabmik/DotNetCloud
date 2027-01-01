@@ -4,6 +4,18 @@
    reusable components.
    ============================================================ */
 
+/* Bundled monospace font for the text editor. JetBrains Mono draws a dotted zero
+   (and a distinctive uppercase O), so 0 and O can never be confused — the
+   system monospace stacks do not guarantee that. Licensed under the SIL Open Font
+   License 1.1 (see fonts/jetbrains-mono/OFL.txt). */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* --- Checkbox & Radio --- */
 .form-group-check {
   display: flex;
@@ -234,10 +246,15 @@
 }
 
 /* --- Inline alert dismissible --- */
-.alert {
+/* Scoped to alerts that render the shared `alert-message` wrapper (DncAlert).
+   A bare `display: flex` on every `.alert` turns each inline child (a leading
+   <strong>, a text node) into its own flex item, so multi-part alert text
+   collapses into columns instead of flowing as a paragraph. */
+.alert:has(> .alert-message) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 .alert-message {
   flex: 1;
@@ -557,7 +574,7 @@
 
 .form-hint {
   font-size: 0.75rem;
-  color: var(--text-muted, #8b949e);
+  color: var(--color-text-muted);
 }
 
 /* Existing shares list */

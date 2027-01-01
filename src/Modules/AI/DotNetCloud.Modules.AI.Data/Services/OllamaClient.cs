@@ -82,23 +82,26 @@ public sealed class OllamaClient : IOllamaClient
         var ollamaResponse = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidOperationException("Ollama returned null response");
 
-        if (string.Equals(ollamaResponse.DoneReason, "length", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(ollamaResponse.DoneReason, "length", StringComparison.OrdinalIgnoreCase)
+            && await IsContextWindowExhaustedAsync(
+                ollamaResponse.PromptEvalCount, ollamaResponse.EvalCount, cancellationToken))
         {
-            throw new AiContextLimitException("The model stopped because the context length was reached.");
+            throw new AiContextLimitException("The model stopped because the context window was exhausted.");
         }
 
+        var toolCalls = MapToolCalls(ollamaResponse.Message?.ToolCalls);
         return new LlmResponse
         {
             Model = ollamaResponse.Model ?? request.Model,
             Message = new LlmMessage("assistant", ollamaResponse.Message?.Content ?? string.Empty)
             {
-                ToolCalls = ToToolCalls(ollamaResponse.Message?.ToolCalls),
+                ToolCalls = toolCalls.Count > 0 ? toolCalls : null
             },
             Done = ollamaResponse.Done,
             TotalDurationNs = ollamaResponse.TotalDuration,
             PromptEvalCount = ollamaResponse.PromptEvalCount,
             EvalCount = ollamaResponse.EvalCount,
-            ToolCalls = ToToolCalls(ollamaResponse.Message?.ToolCalls),
+            DoneReason = ollamaResponse.DoneReason
         };
     }
 
@@ -131,13 +134,13 @@ public sealed class OllamaClient : IOllamaClient
             response.EnsureSuccessStatusCode();
         }
 
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var stream = await response.Content.ReadAsStreamAsync(effectiveToken);
         using var reader = new StreamReader(stream);
 
         string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        while ((line = await reader.ReadLineAsync(effectiveToken)) is not null)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (effectiveToken.IsCancellationRequested)
             {
                 yield break;
             }
@@ -154,7 +157,11 @@ public sealed class OllamaClient : IOllamaClient
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Failed to deserialize Ollama streaming chunk: {Line}", line);
+                // Never log the raw provider line: it can carry prompt or user content.
+                _logger.LogWarning(
+                    "Failed to deserialize an Ollama streaming chunk ({ChunkLength} chars, {ExceptionType})",
+                    line.Length,
+                    ex.GetType().Name);
                 continue;
             }
 
@@ -163,16 +170,28 @@ public sealed class OllamaClient : IOllamaClient
                 continue;
             }
 
+            // A "length" finish means the generation ran out of room. Only treat it as context
+            // exhaustion when the prompt plus reply reached the configured window; otherwise the
+            // reply simply hit the output cap (num_predict) and the answer is truncated, not the
+            // history. The caller distinguishes the two when deciding to compact.
+            if (chunk.Done
+                && string.Equals(chunk.DoneReason, "length", StringComparison.OrdinalIgnoreCase)
+                && await IsContextWindowExhaustedAsync(chunk.PromptEvalCount, chunk.EvalCount, cancellationToken))
+            {
+                throw new AiContextLimitException("The model stopped because the context window was exhausted.");
+            }
+
             yield return new LlmResponseChunk
             {
                 Model = chunk.Model ?? request.Model,
                 Content = chunk.Message?.Content ?? string.Empty,
                 Thinking = chunk.Message?.Thinking ?? string.Empty,
+                ToolCalls = MapToolCalls(chunk.Message?.ToolCalls),
                 Done = chunk.Done,
+                DoneReason = chunk.DoneReason,
                 TotalDurationNs = chunk.Done ? chunk.TotalDuration : null,
                 EvalCount = chunk.Done ? chunk.EvalCount : null,
-                PromptEvalCount = chunk.Done ? chunk.PromptEvalCount : null,
-                ToolCalls = ToToolCalls(chunk.Message?.ToolCalls),
+                PromptEvalCount = chunk.Done ? chunk.PromptEvalCount : null
             };
         }
     }
@@ -215,24 +234,7 @@ public sealed class OllamaClient : IOllamaClient
             messages.Add(new OllamaChatMessage { Role = "system", Content = request.SystemPrompt });
         }
 
-        messages.AddRange(request.Messages.Select(m => new OllamaChatMessage
-        {
-            Role = m.Role,
-            Content = m.Content,
-            ToolCalls = m.ToolCalls is { Count: > 0 }
-                ? m.ToolCalls.Select(c => new OllamaToolCall
-                {
-                    Id = c.Id,
-                    Function = new OllamaToolCallFunction
-                    {
-                        Name = c.Name,
-                        Arguments = ParseArgumentsElement(c.ArgumentsJson),
-                    },
-                }).ToList()
-                : null,
-            ToolCallId = m.ToolCallId,
-            ToolName = m.ToolName,
-        }));
+        messages.AddRange(request.Messages.Select(ToOllamaMessage));
 
         var chatRequest = new OllamaChatRequest
         {
@@ -249,12 +251,12 @@ public sealed class OllamaClient : IOllamaClient
             chatRequest.Tools = request.Tools.Select(tool => new OllamaTool
             {
                 Type = "function",
-                Function = new OllamaToolFunction
+                Function = new OllamaFunctionDefinition
                 {
                     Name = tool.Name,
                     Description = tool.Description,
-                    Parameters = ParseArgumentsElement(tool.ParametersJsonSchema),
-                },
+                    Parameters = ParseJsonElement(tool.ParametersJson)
+                }
             }).ToList();
         }
 
@@ -270,64 +272,131 @@ public sealed class OllamaClient : IOllamaClient
         return chatRequest;
     }
 
-    private static readonly JsonElement EmptyObjectElement = ParseArgumentsElement("{}");
+    private static OllamaChatMessage ToOllamaMessage(LlmMessage message)
+    {
+        var mapped = new OllamaChatMessage
+        {
+            Role = message.Role,
+            Content = message.Content
+        };
 
-    /// <summary>Parses a raw JSON fragment into an element the serializer can embed verbatim.</summary>
-    private static JsonElement ParseArgumentsElement(string? json)
+        if (message.ToolCalls is { Count: > 0 })
+        {
+            mapped.ToolCalls = message.ToolCalls.Select(call => new OllamaToolCall
+            {
+                Function = new OllamaToolCallFunction
+                {
+                    Name = call.Name,
+                    Arguments = ParseJsonElement(call.ArgumentsJson)
+                }
+            }).ToList();
+        }
+
+        if (!string.IsNullOrWhiteSpace(message.ToolName))
+        {
+            mapped.ToolName = message.ToolName;
+        }
+
+        return mapped;
+    }
+
+    private static IReadOnlyList<LlmToolCall> MapToolCalls(List<OllamaToolCall>? toolCalls)
+    {
+        if (toolCalls is not { Count: > 0 })
+        {
+            return [];
+        }
+
+        return toolCalls.Select(call => new LlmToolCall
+        {
+            Id = Guid.CreateVersion7().ToString("N"),
+            Name = call.Function?.Name ?? string.Empty,
+            ArgumentsJson = ArgumentsJsonFrom(call.Function?.Arguments)
+        }).ToList();
+    }
+
+    private static string ArgumentsJsonFrom(JsonElement? arguments)
+    {
+        if (arguments is not { } element || element.ValueKind == JsonValueKind.Undefined)
+        {
+            return "{}";
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            var raw = element.GetString();
+            return string.IsNullOrWhiteSpace(raw) ? "{}" : raw;
+        }
+
+        return element.GetRawText();
+    }
+
+    private static JsonElement? ParseJsonElement(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
-            return EmptyObjectElement;
+            return null;
         }
 
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.Clone();
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.String)
+            {
+                var inner = root.GetString();
+                if (!string.IsNullOrWhiteSpace(inner))
+                {
+                    using var innerDocument = JsonDocument.Parse(inner);
+                    return innerDocument.RootElement.Clone();
+                }
+
+                return null;
+            }
+
+            return root.Clone();
         }
         catch (JsonException)
         {
-            return EmptyObjectElement;
-        }
-    }
-
-    /// <summary>
-    /// Converts Ollama tool calls to the core DTOs. Ollama carries arguments as a JSON object while
-    /// OpenAI-style providers use a JSON string, so the arguments are always re-serialized as text.
-    /// </summary>
-    private static IReadOnlyList<LlmToolCall>? ToToolCalls(List<OllamaToolCall>? calls)
-    {
-        if (calls is null || calls.Count == 0)
-        {
             return null;
         }
-
-        var result = new List<LlmToolCall>(calls.Count);
-        foreach (var call in calls)
-        {
-            var name = call.Function?.Name;
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                continue;
-            }
-
-            var arguments = call.Function!.Arguments.ValueKind == JsonValueKind.Undefined
-                ? "{}"
-                : call.Function.Arguments.GetRawText();
-
-            result.Add(new LlmToolCall(
-                string.IsNullOrWhiteSpace(call.Id) ? Guid.CreateVersion7().ToString("N") : call.Id,
-                name,
-                arguments));
-        }
-
-        return result.Count == 0 ? null : result;
     }
 
     private static bool IsContextLengthError(string body)
         => body.Contains("context length", StringComparison.OrdinalIgnoreCase)
             || body.Contains("context window", StringComparison.OrdinalIgnoreCase)
             || body.Contains("maximum context", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a <c>length</c> finish reason was caused by the context window filling up rather
+    /// than by the requested output cap (<c>num_predict</c>). When the window or the token counts
+    /// are unknown it returns <see langword="false"/>: treating an output-truncated reply as a
+    /// prompt overflow would hard-drop conversation history for no reason.
+    /// </summary>
+    public static bool IsContextWindowExhausted(int? promptEvalCount, int? evalCount, int contextWindow)
+    {
+        if (contextWindow <= 0 || promptEvalCount is null)
+        {
+            return false;
+        }
+
+        var used = (long)promptEvalCount.Value + (evalCount ?? 0);
+        return used >= contextWindow;
+    }
+
+    private async Task<bool> IsContextWindowExhaustedAsync(
+        int? promptEvalCount,
+        int? evalCount,
+        CancellationToken cancellationToken)
+    {
+        if (promptEvalCount is null)
+        {
+            return false;
+        }
+
+        var contextWindow = await _settingsProvider.GetContextWindowTokensAsync(cancellationToken);
+        return IsContextWindowExhausted(promptEvalCount, evalCount, contextWindow);
+    }
 
     private async Task<Uri> GetBaseUrlAsync(CancellationToken cancellationToken)
     {
@@ -375,39 +444,37 @@ public sealed class OllamaClient : IOllamaClient
         public List<OllamaTool>? Tools { get; set; }
     }
 
+    private sealed class OllamaTool
+    {
+        public string Type { get; set; } = "function";
+        public OllamaFunctionDefinition Function { get; set; } = new();
+    }
+
+    private sealed class OllamaFunctionDefinition
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public JsonElement? Parameters { get; set; }
+    }
+
     private sealed class OllamaChatMessage
     {
         public string Role { get; set; } = string.Empty;
         public string Content { get; set; } = string.Empty;
         public string? Thinking { get; set; }
         public List<OllamaToolCall>? ToolCalls { get; set; }
-        public string? ToolCallId { get; set; }
         public string? ToolName { get; set; }
-    }
-
-    private sealed class OllamaTool
-    {
-        public string Type { get; set; } = "function";
-        public OllamaToolFunction Function { get; set; } = new();
-    }
-
-    private sealed class OllamaToolFunction
-    {
-        public string Name { get; set; } = string.Empty;
-        public string Description { get; set; } = string.Empty;
-        public JsonElement Parameters { get; set; }
     }
 
     private sealed class OllamaToolCall
     {
-        public string? Id { get; set; }
         public OllamaToolCallFunction? Function { get; set; }
     }
 
     private sealed class OllamaToolCallFunction
     {
         public string? Name { get; set; }
-        public JsonElement Arguments { get; set; }
+        public JsonElement? Arguments { get; set; }
     }
 
     private sealed class OllamaOptions

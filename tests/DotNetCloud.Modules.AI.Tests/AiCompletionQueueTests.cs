@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DotNetCloud.Core.AI;
+using DotNetCloud.Core.Grpc;
 using DotNetCloud.Modules.AI.Data.Services;
 using DotNetCloud.Modules.AI.Services;
 
@@ -99,6 +100,45 @@ public class AiCompletionQueueTests
         release.TrySetResult();
         await DrainAsync(e1);
         await DrainAsync(e3);
+    }
+
+    [TestMethod]
+    public async Task EnqueueStreaming_CancelledWhileQueued_CompletesTheReader()
+    {
+        using var queue = new AiCompletionQueue();
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var queued = queue.EnqueueStreaming(ct => EmptyChunks(), cts.Token);
+
+        cts.Cancel();
+
+        // The reader must observe the cancellation instead of waiting forever for a writer that
+        // will never run.
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+            async () => await queued.Reader.WaitToReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+
+        release.TrySetResult();
+        await DrainAsync(first);
+    }
+
+    [TestMethod]
+    public async Task Dispose_WhileGenerationInFlight_DoesNotThrow()
+    {
+        var queue = new AiCompletionQueue();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entry = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Disposing while the worker is mid-generation must not dispose primitives it still uses.
+        queue.Dispose();
+        release.TrySetResult();
+        await DrainAsync(entry);
     }
 
     [TestMethod]
@@ -214,6 +254,7 @@ public class AiCompletionQueueTests
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var backgroundStarted = false;
 
         var e1 = queue.EnqueueStreaming(ct => GatedChunks(firstStarted, firstRelease, ct), CancellationToken.None);
@@ -224,13 +265,18 @@ public class AiCompletionQueueTests
             backgroundStarted = true;
             return Task.CompletedTask;
         });
-        var e2 = queue.EnqueueStreaming(ct => TrackingChunks(secondStarted, "two"), CancellationToken.None);
+        var e2 = queue.EnqueueStreaming(ct => GatedChunks(secondStarted, secondRelease, ct), CancellationToken.None);
 
         firstRelease.TrySetResult();
         await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // e2 is still gated, so the worker cannot reach the queued background item until secondRelease
+        // is set: the assertion holds wherever this continuation lands on the thread pool. (With a
+        // self-completing e2 the worker could finish it and start the background item before this
+        // line ran, which made the test flaky under load.)
         Assert.IsFalse(backgroundStarted, "A queued background item must not jump an interactive item.");
 
+        secondRelease.TrySetResult();
         await DrainAsync(e1);
         await DrainAsync(e2);
         await background.WaitAsync(TimeSpan.FromSeconds(5));
@@ -284,6 +330,84 @@ public class AiCompletionQueueTests
         release.TrySetResult();
         await DrainAsync(e1);
     }
+    [TestMethod]
+    public async Task EnqueueStreaming_RunsUnderTheEnqueuingAssertion()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+        var observed = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        AiQueuedStream entry;
+        using (ModuleUserAssertionContext.Set("assertion-A"))
+        {
+            entry = queue.EnqueueStreaming(
+                ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+        }
+
+        // The request's flow has moved on; queued work must still see its assertion.
+        Assert.IsNull(ModuleUserAssertionContext.Current);
+
+        await DrainAsync(entry);
+        Assert.AreEqual(
+            "assertion-A",
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [TestMethod]
+    public async Task EnqueueStreaming_SeesTokenRenewedWhileQueued()
+    {
+        using var queue = new AiCompletionQueue(TimeSpan.Zero);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = queue.EnqueueStreaming(ct => GatedChunks(started, release, ct), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var observed = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        AiQueuedStream second;
+        using (ModuleUserAssertionContext.Set("token-expiring"))
+        {
+            second = queue.EnqueueStreaming(ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+
+            // A keep-alive renewal while the item waits updates the shared holder in place.
+            ModuleUserAssertionContext.Holder!.Update("token-renewed");
+        }
+
+        release.TrySetResult();
+        await DrainAsync(first);
+        await DrainAsync(second);
+
+        Assert.AreEqual(
+            "token-renewed",
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)),
+            "A queued item must observe a token renewed while it waited.");
+    }
+
+    [TestMethod]
+    public async Task QueueCreatedInsideAnAssertionFlow_DoesNotLeakItToLaterItems()
+    {
+        AiCompletionQueue queue;
+        using (ModuleUserAssertionContext.Set("request-that-created-the-queue"))
+        {
+            queue = new AiCompletionQueue(TimeSpan.Zero);
+        }
+
+        using (queue)
+        {
+            var observed = new TaskCompletionSource<string?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var entry = queue.EnqueueStreaming(
+                ct => CaptureAssertionChunks(observed, ct), CancellationToken.None);
+
+            await DrainAsync(entry);
+
+            // An item enqueued with no ambient assertion must run as the module, not under the
+            // stale assertion of whichever request happened to construct the singleton queue.
+            Assert.IsNull(await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────
 
     [TestMethod]
@@ -309,6 +433,16 @@ public class AiCompletionQueueTests
         await DrainAsync(e1);
         await DrainAsync(e2);
         await background.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> CaptureAssertionChunks(
+        TaskCompletionSource<string?> observed,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        observed.TrySetResult(ModuleUserAssertionContext.Current);
+        yield return new LlmResponseChunk { Model = "m", Content = "x", Done = false };
+        yield return new LlmResponseChunk { Model = "m", Content = "", Done = true };
+        await Task.CompletedTask;
     }
 
     private static async IAsyncEnumerable<LlmResponseChunk> GatedChunks(

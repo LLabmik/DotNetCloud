@@ -1,295 +1,293 @@
 using System.Text.Json;
-using DotNetCloud.Core;
 using DotNetCloud.Core.AI;
-using DotNetCloud.Core.Authorization;
 using DotNetCloud.Modules.AI.Services;
 using Microsoft.Extensions.Logging;
-using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
-using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
-using AuditAction = DotNetCloud.Core.Capabilities.AuditAction;
 
 namespace DotNetCloud.Modules.AI.Data.Services;
 
 /// <summary>
-/// Validates and runs the tool calls requested by the model in one assistant message. Arguments
-/// are checked against the tool's JSON schema before execution, every result is trimmed to the
-/// configured per-tool token cap, and every call is audited.
+/// Default <see cref="IAiToolExecutor"/>: caps the schema surface and truncates oversized
+/// tool results at the source before they enter the model context.
 /// </summary>
 public sealed class AiToolExecutor : IAiToolExecutor
 {
-    /// <summary>
-    /// Maximum number of tool calls executed from one assistant message. Each result can be up to
-    /// <see cref="AiContextDefaults.ToolResultMaxTokens"/> tokens, so an uncapped batch would blow
-    /// the context budget in a single iteration. Extra calls still get a tool message (an error),
-    /// so every requested call is answered.
-    /// </summary>
-    public const int MaxCallsPerMessage = 8;
-
-    private const string ModuleId = "dotnetcloud.ai";
-
-    private readonly IAiToolRegistry _registry;
+    private readonly IReadOnlyList<IAiTool> _tools;
     private readonly IAiSettingsProvider _settingsProvider;
-    private readonly IAuditLogger _auditLogger;
     private readonly ILogger<AiToolExecutor> _logger;
 
-    /// <summary>Initializes a new instance of the <see cref="AiToolExecutor"/> class.</summary>
-    /// <param name="registry">Tool registry (resolves available tools per request).</param>
-    /// <param name="settingsProvider">Settings provider (result token cap).</param>
-    /// <param name="auditLogger">Audit logger (one row per call).</param>
-    /// <param name="logger">Logger.</param>
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AiToolExecutor"/> class.
+    /// </summary>
     public AiToolExecutor(
-        IAiToolRegistry registry,
+        IEnumerable<IAiTool> tools,
         IAiSettingsProvider settingsProvider,
-        IAuditLogger auditLogger,
         ILogger<AiToolExecutor> logger)
     {
-        _registry = registry;
+        ArgumentNullException.ThrowIfNull(tools);
+        ArgumentNullException.ThrowIfNull(settingsProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _tools = tools.ToList();
         _settingsProvider = settingsProvider;
-        _auditLogger = auditLogger;
         _logger = logger;
     }
 
     /// <inheritdoc />
-    public async Task<AiToolExecutionOutcome> ExecuteAsync(
-        AiToolRequestContext context,
-        IReadOnlyList<LlmToolCall> calls,
-        CancellationToken cancellationToken = default)
+    public IReadOnlyList<LlmToolDefinition> GetToolDefinitions(AiToolExecutionContext? context = null)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(calls);
+        var definitions = new List<LlmToolDefinition>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var usedTokens = 0;
 
-        var maxTokens = await _settingsProvider.GetToolResultMaxTokensAsync(cancellationToken);
-        if (maxTokens <= 0)
+        foreach (var tool in _tools)
         {
-            maxTokens = AiContextDefaults.ToolResultMaxTokens;
-        }
-
-        var messages = new List<LlmMessage>(calls.Count);
-        var hadError = false;
-
-        for (var index = 0; index < calls.Count; index++)
-        {
-            var call = calls[index];
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var result = index < MaxCallsPerMessage
-                ? await ExecuteOneAsync(context, call, cancellationToken)
-                : AiToolResult.Error(
-                    "TOO_MANY_TOOL_CALLS",
-                    $"At most {MaxCallsPerMessage} tools may be called in one message; call the remaining tools in the next step.");
-            hadError |= result.IsError;
-
-            var content = result.Content;
-            var tokens = AiTokenEstimator.EstimateTokens(content);
-            if (tokens > maxTokens)
+            if (context is not null && !tool.IsAvailable(context))
             {
-                var remaining = Math.Max(1, tokens - maxTokens);
-                var notice = $"\n… truncated, about {remaining} tokens remaining; call again with a narrower request or offset.";
-                content = AiTokenEstimator.TruncateToTokenBudget(content, maxTokens, notice);
-                result = result with { Content = content, Truncated = true };
+                continue;
             }
 
-            messages.Add(new LlmMessage("tool", content)
+            var definition = tool.Definition;
+            if (!names.Add(definition.Name))
             {
-                ToolCallId = call.Id,
-                ToolName = call.Name,
-            });
+                _logger.LogWarning("Skipping duplicate AI tool definition {ToolName}", definition.Name);
+                continue;
+            }
 
-            await AuditAsync(context, call, result, content, cancellationToken);
+            if (definitions.Count >= AiToolDefaults.MaxSchemaTools)
+            {
+                _logger.LogWarning(
+                    "AI tool schema surface capped at {MaxTools} tools; skipping {ToolName}",
+                    AiToolDefaults.MaxSchemaTools, definition.Name);
+                continue;
+            }
+
+            var tokens = EstimateDefinitionTokens(definition);
+            if (usedTokens + tokens > AiToolDefaults.MaxSchemaTokens)
+            {
+                _logger.LogWarning(
+                    "AI tool schema surface exceeds {MaxTokens} estimated tokens; skipping {ToolName}",
+                    AiToolDefaults.MaxSchemaTokens, definition.Name);
+                continue;
+            }
+
+            definitions.Add(definition);
+            usedTokens += tokens;
         }
-        return new AiToolExecutionOutcome
-        {
-            Messages = messages,
-            HadError = hadError,
-        };
+
+        return definitions;
     }
 
-    private async Task<AiToolResult> ExecuteOneAsync(
-        AiToolRequestContext context,
+    /// <inheritdoc />
+    public async Task<AiToolExecutionResult> ExecuteAsync(
         LlmToolCall call,
-        CancellationToken cancellationToken)
+        AiToolExecutionContext context,
+        CancellationToken cancellationToken = default)
     {
-        var tool = await _registry.FindAsync(context, call.Name, cancellationToken);
-        if (tool is null)
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var tool = _tools.FirstOrDefault(t => string.Equals(
+            t.Definition.Name, call.Name, StringComparison.Ordinal));
+
+        if (tool is null || !tool.IsAvailable(context))
         {
-            // Same answer for "unknown tool" and "not allowed for this request": the model is
-            // never told which tools exist but are withheld.
-            return AiToolResult.Error("UNKNOWN_TOOL", $"The tool '{call.Name}' is not available.");
+            return CreateError(call, $"Unknown or unavailable tool '{call.Name}'.");
         }
 
-        if (!TryParseArguments(tool, call.ArgumentsJson, out var args, out var validationError))
-        {
-            return AiToolResult.Error("INVALID_ARGUMENTS", validationError!);
-        }
-
+        JsonElement arguments;
         try
         {
-            var result = await tool.ExecuteAsync(context.UserId, args, cancellationToken);
-            return result ?? AiToolResult.Error("TOOL_FAILED", "The tool returned no result.");
+            var argumentsJson = string.IsNullOrWhiteSpace(call.ArgumentsJson)
+                ? "{}"
+                : call.ArgumentsJson;
+            using var document = JsonDocument.Parse(argumentsJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return CreateError(call, "Tool arguments must be a JSON object.");
+            }
+
+            arguments = document.RootElement.Clone();
         }
-        catch (OperationCanceledException)
+        catch (JsonException)
+        {
+            return CreateError(call, "Tool arguments must be valid JSON.");
+        }
+
+        var invocationContext = context with { ToolCallId = call.Id };
+        AiToolResult result;
+        try
+        {
+            result = await tool.ExecuteAsync(invocationContext, arguments, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "AI tool '{ToolName}' failed", LogSanitizer.Sanitize(call.Name));
-            return AiToolResult.Error("TOOL_FAILED", "The tool failed to run.");
+            _logger.LogWarning(ex, "AI tool {ToolName} failed for conversation {ConversationId}",
+                call.Name, context.ConversationId);
+            return CreateError(call, "The tool could not complete the request.");
         }
+
+        if (result is null)
+        {
+            return CreateError(call, "The tool returned no result.");
+        }
+
+        var budget = await _settingsProvider.GetToolResultMaxTokensAsync(cancellationToken);
+        if (budget <= 0)
+        {
+            budget = AiContextDefaults.ToolResultMaxTokens;
+        }
+
+        return ApplyResultCap(call, result, budget);
     }
 
-    /// <summary>
-    /// Parses the call arguments and checks the JSON-schema basics: an arguments object, and every
-    /// property listed in the schema's <c>required</c> array present.
-    /// </summary>
-    private static bool TryParseArguments(
-        IAiTool tool,
-        string argumentsJson,
-        out JsonElement args,
-        out string? error)
+    private static AiToolExecutionResult ApplyResultCap(LlmToolCall call, AiToolResult result, int budget)
     {
-        args = default;
-        error = null;
-
-        JsonDocument document;
-        try
+        var originalTokens = AiTokenEstimator.EstimateTokens(result.Content);
+        if (originalTokens <= budget)
         {
-            document = JsonDocument.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
-        }
-        catch (JsonException)
-        {
-            error = "The arguments are not valid JSON.";
-            return false;
-        }
-
-        using (document)
-        {
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            return new AiToolExecutionResult
             {
-                error = "The arguments must be a JSON object.";
-                return false;
-            }
-
-            // Clone so the element outlives the JsonDocument.
-            args = root.Clone();
+                CallId = call.Id,
+                ToolName = call.Name,
+                Content = result.Content,
+                IsError = result.IsError,
+                ConsentRequired = result.ConsentRequired,
+                RequiredScopes = result.RequiredScopes,
+                Truncated = false,
+                OriginalTokens = originalTokens,
+                AdminConfirmationRequired = result.AdminConfirmationRequired,
+                AdminConfirmationId = result.AdminConfirmationId,
+                AdminOperation = result.AdminOperation,
+                AdminOperationSummary = result.AdminOperationSummary,
+                FileWriteConfirmationRequired = result.FileWriteConfirmationRequired,
+                FileWriteConfirmationId = result.FileWriteConfirmationId,
+                FileWriteAction = result.FileWriteAction,
+                FileWriteFileName = result.FileWriteFileName,
+                FileWriteSummary = result.FileWriteSummary
+            };
         }
 
-        if (!TryGetRequiredProperties(tool.ParametersJsonSchema, out var required))
+        var truncated = TruncateWithContinuation(result, budget, out _, out _);
+        return new AiToolExecutionResult
         {
-            // A schema we cannot read is a server-side defect: fail closed.
-            error = "The tool's parameter schema is invalid.";
-            return false;
-        }
-
-        foreach (var name in required)
-        {
-            if (!args.TryGetProperty(name, out _))
-            {
-                error = $"The required argument '{name}' is missing.";
-                return false;
-            }
-        }
-
-        return true;
+            CallId = call.Id,
+            ToolName = call.Name,
+            Content = truncated,
+            IsError = result.IsError,
+            ConsentRequired = result.ConsentRequired,
+            RequiredScopes = result.RequiredScopes,
+            Truncated = true,
+            OriginalTokens = originalTokens,
+            AdminConfirmationRequired = result.AdminConfirmationRequired,
+            AdminConfirmationId = result.AdminConfirmationId,
+            AdminOperation = result.AdminOperation,
+            AdminOperationSummary = result.AdminOperationSummary,
+            FileWriteConfirmationRequired = result.FileWriteConfirmationRequired,
+            FileWriteConfirmationId = result.FileWriteConfirmationId,
+            FileWriteAction = result.FileWriteAction,
+            FileWriteFileName = result.FileWriteFileName,
+            FileWriteSummary = result.FileWriteSummary
+        };
     }
 
-    private static bool TryGetRequiredProperties(string schemaJson, out IReadOnlyList<string> required)
-    {
-        required = [];
-        try
-        {
-            using var schemaDocument = JsonDocument.Parse(schemaJson);
-            var root = schemaDocument.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                return false;
-            }
-
-            if (!root.TryGetProperty("required", out var requiredElement))
-            {
-                return true;
-            }
-
-            if (requiredElement.ValueKind != JsonValueKind.Array)
-            {
-                return false;
-            }
-
-            var names = new List<string>();
-            foreach (var item in requiredElement.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.String)
-                {
-                    return false;
-                }
-
-                names.Add(item.GetString()!);
-            }
-
-            required = names;
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
-    private async Task AuditAsync(
-        AiToolRequestContext context,
-        LlmToolCall call,
+    private static string TruncateWithContinuation(
         AiToolResult result,
-        string content,
-        CancellationToken cancellationToken)
+        int budget,
+        out int keptChars,
+        out int remainingTokens)
     {
-        try
-        {
-            var entityId = TryGetTargetEntityId(call) ?? (Guid.TryParse(call.Id, out var parsed) ? parsed : Guid.CreateVersion7());
-            await _auditLogger.LogAsync(new AuditEntry
-            {
-                Caller = new CallerContext(context.UserId, Array.Empty<string>(), CallerType.User),
-                ModuleId = ModuleId,
-                Action = AuditAction.Read,
-                EntityType = "AiToolCall",
-                EntityId = entityId,
-                Description = $"tool:{LogSanitizer.Sanitize(call.Name)}:{(result.IsError ? "error" : "ok")}:chars={content.Length}",
-            }, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to audit an AI tool call");
-        }
-    }
+        var content = result.Content;
+        var originalTokens = AiTokenEstimator.EstimateTokens(content);
+        var low = 0;
+        var high = content.Length;
+        var best = string.Empty;
+        var bestChars = 0;
+        var bestRemaining = originalTokens;
 
-    /// <summary>
-    /// When the call names a file (a <c>fileId</c> GUID argument), that node id is the audit row's
-    /// entity id so the file access is traceable from the audit log.
-    /// </summary>
-    private static Guid? TryGetTargetEntityId(LlmToolCall call)
-    {
-        if (string.IsNullOrWhiteSpace(call.ArgumentsJson))
+        while (low <= high)
         {
-            return null;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(call.ArgumentsJson);
-            if (document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("fileId", out var fileIdElement)
-                && fileIdElement.ValueKind == JsonValueKind.String
-                && Guid.TryParse(fileIdElement.GetString(), out var fileId)
-                && fileId != Guid.Empty)
+            var mid = low + ((high - low) / 2);
+            var cut = mid;
+            if (cut > 0 && cut < content.Length && char.IsLowSurrogate(content[cut]))
             {
-                return fileId;
+                cut--;
+            }
+
+            var prefix = content[..cut].TrimEnd();
+            var prefixTokens = AiTokenEstimator.EstimateTokens(prefix);
+            var remaining = Math.Max(1, originalTokens - prefixTokens);
+            var suffix = BuildTruncationSuffix(result, remaining, prefix.Length);
+            var candidate = prefix + suffix;
+
+            if (AiTokenEstimator.EstimateTokens(candidate) <= budget)
+            {
+                best = candidate;
+                bestChars = prefix.Length;
+                bestRemaining = remaining;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
             }
         }
-        catch (JsonException)
+
+        if (best.Length == 0)
         {
-            // Invalid arguments are handled by the caller; no entity id to record.
+            best = AiTokenEstimator.TruncateToTokenBudget(content, budget, "…");
+            bestChars = Math.Max(0, best.Length - 1);
+            bestRemaining = Math.Max(1, originalTokens - AiTokenEstimator.EstimateTokens(best));
         }
 
-        return null;
+        keptChars = bestChars;
+        remainingTokens = bestRemaining;
+        return best;
     }
+
+    private static string BuildTruncationSuffix(
+        AiToolResult result,
+        int remainingTokens,
+        int keptChars)
+    {
+        // Close any wrapper (for example the untrusted-document envelope) before the notice so
+        // the model never sees a malformed document.
+        var close = result.WrapperSuffix;
+        if (result.ContinueOffset is { } continueOffset)
+        {
+            // Wrapper framing is not payload: only the payload characters advance the offset.
+            var consumed = Math.Max(0, keptChars - result.WrapperPrefixChars);
+            var nextOffset = result.StartOffset is { } startOffset
+                ? startOffset + consumed
+                : continueOffset;
+            return string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{close}\n\n… truncated, {remainingTokens} tokens remaining; call again with {result.ContinueParameter}={nextOffset}.");
+        }
+
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{close}\n\n… truncated, {remainingTokens} tokens remaining; narrow the request.");
+    }
+
+    private static AiToolExecutionResult CreateError(LlmToolCall call, string message)
+    {
+        var content = message;
+        return new AiToolExecutionResult
+        {
+            CallId = call.Id,
+            ToolName = call.Name,
+            Content = content,
+            IsError = true,
+            Truncated = false,
+            OriginalTokens = AiTokenEstimator.EstimateTokens(content)
+        };
+    }
+
+    private static int EstimateDefinitionTokens(LlmToolDefinition definition)
+        => AiTokenEstimator.EstimateTokens(
+            string.Concat(definition.Name, "\n", definition.Description, "\n", definition.ParametersJson));
 }

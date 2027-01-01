@@ -463,7 +463,16 @@ public class DbInitializer
                 Module = "dotnetcloud.core",
                 Key = "DemoModeEnabled",
                 Value = "false",
-                Description = "When true, self-registered accounts become trial accounts (750 MB, no email, auto-delete after 5 days)"
+                Description = "When true, self-registered accounts become trial accounts (10 MB, no email, auto-delete after 5 days)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoMaxActiveAccounts,
+                Value = SystemSettingKeys.DemoMaxActiveAccountsDefault,
+                Description =
+                    $"Maximum number of enabled, unexpired demo accounts allowed at the same time " +
+                    $"(clamp {SystemSettingKeys.DemoMaxActiveAccountsMin}-{SystemSettingKeys.DemoMaxActiveAccountsMax})"
             },
             new SystemSetting
             {

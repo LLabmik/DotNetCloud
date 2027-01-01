@@ -34,7 +34,8 @@
     @if (ShowFrame)
     {
         <iframe @ref="_frame" src="@Source" class="module-app-frame" title="@Title"
-                sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer"
+                sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+                allow="autoplay" referrerpolicy="no-referrer"
                 loading="eager"></iframe>
     }
 

@@ -1,4 +1,5 @@
 using DotNetCloud.Core.Server.RealTime;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotNetCloud.Core.Server.Tests.RealTime;
@@ -267,5 +268,92 @@ public class RealtimeBroadcasterServiceTests
         await _broadcaster.RemoveFromGroupAsync(userId, "my-group");
 
         Assert.AreEqual(0, _tracker.GetGroups(userId).Count);
+    }
+
+    // --- Log sanitization (cs/log-forging) ---
+
+    [TestMethod]
+    public async Task BroadcastAsyncCrlfInGroupAndEventNameDoesNotWriteLineBreaksToLog()
+    {
+        var logger = new CapturingLogger<RealtimeBroadcasterService>();
+        var broadcaster = new RealtimeBroadcasterService(_hubContext, _tracker, logger);
+        const string hostile = "evil\r\nforged line";
+
+        await broadcaster.BroadcastAsync(hostile, hostile, new { });
+
+        AssertNoLineBreaks(logger);
+        Assert.IsTrue(
+            logger.Messages.Any(m => m.Contains("evil forged line", StringComparison.Ordinal)),
+            "the sanitized values should still be logged");
+    }
+
+    [TestMethod]
+    public async Task BroadcastToGroupExceptUserCrlfInGroupAndEventNameDoesNotWriteLineBreaksToLog()
+    {
+        var logger = new CapturingLogger<RealtimeBroadcasterService>();
+        var broadcaster = new RealtimeBroadcasterService(_hubContext, _tracker, logger);
+        var excludedUser = Guid.CreateVersion7();
+        _tracker.AddConnection(excludedUser, "conn-1");
+        const string hostile = "evil\r\nforged line";
+
+        await broadcaster.BroadcastToGroupExceptUserAsync(hostile, excludedUser, hostile, new { });
+
+        AssertNoLineBreaks(logger);
+    }
+
+    [TestMethod]
+    public async Task SendToUserCrlfInEventNameDoesNotWriteLineBreaksToLog()
+    {
+        var logger = new CapturingLogger<RealtimeBroadcasterService>();
+        var broadcaster = new RealtimeBroadcasterService(_hubContext, _tracker, logger);
+        const string hostile = "evil\r\nforged line";
+
+        // No connections → takes the "no active connections" log path.
+        await broadcaster.SendToUserAsync(Guid.CreateVersion7(), hostile, new { });
+
+        // With a connection → takes the "sending event" log path.
+        var userId = Guid.CreateVersion7();
+        _tracker.AddConnection(userId, "conn-1");
+        await broadcaster.SendToUserAsync(userId, hostile, new { });
+
+        AssertNoLineBreaks(logger);
+    }
+
+    [TestMethod]
+    public async Task SendToRoleAndGroupMembershipCrlfInputDoesNotWriteLineBreaksToLog()
+    {
+        var logger = new CapturingLogger<RealtimeBroadcasterService>();
+        var broadcaster = new RealtimeBroadcasterService(_hubContext, _tracker, logger);
+        const string hostile = "evil\r\nforged line";
+
+        await broadcaster.SendToRoleAsync(hostile, hostile, new { });
+        await broadcaster.AddToGroupAsync(Guid.CreateVersion7(), hostile);
+        await broadcaster.RemoveFromGroupAsync(Guid.CreateVersion7(), hostile);
+
+        AssertNoLineBreaks(logger);
+    }
+
+    private static void AssertNoLineBreaks<T>(CapturingLogger<T> logger)
+    {
+        Assert.IsFalse(
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            "log entries must not contain line breaks: " + string.Join(" | ", logger.Messages));
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 }

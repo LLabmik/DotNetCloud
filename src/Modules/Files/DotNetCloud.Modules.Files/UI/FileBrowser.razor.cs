@@ -69,6 +69,13 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     /// <summary>Optional mounted relative path used to resolve deep links after a cold start.</summary>
     [Parameter] public string? RelativePath { get; set; }
 
+    /// <summary>
+    /// When set, a <see cref="FileId"/> deep link also opens the file itself (preview, document
+    /// editor, or the owning module). Used by the home widget; search results keep landing in the
+    /// containing folder only.
+    /// </summary>
+    [Parameter] public bool OpenFile { get; set; }
+
     private FileSidebarSection _activeSection = FileSidebarSection.AllFiles;
     private int _trashItemCount;
     private long _trashBytes;
@@ -123,6 +130,9 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     private bool _showShareDialog;
     private bool _showPreview;
     private bool _showDocumentEditor;
+    private bool _showTextFileEditor;
+    private FileNodeViewModel? _textFileEditorNode;
+    private bool _contextMenuNodeCanEdit;
     private bool _showCreateDocument;
     private bool _showBulkTagAdd;
     private bool _showSingleTagDialog;
@@ -176,6 +186,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     ];
     private FileNodeViewModel? _shareTargetNode;
     private FileNodeViewModel? _previewNode;
+    private bool _previewStartEditing;
     private FileNodeViewModel? _editorNode;
     private bool _previewFromGallery;
     private bool _gallerySlideshow;
@@ -249,16 +260,24 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         await LoadQuotaAsync();
         await LoadUserTagsAsync();
 
-        // Deep-link: navigate to a specific file (e.g., from search results)
+        // Deep-link: navigate to a specific file (e.g., from search results or the home widget)
+        FileNodeDto? deepLinkNode = null;
         if (Guid.TryParse(FileId, out var fileId))
         {
             _lastHandledNav = FileIdNav;
-            await NavigateToFileAsync(fileId);
+            deepLinkNode = await NavigateToFileAsync(fileId);
         }
 
         // Collabora discovery runs last — it contacts the Collabora server
         // and can take up to 10 seconds on timeout.
         await LoadCollaboraCapabilitiesAsync();
+
+        // The home widget opens the file itself. This runs after Collabora discovery so a
+        // document opens in the document editor instead of falling back to the preview.
+        if (deepLinkNode is not null && OpenFile)
+        {
+            await OpenDeepLinkFileAsync(deepLinkNode);
+        }
     }
 
     /// <inheritdoc />
@@ -269,7 +288,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         if (!string.IsNullOrEmpty(FileId) && FileIdNav != _lastHandledNav && Guid.TryParse(FileId, out var fileId))
         {
             _lastHandledNav = FileIdNav;
-            await NavigateToFileAsync(fileId);
+            await NavigateToFileAsync(fileId, openFile: OpenFile);
         }
     }
 
@@ -520,6 +539,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected bool IsShowShareDialog => _showShareDialog;
     protected bool IsShowPreview => _showPreview;
     protected bool IsShowDocumentEditor => _showDocumentEditor;
+    protected bool IsShowTextFileEditor => _showTextFileEditor;
     protected bool IsShowCreateDocument => _showCreateDocument;
     protected bool IsCollaboraAvailable => _isCollaboraAvailable;
     protected bool IsCurrentFolderReadOnly => _currentFolderIsReadOnly;
@@ -550,6 +570,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected bool IsGallerySlideshow => _gallerySlideshow;
 
     protected FileNodeViewModel? EditorNode => _editorNode;
+    protected FileNodeViewModel? TextFileEditorNode => _textFileEditorNode;
     protected int CurrentPage => _currentPage;
     protected int PageSize => _pageSize;
     protected int TotalCount => _totalCount;
@@ -624,10 +645,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     }
 
     /// <summary>
-    /// Navigates to a specific file by ID: loads its parent folder, builds breadcrumbs,
-    /// then opens the file in preview. Used for deep-linking from search results.
+    /// Navigates to a specific file by ID: loads its parent folder, builds breadcrumbs, then
+    /// opens the file when <paramref name="openFile"/> is set. Used for deep-linking from search
+    /// results (folder only) and the home widget (folder + file).
     /// </summary>
-    private async Task NavigateToFileAsync(Guid fileId)
+    private async Task<FileNodeDto?> NavigateToFileAsync(Guid fileId, bool openFile = false)
     {
         try
         {
@@ -643,15 +665,41 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
                 if (node is null)
                 {
                     Logger.LogWarning("Deep-link file {FileId} not found", fileId);
-                    return;
+                    return null;
                 }
             }
 
             await NavigateToResolvedNodeAsync(node, caller);
+
+            if (openFile)
+            {
+                await OpenDeepLinkFileAsync(node);
+            }
+
+            return node;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to navigate to file {FileId}", fileId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Opens a deep-linked file the same way a double-click does: preview, document editor, or the
+    /// owning module. Search result clicks never get here; the home widget does.
+    /// </summary>
+    private async Task OpenDeepLinkFileAsync(FileNodeDto node)
+    {
+        try
+        {
+            await HandleNodeDoubleClick(ToViewModel(node));
+        }
+        catch (InvalidOperationException ex)
+        {
+            // JS interop is unavailable during static prerendering. The interactive pass repeats
+            // the deep-link handling and opens the file then.
+            Logger.LogDebug(ex, "Deep link for file {FileId} deferred until the circuit is interactive.", node.Id);
         }
     }
 
@@ -687,8 +735,8 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             await LoadCurrentFolderAsync();
         }
 
-        // Navigate to the directory containing the file — do not open preview/editor for search result clicks.
-        var vm = ToViewModel(node);
+        // Land in the directory containing the file. Callers that want the file itself open it
+        // through HandleNodeDoubleClick (see OpenDeepLinkFileAsync) — search result clicks stop here.
         StateHasChanged();
     }
 
@@ -829,6 +877,14 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             }
             Logger.LogInformation("Showing audio native preview for {FileId}", node.Id);
             ShowPreview(node);
+        }
+        else if (TextFileTypes.IsDefaultTextEditorFile(node))
+        {
+            // Text files open in the built-in plain-text editor by default — including .txt files
+            // when Collabora is installed. Markdown keeps its rendered preview on double-click and
+            // is reachable in the text editor from the context menu's Edit action.
+            Logger.LogInformation("Showing text editor for {FileId}", node.Id);
+            ShowTextFileEditor(node);
         }
         else if (CanOpenInNativePreview(node))
         {
@@ -983,6 +1039,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             {
                 ShowDocumentEditor(viewModel);
             }
+            else if (CanOpenInTextEditor(viewModel))
+            {
+                ShowTextFileEditor(viewModel);
+            }
             else if (CanOpenInNativePreview(viewModel))
             {
                 ShowPreview(viewModel);
@@ -1022,6 +1082,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             if (CanOpenInDocumentEditor(created.Name))
             {
                 ShowDocumentEditor(viewModel);
+            }
+            else if (CanOpenInTextEditor(viewModel))
+            {
+                ShowTextFileEditor(viewModel);
             }
             else if (CanOpenInNativePreview(viewModel))
             {
@@ -1122,6 +1186,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             _contextMenuNodeType = node?.NodeType ?? nodeType;
             _contextMenuNodeIsReadOnly = node?.IsReadOnly == true;
             _contextMenuNodeIsDefaultContent = node?.IsDefaultContent == true;
+            _contextMenuNodeCanEdit = node is not null && (CanOpenInTextEditor(node) || CanOpenInMarkdownEditor(node));
             _contextMenuX = x;
             _contextMenuY = y;
             _showContextMenu = true;
@@ -1143,6 +1208,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         _showContextMenu = false;
         _contextMenuNodeIsReadOnly = false;
         _contextMenuNodeIsDefaultContent = false;
+        _contextMenuNodeCanEdit = false;
     }
 
     /// <summary>Returns the node IDs a context-menu action should target.</summary>
@@ -1163,6 +1229,23 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
             OpenFolder(node);
         else
             await OpenNodeAsync(node);
+    }
+
+    /// <summary>
+    /// Context menu: edit the file. Markdown opens in the markdown editor (the preview modal in
+    /// edit mode); other text files open in the built-in plain-text editor.
+    /// </summary>
+    protected void HandleContextEdit(Guid nodeId)
+    {
+        _showContextMenu = false;
+        var node = _nodes.FirstOrDefault(n => n.Id == nodeId);
+        if (node is null)
+            return;
+
+        if (CanOpenInMarkdownEditor(node))
+            ShowPreview(node, startEditing: true);
+        else if (CanOpenInTextEditor(node))
+            ShowTextFileEditor(node);
     }
 
     /// <summary>Context menu: Show the rename modal for the target item.</summary>
@@ -2280,10 +2363,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         };
     }
 
-    protected void ShowPreview(FileNodeViewModel node)
+    protected void ShowPreview(FileNodeViewModel node, bool startEditing = false)
     {
         _previewFromGallery = false;
         _previewNode = node;
+        _previewStartEditing = startEditing;
         _showPreview = true;
     }
 
@@ -2291,6 +2375,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     protected void OpenGalleryImage(FileNodeViewModel node)
     {
         _previewFromGallery = true;
+        _previewStartEditing = false;
         _previewNode = node;
         _showPreview = true;
     }
@@ -2299,6 +2384,7 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     {
         _showPreview = false;
         _previewFromGallery = false;
+        _previewStartEditing = false;
     }
 
     /// <summary>Toggles slideshow auto-advance for images opened from the gallery view.</summary>
@@ -2389,6 +2475,46 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
 
     protected bool CanOpenInDocumentEditor(FileNodeViewModel node) =>
         node.NodeType == "File" && !node.IsReadOnly && CanOpenInDocumentEditor(node.Name);
+
+    /// <summary>
+    /// True when the node can be opened in the built-in plain-text editor: a writable, non-Markdown
+    /// text file. Binary files are never offered to the text editor, even when Collabora is not
+    /// installed.
+    /// </summary>
+    protected bool CanOpenInTextEditor(FileNodeViewModel node) => TextFileTypes.IsEditableTextFile(node);
+
+    /// <summary>True when the node is a writable Markdown file (the markdown editor's domain).</summary>
+    protected bool CanOpenInMarkdownEditor(FileNodeViewModel node) =>
+        node.NodeType == "File"
+        && !node.IsReadOnly
+        && TextFileTypes.IsMarkdown(node.Name, node.MimeType);
+
+    /// <summary>Opens the full-screen plain-text editor modal for the node.</summary>
+    protected void ShowTextFileEditor(FileNodeViewModel node)
+    {
+        _textFileEditorNode = node;
+        _showTextFileEditor = true;
+    }
+
+    /// <summary>Hands a text file from the preview modal to the dedicated text editor.</summary>
+    protected void HandlePreviewEditInTextFile(FileNodeViewModel node)
+    {
+        HidePreview();
+        ShowTextFileEditor(node);
+    }
+
+    /// <summary>Closes the plain-text editor modal.</summary>
+    protected void HideTextFileEditor()
+    {
+        _showTextFileEditor = false;
+        _textFileEditorNode = null;
+    }
+
+    /// <summary>Refreshes the listing after the plain-text editor saved a new file version.</summary>
+    protected async Task HandleTextFileSaved(Guid nodeId)
+    {
+        await LoadCurrentFolderAsync();
+    }
 
     private bool CanOpenInDocumentEditor(string fileName)
     {
@@ -2636,6 +2762,11 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
                 _breadcrumbs.Clear();
                 _breadcrumbs.Add(new BreadcrumbItem(node.Id, node.Name));
                 NavigateToFolder(node.Id);
+            }
+            else if (TextFileTypes.IsDefaultTextEditorFile(node))
+            {
+                Logger.LogInformation("[SharedOpen] Opening in text editor");
+                ShowTextFileEditor(node);
             }
             else if (CanOpenInNativePreview(node))
             {
@@ -2990,37 +3121,10 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
     private static string NormalizeExtension(string? extension) =>
         extension?.Trim().TrimStart('.').ToLowerInvariant() ?? string.Empty;
 
-    private static string GetMimeType(string extension)
-    {
-        return NormalizeExtension(extension) switch
-        {
-            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "docm" => "application/vnd.ms-word.document.macroEnabled.12",
-            "odt" => "application/vnd.oasis.opendocument.text",
-            "rtf" => "application/rtf",
-            "txt" or "log" or "ini" or "cfg" or "conf" or "env" => "text/plain",
-            "md" or "markdown" => "text/markdown",
-            "json" => "application/json",
-            "xml" => "application/xml",
-            "html" or "htm" => "text/html",
-            "css" => "text/css",
-            "js" => "text/javascript",
-            "ts" => "text/typescript",
-            "cs" => "text/x-csharp",
-            "py" => "text/x-python",
-            "sh" or "bash" => "text/x-shellscript",
-            "sql" => "text/x-sql",
-            "yaml" or "yml" => "text/yaml",
-            "toml" => "text/toml",
-            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
-            "ods" => "application/vnd.oasis.opendocument.spreadsheet",
-            "csv" => "text/csv",
-            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "odp" => "application/vnd.oasis.opendocument.presentation",
-            _ => "text/plain"
-        };
-    }
+    // Uses the shared guesser so every format the New Document list can offer (the whole
+    // Collabora discovery set) gets its real MIME type instead of falling back to text/plain.
+    private static string GetMimeType(string extension) =>
+        MimeTypeGuesser.FromExtension(extension) ?? "text/plain";
 
     private async Task<CallerContext> GetCallerContextAsync()
     {

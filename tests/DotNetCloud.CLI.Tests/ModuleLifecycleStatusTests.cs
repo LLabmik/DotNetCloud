@@ -1,5 +1,4 @@
-using DotNetCloud.Admin.Operations;
-using DotNetCloud.Core.Admin;
+using DotNetCloud.CLI.Commands;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Naming;
@@ -7,13 +6,11 @@ using DotNetCloud.Core.Modules;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotNetCloud.CLI.Tests;
 
 /// <summary>
-/// Pins the write path behind <c>module start|stop|restart</c>, which runs through the shared
-/// <see cref="AdminOperationsService"/> (the same code the AI assistant's admin tool uses).
+/// Pins the write path behind <c>module start|stop|restart</c>.
 /// </summary>
 /// <remarks>
 /// <see cref="CoreDbContext"/> sets <c>QueryTrackingBehavior.NoTracking</c> globally. With an untracked
@@ -32,55 +29,46 @@ public class ModuleLifecycleStatusTests
     {
         using var provider = CreateProvider();
         await SeedAsync(provider);
-        var service = CreateService(provider);
 
-        var restart = await service.ExecuteAsync(
-            new AdminOperationInvocation(AdminOperationCatalog.ModuleRestart, ModuleId));
-        Assert.IsTrue(restart.Success, restart.ErrorMessage);
+        using (var scope = provider.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+
+            Assert.IsTrue(
+                await ModuleCommands.TrySetLifecycleStatusAsync(
+                    db, ModuleId, ModuleInstallStatus.RestartPending),
+                "the module row exists, so the write must report success");
+        }
 
         // A separate scope and context: reading through the writing context could return the tracked
         // instance and hide a save that never reached the database.
-        Assert.AreEqual(ModuleInstallStatus.RestartPending, await ReadStatusAsync(provider));
+        using (var scope = provider.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-        var start = await service.ExecuteAsync(
-            new AdminOperationInvocation(AdminOperationCatalog.ModuleStart, ModuleId));
-        Assert.IsTrue(start.Success, start.ErrorMessage);
+            var status = await db.InstalledModules
+                .Where(m => m.ModuleId == ModuleId)
+                .Select(m => m.Status)
+                .SingleAsync();
 
-        Assert.AreEqual(
-            ModuleInstallStatus.Enabled,
-            await ReadStatusAsync(provider),
-            "the status must be persisted, not just applied to a detached entity");
+            Assert.AreEqual(
+                ModuleInstallStatus.RestartPending,
+                status,
+                "the status must be persisted, not just applied to a detached entity");
+        }
     }
 
     [TestMethod]
     public async Task SettingAStatusForAnUnknownModuleReportsThatNothingWasWritten()
     {
         using var provider = CreateProvider();
-
-        var result = await CreateService(provider).ExecuteAsync(
-            new AdminOperationInvocation(AdminOperationCatalog.ModuleStart, "absent.module"));
-
-        Assert.IsFalse(result.Success);
-        Assert.AreEqual(
-            AdminOperationResult.NotFound,
-            result.ErrorCode,
-            "a missing row must be reported so the command can say the module was not found");
-    }
-
-    private static AdminOperationsService CreateService(ServiceProvider provider)
-        => new(
-            provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<AdminOperationsService>.Instance);
-
-    private static async Task<string> ReadStatusAsync(ServiceProvider provider)
-    {
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-        return await db.InstalledModules
-            .Where(m => m.ModuleId == ModuleId)
-            .Select(m => m.Status)
-            .SingleAsync();
+        Assert.IsFalse(
+            await ModuleCommands.TrySetLifecycleStatusAsync(
+                db, "absent.module", ModuleInstallStatus.Enabled),
+            "a missing row must be reported so the command can say the module was not found");
     }
 
     private static ServiceProvider CreateProvider()

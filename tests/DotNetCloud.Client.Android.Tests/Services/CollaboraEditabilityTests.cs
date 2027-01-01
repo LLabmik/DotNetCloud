@@ -115,6 +115,18 @@ public sealed class CollaboraEditabilityTests
     }
 
     [TestMethod]
+    public void MimeTypeFor_OtherCreatableOfficeFormats_ReturnsRealMimeTypes()
+    {
+        // Formats the New Document list can offer beyond the six preferred ones.
+        Assert.AreEqual("application/msword", CollaboraEditability.MimeTypeFor("doc"));
+        Assert.AreEqual("application/vnd.oasis.opendocument.text-flat-xml", CollaboraEditability.MimeTypeFor("fodt"));
+        Assert.AreEqual("application/vnd.oasis.opendocument.graphics", CollaboraEditability.MimeTypeFor("odg"));
+        Assert.AreEqual("application/vnd.ms-excel.sheet.binary.macroEnabled.12", CollaboraEditability.MimeTypeFor("xlsb"));
+        Assert.AreEqual("application/vnd.wordperfect", CollaboraEditability.MimeTypeFor("wpd"));
+        Assert.AreEqual("application/vnd.oasis.opendocument.presentation-flat-xml", CollaboraEditability.MimeTypeFor("fodp"));
+    }
+
+    [TestMethod]
     public void MimeTypeFor_UnknownExtension_FallsBackToPlainText()
-        => Assert.AreEqual("text/plain", CollaboraEditability.MimeTypeFor("wpd"));
+        => Assert.AreEqual("text/plain", CollaboraEditability.MimeTypeFor("zzz"));
 }

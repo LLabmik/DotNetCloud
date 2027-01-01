@@ -67,6 +67,30 @@ public class ResponseEnvelopeMiddlewareTests
     }
 
     [TestMethod]
+    public async Task InvokeAsync_EventStreamRequest_PassesThroughWithoutBuffering()
+    {
+        var context = CreateHttpContext("/api/v1/core/admin/cli/sessions/1/stream");
+        context.Request.Headers.Accept = "text/event-stream";
+        var originalBody = context.Response.Body;
+        Stream? bodySeenByNext = null;
+
+        var middleware = new ResponseEnvelopeMiddleware(
+            async ctx =>
+            {
+                bodySeenByNext = ctx.Response.Body;
+                ctx.Response.ContentType = "text/event-stream";
+                await ctx.Response.WriteAsync("data: one\n\n");
+            },
+            _options,
+            NullLogger<ResponseEnvelopeMiddleware>.Instance,
+            CreateHostEnvironment());
+
+        await middleware.InvokeAsync(context);
+
+        Assert.AreSame(originalBody, bodySeenByNext, "SSE responses must stream directly instead of being buffered.");
+    }
+
+    [TestMethod]
     public async Task InvokeAsync_204NoContent_DoesNotEnvelope()
     {
         var context = CreateHttpContext("/api/v1/users/1");

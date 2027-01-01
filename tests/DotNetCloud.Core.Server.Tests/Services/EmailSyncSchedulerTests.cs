@@ -93,6 +93,59 @@ public class EmailSyncSchedulerTests
     }
 
     [TestMethod]
+    public void NextSchedule_ModuleAnswered_ClearsSyncAllAndWaitsScanInterval()
+    {
+        var now = new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
+
+        var (syncAllPending, nextAttemptAt) = EmailSyncScheduler.NextSchedule(
+            syncAllPending: true,
+            moduleReached: true,
+            cycleFailed: false,
+            now,
+            TimeSpan.FromMinutes(5),
+            TimeSpan.FromSeconds(2));
+
+        Assert.IsFalse(syncAllPending);
+        Assert.AreEqual(now.AddMinutes(5), nextAttemptAt);
+    }
+
+    [TestMethod]
+    public void NextSchedule_ModuleNotAnsweredYet_KeepsSyncAllAndRetriesShortly()
+    {
+        var now = new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
+
+        var (syncAllPending, nextAttemptAt) = EmailSyncScheduler.NextSchedule(
+            syncAllPending: true,
+            moduleReached: false,
+            cycleFailed: false,
+            now,
+            TimeSpan.FromMinutes(5),
+            TimeSpan.FromSeconds(2));
+
+        Assert.IsTrue(
+            syncAllPending,
+            "a module that has not answered yet must not consume the startup sync-all");
+        Assert.AreEqual(now.AddSeconds(2), nextAttemptAt);
+    }
+
+    [TestMethod]
+    public void NextSchedule_UnexpectedFailure_KeepsSyncAllAndBacksOffToScanInterval()
+    {
+        var now = new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
+
+        var (syncAllPending, nextAttemptAt) = EmailSyncScheduler.NextSchedule(
+            syncAllPending: true,
+            moduleReached: false,
+            cycleFailed: true,
+            now,
+            TimeSpan.FromMinutes(5),
+            TimeSpan.FromSeconds(2));
+
+        Assert.IsTrue(syncAllPending);
+        Assert.AreEqual(now.AddMinutes(5), nextAttemptAt);
+    }
+
+    [TestMethod]
     public void EmailSyncOptions_NonPositiveValues_FallBackToTheDefaults()
     {
         var options = new EmailSyncOptions

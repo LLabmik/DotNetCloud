@@ -1,6 +1,7 @@
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Modules;
+using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.ModuleLoading;
 using Microsoft.EntityFrameworkCore;
 
@@ -43,11 +44,17 @@ internal static class ModuleRegistryReconciler
     /// <param name="dbContext">The core database context.</param>
     /// <param name="entries">The discovered modules with their manifests.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="enabledSelection">
+    /// The configured module selection (<c>enabledModules</c>), or <see langword="null"/> when none is
+    /// configured. Newly registered optional modules outside the selection start out
+    /// <c>Disabled</c>; existing rows keep their status so an operator's change is never overridden.
+    /// </param>
     /// <returns>The number of rows added and reconciled.</returns>
     public static async Task<(int Added, int Updated)> ReconcileAsync(
         CoreDbContext dbContext,
         IReadOnlyList<ModuleRegistryEntry> entries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? enabledSelection = null)
     {
         ArgumentNullException.ThrowIfNull(dbContext);
         ArgumentNullException.ThrowIfNull(entries);
@@ -68,7 +75,10 @@ internal static class ModuleRegistryReconciler
                 record = new InstalledModule
                 {
                     ModuleId = entry.ModuleId,
-                    Status = "Enabled",
+                    Status = ModuleSelectionConfiguration.GetInitialStatus(
+                        entry.ModuleId,
+                        entry.IsRequired,
+                        enabledSelection),
                     InstalledAt = DateTime.UtcNow,
                 };
 

@@ -30,8 +30,8 @@ public sealed record LlmRequest
     public bool? Think { get; init; }
 
     /// <summary>
-    /// Tools the model may call in this request, if any. Tool availability is decided
-    /// server-side per request; content never adds a tool.
+    /// Tools the model is allowed to call during this request. When <see langword="null"/> or empty,
+    /// no tool schema is sent.
     /// </summary>
     public IReadOnlyList<LlmToolDefinition>? Tools { get; init; }
 }

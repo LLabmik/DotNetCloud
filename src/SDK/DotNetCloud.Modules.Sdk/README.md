@@ -19,7 +19,13 @@ Reference one package — `DotNetCloud.Modules.Sdk` — and nothing else. It car
 
 ## Install
 
-The package is published to **GitHub Packages**, not nuget.org:
+The package is published to **nuget.org** — restore it anonymously, no credentials:
+
+```bash
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+```
+
+It is also mirrored to **GitHub Packages** at
 
 ```
 https://nuget.pkg.github.com/LLabmik/index.json
@@ -48,7 +54,7 @@ starts with `<clear />` (the template does), it hides the user-level source; in 
 If you prefer to keep the credential in the repository's `NuGet.config` (do not commit it), use:
 
 ```xml
-<!-- NuGet.config -->
+<!-- NuGet.config — GitHub Packages mirror -->
 <packageSources>
   <clear />
   <add key="dotnetcloud-github" value="https://nuget.pkg.github.com/LLabmik/index.json" />
@@ -112,7 +118,7 @@ errors, so a post-release advisory does not block a module that is pinned by des
 ### Offline and version-locked builds
 
 Every release also ships the same package in `<install>/sdk-feed/`. To build against exactly the
-platform you installed, without GitHub Packages, add that folder as a local source and map the
+platform you installed, without a remote feed, add that folder as a local source and map the
 contract ids to it:
 
 ```xml
@@ -136,13 +142,14 @@ contract ids to it:
 `scripts/sync-sdk-feed.ps1 -Version <version>` resolves the pinned package from `-From`,
 `DOTNETCLOUD_SDK_FEED`, an installed platform's `sdk-feed/`, or GitHub Packages (set
 `GITHUB_TOKEN` with `read:packages`), and writes it into a local folder. A `.nupkg` can carry MSBuild
-targets and analyzers that run inside your build, so treat the feed as build input: use GitHub
-Packages or your release's own `sdk-feed/`, and do not mirror or re-host it.
+targets and analyzers that run inside your build, so treat the feed as build input: use nuget.org,
+GitHub Packages, or your release's own `sdk-feed/`, and do not mirror or re-host it.
 
 If restore fails with `NU1301`, the configured local source path does not exist; remove that source
 or create it with `scripts/sync-sdk-feed.ps1`. If it fails with `NU1101`, the source exists but does
-not contain the pinned version. If it fails with `401`, the GitHub token is missing, expired or
-lacks `read:packages`: rerun the `dotnet nuget add source` command with a valid token.
+not contain the pinned version. If it fails with `401`, you are restoring from GitHub Packages and
+the GitHub token is missing, expired or lacks `read:packages`: rerun the `dotnet nuget add source`
+command with a valid token, or restore from nuget.org instead (no token needed).
 
 ## One package, two payloads
 
@@ -168,6 +175,12 @@ Third-party dependencies follow the same split, because a NuGet dependency group
 - The **browser-safe** ones (`Microsoft.AspNetCore.Components.*`, `Microsoft.JSInterop`, `Markdig`,
   `AngleSharp`, `HtmlSanitizer`, the `Microsoft.Extensions.*` abstractions) are ordinary NuGet
   dependencies of this package, so a browser build restores only what it can use.
+- `Microsoft.AspNetCore.Http.Abstractions` is deliberately **not** declared: `DotNetCloud.Core`
+  compiles against the legacy 2.3.x package only so the browser-safe payload needs no ASP.NET Core
+  framework reference, but 2.3.x conflicts with the ASP.NET Core 10 framework assembly that
+  `DotNetCloud.Core.Grpc` references. Hosts get it from `Microsoft.AspNetCore.App`; a plain library
+  that needs `IFormFile` adds `<FrameworkReference Include="Microsoft.AspNetCore.App" />` (or its
+  own package reference).
 - The **server-only** ones are not declared here: `Microsoft.EntityFrameworkCore` and its SQL Server
   and PostgreSQL providers, `Microsoft.AspNetCore.Identity.EntityFrameworkCore`,
   `OpenIddict.EntityFrameworkCore`, `BouncyCastle.Cryptography` and

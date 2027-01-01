@@ -70,6 +70,7 @@ public sealed record ModuleProcessInfo
     /// <summary>
     /// The number of consecutive failed health probes. When this reaches
     /// <c>ProcessSupervisor:UnhealthyThreshold</c> the supervisor restarts the module.
+    /// Degraded responses do not count as failures.
     /// </summary>
     public int ConsecutiveHealthFailures { get; init; }
 

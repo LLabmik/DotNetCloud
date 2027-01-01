@@ -66,12 +66,12 @@
 }
 
 .wh-btn-danger {
-    color: #ef4444;
-    border-color: #fecaca;
+    color: var(--color-danger);
+    border-color: color-mix(in srgb, var(--color-danger) 35%, var(--color-border));
 }
 
 .wh-btn-danger:hover {
-    background: #fef2f2;
+    background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface));
 }
 
 .wh-loading,
@@ -152,7 +152,7 @@
 }
 
 .wh-failures {
-    color: #ef4444;
+    color: var(--color-danger);
 }
 
 .wh-card-events {
@@ -278,10 +278,10 @@
 
 .wh-error {
     padding: 10px 20px;
-    color: #ef4444;
+    color: var(--color-danger);
     font-size: 13px;
-    background: #fef2f2;
-    border-top: 1px solid #fecaca;
+    background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface));
+    border-top: 1px solid color-mix(in srgb, var(--color-danger) 35%, var(--color-border));
 }
 
 .wh-toast {

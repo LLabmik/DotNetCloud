@@ -246,6 +246,30 @@ Restores the note to the specified version. This creates a **new version** (non-
 
 ---
 
+### Delete Version
+
+```
+DELETE /api/v1/notes/{noteId}/versions/{versionId}
+```
+
+Permanently deletes a single past version from the note's history. The note's current content is not affected. Note owner only.
+
+**Response:** `{ "deleted": true }`
+
+---
+
+### Delete All Versions
+
+```
+DELETE /api/v1/notes/{noteId}/versions
+```
+
+Permanently deletes every past version of the note, keeping the current content. Note owner only.
+
+**Response:** `{ "deleted": 2 }` — the number of version snapshots removed
+
+---
+
 ## Folders
 
 ### List Folders

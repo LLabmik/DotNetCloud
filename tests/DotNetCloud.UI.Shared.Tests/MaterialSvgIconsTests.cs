@@ -405,6 +405,28 @@ public class MaterialSvgIconsTests
         Assert.AreEqual(MaterialSvgIcons.GetPath("drafts"), MaterialSvgIcons.GetPath("draft"));
     }
 
+    /// <summary>
+    /// Icons referenced by the plain-text editor toolbar (undo/redo, indent/outdent, find
+    /// navigation, word wrap). A missing path renders the raw icon name as text in the button.
+    /// </summary>
+    [TestMethod]
+    [DataRow("undo")]
+    [DataRow("redo")]
+    [DataRow("format_indent_increase")]
+    [DataRow("format_indent_decrease")]
+    [DataRow("wrap_text")]
+    [DataRow("keyboard_arrow_up")]
+    [DataRow("keyboard_arrow_down")]
+    [DataRow("search")]
+    [DataRow("close")]
+    public void GetPath_IconUsedByTextEditorToolbar_ReturnsPathData(string icon)
+    {
+        Assert.IsTrue(MaterialSvgIcons.HasPath(icon), $"Icon '{icon}' has no SVG path and would render as text.");
+        var path = MaterialSvgIcons.GetPath(icon);
+        Assert.IsNotNull(path, $"Icon '{icon}' returned a null path.");
+        Assert.IsTrue(path!.Length > 10, $"Icon '{icon}' path data is unexpectedly short.");
+    }
+
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

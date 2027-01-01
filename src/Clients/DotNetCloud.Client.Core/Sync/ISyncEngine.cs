@@ -36,6 +36,12 @@ public interface ISyncEngine : IAsyncDisposable
     event EventHandler<SizeLimitDecisionRequestedEventArgs>? SizeLimitDecisionRequested;
 
     /// <summary>
+    /// Whether this engine runs in virtual (files-on-demand) mode — remote files become
+    /// metadata-only placeholders and local change detection is skipped.
+    /// </summary>
+    bool VirtualFileMode { get; }
+
+    /// <summary>
     /// Starts the sync engine (enables FileSystemWatcher and periodic scan).
     /// </summary>
     Task StartAsync(SyncContext context, CancellationToken cancellationToken = default);

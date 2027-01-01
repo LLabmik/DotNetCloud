@@ -19,7 +19,8 @@ public interface IEmailSyncService
     /// <param name="ct">A token to cancel the sync.</param>
     /// <returns>
     /// <see langword="true"/> when the account exists, belongs to <paramref name="userId"/> and was
-    /// synced; otherwise <see langword="false"/>.
+    /// synced; <see langword="false"/> when the account is not found for that user or the sync failed
+    /// (the current status then reports <c>Failed</c>).
     /// </returns>
     Task<bool> SyncAccountAsync(Guid accountId, Guid userId, CancellationToken ct = default);
 

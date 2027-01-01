@@ -207,11 +207,13 @@ app.MapControllers();
 // Health check endpoint
 app.MapHealthChecks("/health");
 
-// Minimal info endpoint
+// Minimal info endpoint. The version comes from the module manifest so the Help page can never
+// show a stale hard-coded number after a release.
+var moduleVersion = new DotNetCloud.Modules.Email.EmailModuleManifest().Version;
 app.MapGet("/api/info", () => Results.Ok(new
 {
     module = "dotnetcloud.email",
-    version = "1.1.0",
+    version = moduleVersion,
     status = "running"
 }));
 

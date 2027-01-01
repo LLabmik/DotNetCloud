@@ -10,6 +10,11 @@ namespace DotNetCloud.Client.Core.VirtualFiles;
 public interface IVirtualFileProvider : IAsyncDisposable
 {
     /// <summary>
+    /// Gets whether this platform provider supports virtual (files-on-demand) sync.
+    /// </summary>
+    bool SupportsVirtualFiles { get; }
+
+    /// <summary>
     /// Initializes the provider — registers the sync root with the OS (Windows)
     /// or mounts the FUSE filesystem (Linux).
     /// </summary>
@@ -64,6 +69,31 @@ public interface IVirtualFileProvider : IAsyncDisposable
     /// <param name="ct">Cancellation token.</param>
     /// <returns><c>true</c> if the file content is available locally.</returns>
     Task<bool> IsHydratedAsync(string localPath, CancellationToken ct = default);
+
+    /// <summary>
+    /// Gets whether the sync engine's local change scan can safely run against this provider's
+    /// mount. When <c>true</c>, the scan uses <see cref="IsPlaceholderInSync"/> to skip untouched
+    /// placeholders. Providers whose kernel handlers report local changes directly (FUSE) leave
+    /// this <c>false</c>.
+    /// </summary>
+    bool SupportsLocalChangeScan => false;
+
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="localPath"/> is a placeholder that the OS still
+    /// reports as in sync with the cloud — i.e. it was never modified locally. Must not open the
+    /// file (opening/hashing a cloud-only placeholder hydrates it). Providers that cannot report
+    /// placeholder state return <c>false</c>.
+    /// </summary>
+    /// <param name="localPath">Full local path to check.</param>
+    bool IsPlaceholderInSync(string localPath) => false;
+
+    /// <summary>
+    /// Gets whether the provider's visible tree is synthesised from the state database (the FUSE
+    /// mount) rather than from real files on disk. For such a provider, dropping the state record
+    /// removes the entry; deleting the path through the filesystem would re-enter the provider's
+    /// own delete handler and queue a server deletion.
+    /// </summary>
+    bool ViewIsStateDbBacked => false;
 
     /// <summary>
     /// Shuts down the provider — unregisters the sync root (Windows)

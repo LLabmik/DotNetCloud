@@ -159,7 +159,7 @@
                         <span class="preview-text-lang">
                             @(IsMarkdown ? "Markdown" : IsCode ? GetCodeLanguage(DisplayNode.Name) : "Plain text")
                         </span>
-                        @if (!DisplayNode.IsReadOnly && _isEditingText)
+                        @if (!DisplayNode.IsReadOnly && !UseDedicatedTextEditor && _isEditingText)
                         {
                             <button class="btn btn-sm btn-primary preview-text-save-btn" @onclick="SaveTextAsync" disabled="@_isSavingText">
                                 @(_isSavingText ? "Saving…" : "Save")
@@ -167,8 +167,9 @@
                         }
                         @if (!DisplayNode.IsReadOnly)
                         {
-                            <button class="btn btn-sm preview-text-edit-btn" @onclick="ToggleTextEdit">
-                                @(_isEditingText ? "Cancel" : "Edit")
+                            <button class="btn btn-sm preview-text-edit-btn" @onclick="HandleEditTextClickAsync"
+                                    title="@(UseDedicatedTextEditor ? "Edit in the text editor" : null)">
+                                @(UseDedicatedTextEditor ? "Edit" : _isEditingText ? "Cancel" : "Edit")
                             </button>
                         }
                     </div>
@@ -176,7 +177,7 @@
                     {
                         <div class="preview-text-loading">Loading…</div>
                     }
-                    else if (_isEditingText)
+                    else if (_isEditingText && !UseDedicatedTextEditor)
                     {
                         <textarea class="preview-text-editor" @bind="_editableText" @bind:event="oninput"></textarea>
                     }

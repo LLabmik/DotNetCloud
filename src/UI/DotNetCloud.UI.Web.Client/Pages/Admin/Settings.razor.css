@@ -11,3 +11,17 @@
     align-items: center;
     flex-wrap: wrap;
 }
+
+/* Allow section cards to shrink inside the settings grid instead of overflowing. */
+.settings-section {
+    min-width: 0;
+}
+
+/* The store index URL is a single long unbroken string — wrap it so it stays inside the card. */
+#store-index-url {
+    display: block;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}

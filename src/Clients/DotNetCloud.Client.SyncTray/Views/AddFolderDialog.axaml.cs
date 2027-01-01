@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Input;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using DotNetCloud.Client.Core.Api;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.SyncTray.ViewModels;
@@ -300,9 +301,19 @@ public sealed class AddFolderDialogViewModel : ViewModelBase
                     ? "/" + name
                     : RemoteParentPath.TrimEnd('/') + "/" + name;
             }
+            catch (NameConflictException)
+            {
+                // The server already has a node with this name. Spell out what the user can do
+                // instead of showing the bare HTTP 409.
+                ErrorMessage =
+                    $"A folder named '{name}' already exists at this location. " +
+                    "Select \"Use an existing remote folder\" to sync the existing folder, " +
+                    "or choose a different name.";
+                return;
+            }
             catch (Exception ex)
             {
-                // Duplicate name and other server-side validation errors surface here.
+                // Other server-side validation errors surface here.
                 ErrorMessage = $"Could not create remote folder: {ex.Message}";
                 return;
             }

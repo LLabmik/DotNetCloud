@@ -17,6 +17,23 @@ public interface IFileService
     /// <summary>Lists children of a folder.</summary>
     Task<IReadOnlyList<FileNodeDto>> ListChildrenAsync(Guid folderId, CallerContext caller, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Lists the nodes visible to the caller for a scope: <c>own</c>, <c>shared</c> (user, team and
+    /// group shares, folder inheritance, non-expired) or <c>visible</c> (own plus shared).
+    /// </summary>
+    /// <remarks>
+    /// <c>shared</c> at the root lists the roots of shared subtrees and <c>shared</c> with a
+    /// <c>parentId</c> browses inside an accessible shared folder; a folder the caller owns is
+    /// rejected under <c>shared</c> (use <c>own</c> or <c>visible</c>).
+    /// </remarks>
+    Task<PagedResult<FileNodeDto>> ListVisibleAsync(
+        CallerContext caller,
+        Guid? parentId,
+        string scope,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Lists root-level nodes for the caller.</summary>
     Task<IReadOnlyList<FileNodeDto>> ListRootAsync(CallerContext caller, CancellationToken cancellationToken = default);
 
@@ -25,13 +42,6 @@ public interface IFileService
     /// This mounted-access view feeds the future <c>_DotNetCloud</c> shared root.
     /// </summary>
     Task<IReadOnlyList<FileNodeDto>> ListMountedAccessAsync(CallerContext caller, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Lists the nodes shared with the caller: direct user shares plus team/group shares
-    /// (not the caller's own nodes), excluding expired shares and de-duplicated by node id.
-    /// Visibility is the same rule <c>IPermissionService</c> applies per node.
-    /// </summary>
-    Task<IReadOnlyList<FileNodeDto>> ListSharedWithMeAsync(CallerContext caller, CancellationToken cancellationToken = default);
 
     /// <summary>Resolves a mounted admin shared-folder node from its source folder and relative path.</summary>
     Task<FileNodeDto?> ResolveMountedNodeAsync(Guid sharedFolderId, string? relativePath, CallerContext caller, CancellationToken cancellationToken = default);

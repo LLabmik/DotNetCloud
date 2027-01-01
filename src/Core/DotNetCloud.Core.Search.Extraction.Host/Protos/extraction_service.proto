@@ -6,6 +6,7 @@ package dotnetcloud.extraction;
 
 service ExtractionService {
   rpc Extract (ExtractRequest) returns (ExtractResponse);
+  rpc ExtractSheet (ExtractSheetRequest) returns (ExtractSheetResponse);
 }
 
 message ExtractRequest {
@@ -18,4 +19,31 @@ message ExtractResponse {
   string text = 2;
   string error_message = 3;
   map<string, string> metadata = 4;
+}
+
+message ExtractSheetRequest {
+  bytes content = 1;
+  string mime_type = 2;
+  // Sheet to read; empty reads the first sheet.
+  string sheet_name = 3;
+  // 1-based first row to return.
+  int32 from_row = 4;
+  // Maximum rows to return; 0 lists sheet names only.
+  int32 max_rows = 5;
+  // Maximum columns per row; 0 uses the default (30).
+  int32 max_columns = 6;
+}
+
+message ExtractSheetResponse {
+  bool success = 1;
+  string error_message = 2;
+  repeated string sheet_names = 3;
+  string sheet_name = 4;
+  repeated SheetRow rows = 5;
+  int32 total_rows = 6;
+}
+
+message SheetRow {
+  int32 row_number = 1;
+  repeated string cells = 2;
 }

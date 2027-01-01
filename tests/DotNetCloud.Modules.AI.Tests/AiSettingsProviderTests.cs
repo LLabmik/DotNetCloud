@@ -86,6 +86,85 @@ public class AiSettingsProviderTests
         Assert.AreEqual(42, value);
     }
 
+    [TestMethod]
+    public async Task GetDefaultModel_NoSetting_ReturnsGemma4()
+    {
+        var provider = CreateProvider(new InMemoryDncModuleApi());
+
+        var value = await provider.GetDefaultModelAsync();
+
+        Assert.AreEqual("gemma4:12b", value);
+    }
+
+    [TestMethod]
+    public async Task GetContextWindowTokens_EmptyConfigurationValue_ReturnsDefault()
+    {
+        var provider = CreateProvider(new InMemoryDncModuleApi(), new Dictionary<string, string?>
+        {
+            ["AI:Context:ContextWindowTokens"] = string.Empty
+        });
+
+        var value = await provider.GetContextWindowTokensAsync();
+
+        Assert.AreEqual(AiContextDefaults.ContextWindowTokens, value);
+    }
+
+    [TestMethod]
+    public async Task GetHighWaterTokens_AboveWindowCeiling_IsClamped()
+    {
+        var api = new InMemoryDncModuleApi();
+        await api.SetSettingAsync("ContextWindowTokens", "8192");
+        await api.SetSettingAsync("OutputReserveTokens", "1000");
+        await api.SetSettingAsync("SafetyMarginTokens", "500");
+        await api.SetSettingAsync("HighWaterTokens", "20000");
+        var provider = CreateProvider(api);
+
+        var value = await provider.GetHighWaterTokensAsync();
+
+        Assert.AreEqual(8192 - 1000 - 500, value);
+    }
+
+    [TestMethod]
+    public async Task GetLowWaterTokens_NotBelowHighWater()
+    {
+        var api = new InMemoryDncModuleApi();
+        await api.SetSettingAsync("ContextWindowTokens", "8192");
+        await api.SetSettingAsync("OutputReserveTokens", "1000");
+        await api.SetSettingAsync("SafetyMarginTokens", "500");
+        await api.SetSettingAsync("HighWaterTokens", "2000");
+        await api.SetSettingAsync("LowWaterTokens", "5000");
+        var provider = CreateProvider(api);
+
+        var value = await provider.GetLowWaterTokensAsync();
+
+        Assert.AreEqual(1999, value);
+    }
+
+    [TestMethod]
+    public async Task GetApiBaseUrl_RelativeUrl_FallsBackToDefault()
+    {
+        var provider = CreateProvider(new InMemoryDncModuleApi(), new Dictionary<string, string?>
+        {
+            ["AI:Ollama:BaseUrl"] = "not-a-url"
+        });
+
+        var value = await provider.GetApiBaseUrlAsync();
+
+        Assert.AreEqual("http://localhost:11434/", value);
+    }
+
+    [TestMethod]
+    public async Task GetRequestTimeoutSeconds_AboveMaximum_IsClamped()
+    {
+        var api = new InMemoryDncModuleApi();
+        await api.SetSettingAsync("RequestTimeoutSeconds", "900");
+        var provider = CreateProvider(api);
+
+        var value = await provider.GetRequestTimeoutSecondsAsync();
+
+        Assert.AreEqual(240, value);
+    }
+
     private static AiSettingsProvider CreateProvider(
         InMemoryDncModuleApi api,
         Dictionary<string, string?>? configuration = null)

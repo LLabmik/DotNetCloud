@@ -34,6 +34,8 @@ public sealed class AiGrpcClientOptions
 /// </summary>
 public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
 {
+    private const string AiModuleId = "dotnetcloud.ai";
+
     private readonly AiGrpcClientOptions _options;
     private readonly ModuleEndpointProvider _endpointProvider;
     private readonly Supervisor.IModuleGrpcChannelProvider _channelManager;
@@ -70,7 +72,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 Title = title ?? "",
                 SystemPrompt = systemPrompt ?? ""
             };
-            var resp = await _client.Value.CreateConversationAsync(request, DeadlineHeaders(userId, "CreateConversation", ct)).ResponseAsync;
+            var resp = await _client.Value.CreateConversationAsync(
+                request, UserCallOptions(userId, "ai.create", ct)).ResponseAsync;
             return resp.Success ? ToConversation(resp.Conversation) : null;
         }, "CreateConversation");
 
@@ -82,7 +85,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
             {
                 ConversationId = conversationId.ToString()
             };
-            var resp = await _client.Value.GetConversationAsync(request, DeadlineHeaders(userId, "GetConversation", ct)).ResponseAsync;
+            var resp = await _client.Value.GetConversationAsync(
+                request, UserCallOptions(userId, "ai.get", ct)).ResponseAsync;
             return resp.Success ? ToConversationDetail(resp.Conversation) : null;
         }, "GetConversation");
 
@@ -91,7 +95,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         => (await SafeCall<IReadOnlyList<ConversationSummaryDto>>(async () =>
         {
             var request = new ListConversationsRequest();
-            var resp = await _client.Value.ListConversationsAsync(request, DeadlineHeaders(userId, "ListConversations", ct)).ResponseAsync;
+            var resp = await _client.Value.ListConversationsAsync(
+                request, UserCallOptions(userId, "ai.list", ct)).ResponseAsync;
             if (!resp.Success)
                 return [];
             return resp.Conversations.Select(c => new ConversationSummaryDto
@@ -109,7 +114,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         => await SafeCall(async () =>
         {
             var request = new GetConversationStatsRequest();
-            var resp = await _client.Value.GetConversationStatsAsync(request, DeadlineHeaders(userId, "GetConversationStats", ct)).ResponseAsync;
+            var resp = await _client.Value.GetConversationStatsAsync(
+                request, UserCallOptions(userId, "ai.stats", ct)).ResponseAsync;
             return !resp.Success
                 ? null
                 : new ConversationStatsDto
@@ -127,7 +133,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
             {
                 ConversationId = conversationId.ToString()
             };
-            var resp = await _client.Value.DeleteConversationAsync(request, DeadlineHeaders(userId, "DeleteConversation", ct)).ResponseAsync;
+            var resp = await _client.Value.DeleteConversationAsync(
+                request, UserCallOptions(userId, "ai.delete", ct)).ResponseAsync;
             return resp.Success && resp.Deleted;
         }, "DeleteConversation", false))!;
 
@@ -140,7 +147,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 ConversationId = conversationId.ToString(),
                 NewTitle = newTitle
             };
-            var resp = await _client.Value.RenameConversationAsync(request, DeadlineHeaders(userId, "RenameConversation", ct)).ResponseAsync;
+            var resp = await _client.Value.RenameConversationAsync(
+                request, UserCallOptions(userId, "ai.rename", ct)).ResponseAsync;
             return resp.Success;
         }, "RenameConversation", false))!;
 
@@ -153,7 +161,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 ConversationId = conversationId.ToString(),
                 Message = message
             };
-            var resp = await _client.Value.SendMessageAsync(request, DeadlineHeaders(userId, "SendMessage", ct)).ResponseAsync;
+            var resp = await _client.Value.SendMessageAsync(
+                request, UserCallOptions(userId, "ai.chat", ct)).ResponseAsync;
             return resp.Success
                 ? new ChatResponseDto
                 {
@@ -161,7 +170,9 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                     Content = resp.Content,
                     Done = resp.Done,
                     PromptEvalCount = resp.PromptEvalCount,
-                    EvalCount = resp.EvalCount
+                    EvalCount = resp.EvalCount,
+                    ToolCalls = MapToolCalls(resp.ToolCalls),
+                    RequiredScopes = resp.RequiredScopes.ToList()
                 }
                 : null;
         }, "SendMessage");
@@ -178,10 +189,8 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
 
         // Use the long streaming deadline — queue waits + generation can exceed the
         // normal 30s call timeout.
-        using var call = _client.Value.SendMessageStream(request, new CallOptions(
-            headers: UserHeaders(userId, "SendMessageStream"),
-            deadline: DateTime.UtcNow.Add(_options.StreamTimeout),
-            cancellationToken: ct));
+        using var call = _client.Value.SendMessageStream(
+            request, UserStreamCallOptions(userId, "ai.stream", ct));
         await foreach (var chunk in call.ResponseStream.ReadAllAsync(ct))
         {
             yield return new MessageChunkDto
@@ -199,7 +208,9 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 HighWaterTokens = chunk.HighWaterTokens > 0 ? chunk.HighWaterTokens : null,
                 CompactionState = string.IsNullOrEmpty(chunk.CompactionState) ? null : chunk.CompactionState,
                 SummaryThroughMessageId = Guid.TryParse(chunk.SummaryThroughMessageId, out var watermark) ? watermark : null,
-                CanCompact = chunk.CanCompact
+                CanCompact = chunk.CanCompact,
+                ToolCalls = MapToolCalls(chunk.ToolCalls),
+                RequiredScopes = chunk.RequiredScopes.ToList()
             };
         }
     }
@@ -209,7 +220,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         => (await SafeCall(async () =>
         {
             var resp = await _client.Value.GetOllamaHealthAsync(
-                new GetOllamaHealthRequest(), DeadlineHeaders(userId, "GetOllamaHealth", ct)).ResponseAsync;
+                new GetOllamaHealthRequest(), UserCallOptions(userId, "ai.health", ct)).ResponseAsync;
             return resp.Healthy;
         }, "GetOllamaHealth", false))!;
 
@@ -218,7 +229,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         => (await SafeCall<IReadOnlyList<ModelInfoDto>>(async () =>
         {
             var request = new ListModelsRequest();
-            var resp = await _client.Value.ListModelsAsync(request, DeadlineHeaders(userId, "ListModels", ct)).ResponseAsync;
+            var resp = await _client.Value.ListModelsAsync(request, UserCallOptions(userId, "ai.models", ct)).ResponseAsync;
             if (!resp.Success)
                 return [];
             return resp.Models.Select(m => new ModelInfoDto { Name = m.Name, Provider = m.Provider }).ToList();
@@ -229,7 +240,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         => await SafeCall(async () =>
         {
             var request = new GetSettingsRequest();
-            var resp = await _client.Value.GetSettingsAsync(request, DeadlineHeaders(userId, "GetSettings", ct)).ResponseAsync;
+            var resp = await _client.Value.GetSettingsAsync(request, UserCallOptions(userId, "ai.settings", ct)).ResponseAsync;
             return resp.Success
                 ? new SettingsDto
                 {
@@ -254,7 +265,7 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 MaxTokens = dto.MaxTokens,
                 RequestTimeoutSeconds = dto.RequestTimeoutSeconds
             };
-            var resp = await _client.Value.UpdateSettingsAsync(request, DeadlineHeaders(userId, "UpdateSettings", ct)).ResponseAsync;
+            var resp = await _client.Value.UpdateSettingsAsync(request, UserCallOptions(userId, "ai.settings.update", ct)).ResponseAsync;
             return resp.Success
                 ? new SettingsDto
                 {
@@ -296,9 +307,20 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
                 Content = m.Content,
                 TokenCount = m.TokenCount > 0 ? m.TokenCount : null,
                 PromptTokens = m.PromptTokens > 0 ? m.PromptTokens : null,
+                ToolCalls = MapToolCalls(m.ToolCalls),
+                ToolCallId = string.IsNullOrEmpty(m.ToolCallId) ? null : m.ToolCallId,
+                ToolName = string.IsNullOrEmpty(m.ToolName) ? null : m.ToolName,
                 CreatedAt = DateTime.Parse(m.CreatedAt)
             }).ToList()
         };
+
+    private static IReadOnlyList<LlmToolCall> MapToolCalls(IEnumerable<ToolCallMessage> calls)
+        => calls.Select(call => new LlmToolCall
+        {
+            Id = call.Id,
+            Name = call.Name,
+            ArgumentsJson = string.IsNullOrEmpty(call.ArgumentsJson) ? "{}" : call.ArgumentsJson
+        }).ToList();
 
     private async Task<T?> SafeCall<T>(Func<Task<T?>> call, string operation, T? fallback = default)
     {
@@ -309,23 +331,26 @@ public sealed class AiGrpcApiClient : IAiApiClient, IDisposable
         catch (Exception ex) { _logger.LogError(ex, "AI gRPC {Operation} error", operation); return fallback; }
     }
 
-    private CallOptions DeadlineHeaders(Guid userId, string operation, CancellationToken ct)
+    private CallOptions DeadlineHeaders(CancellationToken ct)
+        => new(deadline: DateTime.UtcNow.Add(_options.Timeout), cancellationToken: ct);
+
+    private CallOptions UserCallOptions(Guid userId, string operation, CancellationToken ct)
         => new(
-            headers: UserHeaders(userId, operation),
             deadline: DateTime.UtcNow.Add(_options.Timeout),
-            cancellationToken: ct);
+            cancellationToken: ct,
+            headers: UserHeaders(userId, operation));
 
-    /// <summary>
-    /// Mints a core-signed user assertion for the acting user. The AI module resolves the caller
-    /// from this header only and never from the payload.
-    /// </summary>
-    private Metadata UserHeaders(Guid userId, string operation) =>
-        new()
+    private CallOptions UserStreamCallOptions(Guid userId, string operation, CancellationToken ct)
+        => new(
+            deadline: DateTime.UtcNow.Add(_options.StreamTimeout),
+            cancellationToken: ct,
+            headers: UserHeaders(userId, operation));
+
+    private Metadata UserHeaders(Guid userId, string operation)
+        => new()
         {
-            { ModuleIdentityMetadata.UserAssertionHeader, _assertions.Mint(userId, AiModuleId, operation) },
+            { ModuleIdentityMetadata.UserAssertionHeader, _assertions.Mint(userId, AiModuleId, operation) }
         };
-
-    private const string AiModuleId = "dotnetcloud.ai";
 
     private GrpcChannel CreateChannel()
     {

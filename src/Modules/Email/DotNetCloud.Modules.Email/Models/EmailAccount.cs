@@ -29,6 +29,12 @@ public sealed class EmailAccount
     /// <summary>Whether the account is enabled for sync.</summary>
     public bool IsEnabled { get; set; } = true;
 
+    /// <summary>
+    /// Whether the module currently watches this account's INBOX over an IMAP IDLE connection.
+    /// Runtime state only: not persisted, filled in for API responses.
+    /// </summary>
+    public bool IsIdleWatched { get; set; }
+
     /// <summary>Soft-delete flag.</summary>
     public bool IsDeleted { get; set; }
 

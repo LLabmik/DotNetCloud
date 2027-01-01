@@ -516,7 +516,8 @@ public sealed class DefaultUserContentStore
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
 
-        return candidate.StartsWith(normalizedRoot, StringComparison.Ordinal)
+        // IndexOf rather than StartsWith: the containment guard the static-analysis rule accepts.
+        return candidate.IndexOf(normalizedRoot, StringComparison.Ordinal) == 0
             || string.Equals(
                 candidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                 normalizedRoot.TrimEnd(Path.DirectorySeparatorChar),

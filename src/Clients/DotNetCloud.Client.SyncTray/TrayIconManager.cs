@@ -118,6 +118,12 @@ public sealed class TrayIconManager : IDisposable
     /// <summary>Removes the tray icon from the application collection, disposing the native icon.</summary>
     private void DetachFromApplication()
     {
+        // Never mutate TrayIcons from a background thread: Avalonia's TrayIcon.ShutdownStarted
+        // enumerates the collection on the UI thread during logoff and a concurrent Remove
+        // throws "Collection was modified".
+        if (!Dispatcher.UIThread.CheckAccess())
+            return;
+
         if (_trayIcon is not null)
             _trayIcons?.Remove(_trayIcon);
 
@@ -212,9 +218,13 @@ public sealed class TrayIconManager : IDisposable
     {
         Dispatcher.UIThread.Post(() =>
         {
+            // A queued update can arrive after Dispose() cleared the icon.
+            if (_trayIcon is null)
+                return;
+
             if (e.PropertyName == nameof(TrayViewModel.OverallState))
             {
-                _trayIcon!.Icon = CreateStatusIcon(_trayVm.OverallState, _trayVm.ChatUnreadCount, _trayVm.ChatHasMentions);
+                _trayIcon.Icon = CreateStatusIcon(_trayVm.OverallState, _trayVm.ChatUnreadCount, _trayVm.ChatHasMentions);
 
                 // Show/hide error details menu item based on error state.
                 if (_errorItem is not null)
@@ -228,11 +238,11 @@ public sealed class TrayIconManager : IDisposable
             }
             else if (e.PropertyName is nameof(TrayViewModel.ChatUnreadCount) or nameof(TrayViewModel.ChatHasMentions))
             {
-                _trayIcon!.Icon = CreateStatusIcon(_trayVm.OverallState, _trayVm.ChatUnreadCount, _trayVm.ChatHasMentions);
+                _trayIcon.Icon = CreateStatusIcon(_trayVm.OverallState, _trayVm.ChatUnreadCount, _trayVm.ChatHasMentions);
             }
             else if (e.PropertyName == nameof(TrayViewModel.Tooltip))
             {
-                _trayIcon!.ToolTipText = _trayVm.Tooltip;
+                _trayIcon.ToolTipText = _trayVm.Tooltip;
                 if (_statusItem is not null)
                     _statusItem.Header = _trayVm.Tooltip;
             }
@@ -506,9 +516,13 @@ public sealed class TrayIconManager : IDisposable
             }
         });
 
+        // Safety net only: normal shutdown runs in App.OnExit -> RunShutdownCleanup and exits
+        // itself. Do not exit too early — StopAllAsync must be able to shut down VFS providers
+        // (Windows Cloud Filter unregister / Linux FUSE unmount) before the process dies.
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(2));
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            _logger.LogWarning("Shutdown cleanup did not complete within 30s; forcing exit.");
             Environment.Exit(0);
         });
     }
@@ -879,8 +893,50 @@ public sealed class TrayIconManager : IDisposable
     public void Dispose()
     {
         _trayVm.PropertyChanged -= OnTrayViewModelChanged;
-        DetachFromApplication();
-        _trayIcon?.Dispose();
-        _trayIcon = null;
+        _trayVm.OpenQuickReplyRequested -= OnOpenQuickReplyRequested;
+
+        DisposeCore(Dispatcher.UIThread.CheckAccess());
+    }
+
+    /// <summary>
+    /// Disposes the tray icon. Only mutates the application's TrayIcons collection when called
+    /// on the UI thread — Avalonia's <c>TrayIcon.ShutdownStarted</c> enumerates that collection
+    /// during logoff, and removing an entry from another thread throws
+    /// <c>InvalidOperationException: Collection was modified</c>.
+    /// </summary>
+    /// <returns><see langword="true"/> when the UI-thread teardown path ran.</returns>
+    internal bool DisposeCore(bool hasUiThreadAccess)
+    {
+        var icon = Interlocked.Exchange(ref _trayIcon, null);
+        var icons = Interlocked.Exchange(ref _trayIcons, null);
+
+        // Off the UI thread we must not touch TrayIcons. Dropping the references is only safe
+        // during process shutdown: Avalonia's ShutdownStarted owns disposal in that case, and
+        // the native icon is torn down with the tray. Never call this off the UI thread while
+        // the app is expected to keep running — the icon would be orphaned in the tray.
+        if (!hasUiThreadAccess)
+            return false;
+
+        try
+        {
+            if (icon is not null)
+            {
+                icons?.Remove(icon);
+                icon.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to dispose tray icon during shutdown.");
+        }
+
+        return true;
+    }
+
+    /// <summary>Test seam: attaches an icon/collection without a live Avalonia application.</summary>
+    internal void AttachTrayIconForTests(TrayIcon icon, TrayIcons icons)
+    {
+        _trayIcon = icon;
+        _trayIcons = icons;
     }
 }

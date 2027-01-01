@@ -380,6 +380,7 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [SYNCTRAY_MULTI_FOLDER_SYNC_PLAN.md](SYNCTRAY_MULTI_FOLDER_SYNC_PLAN.md) | Multiple local sync folders |
 | [SYNCTRAY_FOLDER_MANAGEMENT_PLAN.md](SYNCTRAY_FOLDER_MANAGEMENT_PLAN.md) | Managing subscribed folders |
 | [SYNCTRAY_ADD_FOLDER_CREATE_REMOTE_PLAN.md](SYNCTRAY_ADD_FOLDER_CREATE_REMOTE_PLAN.md) | Creating the remote folder on add |
+| [SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md](SYNCTRAY_SETUP_SYNC_MODE_PICKER_PLAN.md) | First-run sync-mode picker (physical vs virtual), multi-folder virtual sync, logoff teardown fix |
 | [SYNCTRAY_TRANSFER_SIZE_AND_PENDING_COUNTS_PLAN.md](SYNCTRAY_TRANSFER_SIZE_AND_PENDING_COUNTS_PLAN.md) | Transfer size and pending counts |
 | [SYNCTRAY_PERFORMANCE_IMPROVEMENTS.md](SYNCTRAY_PERFORMANCE_IMPROVEMENTS.md) | Performance work |
 | [SYNCTRAY_ICON_ENHANCEMENT_PLAN.md](SYNCTRAY_ICON_ENHANCEMENT_PLAN.md) | Tray icon states |
@@ -405,7 +406,8 @@ evidence; the master roll-up lives in [MASTER_PROJECT_PLAN.md](MASTER_PROJECT_PL
 | [FULL_TEXT_SEARCH_IMPLEMENTATION_PLAN.md](FULL_TEXT_SEARCH_IMPLEMENTATION_PLAN.md) | Full-text search |
 | [SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md](SEARCH_REALTIME_INDEXING_BRIDGE_PLAN.md) | Real-time indexing bridge |
 | [AI_REQUEST_QUEUEING_PLAN.md](AI_REQUEST_QUEUEING_PLAN.md) | AI request queueing |
-| [AI_CONTEXT_AND_ACCESS_PLAN.md](AI_CONTEXT_AND_ACCESS_PLAN.md) | AI context budget/compaction, file access, admin operations, arithmetic tools |
+| [AI_CONTEXT_AND_ACCESS_PLAN.md](AI_CONTEXT_AND_ACCESS_PLAN.md) | AI context budget/compaction, file access, admin operations, arithmetic tools, web search, grounding prompt |
+| [AI_ACCESS_AND_TOOLS_PLAN.md](AI_ACCESS_AND_TOOLS_PLAN.md) | AI access and tools expansion: file write tools, admin CLI access, user-assertion renewal, document/spreadsheet extraction and content search — code complete, live verification pending |
 
 ### Code quality and testing
 

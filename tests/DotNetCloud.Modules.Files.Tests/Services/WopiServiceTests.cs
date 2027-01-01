@@ -301,6 +301,25 @@ public class WopiServiceTests
         Assert.AreEqual("application/octet-stream", result.Value.MimeType);
     }
 
+    [TestMethod]
+    public async Task GetFileAsync_EmptyMimeType_DefaultsToOctetStream()
+    {
+        // Files uploaded through gRPC with an unmapped extension were stored with MimeType = "".
+        // ControllerBase.File parses the content type strictly, so "" made WOPI GetFile return
+        // 500 and Collabora closed the editor with its generic "reverse proxy" banner.
+        using var db = CreateContext();
+        var userId = Guid.CreateVersion7();
+        var node = new FileNode { Name = "Checkbook.ods", NodeType = FileNodeType.File, OwnerId = userId, MimeType = "" };
+        db.FileNodes.Add(node);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var result = await service.GetFileAsync(node.Id, UserCaller(userId));
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual("application/octet-stream", result.Value.MimeType);
+    }
+
     // --- PutFileAsync ---
 
     [TestMethod]

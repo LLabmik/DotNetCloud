@@ -1,90 +1,121 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Reflection;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using DotNetCloud.Core;
-using DotNetCloud.Core.Admin;
+using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Store;
+using DotNetCloud.Core.Modules.Supervisor;
+using DotNetCloud.ModulePackaging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Admin.Operations;
 
 /// <summary>
-/// Default <see cref="IAdminOperationsService"/>. Runs one allowlisted operation against the core's
-/// database, module directory and log directory, and returns capped, credential-scrubbed text.
+/// Shared execution engine for the allowlisted administration operations used by both the CLI
+/// and the core <see cref="IAdminOperations"/> capability.
 /// </summary>
-public sealed class AdminOperationsService : IAdminOperationsService
+public sealed class AdminOperationsService
 {
-    private const string LogDirectoryEnvironmentVariable = "DOTNETCLOUD_LOG_DIR";
-    private const string ModulesDirectoryEnvironmentVariable = "DOTNETCLOUD_MODULES_DIR";
-
-    /// <summary>Milliseconds-since-boot value captured when this type was first used (uptime fallback).</summary>
-    private static readonly long FallbackStartedAtMilliseconds = Environment.TickCount64;
-
-    private readonly IServiceScopeFactory _scopeFactory;
-    private readonly ILogger<AdminOperationsService> _logger;
+    private const int MaxLogLineLength = 2000;
+    private readonly CoreDbContext _dbContext;
     private readonly AdminOperationsOptions _options;
+    private readonly IProcessSupervisor? _supervisor;
+    private readonly IModulePackageInstaller? _installer;
+    private readonly IModuleStoreService? _store;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<AdminOperationsService>? _logger;
 
-    /// <summary>Initializes a new instance of the <see cref="AdminOperationsService"/> class.</summary>
-    /// <param name="scopeFactory">Factory used to create a scope for the core database and services.</param>
-    /// <param name="logger">Logger.</param>
-    /// <param name="options">Optional configuration.</param>
+    /// <summary>Initializes a new <see cref="AdminOperationsService"/>.</summary>
+    /// <param name="dbContext">Core database context.</param>
+    /// <param name="options">Runtime paths and display values.</param>
+    /// <param name="supervisor">Optional process supervisor for in-process lifecycle control.</param>
+    /// <param name="installer">Optional module package installer for rollback.</param>
+    /// <param name="store">Optional module store used to report withdrawn versions.</param>
+    /// <param name="timeProvider">Optional clock.</param>
+    /// <param name="logger">Optional logger.</param>
     public AdminOperationsService(
-        IServiceScopeFactory scopeFactory,
-        ILogger<AdminOperationsService> logger,
-        AdminOperationsOptions? options = null)
+        CoreDbContext dbContext,
+        AdminOperationsOptions options,
+        IProcessSupervisor? supervisor = null,
+        IModulePackageInstaller? installer = null,
+        IModuleStoreService? store = null,
+        TimeProvider? timeProvider = null,
+        ILogger<AdminOperationsService>? logger = null)
     {
-        _scopeFactory = scopeFactory;
+        ArgumentNullException.ThrowIfNull(dbContext);
+        ArgumentNullException.ThrowIfNull(options);
+
+        _dbContext = dbContext;
+        _options = options;
+        _supervisor = supervisor;
+        _installer = installer;
+        _store = store;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
-        _options = options ?? new AdminOperationsOptions();
     }
 
-    /// <inheritdoc />
+    /// <summary>Gets the options this service was created with.</summary>
+    public AdminOperationsOptions Options => _options;
+
+    /// <summary>Executes one validated administration operation.</summary>
+    /// <param name="request">The operation request.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The sanitized and capped outcome.</returns>
     public async Task<AdminOperationResult> ExecuteAsync(
-        AdminOperationInvocation invocation,
+        AdminOperationRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(invocation);
+        var operation = request?.Operation ?? string.Empty;
 
-        var validationError = AdminOperationCatalog.Validate(invocation, out var definition);
-        if (validationError is not null)
+        if (!AdminOperationsCatalog.TryValidate(request, out var validationError))
         {
-            return validationError;
+            return AdminOperationResult.Denied(
+                operation,
+                AdminOperationStatus.Refused,
+                validationError);
         }
 
-        var moduleId = invocation.ModuleId?.Trim() ?? string.Empty;
+        var stopwatch = Stopwatch.GetTimestamp();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(AdminOperationLimits.Timeout);
 
         try
         {
-            var result = definition.Name switch
+            var result = await DispatchAsync(request!, timeout.Token).ConfigureAwait(false);
+            var duration = Stopwatch.GetElapsedTime(stopwatch);
+
+            if (result.Succeeded)
             {
-                AdminOperationCatalog.ModuleList => await ListModulesAsync(cancellationToken),
-                AdminOperationCatalog.ModuleInfo => await ShowModuleInfoAsync(moduleId, cancellationToken),
-                AdminOperationCatalog.ModuleVerify => VerifyModuleAsync(moduleId),
-                AdminOperationCatalog.ModuleStart => await SetLifecycleStatusAsync(
-                    moduleId, ModuleInstallStatus.Enabled, cancellationToken),
-                AdminOperationCatalog.ModuleStop => await StopModuleAsync(moduleId, cancellationToken),
-                AdminOperationCatalog.ModuleRestart => await SetLifecycleStatusAsync(
-                    moduleId, ModuleInstallStatus.RestartPending, cancellationToken),
-                AdminOperationCatalog.ModuleRollback => await RollbackModuleAsync(moduleId, cancellationToken),
-                AdminOperationCatalog.LogsTail => TailLogs(invocation.Lines),
-                AdminOperationCatalog.Version => AdminOperationResult.Ok(ResolveVersion()),
-                AdminOperationCatalog.ServiceStatus => await ServiceStatusAsync(cancellationToken),
-                _ => AdminOperationResult.Error(
-                    AdminOperationResult.UnknownOperation,
-                    $"Operation '{definition.Name}' is not implemented."),
-            };
+                return result with
+                {
+                    Output = AdminOperationOutputGuard.SanitizeAndLimit(result.Output, operation),
+                    ErrorMessage = null,
+                    Duration = duration
+                };
+            }
 
             return result with
             {
-                Output = AdminOperationOutput.CapAndScrub(result.Output, _options.MaxOutputChars),
-                ErrorMessage = AdminOperationOutput.Scrub(result.ErrorMessage),
+                Output = null,
+                ErrorMessage = AdminOperationOutputGuard.SanitizeAndLimit(result.ErrorMessage, operation),
+                Duration = duration
             };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return AdminOperationResult.Failure(
+                operation,
+                AdminOperationStatus.Failed,
+                $"The operation did not complete within {AdminOperationLimits.Timeout.TotalSeconds:0} seconds.",
+                Stopwatch.GetElapsedTime(stopwatch));
         }
         catch (OperationCanceledException)
         {
@@ -92,133 +123,787 @@ public sealed class AdminOperationsService : IAdminOperationsService
         }
         catch (Exception ex)
         {
-            _logger.LogError(
-                ex,
-                "Admin operation {Operation} failed for module {ModuleId}",
-                LogSanitizer.Sanitize(definition.Name),
-                LogSanitizer.Sanitize(moduleId));
+            _logger?.LogWarning(
+                "Administration operation {Operation} failed with {ExceptionType}",
+                LogSanitizer.Sanitize(AdminOperationsOutputName(operation)),
+                ex.GetType().Name);
 
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                $"The operation failed: {AdminOperationOutput.Scrub(ex.Message)}");
+            return AdminOperationResult.Failure(
+                operation,
+                AdminOperationStatus.Failed,
+                "The administration operation failed.",
+                Stopwatch.GetElapsedTime(stopwatch));
         }
     }
 
-    private async Task<AdminOperationResult> ListModulesAsync(CancellationToken cancellationToken)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+    private async Task<AdminOperationResult> DispatchAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken) =>
+        request.Operation switch
+        {
+            AdminOperationNames.ModuleList => await ListModulesAsync(request, cancellationToken),
+            AdminOperationNames.ModuleInfo => await GetModuleInfoAsync(request, cancellationToken),
+            AdminOperationNames.ModuleVerify => await VerifyModuleAsync(request, cancellationToken),
+            AdminOperationNames.ModuleStart => await ChangeModuleStatusAsync(
+                request, ModuleInstallStatus.Enabled, "started", cancellationToken),
+            AdminOperationNames.ModuleStop => await ChangeModuleStatusAsync(
+                request, ModuleInstallStatus.Disabled, "stopped", cancellationToken),
+            AdminOperationNames.ModuleRestart => await RestartModuleAsync(request, cancellationToken),
+            AdminOperationNames.ModuleRollback => await RollbackModuleAsync(request, cancellationToken),
+            AdminOperationNames.LogsTail => await TailLogsAsync(request, cancellationToken),
+            AdminOperationNames.Version => GetVersion(request),
+            AdminOperationNames.ServiceStatus => await GetServiceStatusAsync(request, cancellationToken),
+            AdminOperationNames.Status => await GetOverallStatusAsync(request, cancellationToken),
+            AdminOperationNames.ComponentStatus => await GetComponentStatusAsync(request, cancellationToken),
+            AdminOperationNames.ComponentRestart => RestartComponent(request),
+            _ => AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                "That administration operation is not allowed.")
+        };
 
-        var modules = await db.InstalledModules
+    private async Task<AdminOperationResult> ListModulesAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var modules = await _dbContext.InstalledModules
             .AsNoTracking()
-            .OrderBy(module => module.ModuleId)
-            .Select(module => new
-            {
-                module.ModuleId,
-                module.Version,
-                module.Status,
-                module.IsRequired,
-                module.TrustTier,
-                module.SandboxStatus,
-            })
+            .Include(m => m.CapabilityGrants)
+            .OrderBy(m => m.ModuleId)
             .ToListAsync(cancellationToken);
 
         if (modules.Count == 0)
         {
-            return AdminOperationResult.Ok("No modules are installed.");
+            return AdminOperationResult.Success(request.Operation, "No modules installed.");
         }
 
-        var lines = modules.Select(module => string.Create(
-            CultureInfo.InvariantCulture,
-            $"{module.ModuleId} {module.Version} status={module.Status} required={module.IsRequired} "
-            + $"trust={module.TrustTier} sandbox={module.SandboxStatus}"));
+        var output = new StringBuilder();
+        output.AppendLine("Module ID | Version | Status | Trust | Sandbox | Capabilities | Installed");
+        output.AppendLine("----------|---------|--------|-------|---------|--------------|----------");
 
-        return AdminOperationResult.Ok(string.Join('\n', lines));
+        foreach (var module in modules)
+        {
+            var granted = module.CapabilityGrants?.Count(grant =>
+                string.Equals(grant.Status, ModuleCapabilityGrantStatus.Granted, StringComparison.OrdinalIgnoreCase)) ?? 0;
+            output.Append(module.ModuleId).Append(" | ")
+                .Append(module.Version).Append(" | ")
+                .Append(module.Status).Append(" | ")
+                .Append(module.TrustTier).Append(" | ")
+                .Append(module.SandboxStatus).Append(" | ")
+                .Append(granted).Append(" | ")
+                .AppendLine(module.InstalledAt.ToString("yyyy-MM-dd"));
+        }
+
+        output.Append("Total: ").Append(modules.Count).Append(" module(s)");
+
+        if (_store is not null)
+        {
+            var warnings = await GetWithdrawalWarningsAsync(modules, cancellationToken);
+            foreach (var warning in warnings)
+            {
+                output.AppendLine().Append("Warning: ").Append(warning);
+            }
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString());
     }
 
-    private async Task<AdminOperationResult> ShowModuleInfoAsync(
-        string moduleId,
+    private async Task<IReadOnlyList<string>> GetWithdrawalWarningsAsync(
+        IReadOnlyList<InstalledModule> modules,
         CancellationToken cancellationToken)
     {
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        var module = await db.InstalledModules
-            .AsNoTracking()
-            .Include(m => m.CapabilityGrants)
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId, cancellationToken);
-
-        if (module is null)
+        var storeInstalls = modules.Where(module => module.TrustTier == ModuleTrustTier.Store).ToList();
+        if (storeInstalls.Count == 0 || _store is null)
         {
-            return ModuleNotFound(moduleId);
+            return [];
         }
 
-        var grants = module.CapabilityGrants
-            .Select(grant => grant.CapabilityName)
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
-
-        var lines = new[]
+        IReadOnlyList<ModuleStorePackage> catalogue;
+        try
         {
-            $"module: {module.ModuleId}",
-            $"version: {module.Version}",
-            $"status: {module.Status}",
-            $"required: {module.IsRequired}",
-            $"trust tier: {module.TrustTier}",
-            $"data store: {module.DataStoreMode}",
-            $"sandbox: {module.SandboxStatus}",
-            $"publisher: {module.PublisherId ?? "(none)"}",
-            $"signed by: {module.SignedByKeyId ?? "(unverified / bundled)"}",
-            $"installed: {module.InstalledAt.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture)}",
-            $"updated: {module.UpdatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture)}",
-            $"grants: {(grants.Length == 0 ? "(none)" : string.Join(", ", grants))}",
-        };
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            catalogue = await _store.ListPackagesAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is ModulePackageException or IOException
+                                       or UnauthorizedAccessException or HttpRequestException
+                                       or OperationCanceledException)
+        {
+            return [];
+        }
 
-        return AdminOperationResult.Ok(string.Join('\n', lines));
+        var warnings = new List<string>();
+        foreach (var module in storeInstalls)
+        {
+            var listed = catalogue
+                .Where(package => string.Equals(package.ModuleId, module.ModuleId, StringComparison.Ordinal))
+                .ToList();
+            var available = listed
+                .Where(package => !package.Yanked)
+                .OrderByDescending(package => package.Version, ModuleStoreVersionComparer.Instance)
+                .FirstOrDefault();
+            var entry = listed.FirstOrDefault(package =>
+                string.Equals(package.Version, module.Version, StringComparison.Ordinal));
+            var upgrade = available is null ? string.Empty : $" Upgrade to {available.Version} is available.";
+
+            if (entry is null)
+            {
+                warnings.Add($"{module.ModuleId} {module.Version}: no longer published by the store.{upgrade}");
+            }
+            else if (entry.Yanked)
+            {
+                warnings.Add(
+                    $"{module.ModuleId} {module.Version}: withdrawn ({entry.YankSeverity ?? "deprecation"}) — " +
+                    $"{entry.YankReason ?? "no reason recorded"}.{upgrade}");
+            }
+        }
+
+        return warnings;
     }
 
-    private AdminOperationResult VerifyModuleAsync(string moduleId)
+    private async Task<AdminOperationResult> GetModuleInfoAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
     {
-        InstalledModule? module;
-        using (var scope = _scopeFactory.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-            module = db.InstalledModules.AsNoTracking().FirstOrDefault(m => m.ModuleId == moduleId);
-        }
+        var module = await _dbContext.InstalledModules
+            .AsNoTracking()
+            .Include(m => m.CapabilityGrants)
+            .FirstOrDefaultAsync(m => m.ModuleId == request.ModuleId, cancellationToken);
 
         if (module is null)
         {
-            return ModuleNotFound(moduleId);
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.NotFound,
+                $"Module '{request.ModuleId}' is not installed.");
         }
 
-        var modulesRoot = Path.GetFullPath(
-            _options.ModulesDirectory
-            ?? Environment.GetEnvironmentVariable(ModulesDirectoryEnvironmentVariable)
-            ?? Path.Combine(AppContext.BaseDirectory, "modules"));
-        var manifestPath = Path.GetFullPath(Path.Combine(modulesRoot, moduleId, "manifest.json"));
+        var moduleDirectory = ResolveModuleDirectory(request.ModuleId!);
+        var manifest = TryReadManifest(Path.Combine(moduleDirectory, "manifest.json"));
+        var receipt = TryReadReceipt(Path.Combine(moduleDirectory, "install-receipt.json"));
 
-        // Non-weak containment guard: the relative path must stay inside the modules root.
-        var relative = Path.GetRelativePath(modulesRoot, manifestPath);
-        var firstSegment = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar])[0];
-        if (string.Equals(relative, ".", StringComparison.Ordinal)
-            || Path.IsPathRooted(relative)
+        var output = new StringBuilder();
+        output.AppendLine($"Module {module.ModuleId}");
+        output.Append("Version: ").AppendLine(module.Version);
+        output.Append("Status: ").AppendLine(module.Status);
+        output.Append("Trust tier: ").AppendLine(module.TrustTier.ToString());
+        output.Append("Data store: ").AppendLine(module.DataStoreMode.ToString());
+        output.Append("Sandbox: ").AppendLine(module.SandboxStatus.ToString());
+        output.Append("Publisher: ").AppendLine(module.PublisherId ?? "(none)");
+        output.Append("Signed by: ").AppendLine(module.SignedByKeyId ?? "(unverified / bundled)");
+        output.Append("Installed: ").AppendLine(module.InstalledAt.ToString("yyyy-MM-dd HH:mm 'UTC'"));
+        output.Append("Directory: ").AppendLine(moduleDirectory);
+        output.Append("Capability grants: ").AppendLine(
+            module.CapabilityGrants.Count == 0
+                ? "(none)"
+                : string.Join(", ", module.CapabilityGrants.Select(grant => grant.CapabilityName)));
+
+        if (manifest is not null)
+        {
+            output.Append("Manifest: v").AppendLine(manifest.ManifestVersion.ToString());
+            output.Append("Manifest capabilities: ").AppendLine(
+                manifest.Capabilities.Count == 0 ? "(none)" : string.Join(", ", manifest.Capabilities));
+        }
+
+        if (receipt is not null)
+        {
+            output.Append("Package: ").AppendLine(receipt.PackageFile ?? "(unknown)");
+            output.Append("Package hash: ").AppendLine(receipt.Sha256 ?? "(none)");
+            output.Append("Install receipt: ").AppendLine(receipt.Unverified ? "UNVERIFIED" : "verified");
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> VerifyModuleAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var module = await _dbContext.InstalledModules
+            .AsNoTracking()
+            .FirstOrDefaultAsync(m => m.ModuleId == request.ModuleId, cancellationToken);
+
+        if (module is null)
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.NotFound,
+                $"Module '{request.ModuleId}' is not installed.");
+        }
+
+        var moduleDirectory = ResolveModuleDirectory(request.ModuleId!);
+        if (!Directory.Exists(moduleDirectory))
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.Failed,
+                $"Module '{request.ModuleId}' has no installed directory.");
+        }
+
+        var manifestPath = Path.Combine(moduleDirectory, "manifest.json");
+        var manifest = TryReadManifest(manifestPath);
+        if (manifest is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(manifest.Id)
+                && !string.Equals(manifest.Id, module.ModuleId, StringComparison.Ordinal))
+            {
+                return AdminOperationResult.Failure(
+                    request.Operation,
+                    AdminOperationStatus.Failed,
+                    "The module manifest id does not match the installed record.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(manifest.Version)
+                && !string.Equals(manifest.Version, module.Version, StringComparison.Ordinal))
+            {
+                return AdminOperationResult.Failure(
+                    request.Operation,
+                    AdminOperationStatus.Failed,
+                    "The module manifest version does not match the installed record.");
+            }
+        }
+
+        var receiptPath = Path.Combine(moduleDirectory, "install-receipt.json");
+        var receipt = TryReadReceipt(receiptPath);
+        if (receipt is null)
+        {
+            return AdminOperationResult.Success(
+                request.Operation,
+                $"Module {module.ModuleId} {module.Version}: directory present; no install receipt (bundled or local module).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(receipt.ModuleId)
+            && !string.Equals(receipt.ModuleId, module.ModuleId, StringComparison.Ordinal))
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.Failed,
+                "The install receipt module id does not match the installed record.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(receipt.Version)
+            && !string.Equals(receipt.Version, module.Version, StringComparison.Ordinal))
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.Failed,
+                "The install receipt version does not match the installed record.");
+        }
+
+        var entryPointVerified = "not recorded";
+        if (!string.IsNullOrWhiteSpace(receipt.EntryPoint)
+            && !string.IsNullOrWhiteSpace(receipt.EntryPointSha256))
+        {
+            var entryPointPath = ResolveContainedPath(moduleDirectory, receipt.EntryPoint);
+            if (!File.Exists(entryPointPath))
+            {
+                return AdminOperationResult.Failure(
+                    request.Operation,
+                    AdminOperationStatus.Failed,
+                    "The installed module entry point is missing.");
+            }
+
+            await using var stream = File.OpenRead(entryPointPath);
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+            if (!string.Equals(hash, receipt.EntryPointSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return AdminOperationResult.Failure(
+                    request.Operation,
+                    AdminOperationStatus.Failed,
+                    "The installed module assembly does not match its install receipt.");
+            }
+
+            entryPointVerified = "verified";
+        }
+
+        var signature = string.IsNullOrWhiteSpace(receipt.KeyId)
+            ? "unsigned"
+            : $"key {receipt.KeyId}";
+        var warning = receipt.Unverified ? " UNVERIFIED INSTALL." : string.Empty;
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Module {module.ModuleId} {module.Version}: receipt matches installed record; " +
+            $"signature {signature}; entry point {entryPointVerified}.{warning}");
+    }
+
+    private async Task<AdminOperationResult> ChangeModuleStatusAsync(
+        AdminOperationRequest request,
+        string newStatus,
+        string verb,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ModuleId);
+
+        var module = await _dbContext.InstalledModules
+            .AsTracking()
+            .FirstOrDefaultAsync(m => m.ModuleId == request.ModuleId, cancellationToken);
+
+        if (module is null)
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.NotFound,
+                $"Module '{request.ModuleId}' is not installed.");
+        }
+
+        if (newStatus == ModuleInstallStatus.Disabled
+            && (module.IsRequired || RequiredModules.IsRequired(module.ModuleId)))
+        {
+            return AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                $"Module '{request.ModuleId}' is architecturally required and cannot be stopped or disabled.");
+        }
+
+        if (_supervisor is not null)
+        {
+            if (newStatus == ModuleInstallStatus.Enabled)
+            {
+                await _supervisor.StartModuleAsync(module.ModuleId, cancellationToken);
+            }
+            else
+            {
+                await _supervisor.StopModuleAsync(module.ModuleId, cancellationToken);
+            }
+        }
+
+        module.Status = newStatus;
+        module.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Module '{request.ModuleId}' {verb}.");
+    }
+
+    private async Task<AdminOperationResult> RestartModuleAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var module = await _dbContext.InstalledModules
+            .AsTracking()
+            .FirstOrDefaultAsync(m => m.ModuleId == request.ModuleId, cancellationToken);
+
+        if (module is null)
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.NotFound,
+                $"Module '{request.ModuleId}' is not installed.");
+        }
+
+        if (_supervisor is not null)
+        {
+            await _supervisor.RestartModuleAsync(module.ModuleId, cancellationToken);
+            module.Status = ModuleInstallStatus.Enabled;
+            module.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        else
+        {
+            module.Status = ModuleInstallStatus.RestartPending;
+            module.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Restart of module '{request.ModuleId}' requested.");
+    }
+
+    private async Task<AdminOperationResult> RollbackModuleAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_installer is null)
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.Failed,
+                "Module rollback is not available in this host.");
+        }
+
+        var result = await _installer.RollbackAsync(request.ModuleId!, cancellationToken);
+        if (!result.Success)
+        {
+            return AdminOperationResult.Failure(
+                request.Operation,
+                AdminOperationStatus.Failed,
+                result.Error ?? "The rollback failed.");
+        }
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Rolled {request.ModuleId} back to {result.Version} (was {result.PreviousVersion}).");
+    }
+
+    private async Task<AdminOperationResult> TailLogsAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var logDirectory = _options.LogDirectory;
+        if (string.IsNullOrWhiteSpace(logDirectory) || !Directory.Exists(logDirectory))
+        {
+            return AdminOperationResult.Success(request.Operation, "No log directory was found.");
+        }
+
+        var logRoot = Path.GetFullPath(logDirectory);
+        var logFiles = Directory.GetFiles(logRoot, "*.log")
+            .Concat(Directory.GetFiles(logRoot, "*.txt"))
+            .Where(path => string.Equals(Path.GetExtension(path), ".log", StringComparison.OrdinalIgnoreCase)
+                           || string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
+            .Select(path => new FileInfo(path))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .ToArray();
+
+        if (logFiles.Length == 0)
+        {
+            return AdminOperationResult.Success(request.Operation, "No log files were found.");
+        }
+
+        var selected = logFiles[0];
+        var fullPath = ResolveContainedPath(logRoot, selected.Name);
+        var lineCount = Math.Min(
+            request.Lines ?? 50,
+            AdminOperationLimits.MaxLogLines);
+
+        // Stream the file once and keep only the last N matching lines in a bounded ring, so a
+        // large log cannot be buffered in memory just to be truncated afterwards.
+        var tail = new Queue<string>(lineCount);
+        await foreach (var line in File.ReadLinesAsync(fullPath, cancellationToken))
+        {
+            if (!MatchesLevel(line, request.Level))
+            {
+                continue;
+            }
+
+            var bounded = line.Length > MaxLogLineLength
+                ? line[..MaxLogLineLength] + "…"
+                : line;
+            if (tail.Count == lineCount)
+            {
+                tail.Dequeue();
+            }
+
+            tail.Enqueue(bounded);
+        }
+
+        var content = string.Join('\n', tail);
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            content.Length == 0
+                ? $"No matching lines in {selected.Name}."
+                : $"Reading: {selected.Name}\n{content}");
+    }
+
+    private AdminOperationResult GetVersion(AdminOperationRequest request)
+    {
+        var version = string.IsNullOrWhiteSpace(_options.Version) ? "unknown" : _options.Version;
+
+        var output = new StringBuilder();
+        output.Append("DotNetCloud version: ").AppendLine(version);
+        output.Append("Runtime: ").AppendLine(AdminOperationsOptions.RuntimeDescription);
+        output.Append("OS: ").AppendLine(AdminOperationsOptions.OsDescription);
+        output.Append("Architecture: ").AppendLine(AdminOperationsOptions.Architecture);
+        if (!string.IsNullOrWhiteSpace(_options.DatabaseProvider))
+        {
+            output.Append("Database: ").AppendLine(_options.DatabaseProvider);
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> GetServiceStatusAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var output = new StringBuilder();
+        output.Append("Server: ");
+
+        var httpListening = await IsPortListeningAsync(_options.HttpPort, cancellationToken);
+        var httpsListening = _options.HttpsEnabled
+            && await IsPortListeningAsync(_options.HttpsPort, cancellationToken);
+        var health = await CheckHealthAsync(_options.HttpPort, cancellationToken);
+
+        if (_options.HostedInCoreProcess)
+        {
+            using var current = Process.GetCurrentProcess();
+            output.AppendLine("Running");
+            output.Append("PID: ").AppendLine(current.Id.ToString());
+            output.Append("Memory: ").Append(current.WorkingSet64 / 1024 / 1024).AppendLine(" MB");
+            output.Append("Uptime: ")
+                .AppendLine((DateTime.Now - current.StartTime).ToString(@"d\.hh\:mm\:ss"));
+        }
+        else
+        {
+            var pidFile = _options.ResolvePidFilePath();
+            if (!File.Exists(pidFile) || !int.TryParse(File.ReadAllText(pidFile).Trim(), out var pid))
+            {
+                output.AppendLine("Stopped");
+            }
+            else
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    if (process.HasExited)
+                    {
+                        output.AppendLine("Stopped");
+                    }
+                    else
+                    {
+                        output.AppendLine("Running");
+                        output.Append("PID: ").AppendLine(pid.ToString());
+                        output.Append("Memory: ").Append(process.WorkingSet64 / 1024 / 1024).AppendLine(" MB");
+                        output.Append("Uptime: ").AppendLine(
+                            (DateTime.Now - process.StartTime).ToString(@"d\.hh\:mm\:ss"));
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
+                                               or System.ComponentModel.Win32Exception)
+                {
+                    output.AppendLine("Stopped");
+                }
+            }
+        }
+
+        output.Append("HTTP port: ").Append(_options.HttpPort)
+            .Append(" (").Append(httpListening ? "listening" : "not listening").AppendLine(")");
+        output.Append("HTTP health: ").AppendLine(
+            health == HealthProbeResult.Healthy
+                ? "Healthy"
+                : health == HealthProbeResult.Unhealthy ? "Unhealthy" : "Unreachable");
+
+        if (_options.HttpsEnabled)
+        {
+            output.Append("HTTPS port: ").Append(_options.HttpsPort)
+                .Append(" (").Append(httpsListening ? "listening" : "not listening").AppendLine(")");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.DatabaseProvider))
+        {
+            output.Append("Database: ").AppendLine(_options.DatabaseProvider);
+        }
+
+        if (_options.EnabledModules.Count > 0)
+        {
+            output.Append("Modules: ").AppendLine(string.Join(", ", _options.EnabledModules));
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> GetOverallStatusAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var service = await GetServiceStatusAsync(request, cancellationToken);
+        var modules = await ListModulesAsync(request, cancellationToken);
+
+        var output = new StringBuilder();
+        output.AppendLine("[service]");
+        output.AppendLine(service.Output ?? "(no service status)");
+        output.AppendLine();
+        output.AppendLine("[modules]");
+        output.AppendLine(modules.Output ?? "(no module list)");
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private async Task<AdminOperationResult> GetComponentStatusAsync(
+        AdminOperationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var component = AdminOperationCatalog.NormalizeComponent(request.Component);
+        if (!AdminOperationCatalog.IsComponentAllowed(component))
+        {
+            return AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                $"Unknown component '{component}'. Known components: {string.Join(", ", AdminOperationCatalog.AllowedComponents)}.");
+        }
+
+        var output = new StringBuilder();
+        switch (component)
+        {
+            case "database":
+            {
+                var canConnect = false;
+                try
+                {
+                    canConnect = await _dbContext.Database.CanConnectAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    canConnect = false;
+                }
+
+                output.Append("Database: ").AppendLine(canConnect ? "Healthy" : "Unhealthy");
+                if (!string.IsNullOrWhiteSpace(_options.DatabaseProvider))
+                {
+                    output.Append("Provider: ").AppendLine(_options.DatabaseProvider);
+                }
+
+                if (canConnect)
+                {
+                    try
+                    {
+                        var pending = (await _dbContext.Database.GetPendingMigrationsAsync(cancellationToken))
+                            .ToList();
+                        output.Append("Pending migrations: ").AppendLine(pending.Count.ToString());
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        output.AppendLine("Pending migrations: unknown");
+                    }
+                }
+
+                break;
+            }
+
+            case "modules":
+            {
+                var modules = await _dbContext.InstalledModules
+                    .AsNoTracking()
+                    .OrderBy(module => module.ModuleId)
+                    .ToListAsync(cancellationToken);
+
+                output.Append("Installed: ").AppendLine(modules.Count.ToString());
+                output.Append("Enabled: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Enabled).ToString());
+                output.Append("Disabled: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Disabled).ToString());
+                output.Append("Failed: ").AppendLine(
+                    modules.Count(module => module.Status == ModuleInstallStatus.Failed).ToString());
+                break;
+            }
+
+            case "server":
+            {
+                var service = await GetServiceStatusAsync(request, cancellationToken);
+                output.AppendLine(service.Output ?? "Server: unknown");
+                break;
+            }
+
+            default:
+            {
+                // signalr / grpc live inside the server process.
+                output.Append(component)
+                    .AppendLine(" is part of the server process; use service.status for listener state.");
+                break;
+            }
+        }
+
+        return AdminOperationResult.Success(request.Operation, output.ToString().TrimEnd());
+    }
+
+    private AdminOperationResult RestartComponent(AdminOperationRequest request)
+    {
+        var component = AdminOperationCatalog.NormalizeComponent(request.Component);
+        if (!AdminOperationCatalog.IsComponentAllowed(component))
+        {
+            return AdminOperationResult.Denied(
+                request.Operation,
+                AdminOperationStatus.Refused,
+                $"Unknown component '{component}'. Known components: {string.Join(", ", AdminOperationCatalog.AllowedComponents)}.");
+        }
+
+        return AdminOperationResult.Success(
+            request.Operation,
+            $"Component '{component}' is part of the server process. Restart the server " +
+            "(admin UI or the dotnetcloud restart command) to restart it.");
+    }
+
+    /// <summary>
+    /// Writes a module's persisted lifecycle status with tracking, matching the CLI's reconcile
+    /// semantics.
+    /// </summary>
+    /// <param name="db">The context to write through.</param>
+    /// <param name="moduleId">The module whose status changes.</param>
+    /// <param name="status">The status to persist.</param>
+    /// <returns><see langword="true"/> when a row was found and written.</returns>
+    public static async Task<bool> TrySetLifecycleStatusAsync(
+        CoreDbContext db,
+        string moduleId,
+        string status)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+
+        var module = await db.InstalledModules
+            .AsTracking()
+            .FirstOrDefaultAsync(m => m.ModuleId == moduleId);
+
+        if (module is null)
+        {
+            return false;
+        }
+
+        module.Status = status;
+        module.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return true;
+    }
+
+    private string ResolveModuleDirectory(string moduleId)
+    {
+        if (!AdminOperationsCatalog.IsValidModuleId(moduleId))
+        {
+            throw new InvalidOperationException("Invalid module id.");
+        }
+
+        var modulesRoot = Path.GetFullPath(_options.ModulesDirectory);
+        return ResolveContainedPath(modulesRoot, moduleId);
+    }
+
+    private static string ResolveContainedPath(string rootDirectory, string relativeName)
+    {
+        var root = Path.GetFullPath(rootDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var rootWithSeparator = root + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(root, relativeName));
+
+        if (full.Length <= rootWithSeparator.Length
+            || full.IndexOf(rootWithSeparator, StringComparison.Ordinal) != 0)
+        {
+            throw new InvalidOperationException("The requested path escapes its directory.");
+        }
+
+        var relative = Path.GetRelativePath(root, full);
+        var firstSegment = relative.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+
+        if (Path.IsPathRooted(relative)
+            || string.Equals(relative, ".", StringComparison.Ordinal)
             || string.Equals(firstSegment, "..", StringComparison.Ordinal))
         {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Refused,
-                "The module manifest path escapes the modules directory.");
+            throw new InvalidOperationException("The requested path escapes its directory.");
         }
 
+        return full;
+    }
+
+    private static ModuleManifestSnapshot? TryReadManifest(string manifestPath)
+    {
         if (!File.Exists(manifestPath))
         {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                $"Manifest not found for module '{moduleId}'.");
+            return null;
         }
-
-        string? manifestId = null;
-        string? manifestVersion = null;
-        var capabilityCount = 0;
 
         try
         {
@@ -229,250 +914,196 @@ public sealed class AdminOperationsService : IAdminOperationsService
                 AllowTrailingCommas = true,
             });
 
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return AdminOperationResult.Error(
-                    AdminOperationResult.Failed,
-                    $"Manifest for module '{moduleId}' is not a JSON object.");
-            }
-
             var root = document.RootElement;
-            manifestId = ReadString(root, "id");
-            manifestVersion = ReadString(root, "version");
+            var manifestVersion = root.TryGetProperty("manifestVersion", out var versionElement)
+                                   && versionElement.TryGetInt32(out var parsedVersion)
+                ? parsedVersion
+                : 1;
 
+            var id = GetString(root, "id");
+            var version = GetString(root, "version");
+            var capabilities = new List<string>();
             foreach (var property in new[] { "capabilities", "requiredCapabilities" })
             {
-                if (root.TryGetProperty(property, out var array) && array.ValueKind == JsonValueKind.Array)
+                if (!root.TryGetProperty(property, out var array) || array.ValueKind != JsonValueKind.Array)
                 {
-                    capabilityCount += array.EnumerateArray().Count(item => item.ValueKind == JsonValueKind.String);
+                    continue;
+                }
+
+                capabilities.AddRange(array.EnumerateArray()
+                    .Where(item => item.ValueKind == JsonValueKind.String)
+                    .Select(item => item.GetString() ?? string.Empty)
+                    .Where(value => value.Length > 0));
+                if (capabilities.Count > 0)
+                {
+                    break;
                 }
             }
+
+            return new ModuleManifestSnapshot(manifestVersion, id, version, capabilities);
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                $"Manifest for module '{moduleId}' could not be read: {ex.Message}");
+            return null;
         }
-
-        var findings = new List<string>();
-        if (manifestId is not null && !string.Equals(manifestId, module.ModuleId, StringComparison.Ordinal))
-        {
-            findings.Add($"manifest id '{manifestId}' does not match record '{module.ModuleId}'");
-        }
-
-        if (manifestVersion is not null && !string.Equals(manifestVersion, module.Version, StringComparison.Ordinal))
-        {
-            findings.Add($"manifest version '{manifestVersion}' does not match record '{module.Version}'");
-        }
-
-        var outputLines = new[]
-        {
-            $"module: {module.ModuleId}",
-            $"manifest: present",
-            $"manifest id: {manifestId ?? "(missing)"}",
-            $"manifest version: {manifestVersion ?? "(missing)"}",
-            $"record version: {module.Version}",
-            $"status: {module.Status}",
-            $"declared capabilities: {capabilityCount}",
-            $"result: {(findings.Count == 0 ? "verified" : string.Join("; ", findings))}",
-        };
-
-        var output = string.Join('\n', outputLines);
-        return findings.Count == 0
-            ? AdminOperationResult.Ok(output)
-            : AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                $"Manifest verification failed for module '{moduleId}': {string.Join("; ", findings)}");
     }
 
-    private static string? ReadString(JsonElement root, string property)
-        => root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
-
-    private async Task<AdminOperationResult> SetLifecycleStatusAsync(
-        string moduleId,
-        string status,
-        CancellationToken cancellationToken)
+    private static InstallReceiptSnapshot? TryReadReceipt(string receiptPath)
     {
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        // CoreDbContext sets QueryTrackingBehavior.NoTracking globally: the row must be loaded with
-        // AsTracking() or the mutation is silently discarded.
-        var module = await db.InstalledModules
-            .AsTracking()
-            .FirstOrDefaultAsync(m => m.ModuleId == moduleId, cancellationToken);
-
-        if (module is null)
+        if (!File.Exists(receiptPath))
         {
-            return ModuleNotFound(moduleId);
+            return null;
         }
 
-        module.Status = status;
-        module.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            using var stream = File.OpenRead(receiptPath);
+            using var document = JsonDocument.Parse(stream);
+            var root = document.RootElement;
 
-        return AdminOperationResult.Ok(
-            "module: " + module.ModuleId + "\n"
-            + "requested status: " + status + "\n"
-            + "A running server applies this on the next reconcile pass; no restart is required.");
+            return new InstallReceiptSnapshot(
+                GetString(root, "moduleId"),
+                GetString(root, "version"),
+                GetString(root, "packageFile"),
+                GetString(root, "sha256"),
+                GetString(root, "keyId"),
+                GetString(root, "entryPoint"),
+                GetString(root, "entryPointSha256"),
+                GetBool(root, "unverified"));
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
-    private async Task<AdminOperationResult> StopModuleAsync(
-        string moduleId,
-        CancellationToken cancellationToken)
+    private static string? GetString(JsonElement root, string propertyName)
     {
-        if (RequiredModules.IsRequired(moduleId))
+        foreach (var property in root.EnumerateObject())
         {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Refused,
-                $"Module '{moduleId}' is architecturally required and cannot be stopped.");
-        }
-
-        return await SetLifecycleStatusAsync(moduleId, ModuleInstallStatus.Disabled, cancellationToken);
-    }
-
-    private async Task<AdminOperationResult> RollbackModuleAsync(
-        string moduleId,
-        CancellationToken cancellationToken)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var installer = scope.ServiceProvider.GetService<IModulePackageInstaller>();
-
-        if (installer is null)
-        {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                "The module package installer is not available in this host.");
-        }
-
-        var result = await installer.RollbackAsync(moduleId, cancellationToken);
-        if (!result.Success)
-        {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                result.Error ?? $"The rollback of module '{moduleId}' failed.");
-        }
-
-        return AdminOperationResult.Ok(
-            $"Rolled module '{moduleId}' back to {result.Version} (was {result.PreviousVersion}).");
-    }
-
-    private AdminOperationResult TailLogs(int? lines)
-    {
-        var logDirectory = _options.LogDirectory
-            ?? Environment.GetEnvironmentVariable(LogDirectoryEnvironmentVariable)
-            ?? Path.Combine(AppContext.BaseDirectory, "logs");
-
-        if (!Directory.Exists(logDirectory))
-        {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                "The core log directory does not exist.");
-        }
-
-        var newest = new DirectoryInfo(logDirectory)
-            .GetFiles("dotnetcloud*.log")
-            .Where(file => !file.Name.Contains("audit", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(file => file.LastWriteTimeUtc)
-            .FirstOrDefault();
-
-        if (newest is null)
-        {
-            return AdminOperationResult.Error(
-                AdminOperationResult.Failed,
-                "No core log file was found.");
-        }
-
-        var count = AdminOperationCatalog.ClampLines(lines, _options.DefaultLogLines);
-        var tail = ReadTail(newest, count);
-
-        var header = $"file: {newest.Name}\nlines: {tail.Count}";
-        return AdminOperationResult.Ok(tail.Count == 0 ? header : header + "\n" + string.Join('\n', tail));
-    }
-
-    private static List<string> ReadTail(FileInfo file, int lineCount)
-    {
-        var queue = new Queue<string>(lineCount);
-        using var stream = new FileStream(
-            file.FullName,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
-
-        while (reader.ReadLine() is { } line)
-        {
-            if (queue.Count == lineCount)
+            if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
             {
-                queue.Dequeue();
+                return property.Value.GetString();
             }
-
-            queue.Enqueue(line);
         }
 
-        return [.. queue];
+        return null;
     }
 
-    private string ResolveVersion()
-        => _options.Version
-            ?? typeof(AdminOperationsService).Assembly
-                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? typeof(AdminOperationsService).Assembly.GetName().Version?.ToString()
-            ?? "unknown";
-
-    private async Task<AdminOperationResult> ServiceStatusAsync(CancellationToken cancellationToken)
+    private static bool GetBool(JsonElement root, string propertyName)
     {
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-
-        var statuses = await db.InstalledModules
-            .AsNoTracking()
-            .Select(module => module.Status)
-            .ToListAsync(cancellationToken);
-
-        var enabled = statuses.Count(status => string.Equals(status, ModuleInstallStatus.Enabled, StringComparison.Ordinal));
-        var disabled = statuses.Count(status => string.Equals(status, ModuleInstallStatus.Disabled, StringComparison.Ordinal));
-        var uptime = GetProcessUptime();
-
-        var lines = new[]
+        foreach (var property in root.EnumerateObject())
         {
-            "core: running",
-            $"version: {ResolveVersion()}",
-            $"uptime: {uptime.ToString(@"d\.hh\:mm\:ss", CultureInfo.InvariantCulture)}",
-            $"modules installed: {statuses.Count}",
-            $"modules enabled: {enabled}",
-            $"modules disabled: {disabled}",
-            $"modules other status: {statuses.Count - enabled - disabled}",
+            if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                return property.Value.GetBoolean();
+            }
+        }
+
+        return false;
+    }
+
+    // Serilog writes its level inside the timestamp bracket, e.g.
+    // "[2026-12-26 10:00:00.000 +00:00 INF] ..." (see SerilogConfiguration.OutputTemplate).
+    private static bool MatchesLevel(string line, string? level)
+    {
+        if (string.IsNullOrWhiteSpace(level))
+        {
+            return true;
+        }
+
+        var token = level.Trim().ToUpperInvariant() switch
+        {
+            "DEBUG" or "DBG" => "DBG",
+            "INFORMATION" or "INFO" or "INF" => "INF",
+            "WARNING" or "WARN" or "WRN" => "WRN",
+            "ERROR" or "ERR" => "ERR",
+            "FATAL" or "FTL" => "FTL",
+            _ => null
         };
 
-        return AdminOperationResult.Ok(string.Join('\n', lines));
+        if (token is null)
+        {
+            return true;
+        }
+
+        return line.Contains($" {token}]", StringComparison.Ordinal)
+            || line.Contains($"[{token}]", StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Time since this process (the core) started. <see cref="Environment.TickCount64"/> is the
-    /// machine's uptime, not the core's, so it must never be reported as the service uptime.
-    /// </summary>
-    private static TimeSpan GetProcessUptime()
+    private static async Task<bool> IsPortListeningAsync(int port, CancellationToken cancellationToken)
     {
         try
         {
-            var startedAt = Process.GetCurrentProcess().StartTime.ToUniversalTime();
-            var uptime = DateTime.UtcNow - startedAt;
-            return uptime < TimeSpan.Zero ? TimeSpan.Zero : uptime;
+            using var tcp = new TcpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            await tcp.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+            return tcp.Connected;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The OS would not report the start time: fall back to when this type was first used.
-            var fallback = TimeSpan.FromMilliseconds(Environment.TickCount64 - FallbackStartedAtMilliseconds);
-            return fallback < TimeSpan.Zero ? TimeSpan.Zero : fallback;
+            throw;
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+        {
+            return false;
         }
     }
 
-    private static AdminOperationResult ModuleNotFound(string moduleId)
-        => AdminOperationResult.Error(
-            AdminOperationResult.NotFound,
-            $"Module '{moduleId}' is not installed.");
+    private static async Task<HealthProbeResult> CheckHealthAsync(int port, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            using var response = await client.GetAsync($"http://127.0.0.1:{port}/health/live", timeout.Token);
+            if (response.IsSuccessStatusCode)
+            {
+                return HealthProbeResult.Healthy;
+            }
+
+            return response.StatusCode == HttpStatusCode.ServiceUnavailable
+                ? HealthProbeResult.Unhealthy
+                : HealthProbeResult.Unreachable;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            return HealthProbeResult.Unreachable;
+        }
+    }
+
+    private static string AdminOperationsOutputName(string operation) =>
+        AdminOperationsCatalog.Allowed.Contains(operation) ? operation : "(unknown)";
+
+    private enum HealthProbeResult
+    {
+        Healthy,
+        Unhealthy,
+        Unreachable
+    }
+
+    private sealed record ModuleManifestSnapshot(
+        int ManifestVersion,
+        string? Id,
+        string? Version,
+        IReadOnlyList<string> Capabilities);
+
+    private sealed record InstallReceiptSnapshot(
+        string? ModuleId,
+        string? Version,
+        string? PackageFile,
+        string? Sha256,
+        string? KeyId,
+        string? EntryPoint,
+        string? EntryPointSha256,
+        bool Unverified);
+
 }

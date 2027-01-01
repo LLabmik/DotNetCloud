@@ -39,8 +39,6 @@ public class AiChatServiceGetConversationStatsTests
             _queue,
             settingsMock.Object,
             Mock.Of<IAiContextManager>(),
-            Mock.Of<IAiToolRegistry>(),
-            Mock.Of<IAiToolExecutor>(),
             Mock.Of<IAuditLogger>(),
             NullLogger<AiChatService>.Instance);
     }

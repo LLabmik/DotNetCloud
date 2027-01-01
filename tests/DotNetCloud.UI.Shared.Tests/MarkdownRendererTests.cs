@@ -120,6 +120,14 @@ public class MarkdownRendererTests
     }
 
     [TestMethod]
+    public void RenderToHtml_TaskList_KeepsCheckboxesDisabledForReadOnlyPreviews()
+    {
+        var result = _renderer.RenderToHtml("- [x] Done\n- [ ] Todo");
+        Assert.IsTrue(result.Contains("disabled"), "Task checkboxes must stay disabled until a viewer opts in.");
+        Assert.IsTrue(result.Contains("task-list-item"), "The preview JS locates task checkboxes by this class.");
+    }
+
+    [TestMethod]
     public void RenderToHtml_Table_RendersTableElements()
     {
         var md = "| Col1 | Col2 |\n|------|------|\n| A    | B    |";

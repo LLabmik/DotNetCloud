@@ -1,0 +1,145 @@
+/* Admin-mode toggle and administration confirmation prompt styles. */
+
+.ai-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ai-mode-btn:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.ai-mode-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ai-mode-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.ai-mode-btn.is-admin {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.ai-admin-prompt {
+  margin: 0 clamp(16px, 6vw, 72px);
+  padding: 12px 14px;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--text);
+}
+
+.ai-admin-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-admin-prompt-head svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.ai-admin-prompt-summary {
+  margin: 8px 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ai-admin-prompt-detail {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ai-admin-prompt-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-admin-confirm,
+.ai-admin-decline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ai-admin-confirm {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.ai-admin-confirm:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.ai-admin-decline:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.ai-admin-confirm:disabled,
+.ai-admin-decline:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ai-admin-confirm svg,
+.ai-admin-decline svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.ai-admin-notice {
+  margin: 0 clamp(16px, 6vw, 72px);
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.ai-admin-output {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

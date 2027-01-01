@@ -203,6 +203,65 @@ public sealed class MusicMetadataServiceTests
     }
 
     /// <summary>
+    /// Ogg Vorbis stores cover art as a base64 <c>METADATA_BLOCK_PICTURE</c> Xiph comment field.
+    /// Some taggers (ffmpeg) keep the FLAC metadata-block header in the field, which TagLib#'s
+    /// picture parser rejects. Reading the picture must then cost only the artwork — not the tags
+    /// or the duration — otherwise the track imported with no metadata and DurationTicks = 0 and
+    /// was re-parsed on every later scan.
+    /// </summary>
+    [TestMethod]
+    public void ExtractMetadataAndArt_OggWithForeignPictureRecord_KeepsTagsAndDuration()
+    {
+        var pictureField = TestAudioFiles.BuildMetadataBlockPictureBase64(imageBytes: 256, prependBlockHeader: true);
+        var path = Path.Combine(Path.GetTempPath(), $"dnc-music-{Guid.NewGuid():N}.ogg");
+        File.WriteAllBytes(path, TestAudioFiles.BuildOggVorbis("Ogg Title", "Ogg Artist", pictureField));
+        try
+        {
+            var service = new MusicMetadataService(NullLogger<MusicMetadataService>.Instance);
+
+            var result = service.ExtractMetadataAndArt(path);
+
+            Assert.IsNotNull(result, "A rejected picture record must not discard the metadata pass.");
+            Assert.AreEqual("Ogg Title", result.Value.Metadata.Title);
+            Assert.AreEqual("Ogg Artist", result.Value.Metadata.Artist);
+            Assert.IsTrue(result.Value.Metadata.DurationTicks > 0, "Duration must still be read from the Ogg stream.");
+            Assert.IsNull(result.Value.Art);
+            Assert.IsFalse(result.Value.Metadata.HasEmbeddedArt);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
+    public void ExtractMetadataAndArt_OggWithValidPictureRecord_ReturnsArtAndTags()
+    {
+        var pictureField = TestAudioFiles.BuildMetadataBlockPictureBase64(imageBytes: 256);
+        var path = Path.Combine(Path.GetTempPath(), $"dnc-music-{Guid.NewGuid():N}.ogg");
+        File.WriteAllBytes(path, TestAudioFiles.BuildOggVorbis("Ogg Title", "Ogg Artist", pictureField));
+        try
+        {
+            var service = new MusicMetadataService(NullLogger<MusicMetadataService>.Instance);
+
+            var result = service.ExtractMetadataAndArt(path);
+
+            Assert.IsNotNull(result);
+            Assert.AreEqual("Ogg Title", result.Value.Metadata.Title);
+            Assert.AreEqual("Ogg Artist", result.Value.Metadata.Artist);
+            Assert.IsTrue(result.Value.Metadata.DurationTicks > 0);
+            Assert.IsTrue(result.Value.Metadata.HasEmbeddedArt);
+            Assert.IsNotNull(result.Value.Art);
+            Assert.AreEqual(256, result.Value.Art!.Value.Data.Length);
+            Assert.AreEqual("image/jpeg", result.Value.Art!.Value.MimeType);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
     /// Builds an MP3 whose ID3v2.3 tag is followed by junk (as written by some encoders) before the
     /// first MPEG frame, so TagLib cannot locate the frame chain.
     /// </summary>

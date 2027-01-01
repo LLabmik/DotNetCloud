@@ -90,62 +90,6 @@ public class DncModuleApiClientTests
         Assert.AreEqual("/dotnetcloud.moduleapi.v1.ModuleApi/DeleteModuleFileShares", handler.LastRequest!.RequestUri!.AbsolutePath);
     }
 
-    [TestMethod]
-    public async Task ExecuteAdminOperationAsync_MapsTheOutcomeAndCallsTheAdminRpc()
-    {
-        var handler = new GrpcHandler(_ => Grpc(
-            new ModuleApiV1.ExecuteAdminOperationResponse
-            {
-                Success = true,
-                Output = "2.0.4",
-                ErrorCode = string.Empty,
-                ErrorMessage = string.Empty,
-                DurationMs = 12,
-            }));
-
-        using var channel = GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions
-        {
-            HttpHandler = handler,
-            DisposeHttpClient = false,
-        });
-        using var client = new DncModuleApiClient(new ModuleEnvironment(ModuleId, "http://localhost"), channel);
-
-        var result = await client.ExecuteAdminOperationAsync("module.restart", "dotnetcloud.notes");
-
-        Assert.IsTrue(result.Success);
-        Assert.AreEqual("2.0.4", result.Output);
-        Assert.AreEqual(string.Empty, result.ErrorCode);
-        Assert.AreEqual(12, result.DurationMs);
-        Assert.AreEqual("/dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation", handler.LastRequest!.RequestUri!.AbsolutePath);
-    }
-
-    [TestMethod]
-    public async Task ExecuteAdminOperationAsync_Refusal_MapsTheStableErrorCode()
-    {
-        var handler = new GrpcHandler(_ => Grpc(
-            new ModuleApiV1.ExecuteAdminOperationResponse
-            {
-                Success = false,
-                Output = string.Empty,
-                ErrorCode = "REFUSED",
-                ErrorMessage = "required module",
-                DurationMs = 3,
-            }));
-
-        using var channel = GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions
-        {
-            HttpHandler = handler,
-            DisposeHttpClient = false,
-        });
-        using var client = new DncModuleApiClient(new ModuleEnvironment(ModuleId, "http://localhost"), channel);
-
-        var result = await client.ExecuteAdminOperationAsync("module.stop", "dotnetcloud.files");
-
-        Assert.IsFalse(result.Success);
-        Assert.AreEqual("REFUSED", result.ErrorCode);
-        Assert.AreEqual("required module", result.ErrorMessage);
-    }
-
     private static HttpResponseMessage Grpc(IMessage message)
     {
         var payload = message.ToByteArray();

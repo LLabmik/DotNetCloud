@@ -1,6 +1,8 @@
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.DTOs;
+using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Calendar.Models;
 using DotNetCloud.Modules.Calendar.Services;
 using DotNetCloud.UI.Shared.Components.DataDisplay;
@@ -16,8 +18,18 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace DotNetCloud.Modules.Calendar.UI;
 
 /// <summary>Code-behind for the <see cref="CalendarPage"/> component.</summary>
-public partial class CalendarPage : ComponentBase
+public partial class CalendarPage : ComponentBase, IDisposable
 {
+    private const string DefaultEventColor = "#3b82f6";
+
+    /// <summary>
+    /// Accepts literal hex colours only (3/4/6/8 digits). Colours are written into inline
+    /// <c>style</c> values and the <c>--event-color</c> custom property, so anything else — for
+    /// example a value carrying a <c>;</c> — must never reach the attribute.
+    /// </summary>
+    [GeneratedRegex(@"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", RegexOptions.CultureInvariant)]
+    private static partial Regex HexColorRegex();
+
     [Inject]
     private BrowserTimeProvider TimeProvider { get; set; } = default!;
 
@@ -50,6 +62,18 @@ public partial class CalendarPage : ComponentBase
     private bool _contactSearchVisible;
     private int _contactSearchActiveIndex = -1;
     private CancellationTokenSource? _contactSearchCts;
+    private int _contactSearchVersion;
+    private bool _disposed;
+
+    // ── US holidays overlay state ──
+    private const string HolidaySettingsModule = "calendar";
+    private const string FederalHolidaysSettingKey = "us-federal-holidays";
+    private const string NationalObservancesSettingKey = "us-national-observances";
+    private bool _showUsFederalHolidays;
+    private bool _showUsNationalObservances;
+    private readonly HashSet<Guid> _holidayEventIds = [];
+    private int _calendarsReloadVersion;
+    private int _eventsReloadVersion;
 
     // ── Modal state ──
     private bool _showEventModal;
@@ -153,13 +177,19 @@ public partial class CalendarPage : ComponentBase
             .ToList();
     }
 
-    private string GetEventColor(CalendarEventDto evt)
-    {
-        var color = evt.Color
-            ?? _calendars.FirstOrDefault(c => c.Id == evt.CalendarId)?.Color
-            ?? "#3b82f6";
-        return $"color-mix(in srgb, {color} 20%, transparent)";
-    }
+    /// <summary>
+    /// Resolves the raw event colour (never a blended value). The stylesheet turns it into a
+    /// theme-appropriate tint/foreground so the same picker colour stays legible in both themes.
+    /// </summary>
+    private string GetEventColor(CalendarEventDto evt) => NormalizeColor(
+        evt.Color ?? _calendars.FirstOrDefault(c => c.Id == evt.CalendarId)?.Color);
+
+    /// <summary>
+    /// Returns <paramref name="color"/> only when it is a literal hex colour, otherwise the
+    /// default blue. Guards every place a picker value becomes a CSS value.
+    /// </summary>
+    private static string NormalizeColor(string? color) =>
+        color is not null && HexColorRegex().IsMatch(color) ? color : DefaultEventColor;
 
     private void CreateEventAtHour(int hour)
     {
@@ -168,6 +198,7 @@ public partial class CalendarPage : ComponentBase
             return;
         }
 
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,
@@ -218,11 +249,22 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         await ResolveCurrentUserAsync();
+        await LoadHolidaySettingsAsync();
         await LoadOrganizationsAsync();
         await ReloadCalendarsAsync();
         await TryOpenEventFromQueryAsync();
         await TryOpenCalendarFromQueryAsync();
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _disposed = true;
+        CancelContactSearch();
+    }
+
+    /// <inheritdoc />
+    protected override bool ShouldRender() => !_disposed;
 
     private async Task TryOpenEventFromQueryAsync()
     {
@@ -342,23 +384,24 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private async Task ReloadCalendarsAsync()
     {
-        _calendars.Clear();
+        var version = ++_calendarsReloadVersion;
         var allCalendars = await ApiClient.ListCalendarsAsync();
 
-        // Filter by selected org (null = user-owned, specific GUID = org-owned)
-        if (_selectedOrgId is null)
+        // A newer reload started while we were waiting; drop this stale response.
+        if (version != _calendarsReloadVersion)
         {
-            // Show user-owned + shared calendars (org calendars excluded)
-            _calendars.AddRange(allCalendars.Where(c => c.OrganizationId is null));
-        }
-        else
-        {
-            // Show only calendars for the selected org
-            _calendars.AddRange(allCalendars.Where(c => c.OrganizationId == _selectedOrgId.Value));
+            return;
         }
 
+        // Filter by selected org (null = user-owned, specific GUID = org-owned)
+        var calendars = _selectedOrgId is null
+            // Show user-owned + shared calendars (org calendars excluded)
+            ? allCalendars.Where(c => c.OrganizationId is null).ToList()
+            // Show only calendars for the selected org
+            : allCalendars.Where(c => c.OrganizationId == _selectedOrgId.Value).ToList();
+
         // Auto-create a default "Personal" calendar on first access (user-owned only)
-        if (_calendars.Count == 0 && _selectedOrgId is null)
+        if (calendars.Count == 0 && _selectedOrgId is null)
         {
             var created = await ApiClient.CreateCalendarAsync(new CreateCalendarDto
             {
@@ -367,12 +410,19 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
                 Description = "Default personal calendar"
             });
 
+            if (version != _calendarsReloadVersion)
+            {
+                return;
+            }
+
             if (created is not null)
             {
-                _calendars.Add(created);
+                calendars.Add(created);
             }
         }
 
+        _calendars.Clear();
+        _calendars.AddRange(calendars);
         _selectedCalendar ??= _calendars.FirstOrDefault();
         if (_selectedCalendar is not null)
         {
@@ -382,15 +432,125 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private async Task ReloadEventsAsync()
     {
-        if (_selectedCalendar is null)
+        var version = ++_eventsReloadVersion;
+
+        var loaded = new List<CalendarEventDto>();
+        if (_selectedCalendar is not null)
         {
-            _events.Clear();
+            var (startUtc, endUtc) = GetRange();
+            loaded.AddRange(await ApiClient.ListEventsAsync(_selectedCalendar.Id, startUtc, endUtc));
+        }
+
+        // A newer reload started while we were waiting; drop this stale response.
+        if (version != _eventsReloadVersion)
+        {
             return;
         }
 
-        var (startUtc, endUtc) = GetRange();
         _events.Clear();
-        _events.AddRange(await ApiClient.ListEventsAsync(_selectedCalendar.Id, startUtc, endUtc));
+        _holidayEventIds.Clear();
+        _events.AddRange(loaded);
+        AppendHolidayEvents();
+    }
+
+    private async Task LoadHolidaySettingsAsync()
+    {
+        if (!_currentUserId.HasValue)
+        {
+            return;
+        }
+
+        try
+        {
+            var federal = await UserSettingsService.GetSettingAsync(
+                _currentUserId.Value, HolidaySettingsModule, FederalHolidaysSettingKey);
+            var observances = await UserSettingsService.GetSettingAsync(
+                _currentUserId.Value, HolidaySettingsModule, NationalObservancesSettingKey);
+            _showUsFederalHolidays = federal?.Value == "true";
+            _showUsNationalObservances = observances?.Value == "true";
+        }
+        catch
+        {
+            // Non-critical: default to holidays hidden.
+        }
+    }
+
+    private async Task OnHolidaySettingsChangedAsync()
+    {
+        if (_currentUserId.HasValue)
+        {
+            try
+            {
+                await UserSettingsService.UpsertSettingAsync(
+                    _currentUserId.Value, HolidaySettingsModule, FederalHolidaysSettingKey,
+                    new UpsertUserSettingDto
+                    {
+                        Value = _showUsFederalHolidays ? "true" : "false",
+                        Description = "Show US federal holidays on the calendar"
+                    });
+                await UserSettingsService.UpsertSettingAsync(
+                    _currentUserId.Value, HolidaySettingsModule, NationalObservancesSettingKey,
+                    new UpsertUserSettingDto
+                    {
+                        Value = _showUsNationalObservances ? "true" : "false",
+                        Description = "Show US national observances on the calendar"
+                    });
+            }
+            catch
+            {
+                // Non-critical: keep the in-memory toggle for this session.
+            }
+        }
+
+        await ReloadEventsAsync();
+    }
+
+    private void AppendHolidayEvents()
+    {
+        if (!_showUsFederalHolidays && !_showUsNationalObservances)
+        {
+            return;
+        }
+
+        var (from, to) = GetHolidayLocalDateRange();
+        var timestampUtc = DateTime.UtcNow;
+        foreach (var occurrence in UsHolidayCatalog.GetOccurrences(
+                     _showUsFederalHolidays,
+                     _showUsNationalObservances,
+                     DateOnly.FromDateTime(from),
+                     DateOnly.FromDateTime(to)))
+        {
+            var startUtc = TimeProvider.ToUtc(occurrence.Date.ToDateTime(TimeOnly.MinValue));
+            var dto = UsHolidayCatalog.CreateEvent(
+                occurrence,
+                _selectedCalendar?.Id ?? Guid.Empty,
+                _currentUserId ?? Guid.Empty,
+                startUtc,
+                timestampUtc);
+            _holidayEventIds.Add(dto.Id);
+            _events.Add(dto);
+        }
+    }
+
+    private (DateTime from, DateTime to) GetHolidayLocalDateRange()
+    {
+        switch (_activeView)
+        {
+            case "month":
+            {
+                var days = GetMonthGridDays();
+                return (days[0], days[^1]);
+            }
+            case "week":
+            {
+                var days = GetWeekDays();
+                return (days[0], days[^1]);
+            }
+            case "day":
+                return (_anchorDate.Date, _anchorDate.Date);
+            default:
+                return (_anchorDate.Date, _anchorDate.Date.AddDays(30));
+        }
     }
 
     private (DateTime startUtc, DateTime endUtc) GetRange()
@@ -530,6 +690,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         var localNow = TimeProvider.ToLocal(DateTime.UtcNow);
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,
@@ -542,8 +703,27 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
     private void BeginEditEvent(CalendarEventDto dto)
     {
+        // Built-in US holidays are a read-only overlay, not user events.
+        if (_holidayEventIds.Contains(dto.Id))
+        {
+            return;
+        }
+
+        ResetContactSearch();
         _eventEditor = EventEditorModel.From(dto, TimeProvider);
         _showEventModal = true;
+    }
+
+    private void DayDetailEventClicked(CalendarEventDto dto)
+    {
+        if (_holidayEventIds.Contains(dto.Id))
+        {
+            // Keep the day list open for read-only holidays.
+            return;
+        }
+
+        CloseDayModal();
+        BeginEditEvent(dto);
     }
 
     private async Task SaveEventAsync()
@@ -564,6 +744,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
 
         _eventEditor = null;
         _showEventModal = false;
+        ResetContactSearch();
         await ReloadEventsAsync();
     }
 
@@ -571,15 +752,32 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
     {
         _eventEditor = null;
         _showEventModal = false;
+        ResetContactSearch();
     }
 
     // ── Contact search ──
 
+    private async Task OnContactSearchInputAsync(ChangeEventArgs e, int attendeeIndex)
+    {
+        _contactSearchActiveIndex = attendeeIndex;
+        _contactSearchQuery = e.Value?.ToString() ?? string.Empty;
+
+        // Awaited so Blazor re-renders (ComponentBase does so when the handler completes)
+        // once the debounced results arrive.
+        await SearchContactsAsync(_contactSearchQuery, attendeeIndex);
+    }
+
+    private void OnContactSearchFocus(int attendeeIndex)
+    {
+        _contactSearchActiveIndex = attendeeIndex;
+    }
+
     private async Task SearchContactsAsync(string query, int attendeeIndex)
     {
-        _contactSearchCts?.Cancel();
-        _contactSearchCts = new CancellationTokenSource();
-        var ct = _contactSearchCts.Token;
+        // Bumping the version invalidates any in-flight search so a slow or failing
+        // response can never overwrite the state of a newer search or a reset.
+        var version = ++_contactSearchVersion;
+        CancelContactSearch();
 
         if (string.IsNullOrWhiteSpace(query) || query.Length < 2)
         {
@@ -588,23 +786,41 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        _contactSearchCts = cts;
+        var ct = cts.Token;
+
         try
         {
             await Task.Delay(300, ct);
             if (ct.IsCancellationRequested) return;
 
-            _contactSearchResults = await ApiClient.SearchContactsAsync(query, 10, ct);
-            _contactSearchActiveIndex = attendeeIndex;
-            _contactSearchVisible = _contactSearchResults.Count > 0;
+            var results = await ApiClient.SearchContactsAsync(query, 10, ct);
+            if (ct.IsCancellationRequested || version != _contactSearchVersion || _disposed) return;
+
+            _contactSearchResults = results;
+            // Only surface the dropdown while the search's row is still the active one;
+            // focusing another row mid-flight must not move it back.
+            _contactSearchVisible = results.Count > 0 && _contactSearchActiveIndex == attendeeIndex;
         }
         catch (OperationCanceledException)
         {
-            // Expected on debounce
+            // Expected on debounce or cancellation
         }
         catch
         {
+            if (version != _contactSearchVersion || _disposed) return;
             _contactSearchResults = [];
             _contactSearchVisible = false;
+        }
+        finally
+        {
+            if (ReferenceEquals(_contactSearchCts, cts))
+            {
+                _contactSearchCts = null;
+            }
+
+            cts.Dispose();
         }
     }
 
@@ -612,19 +828,36 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
     {
         attendee.ContactId = contact.ContactId;
         attendee.DisplayName = contact.DisplayName;
-        var primaryEmail = contact.Emails.FirstOrDefault(e => e.Label == "work" || e.Label == "home");
-        if (string.IsNullOrEmpty(primaryEmail.Address))
-            primaryEmail = contact.Emails.FirstOrDefault();
-        attendee.Email = primaryEmail.Address ?? string.Empty;
-        _contactSearchVisible = false;
-        _contactSearchQuery = string.Empty;
-        _contactSearchResults = [];
+        var email = contact.Emails.FirstOrDefault(e =>
+            string.Equals(e.Label, "work", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(e.Label, "home", StringComparison.OrdinalIgnoreCase))?.Address;
+        if (string.IsNullOrEmpty(email))
+            email = contact.Emails.FirstOrDefault()?.Address;
+        attendee.Email = email ?? string.Empty;
+        ResetContactSearch();
     }
 
     private void StartManualAttendeeEntry(AttendeeEditorModel attendee)
     {
         attendee.ContactId = null;
+        ResetContactSearch();
+    }
+
+    private void ResetContactSearch()
+    {
+        _contactSearchVersion++;
+        CancelContactSearch();
         _contactSearchVisible = false;
+        _contactSearchQuery = string.Empty;
+        _contactSearchResults = [];
+        _contactSearchActiveIndex = -1;
+    }
+
+    private void CancelContactSearch()
+    {
+        var cts = _contactSearchCts;
+        _contactSearchCts = null;
+        cts?.Cancel();
     }
 
     private void DeleteEventAsync()
@@ -644,6 +877,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         await ApiClient.DeleteEventAsync(eventId);
         _eventEditor = null;
         _showDeleteModal = false;
+        ResetContactSearch();
         await ReloadEventsAsync();
     }
 
@@ -674,6 +908,7 @@ _sidebarCollapsed.ToString().ToLowerInvariant() });
         }
 
         _showDayModal = false;
+        ResetContactSearch();
         _eventEditor = new EventEditorModel
         {
             CalendarId = _selectedCalendar.Id,

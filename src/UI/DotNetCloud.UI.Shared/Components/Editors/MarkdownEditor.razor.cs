@@ -18,11 +18,16 @@ using Microsoft.JSInterop;
 namespace DotNetCloud.UI.Shared.Components.Editors;
 
 /// <summary>Code-behind for the <see cref="MarkdownEditor"/> component.</summary>
-public partial class MarkdownEditor : ComponentBase
+public partial class MarkdownEditor : ComponentBase, IDisposable
 {
     private string _renderedHtml = string.Empty;
     private EditorView _activeView = EditorView.Split;
     private ElementReference _textareaRef;
+    private ElementReference _previewRef;
+    private DotNetObjectReference<MarkdownEditor>? _selfRef;
+    private string? _enterHandlerElementId;
+    private bool _taskCheckboxesInteractive;
+    private string? _lastTaskEnhancedHtml;
     private bool _showCompactMenu;
 
     /// <summary>
@@ -95,6 +100,14 @@ public partial class MarkdownEditor : ComponentBase
     [Parameter]
     public bool ShowCharacterCount { get; set; } = true;
 
+    /// <summary>
+    /// When true, task-list checkboxes in the rendered preview can be clicked to toggle them and
+    /// <see cref="ContentChanged"/> is invoked with the updated Markdown. Leave false for read-only
+    /// previews such as version history or announcements.
+    /// </summary>
+    [Parameter]
+    public bool AllowTaskToggle { get; set; }
+
     private bool _viewInitialized;
 
     /// <inheritdoc />
@@ -113,6 +126,56 @@ public partial class MarkdownEditor : ComponentBase
         }
 
         RenderPreview();
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            var textareaId = _textareaRef.Id;
+            if (_activeView != EditorView.Preview && textareaId != _enterHandlerElementId)
+            {
+                _selfRef ??= DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync(MarkdownEditorInterop.AttachEnterHandler, _textareaRef, _selfRef);
+                _enterHandlerElementId = textareaId;
+            }
+            else if (_activeView == EditorView.Preview)
+            {
+                _enterHandlerElementId = null;
+            }
+
+            if (_activeView == EditorView.Edit)
+            {
+                _taskCheckboxesInteractive = false;
+                _lastTaskEnhancedHtml = null;
+            }
+            else
+            {
+                var renderedHtml = _renderedHtml;
+                var wantsInteractive = AllowTaskToggle
+                    && renderedHtml.Contains("task-list-item", StringComparison.Ordinal);
+                var needsSync = wantsInteractive != _taskCheckboxesInteractive
+                    || (wantsInteractive && !string.Equals(_lastTaskEnhancedHtml, renderedHtml, StringComparison.Ordinal));
+
+                if (needsSync)
+                {
+                    _selfRef ??= DotNetObjectReference.Create(this);
+                    await JS.InvokeVoidAsync(
+                        MarkdownEditorInterop.SetTaskCheckboxesInteractive, _previewRef, wantsInteractive, _selfRef);
+                    _taskCheckboxesInteractive = wantsInteractive;
+                    _lastTaskEnhancedHtml = wantsInteractive ? renderedHtml : null;
+                }
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit gone — the editor still works without the JS enhancements.
+        }
+        catch (JSException)
+        {
+            // Interop failed; keep the component usable.
+        }
     }
 
     private void SetView(EditorView view)
@@ -135,6 +198,44 @@ public partial class MarkdownEditor : ComponentBase
     {
         EnforceMaxLength();
         RenderPreview();
+        await ContentChanged.InvokeAsync(Content);
+    }
+
+    /// <summary>
+    /// Handles the Enter key in the editor textarea: inserts a newline and continues an active
+    /// Markdown list or task list on the new line.
+    /// </summary>
+    [JSInvokable]
+    public async Task OnEnterKeyAsync()
+    {
+        await ApplyEditAsync(state => MarkdownTextFormatter.InsertNewLine(state.Value, state.Selection));
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// Handles a task-list checkbox click in the rendered preview by toggling the matching task in
+    /// the Markdown source.
+    /// </summary>
+    /// <param name="taskIndex">Zero-based task index in document order.</param>
+    /// <param name="isChecked">The requested checked state.</param>
+    [JSInvokable]
+    public async Task OnTaskCheckboxToggledAsync(int taskIndex, bool isChecked)
+    {
+        if (!AllowTaskToggle)
+        {
+            return;
+        }
+
+        var updated = MarkdownTextFormatter.SetTaskChecked(Content, taskIndex, isChecked);
+        if (string.Equals(updated, Content, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        Content = updated;
+        EnforceMaxLength();
+        RenderPreview();
+        StateHasChanged();
         await ContentChanged.InvokeAsync(Content);
     }
 
@@ -267,5 +368,11 @@ public partial class MarkdownEditor : ComponentBase
         Edit,
         Split,
         Preview
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _selfRef?.Dispose();
     }
 }

@@ -4,10 +4,11 @@ Locates the DotNetCloud module contract package and writes it into a local NuGet
 
 .DESCRIPTION
 A module compiles against one package, `DotNetCloud.Modules.Sdk`. That package is published to
-GitHub Packages, so a module repository does not need a platform install. GitHub Packages requires a
-GitHub token with `read:packages` even though the package is public: an anonymous restore returns
-401. This script is the bootstrap for repositories that use a local feed folder, and for offline
-builds against an installed platform.
+nuget.org (anonymous restore, no credentials), so a module repository does not need a platform
+install: `dotnet add package DotNetCloud.Modules.Sdk` just works. This script is the bootstrap for
+repositories that use a local feed folder, and for offline builds against an installed platform;
+its download source is the GitHub Packages mirror, which requires a GitHub token with
+`read:packages` even though the package is public: an anonymous restore returns 401.
 
 Resolution order:
 
@@ -61,7 +62,11 @@ pwsh scripts/sync-sdk-feed.ps1 -Version 0.8.0
 pwsh scripts/sync-sdk-feed.ps1 -From /opt/dotnetcloud/sdk-feed -Destination .sdk-feed -Version 0.7.6
 
 .EXAMPLE
-# Preferred: add the feed once, then restore directly (no local folder needed).
+# Preferred on nuget.org (anonymous restore, no source to add and no token to store).
+dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
+
+.EXAMPLE
+# GitHub Packages mirror: add the feed once, then restore directly (no local folder needed).
 dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json `
   --name dotnetcloud-github -u <github-user> -p <token-with-read:packages> `
   --store-password-in-clear-text
@@ -69,8 +74,8 @@ dotnet add package DotNetCloud.Modules.Sdk --version 0.8.0
 
 .NOTES
 The package is the same one every release carries in `<install>/sdk-feed/`. Do not mirror or
-re-host it: a .nupkg can carry MSBuild targets, so GitHub Packages or the release's own feed is the
-trust anchor.
+re-host it: a .nupkg can carry MSBuild targets, so nuget.org, GitHub Packages, or the release's own
+feed is the trust anchor.
 #>
 [CmdletBinding()]
 param(
@@ -339,22 +344,27 @@ if (-not $packagePath) {
         "",
         "Fix it with one of these:",
         "",
-        "  1. GitHub Packages (recommended for an out-of-tree module)",
+        "  1. nuget.org (recommended for an out-of-tree module; anonymous restore, no token)",
+        "       dotnet add package $packageId --version $resolvedVersion",
+        "     This script is only needed for a local feed folder or an offline build.",
+        "",
+        "  2. GitHub Packages mirror (needs a GitHub token with read:packages)",
         "       dotnet nuget add source https://nuget.pkg.github.com/LLabmik/index.json ``",
         "         --name dotnetcloud-github -u <github-user> -p <token-with-read:packages> ``",
         "         --store-password-in-clear-text",
         "     then run 'dotnet restore' in this repository; no local folder is needed.",
         "     An anonymous restore returns 401. The token needs read:packages.",
         "",
-        "  2. Installed platform (offline, exact match)",
+        "  3. Installed platform (offline, exact match)",
         "       pwsh scripts/sync-sdk-feed.ps1 -From <install>/sdk-feed -Destination `"$feedPath`" -Version $resolvedVersion",
         "",
-        "  3. Build from a release tag (maintainer)",
+        "  4. Build from a release tag (maintainer)",
         "       git worktree add <tmp> v$resolvedVersion",
         "       pwsh scripts/pack-module-sdk.ps1 -RepoRoot <tmp> -Version $resolvedVersion -Output `"$feedPath`"",
         "",
-        "  4. If $resolvedVersion was never published, run the 'Publish Module SDK' workflow",
-        "     (workflow_dispatch, version=$resolvedVersion) from the default branch.",
+        "  5. If $resolvedVersion was never published, the 'Release' workflow publishes it to",
+        "     nuget.org and GitHub Packages from the v$resolvedVersion tag; the 'Publish Module SDK'",
+        "     workflow (workflow_dispatch) backfills GitHub Packages only.",
         "",
         "  To fetch it into this local folder with this script, set a token and rerun:",
         "       `$env:GITHUB_TOKEN = '<token-with-read:packages>'; pwsh scripts/sync-sdk-feed.ps1 -Version $resolvedVersion"

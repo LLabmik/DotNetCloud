@@ -1,10 +1,13 @@
 using System.CommandLine;
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using DotNetCloud.CLI.Infrastructure;
+using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.Data.Context;
+using DotNetCloud.Core.Data.Entities.Settings;
 using DotNetCloud.Core.Data.Naming;
 using DotNetCloud.Core.Modules;
 using Microsoft.EntityFrameworkCore;
@@ -40,6 +43,15 @@ internal static class SetupCommand
     };
 
     /// <summary>
+    /// Optional modules that the demo preset intentionally leaves disabled.
+    /// </summary>
+    internal static readonly string[] DemoExcludedOptionalModules = new[]
+    {
+        "dotnetcloud.email",
+        "dotnetcloud.ai"
+    };
+
+    /// <summary>
     /// Creates the <c>setup</c> command.
     /// </summary>
     public static Command Create()
@@ -53,13 +65,42 @@ internal static class SetupCommand
         {
             Description = "Apply pending database schema changes and exit. Run this after upgrading to bring the database up to date before starting the service. This is optional — the server applies migrations automatically on startup if you skip it. Equivalent to the standalone 'migrate' command."
         };
+        var demoOption = new Option<bool>("--demo")
+        {
+            Description = "Apply the demo/reverse-proxy preset: self-signed internal HTTPS, public origin, module preset, and Demo Mode enabled"
+        };
+        var publicDomainOption = new Option<string?>("--public-domain")
+        {
+            Description = "Public hostname served by the external reverse proxy (required with --demo)"
+        };
+        var internalHostOption = new Option<string?>("--internal-host")
+        {
+            Description = "Internal hostname for the self-signed certificate and reverse-proxy origin (required with --demo)"
+        };
+        var trustedProxyOption = new Option<string[]>("--trusted-proxy")
+        {
+            Description = "Reverse proxy IP addresses allowed to supply forwarded headers (repeatable or comma-separated, required with --demo)",
+            AllowMultipleArgumentsPerToken = true
+        };
 
         command.Options.Add(beginnerOption);
         command.Options.Add(migrateOnlyOption);
+        command.Options.Add(demoOption);
+        command.Options.Add(publicDomainOption);
+        command.Options.Add(internalHostOption);
+        command.Options.Add(trustedProxyOption);
         command.SetAction(parseResult =>
         {
             var beginnerMode = parseResult.GetValue(beginnerOption);
             var migrateOnly = parseResult.GetValue(migrateOnlyOption);
+            var demoMode = parseResult.GetValue(demoOption);
+            var publicDomain = parseResult.GetValue(publicDomainOption)?.Trim();
+            var internalHost = parseResult.GetValue(internalHostOption)?.Trim();
+            var trustedProxyValues = parseResult.GetValue(trustedProxyOption) ?? [];
+            var trustedProxies = trustedProxyValues
+                .SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             if (beginnerMode && migrateOnly)
             {
@@ -67,21 +108,74 @@ internal static class SetupCommand
                 return Task.FromResult(1);
             }
 
+            if (demoMode && migrateOnly)
+            {
+                ConsoleOutput.WriteError("--demo and --migrate-only cannot be used together.");
+                return Task.FromResult(1);
+            }
+
+            if (demoMode && beginnerMode)
+            {
+                ConsoleOutput.WriteError("--demo and --beginner cannot be used together.");
+                return Task.FromResult(1);
+            }
+
+            if (demoMode)
+            {
+                if (string.IsNullOrWhiteSpace(publicDomain))
+                {
+                    ConsoleOutput.WriteError("--demo requires --public-domain <hostname>.");
+                    return Task.FromResult(1);
+                }
+
+                if (string.IsNullOrWhiteSpace(internalHost))
+                {
+                    ConsoleOutput.WriteError("--demo requires --internal-host <hostname>.");
+                    return Task.FromResult(1);
+                }
+
+                if (trustedProxies.Count == 0)
+                {
+                    ConsoleOutput.WriteError("--demo requires at least one --trusted-proxy <ip> address.");
+                    return Task.FromResult(1);
+                }
+
+                foreach (var proxy in trustedProxies)
+                {
+                    if (!IPAddress.TryParse(proxy, out _))
+                    {
+                        ConsoleOutput.WriteError($"Invalid --trusted-proxy address: {proxy}");
+                        return Task.FromResult(1);
+                    }
+                }
+            }
+
             if (migrateOnly)
             {
                 return RunMigrateOnlyAsync();
             }
 
-            return RunSetupWizardAsync(beginnerMode);
+            return RunSetupWizardAsync(beginnerMode, demoMode, publicDomain, internalHost, trustedProxies);
         });
         return command;
     }
 
-    private static async Task<int> RunSetupWizardAsync(bool beginnerMode)
+    private static async Task<int> RunSetupWizardAsync(
+        bool beginnerMode,
+        bool demoMode = false,
+        string? demoPublicDomain = null,
+        string? demoInternalHost = null,
+        IReadOnlyList<string>? demoTrustedProxies = null)
     {
         ConsoleOutput.WriteHeader("DotNetCloud Setup Wizard");
 
-        if (beginnerMode)
+        if (demoMode)
+        {
+            ConsoleOutput.WriteInfo("Demo mode enabled: configuring self-signed internal HTTPS, external reverse-proxy origin, Demo Mode, and the demo module preset.");
+            ConsoleOutput.WriteInfo("This keeps the questions short and applies the selected demo defaults.");
+            Console.WriteLine();
+        }
+        else if (beginnerMode)
         {
             ConsoleOutput.WriteInfo("Beginner mode enabled: DotNetCloud will use the recommended local/home-server setup.");
             ConsoleOutput.WriteInfo("This keeps the questions short and applies safe defaults you can change later.");
@@ -103,6 +197,7 @@ internal static class SetupCommand
         // Start from existing config (preserves values the wizard doesn't ask about)
         // or a fresh config on first run.
         var config = existing ?? new CliConfig();
+        var simplifiedFlow = beginnerMode || demoMode;
 
         // ───────────────────────────────────────────────
         // Step 1: Database
@@ -110,7 +205,7 @@ internal static class SetupCommand
         ConsoleOutput.WriteStep(1, TotalSteps, "Database Configuration");
         string? dbPassword = null;
 
-        if (beginnerMode)
+        if (simplifiedFlow)
         {
             config.DatabaseProvider = "PostgreSQL";
             dbPassword = GetOrCreateBeginnerDatabasePassword(config.ConnectionString);
@@ -230,11 +325,11 @@ internal static class SetupCommand
                 && dbPassword is not null)
             {
                 Console.WriteLine();
-                ConsoleOutput.WriteInfo(beginnerMode
+                ConsoleOutput.WriteInfo(simplifiedFlow
                     ? "Setting up the local DotNetCloud database automatically."
                     : "The database or user may not exist yet.");
 
-                if (beginnerMode || ConsoleOutput.PromptConfirm("Set up the database and user now (updates the password to match — does not delete existing data)?", defaultValue: true))
+                if (simplifiedFlow || ConsoleOutput.PromptConfirm("Set up the database and user now (updates the password to match — does not delete existing data)?", defaultValue: true))
                 {
                     var parts = ParseConnectionString(config.ConnectionString);
                     var dbName = parts.GetValueOrDefault("database", DefaultPostgreSqlDatabase);
@@ -253,7 +348,7 @@ internal static class SetupCommand
                         Console.WriteLine($"    sudo -u postgres createdb -O {dbUser} {dbName}");
                         Console.WriteLine($"    sudo -u postgres psql -c \"ALTER USER {dbUser} PASSWORD '<password>';\"");
 
-                        if (beginnerMode)
+                        if (simplifiedFlow)
                         {
                             return 1;
                         }
@@ -261,7 +356,7 @@ internal static class SetupCommand
                 }
             }
 
-            if (!canConnect && beginnerMode)
+            if (!canConnect && simplifiedFlow)
             {
                 ConsoleOutput.WriteError("DotNetCloud could not finish the recommended local database setup.");
                 ConsoleOutput.WriteInfo("Fix PostgreSQL, then re-run: sudo dotnetcloud setup --beginner");
@@ -360,7 +455,17 @@ internal static class SetupCommand
         // ───────────────────────────────────────────────
         ConsoleOutput.WriteStep(6, TotalSteps, "TLS/HTTPS Configuration");
 
-        if (beginnerMode)
+        if (demoMode)
+        {
+            ApplyDemoPreset(config, demoPublicDomain!, demoInternalHost!, demoTrustedProxies);
+            ConsoleOutput.WriteInfo("Using the demo/reverse-proxy preset.");
+            ConsoleOutput.WriteDetail("Public URL", $"https://{config.LetsEncryptDomain}");
+            ConsoleOutput.WriteDetail("Internal HTTPS URL", $"https://{config.SelfSignedTlsHost}:{config.HttpsPort}");
+            ConsoleOutput.WriteDetail("Trusted reverse proxy", string.Join(", ", config.ReverseProxy.KnownProxies));
+            ConsoleOutput.WriteDetail("Demo Mode", "Enabled");
+            ConsoleOutput.WriteInfo("TLS for the public domain is handled by the external reverse proxy.");
+        }
+        else if (beginnerMode)
         {
             var deploymentChoice = ConsoleOutput.PromptChoice(
                 "How will people access DotNetCloud?",
@@ -503,31 +608,40 @@ internal static class SetupCommand
         var requiredModules = DotNetCloud.Core.Modules.RequiredModules.ModuleIds;
         var optionalModules = OptionalModules;
 
-        var previouslyEnabled = config.EnabledModules.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        config.EnabledModules.Clear();
-
-        foreach (var moduleId in requiredModules)
+        if (demoMode)
         {
-            config.EnabledModules.Add(moduleId);
+            ApplyDemoModules(config);
+            ConsoleOutput.WriteInfo($"Demo preset modules: {string.Join(", ", config.EnabledModules)}");
+            ConsoleOutput.WriteInfo("Email and AI modules are intentionally excluded from the demo preset.");
         }
-
-        ConsoleOutput.WriteInfo($"Required modules (always enabled): {string.Join(", ", requiredModules)}");
-
-        if (beginnerMode)
+        else
         {
-            ConsoleOutput.WriteInfo("Keeping the first install simple: only the required modules are enabled.");
-            ConsoleOutput.WriteInfo("Optional modules (Tracks, Music, Photos, Video, Bookmarks, Email, AI) can be enabled later from the admin UI.");
-        }
-        else if (optionalModules.Length > 0)
-        {
-            ConsoleOutput.WriteInfo("Select optional modules to enable (more can be enabled later):");
-            foreach (var moduleId in optionalModules)
+            var previouslyEnabled = config.EnabledModules.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            config.EnabledModules.Clear();
+
+            foreach (var moduleId in requiredModules)
             {
-                var wasEnabled = previouslyEnabled.Contains(moduleId);
+                config.EnabledModules.Add(moduleId);
+            }
 
-                if (ConsoleOutput.PromptConfirm($"  Enable {moduleId}?", defaultValue: wasEnabled))
+            ConsoleOutput.WriteInfo($"Required modules (always enabled): {string.Join(", ", requiredModules)}");
+
+            if (beginnerMode)
+            {
+                ConsoleOutput.WriteInfo("Keeping the first install simple: only the required modules are enabled.");
+                ConsoleOutput.WriteInfo("Optional modules (Tracks, Music, Photos, Video, Bookmarks, Email, AI) can be enabled later from the admin UI.");
+            }
+            else if (optionalModules.Length > 0)
+            {
+                ConsoleOutput.WriteInfo("Select optional modules to enable (more can be enabled later):");
+                foreach (var moduleId in optionalModules)
                 {
-                    config.EnabledModules.Add(moduleId);
+                    var wasEnabled = previouslyEnabled.Contains(moduleId);
+
+                    if (ConsoleOutput.PromptConfirm($"  Enable {moduleId}?", defaultValue: wasEnabled))
+                    {
+                        config.EnabledModules.Add(moduleId);
+                    }
                 }
             }
         }
@@ -537,7 +651,7 @@ internal static class SetupCommand
         // ───────────────────────────────────────────────
         ConsoleOutput.WriteStep(8, TotalSteps, "Data Directories");
 
-        var customizeDirs = beginnerMode
+        var customizeDirs = simplifiedFlow
             ? false
             : ConsoleOutput.PromptConfirm("Customize data directories?");
         if (customizeDirs)
@@ -575,7 +689,14 @@ internal static class SetupCommand
         ConsoleOutput.WriteStep(9, TotalSteps, "Collabora Online (Document Editing)");
         ConsoleOutput.WriteInfo("Collabora Online enables in-browser editing of Word, Excel, and PowerPoint files.");
 
-        if (config.EnabledModules.Contains("dotnetcloud.files"))
+        if (demoMode)
+        {
+            config.CollaboraMode = "BuiltIn";
+            ConsoleOutput.WriteSuccess("Collabora CODE will be installed automatically for in-browser document editing.");
+            ConsoleOutput.WriteInfo("The demo installer installs and configures built-in Collabora CODE automatically.");
+            ConsoleOutput.WriteInfo("If installation fails, retry with: sudo dotnetcloud collabora-install");
+        }
+        else if (config.EnabledModules.Contains("dotnetcloud.files"))
         {
             if (beginnerMode)
             {
@@ -652,7 +773,14 @@ internal static class SetupCommand
         // ═══════════════════════════════════════════════
         Console.WriteLine();
         ConsoleOutput.WriteHeader("Configuration Summary");
-        if (beginnerMode)
+        if (demoMode)
+        {
+            ConsoleOutput.WriteDetail("Setup Mode", "Demo (external reverse proxy, Demo Mode enabled)");
+            ConsoleOutput.WriteDetail("Public URL", $"https://{config.LetsEncryptDomain}");
+            ConsoleOutput.WriteDetail("Internal HTTPS URL", $"https://{config.SelfSignedTlsHost}:{config.HttpsPort}");
+            ConsoleOutput.WriteDetail("Trusted Reverse Proxy", string.Join(", ", config.ReverseProxy.KnownProxies));
+        }
+        else if (beginnerMode)
         {
             ConsoleOutput.WriteDetail("Setup Mode", "Beginner (recommended local/home-server install)");
         }
@@ -755,6 +883,7 @@ internal static class SetupCommand
             Directory.CreateDirectory(config.DataDirectory);
             Directory.CreateDirectory(config.LogDirectory);
             Directory.CreateDirectory(config.BackupDirectory);
+            SystemdServiceHelper.FixDirectoryOwnership(config.LogDirectory);
         }
         catch (UnauthorizedAccessException)
         {
@@ -798,6 +927,21 @@ internal static class SetupCommand
         if (databaseSetupExit != 0)
         {
             ConsoleOutput.WriteWarning("Database migration step reported errors. The server will retry migrations on startup.");
+        }
+
+        if (demoMode)
+        {
+            var demoSettingError = databaseSetupExit != 0
+                ? "Database migrations did not complete."
+                : await EnableDemoModeSettingAsync(config);
+            if (demoSettingError is not null)
+            {
+                ConsoleOutput.WriteError($"Demo Mode could not be enabled: {demoSettingError}");
+                ConsoleOutput.WriteInfo("Fix the database and re-run the setup wizard.");
+                return 1;
+            }
+
+            ConsoleOutput.WriteSuccess("Demo Mode enabled (self-registered accounts become restricted trial accounts).");
         }
 
         // Isolated module data stores need engine-level privileges (PostgreSQL CREATEROLE /
@@ -875,7 +1019,11 @@ internal static class SetupCommand
         ConsoleOutput.WriteInfo("Login password: the admin password you chose during this setup");
         Console.WriteLine();
 
-        if (beginnerMode)
+        if (demoMode)
+        {
+            WriteDemoCompletionSummary(config, loginUrl, serviceStarted);
+        }
+        else if (beginnerMode)
         {
             WriteBeginnerCompletionSummary(config, loginUrl, serviceStarted);
         }
@@ -1062,6 +1210,210 @@ internal static class SetupCommand
         return 0;
     }
 
+    /// <summary>
+    /// Applies the demo/reverse-proxy setup preset to <paramref name="config"/>.
+    /// </summary>
+    internal static void ApplyDemoPreset(
+        CliConfig config,
+        string publicDomain,
+        string internalHost,
+        IEnumerable<string>? trustedProxies)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(publicDomain);
+        ArgumentException.ThrowIfNullOrWhiteSpace(internalHost);
+
+        config.EnableHttps = true;
+        config.HttpPort = 5080;
+        config.HttpsPort = 5443;
+        config.UseLetsEncrypt = false;
+        config.UseSelfSignedTls = true;
+        config.SelfSignedTlsHost = internalHost.Trim();
+        config.LetsEncryptDomain = publicDomain.Trim();
+        config.TlsCertificatePath = GetDefaultSelfSignedCertificatePath(config, config.TlsCertificatePath);
+        config.CollaboraMode = "BuiltIn";
+
+        config.ReverseProxy ??= new CliReverseProxyConfig();
+        config.ReverseProxy.KnownProxies = (trustedProxies ?? [])
+            .Select(proxy => proxy?.Trim())
+            .Where(proxy => !string.IsNullOrWhiteSpace(proxy) && IPAddress.TryParse(proxy, out _))
+            .Select(proxy => proxy!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        ApplyDemoModules(config);
+    }
+
+    /// <summary>
+    /// Applies the demo module preset: all required modules plus every optional module except
+    /// Email and AI.
+    /// </summary>
+    internal static void ApplyDemoModules(CliConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        config.EnabledModules.Clear();
+        foreach (var moduleId in DotNetCloud.Core.Modules.RequiredModules.ModuleIds)
+        {
+            config.EnabledModules.Add(moduleId);
+        }
+
+        foreach (var moduleId in OptionalModules)
+        {
+            if (!DemoExcludedOptionalModules.Contains(moduleId, StringComparer.OrdinalIgnoreCase))
+            {
+                config.EnabledModules.Add(moduleId);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Opens the configured database and enables the <c>DemoModeEnabled</c> system setting.
+    /// Returns <see langword="null"/> on success or an error message on failure.
+    /// </summary>
+    internal static async Task<string?> EnableDemoModeSettingAsync(CliConfig config)
+    {
+        if (string.IsNullOrWhiteSpace(config.ConnectionString))
+        {
+            return "No database connection string configured.";
+        }
+
+        if (!TryGetConfiguredProvider(config, out var databaseProvider))
+        {
+            return "No valid database provider configured.";
+        }
+
+        await using var provider = ServiceProviderFactory.CreateFromConnectionString(
+            config.ConnectionString, databaseProvider);
+        if (provider is null)
+        {
+            return "Could not connect to the database.";
+        }
+
+        try
+        {
+            using var scope = provider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+            return await TryEnableDemoModeAsync(db);
+        }
+        catch (Exception ex)
+        {
+            return $"Could not enable Demo Mode: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>DemoModeEnabled = true</c> to a database context. Returns <see langword="null"/> on
+    /// success or an error message when the change is rejected.
+    /// </summary>
+    internal static async Task<string?> TryEnableDemoModeAsync(CoreDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        var closedSetting = await db.SystemSettings
+            .FirstOrDefaultAsync(setting =>
+                setting.Module == SystemSettingKeys.CoreModule &&
+                setting.Key == SystemSettingKeys.ClosedSystemEnabled);
+        if (string.Equals(closedSetting?.Value, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Demo Mode cannot be enabled while Closed System mode is active.";
+        }
+
+        var demoSetting = await db.SystemSettings
+            .FirstOrDefaultAsync(setting =>
+                setting.Module == SystemSettingKeys.CoreModule &&
+                setting.Key == SystemSettingKeys.DemoModeEnabled);
+        if (demoSetting is null)
+        {
+            db.SystemSettings.Add(new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.DemoModeEnabled,
+                Value = "true",
+                Description = "When true, self-registered accounts become trial accounts (10 MB, no email, auto-delete after 5 days)"
+            });
+        }
+        else
+        {
+            demoSetting.Value = "true";
+            demoSetting.UpdatedAt = DateTime.UtcNow;
+        }
+
+        await db.SaveChangesAsync();
+        return null;
+    }
+
+    /// <summary>
+    /// Applies the operator's module selection to the <c>InstalledModules</c> registry: selected
+    /// modules are added or enabled. Unselected modules are left untouched.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The selection is additive on purpose: it records what the operator asked to enable, never
+    /// what they asked to disable. An administrator can enable or disable an optional module from
+    /// the admin UI (or <c>dotnetcloud module start|stop</c>), and that decision must survive the
+    /// selection sync that <c>dotnetcloud migrate</c> / the deploy script runs — otherwise every
+    /// deploy silently disables modules enabled after setup. Modules not in the selection start out
+    /// <see cref="ModuleInstallStatus.Disabled"/> only when they are first discovered
+    /// (<c>ModuleRegistryReconciler</c>), never by flipping an existing row back.
+    /// </para>
+    /// <para>
+    /// <see cref="CoreDbContext"/> is configured with <c>NoTracking</c> by default, so the rows must be
+    /// loaded with <c>AsTracking()</c> — a detached read silently drops every status change on
+    /// <c>SaveChanges</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="db">The core database context.</param>
+    /// <param name="enabledModules">The configured module ids.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of registry rows added or changed.</returns>
+    internal static async Task<int> ApplyModuleSelectionToRegistryAsync(
+        CoreDbContext db,
+        IEnumerable<string> enabledModules,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(enabledModules);
+
+        var selectedModules = enabledModules
+            .Where(moduleId => !string.IsNullOrWhiteSpace(moduleId))
+            .Select(moduleId => moduleId.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var installedModules = await db.InstalledModules
+            .AsTracking()
+            .ToListAsync(cancellationToken);
+        var installedById = installedModules.ToDictionary(m => m.ModuleId, StringComparer.OrdinalIgnoreCase);
+        var changes = 0;
+
+        foreach (var moduleId in selectedModules)
+        {
+            if (!installedById.TryGetValue(moduleId, out var installed))
+            {
+                db.InstalledModules.Add(new DotNetCloud.Core.Data.Entities.Modules.InstalledModule
+                {
+                    ModuleId = moduleId,
+                    Version = "1.0.0",
+                    Status = ModuleInstallStatus.Enabled,
+                    InstalledAt = DateTime.UtcNow,
+                    IsRequired = RequiredModules.IsRequired(moduleId),
+                });
+                changes++;
+                continue;
+            }
+
+            if (!string.Equals(installed.Status, ModuleInstallStatus.Enabled, StringComparison.OrdinalIgnoreCase))
+            {
+                installed.Status = ModuleInstallStatus.Enabled;
+                changes++;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return changes;
+    }
+
     private static async Task SyncEnabledModulesToDatabaseAsync(CliConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.ConnectionString))
@@ -1084,48 +1436,9 @@ internal static class SetupCommand
             }
 
             using var scope = provider.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<DotNetCloud.Core.Data.Context.CoreDbContext>();
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
 
-            var selectedModules = config.EnabledModules
-                .Where(moduleId => !string.IsNullOrWhiteSpace(moduleId))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var installedModules = await db.InstalledModules.ToListAsync();
-            var installedById = installedModules.ToDictionary(m => m.ModuleId, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var moduleId in selectedModules)
-            {
-                if (!installedById.TryGetValue(moduleId, out var installed))
-                {
-                    db.InstalledModules.Add(new DotNetCloud.Core.Data.Entities.Modules.InstalledModule
-                    {
-                        ModuleId = moduleId,
-                        Version = "1.0.0",
-                        Status = "Enabled",
-                        InstalledAt = DateTime.UtcNow,
-                        IsRequired = DotNetCloud.Core.Modules.RequiredModules.IsRequired(moduleId),
-                    });
-                    continue;
-                }
-
-                if (!string.Equals(installed.Status, "Enabled", StringComparison.OrdinalIgnoreCase))
-                {
-                    installed.Status = "Enabled";
-                }
-            }
-
-            foreach (var installed in installedModules)
-            {
-                if (!selectedModules.Contains(installed.ModuleId) &&
-                    string.Equals(installed.Status, "Enabled", StringComparison.OrdinalIgnoreCase) &&
-                    !DotNetCloud.Core.Modules.RequiredModules.IsRequired(installed.ModuleId))
-                {
-                    installed.Status = "Disabled";
-                }
-            }
-
-            await db.SaveChangesAsync();
+            await ApplyModuleSelectionToRegistryAsync(db, config.EnabledModules);
 
             ConsoleOutput.WriteSuccess("Module selections synced to module registry.");
         }
@@ -1371,6 +1684,36 @@ internal static class SetupCommand
         }
 
         return string.Join(';', parts);
+    }
+
+    private static void WriteDemoCompletionSummary(CliConfig config, string loginUrl, bool serviceStarted)
+    {
+        ConsoleOutput.WriteHeader("Demo Install Summary");
+        ConsoleOutput.WriteInfo("DotNetCloud used these settings for the demo install:");
+        ConsoleOutput.WriteDetail("Database", "Local PostgreSQL on this machine");
+        ConsoleOutput.WriteDetail("Public URL", $"https://{config.LetsEncryptDomain} (after reverse proxy setup)");
+        ConsoleOutput.WriteDetail("Internal HTTPS URL", loginUrl);
+        ConsoleOutput.WriteDetail("Trusted Reverse Proxy", string.Join(", ", config.ReverseProxy.KnownProxies));
+        ConsoleOutput.WriteDetail("Certificate", $"Self-signed for {config.SelfSignedTlsHost} (trust the root CA on the reverse proxy)");
+        ConsoleOutput.WriteDetail("Demo Mode", "Enabled");
+        ConsoleOutput.WriteDetail("Modules", string.Join(", ", config.EnabledModules));
+        ConsoleOutput.WriteDetail("Data Directory", config.DataDirectory);
+        ConsoleOutput.WriteDetail("Log Directory", config.LogDirectory);
+        ConsoleOutput.WriteDetail("Backup Directory", config.BackupDirectory);
+        Console.WriteLine();
+
+        ConsoleOutput.WriteInfo("What you need to know:");
+        Console.WriteLine($"    1. DotNetCloud is running at {loginUrl} (self-signed certificate).");
+        Console.WriteLine($"    2. Configure the external reverse proxy for https://{config.LetsEncryptDomain} to forward to {loginUrl}.");
+        Console.WriteLine($"       The reverse proxy must be on the trusted proxy list: {string.Join(", ", config.ReverseProxy.KnownProxies)}.");
+        Console.WriteLine("       Trust the DotNetCloud root CA on the reverse proxy (download at http://<internal-host>:<http-port>/root-ca.crt).");
+        Console.WriteLine($"    3. After the reverse proxy is ready, open https://{config.LetsEncryptDomain} and sign in with {config.AdminUsername}.");
+        Console.WriteLine("    4. Demo Mode is enabled: self-registered accounts are trial accounts with a 10 MB quota and 5-day lifetime.");
+        Console.WriteLine(serviceStarted
+            ? "    5. The DotNetCloud service is already running."
+            : "    5. The service did not confirm as healthy yet. Check: sudo systemctl status dotnetcloud");
+        Console.WriteLine("    6. Document editing (Collabora CODE) is installed automatically by the demo installer.");
+        Console.WriteLine();
     }
 
     private static void WriteBeginnerCompletionSummary(CliConfig config, string loginUrl, bool serviceStarted)

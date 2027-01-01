@@ -4,25 +4,59 @@
 
 /* --- CSS Custom Properties (Theme) --- */
 :root {
+  /* Base palette (light) — tuned for WCAG AA contrast on --color-bg / --color-surface. */
   --color-bg: #f5f7fa;
   --color-surface: #ffffff;
-  --color-primary: #3b82f6;
-  --color-primary-hover: #2563eb;
-  --color-danger: #ef4444;
-  --color-danger-hover: #dc2626;
-  --color-warning: #f59e0b;
-  --color-success: #10b981;
-  --color-muted: #94a3b8;
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-danger: #dc2626;
+  --color-danger-hover: #b91c1c;
+  --color-warning: #b45309;
+  --color-success: #047857;
+  --color-muted: #5f6b7a;
   --color-text: #1e293b;
-  --color-text-secondary: #64748b;
-  --color-border: #e2e8f0;
+  --color-text-secondary: #475569;
+  --color-border: #cbd5e1;
   --color-sidebar-bg: #1e293b;
   --color-sidebar-text: #cbd5e1;
   --color-sidebar-hover: #334155;
-  --color-sidebar-active: #3b82f6;
-  --color-selected-bg: #eff6ff;
+  --color-sidebar-active: #2563eb;
+  --color-selected-bg: #dbeafe;
   --color-selected-text: #1e293b;
+  /* Semantic tokens shared by the core shell and in-core module UI. */
+  --color-text-primary: var(--color-text);
+  --color-text-muted: var(--color-muted);
+  --color-text-tertiary: var(--color-muted);
+  --color-muted-text: var(--color-muted);
+  --color-accent: var(--color-primary);
+  --color-accent-subtle: #eff6ff;
+  --color-primary-subtle: #eff6ff;
+  --color-primary-bg: #dbeafe;
+  --color-primary-light: rgba(37, 99, 235, 0.12);
+  --color-success-subtle: #d1fae5;
+  --color-danger-subtle: #fee2e2;
+  --color-danger-bg: #fee2e2;
+  --color-danger-border: #fca5a5;
+  --color-danger-text: #991b1b;
+  --color-primary-text: #1d4ed8;
+  --color-success-text: #047857;
+  --color-warning-text: #92400e;
+  --color-surface-alt: #f1f5f9;
+  --color-surface-hover: rgba(0, 0, 0, 0.04);
+  --color-surface-muted: rgba(0, 0, 0, 0.04);
+  --color-surface-raised: #f1f5f9;
+  --color-muted-bg: #f1f5f9;
+  --color-muted-bg-hover: #e2e8f0;
+  --color-bg-subtle: #f8fafc;
+  --color-border-light: #e2e8f0;
+  --color-border-muted: #cbd5e1;
+  --color-bg-elevated: #f1f5f9;
+  --color-text-inverse: #1e293b;
+  /* Rating stars / favourites: golden in both themes while meeting 3:1 non-text contrast. */
+  --color-star: #d97706;
   --radius: 8px;
+  --radius-sm: 6px;
+  --font-mono: "Cascadia Code", "Fira Code", Consolas, "Liberation Mono", Menlo, monospace;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
@@ -42,10 +76,45 @@
   --color-text: #f1f5f9;
   --color-text-secondary: #94a3b8;
   --color-border: #334155;
+  --color-primary: #3b82f6;
+  --color-primary-hover: #2563eb;
+  --color-danger: #ef4444;
+  --color-danger-hover: #dc2626;
+  --color-warning: #f59e0b;
+  --color-success: #10b981;
+  --color-muted: #94a3b8;
   --color-sidebar-bg: #0f172a;
   --color-sidebar-hover: #1e293b;
   --color-selected-bg: #1e3a5f;
   --color-selected-text: #f1f5f9;
+  /* Semantic tokens (dark). Aliases defined in :root (`--color-text-primary`, `--color-accent`, ...)
+     resolve against these overrides because `.dark-mode` is applied to <html> (theme.js), the same
+     element as :root. Moving `.dark-mode` onto a descendant wrapper would freeze every alias at its
+     light value, so keep the class on <html>/<body>. */
+  --color-accent-subtle: #1e3a5f;
+  --color-primary-subtle: #1e3a5f;
+  --color-primary-bg: #1e3a5f;
+  --color-primary-light: rgba(59, 130, 246, 0.2);
+  --color-success-subtle: #16321f;
+  --color-danger-subtle: #3f1d1d;
+  --color-danger-bg: #3f1d1d;
+  --color-danger-border: #7f3030;
+  --color-danger-text: #fca5a5;
+  --color-primary-text: #93c5fd;
+  --color-success-text: #6ee7b7;
+  --color-warning-text: #fcd34d;
+  --color-surface-alt: #273449;
+  --color-surface-hover: rgba(255, 255, 255, 0.08);
+  --color-surface-muted: rgba(255, 255, 255, 0.06);
+  --color-surface-raised: #1e293b;
+  --color-muted-bg: #334155;
+  --color-muted-bg-hover: #475569;
+  --color-bg-subtle: #16213a;
+  --color-border-light: #334155;
+  --color-border-muted: #475569;
+  --color-bg-elevated: #0f172a;
+  --color-text-inverse: #e2e8f0;
+  --color-star: #f59e0b;
 }
 
 /* --- Reset & Base --- */
@@ -440,31 +509,15 @@ a:hover {
 
 /* --- Full-bleed module pages (chat, etc.) --- */
 /* Remove page padding and let the module fill the full content area.
-   Use :has() to target only pages that contain the chat layout. */
-.page-content:has(.chat-layout) {
-  padding: 0;
-  overflow: hidden;
-}
+   Use :has() to target only pages that contain the chat layout.
 
-.page-content:has(.chat-layout) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
-/* Full-bleed pages: bookmarks */
-.page-content:has(.bookmarks-layout) {
-  padding: 0;
-  overflow: hidden;
-}
-
-.page-content:has(.bookmarks-layout) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
-/* Full-bleed pages: all other module sidebars */
+   The page box is a flex column so page-level notices (the demo banner) take their
+   own row and the module fills exactly the remaining height. Without this, module
+   layouts that size against the viewport (calc(100vh - topbar)) or use height: 100%
+   of the page box overflow by the banner height, and overflow: hidden clips the
+   bottom row — e.g. the chat message composer. */
+.page-content:has(.chat-layout),
+.page-content:has(.bookmarks-layout),
 .page-content:has(
   .files-page-layout,
   .calendar-page-layout,
@@ -477,15 +530,21 @@ a:hover {
   .photos-layout,
   .ai-layout,
   .about-layout
-) {
+),
+.page-content:has(.module-app-host) {
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
+.page-content:has(.chat-layout) .content-area,
+.page-content:has(.bookmarks-layout) .content-area,
 .page-content:has(
     .files-page-layout,
-    .calendar-page-layout,
     .email-layout,
+    .calendar-page-layout,
     .notes-page-layout,
     .tracks-layout,
     .music-layout,
@@ -495,27 +554,53 @@ a:hover {
     .ai-layout,
     .about-layout
   )
-  .content-area {
+  .content-area,
+.page-content:has(.module-app-host) .content-area {
   max-width: none;
   margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page-content:has(.chat-layout) .content-area > *,
+.page-content:has(.bookmarks-layout) .content-area > *,
+.page-content:has(
+    .files-page-layout,
+    .email-layout,
+    .calendar-page-layout,
+    .notes-page-layout,
+    .tracks-layout,
+    .music-layout,
+    .video-layout,
+    .contacts-page-layout,
+    .photos-layout,
+    .ai-layout,
+    .about-layout
+  )
+  .content-area
+  > *,
+.page-content:has(.module-app-host) .content-area > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Module layouts that subtract the topbar from 100vh fill their flex parent instead,
+   so the demo banner (and the global music playbar) shrink them correctly. */
+.page-content:has(.chat-layout) .chat-layout,
+.page-content:has(.files-page-layout) .files-page-layout,
+.page-content:has(.calendar-page-layout) .calendar-page-layout,
+.page-content:has(.notes-page-layout) .notes-page-layout,
+.page-content:has(.contacts-page-layout) .contacts-page-layout {
   height: 100%;
+  min-height: 0;
 }
 
 /* Full-bleed module pages (the sandboxed iframe plane, phase A5).
    A module's own markup lives inside an iframe, so none of the selectors above can see it — without
    this rule the frame is capped at the 1400px reading width and inset by the page padding, which
    leaves a module app using only part of the window. */
-.page-content:has(.module-app-host) {
-  padding: 0;
-  overflow: hidden;
-}
-
-.page-content:has(.module-app-host) .content-area {
-  max-width: none;
-  margin: 0;
-  height: 100%;
-}
-
 .page-content:has(.module-app-host) .module-app-host {
   height: 100%;
   min-height: 0;
@@ -831,19 +916,19 @@ textarea.input {
 }
 .dash-stat-icon--users {
   background: #dbeafe;
-  color: #2563eb;
+  color: #1d4ed8;
 }
 .dash-stat-icon--orgs {
   background: #dcfce7;
-  color: #16a34a;
+  color: #166534;
 }
 .dash-stat-icon--storage {
   background: #e0f2fe;
-  color: #0284c7;
+  color: #0369a1;
 }
 .dash-stat-icon--modules {
   background: #fef3c7;
-  color: #d97706;
+  color: #92400e;
 }
 .dark-mode .dash-stat-icon--users {
   background: #1e3a5f;
@@ -1568,6 +1653,11 @@ textarea.input {
   background: #d1fae5;
   color: #065f46;
   border: 1px solid #6ee7b7;
+}
+.alert-info {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
 }
 .alert-warning {
   background: #fef3c7;
@@ -3954,7 +4044,7 @@ textarea.form-control {
   border-radius: 8px;
   border: 1px solid rgba(239, 68, 68, 0.35);
   background: rgba(239, 68, 68, 0.08);
-  color: #ef4444;
+  color: var(--color-danger);
   font-size: 13px;
   font-weight: 600;
 }
@@ -6625,7 +6715,7 @@ textarea.form-control {
 }
 
 .gmp-star:hover {
-  color: #f59e0b;
+  color: var(--color-star);
 }
 
 /* ── Controls (center) ── */
@@ -6681,7 +6771,7 @@ textarea.form-control {
 }
 
 .gmp-play-pause:hover {
-  background: #2563eb;
+  background: var(--color-primary-hover);
   color: #fff;
 }
 
@@ -6691,17 +6781,17 @@ textarea.form-control {
 
 /* Repeat mode colours — Off = red, One = yellow, All = green */
 .global-music-playbar .gmp-repeat-mode-off {
-  color: #ef4444;
+  color: var(--color-danger);
   vertical-align: middle;
 }
 
 .global-music-playbar .gmp-repeat-mode-one {
-  color: #eab308;
+  color: var(--color-warning);
   vertical-align: middle;
 }
 
 .global-music-playbar .gmp-repeat-mode-all {
-  color: #22c55e;
+  color: var(--color-success);
   vertical-align: middle;
 }
 
@@ -6765,7 +6855,7 @@ textarea.form-control {
 }
 
 .gmp-close-btn:hover {
-  color: #ef4444 !important;
+  color: var(--color-danger) !important;
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -7011,7 +7101,7 @@ textarea.form-control {
 }
 
 .gmp-queue-remove:hover {
-  color: #ef4444;
+  color: var(--color-danger);
   background: rgba(239, 68, 68, 0.08);
 }
 

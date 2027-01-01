@@ -143,14 +143,17 @@ internal static class ModuleAppProxy
     /// <remarks>
     /// A frame with an opaque origin cannot attach a credential to <c>&lt;script&gt;</c> or
     /// <c>&lt;link&gt;</c> loads, so its CSS/JS/fonts would otherwise 401 and the UI could never
-    /// render. These are the module's published static assets — they hold no user data, and every
-    /// call that does (the module's own API) still requires the ticket or the session cookie.
-    /// Anything not in this list is authenticated.
+    /// render. The audio extensions are here for the same reason: <c>Audio</c> and
+    /// <c>&lt;audio&gt;</c> cannot carry the frame ticket header either, so a notification sound
+    /// would 401 while the rest of the frame loads. These are the module's published static assets —
+    /// they hold no user data, and every call that does (the module's own API) still requires the
+    /// ticket or the session cookie. Anything not in this list is authenticated.
     /// </remarks>
     internal static readonly HashSet<string> AnonymousAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".css", ".js", ".mjs", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
         ".ico", ".avif", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".wasm",
+        ".mp3", ".wav", ".ogg", ".m4a",
     };
 
     /// <summary>

@@ -1,4 +1,5 @@
 @namespace DotNetCloud.Modules.Notes.UI
+@implements IDisposable
 
 @using DotNetCloud.Core.DTOs
 @using DotNetCloud.Modules.Notes.Services
@@ -202,7 +203,7 @@
                     }
                 </div>
                 <MarkdownEditor Content="@_editingNote.Content" ContentChanged="HandleEditorChanged"
-                                Renderer="MarkdownRenderer" FillHeight="true" />
+                                Renderer="MarkdownRenderer" FillHeight="true" AllowTaskToggle="true" />
             </EditForm>
         }
         else if (_selectedNote is not null)
@@ -267,7 +268,16 @@
                     @if (_showVersionPanel)
                     {
                         <div class="notes-version-panel">
-                            <h4>Version History</h4>
+                            <div class="notes-version-header">
+                                <h4>Version History</h4>
+                                @if (IsOwner(_selectedNote) && _versions.Count > 0 && !_isLoadingVersions)
+                                {
+                                    <button class="btn btn-sm btn-outline-danger" @onclick="DeleteAllVersionsAsync"
+                                            title="Delete all past versions of this note">
+                                        Delete all past versions
+                                    </button>
+                                }
+                            </div>
                             @if (_isLoadingVersions)
                             {
                                 <p>Loading version history…</p>
@@ -303,6 +313,12 @@
                                                 <button class="btn btn-sm btn-outline-primary"
                                                         @onclick="() => RestoreVersionAsync(version.Id)">Restore</button>
                                             }
+                                            @if (IsOwner(_selectedNote))
+                                            {
+                                                <button class="btn btn-sm btn-outline-danger"
+                                                        @onclick="() => DeleteVersionAsync(version)"
+                                                        title="Delete this version">Delete</button>
+                                            }
                                         </div>
                                         @if (_viewingVersion?.Id == version.Id)
                                         {
@@ -320,7 +336,9 @@
                     <div class="notes-cross-module-links">
                         <CrossModuleLinkList Requests="BuildNoteLinkRequests(_selectedNote)" />
                     </div>
-                    <MarkdownEditor Content="@_selectedNote.Content" Renderer="MarkdownRenderer" PreviewOnly="true" />
+                    <MarkdownEditor Content="@_selectedNote.Content" Renderer="MarkdownRenderer" PreviewOnly="true"
+                                    AllowTaskToggle="@CanEdit(_selectedNote)"
+                                    ContentChanged="HandleNoteTaskToggledAsync" />
                 </div>
             }
         else if (!_isLoading)

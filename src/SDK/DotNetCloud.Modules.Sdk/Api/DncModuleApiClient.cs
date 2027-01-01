@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Grpc;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Grpc.Net.Client;
 using ModuleApiV1 = global::DotNetCloud.Core.Grpc.ModuleApi.V1;
 
@@ -22,6 +24,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     private readonly GrpcChannel _channel;
     private readonly ModuleApiV1.ModuleApi.ModuleApiClient _client;
     private readonly ModuleEnvironment _environment;
+    private readonly ModuleAssertionRefresher _refresher;
     private bool _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="DncModuleApiClient"/> class.</summary>
@@ -33,7 +36,14 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
 
         _environment = environment;
         _channel = channel ?? GrpcChannel.ForAddress(environment.CoreEndpoint);
-        _client = new ModuleApiV1.ModuleApi.ModuleApiClient(_channel);
+
+        // Renews the ambient user assertion before it expires (every module→core call, including
+        // long tool loops and queued work, keeps working past the 60-second lifetime).
+        _refresher = new ModuleAssertionRefresher(_channel, environment.ModuleId);
+        var callInvoker = _channel
+            .CreateCallInvoker()
+            .Intercept(new ModuleAssertionRefreshInterceptor(_refresher));
+        _client = new ModuleApiV1.ModuleApi.ModuleApiClient(callInvoker);
     }
 
     /// <summary>
@@ -374,6 +384,33 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var response = await _client.ExecuteAdminOperationAsync(
+            new ModuleApiV1.ExecuteAdminOperationRequest
+            {
+                Operation = request.Operation ?? string.Empty,
+                TargetModuleId = request.ModuleId ?? string.Empty,
+                Lines = request.Lines ?? 0,
+                Level = request.Level ?? string.Empty,
+                ConversationId = request.ConversationId ?? string.Empty,
+                Component = request.Component ?? string.Empty,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncAdminOperationResult(
+            response.Succeeded,
+            response.Status.ToString(),
+            response.Output.Length > 0 ? response.Output : null,
+            response.ErrorMessage.Length > 0 ? response.ErrorMessage : null);
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         if (_disposed)
@@ -381,6 +418,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
             return;
         }
 
+        _refresher.Dispose();
         _channel.Dispose();
         _disposed = true;
     }
@@ -390,7 +428,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
-        FileListScope scope = FileListScope.Own,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
         var response = await _client.ListFilesAsync(
@@ -399,12 +437,7 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
                 ParentId = parentId ?? string.Empty,
                 Page = page,
                 PageSize = pageSize,
-                Scope = scope switch
-                {
-                    FileListScope.Shared => "shared",
-                    FileListScope.Visible => "visible",
-                    _ => "own",
-                },
+                Scope = scope ?? string.Empty,
             },
             Metadata(),
             cancellationToken: cancellationToken);
@@ -470,6 +503,124 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         {
             await spool.DisposeAsync();
             throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset = 0,
+        int maxChars = 0,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        var response = await _client.ExtractFileTextAsync(
+            new ModuleApiV1.ExtractFileTextRequest
+            {
+                NodeId = nodeId,
+                Offset = offset,
+                MaxChars = maxChars,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncFileExtraction(
+            response.Found,
+            response.Success,
+            EmptyToNull(response.Error),
+            response.Text,
+            response.TotalChars,
+            response.Truncated,
+            response.MimeType,
+            ParseMetadata(response.Metadata));
+    }
+
+    /// <inheritdoc />
+    public async Task<DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+
+        var response = await _client.ExtractSheetAsync(
+            new ModuleApiV1.ExtractSheetRequest
+            {
+                NodeId = nodeId,
+                Sheet = sheetName ?? string.Empty,
+                FromRow = fromRow,
+                MaxRows = maxRows,
+                MaxColumns = maxColumns,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncFileSheet(
+            response.Found,
+            response.Success,
+            EmptyToNull(response.Error),
+            response.SheetNames.ToArray(),
+            EmptyToNull(response.SheetName),
+            response.Rows
+                .Select(row => new DncFileSheetRow(row.RowNumber, row.Cells.ToArray()))
+                .ToArray(),
+            response.TotalRows,
+            response.MimeType);
+    }
+
+    /// <inheritdoc />
+    public async Task<DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await _client.SearchContentAsync(
+            new ModuleApiV1.SearchContentRequest
+            {
+                Query = query ?? string.Empty,
+                Scope = scope ?? string.Empty,
+                Page = page,
+                PageSize = pageSize,
+            },
+            Metadata(),
+            cancellationToken: cancellationToken);
+
+        return new DncContentSearchResult(
+            response.Success,
+            EmptyToNull(response.Error),
+            response.TotalCount,
+            response.Items
+                .Select(item => new DncContentSearchHit(
+                    item.NodeId,
+                    item.Name,
+                    item.PathHint,
+                    item.Snippet,
+                    item.Score,
+                    item.MimeType))
+                .ToArray());
+    }
+
+    private static IReadOnlyDictionary<string, string> ParseMetadata(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new Dictionary<string, string>();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(json)
+                ?? new Dictionary<string, string>();
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string>();
         }
     }
 
@@ -749,33 +900,6 @@ public sealed class DncModuleApiClient : IDncModuleApi, IDisposable
         return response.Success && response.Link is not null
             ? ToAnonymousShareLink(response.Link)
             : null;
-    }
-
-    /// <inheritdoc />
-    public async Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
-        string operation,
-        string? moduleId = null,
-        int? lines = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
-
-        var response = await _client.ExecuteAdminOperationAsync(
-            new ModuleApiV1.ExecuteAdminOperationRequest
-            {
-                Operation = operation,
-                TargetModuleId = moduleId ?? string.Empty,
-                Lines = lines ?? 0,
-            },
-            Metadata(),
-            cancellationToken: cancellationToken);
-
-        return new DncAdminOperationResult(
-            response.Success,
-            response.Output,
-            response.ErrorCode,
-            response.ErrorMessage,
-            response.DurationMs);
     }
 
     private Metadata Metadata() => _environment.CreateMetadata();

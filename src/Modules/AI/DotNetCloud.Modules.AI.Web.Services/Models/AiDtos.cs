@@ -14,6 +14,9 @@ public sealed record AiConversationDto
     /// <summary>Gets the model the conversation uses.</summary>
     public string? Model { get; init; }
 
+    /// <summary>Gets the conversation mode (<c>chat</c> or <c>admin</c>).</summary>
+    public string? Mode { get; init; }
+
     /// <summary>Gets the optional system prompt.</summary>
     public string? SystemPrompt { get; init; }
 
@@ -40,9 +43,6 @@ public sealed record AiConversationDto
 
     /// <summary>Gets a value indicating whether a manual compaction is available.</summary>
     public bool CanCompact { get; init; }
-
-    /// <summary>Gets the conversation mode: <c>normal</c> or <c>admin</c>.</summary>
-    public string Mode { get; init; } = "normal";
 
     /// <summary>Gets the conversation's messages; empty for the list endpoint.</summary>
     public IReadOnlyList<AiMessageDto> Messages { get; init; } = [];
@@ -80,47 +80,8 @@ public sealed record AiMessageDto
     /// <summary>Gets the message text. Assistant text is Markdown.</summary>
     public string Content { get; init; } = string.Empty;
 
-    /// <summary>Gets the tool call id a tool-result message answers, if any.</summary>
-    public string? ToolCallId { get; init; }
-
-    /// <summary>Gets the tool name a tool-result message answers, if any.</summary>
-    public string? ToolName { get; init; }
-
     /// <summary>Gets when the message was created.</summary>
     public DateTime CreatedAt { get; init; }
-}
-
-/// <summary>The acting user's identity as the module UI sees it.</summary>
-public sealed record AiMeDto
-{
-    /// <summary>Gets the acting user id.</summary>
-    public string? UserId { get; init; }
-
-    /// <summary>Gets a value indicating whether the acting user holds the Administrator role.</summary>
-    public bool IsAdministrator { get; init; }
-}
-
-/// <summary>The result of switching a conversation's mode.</summary>
-public sealed record AiConversationModeDto
-{
-    /// <summary>Gets the conversation's mode after the change (<c>normal</c> or <c>admin</c>).</summary>
-    public string? Mode { get; init; }
-}
-
-/// <summary>The result of confirming or declining a proposed admin operation.</summary>
-public sealed record AiAdminConfirmationDto
-{
-    /// <summary>Gets what happened: <c>executed</c> or <c>declined</c>.</summary>
-    public string? Outcome { get; init; }
-
-    /// <summary>Gets the operation that was confirmed.</summary>
-    public string? Operation { get; init; }
-
-    /// <summary>Gets a value indicating whether the executed operation succeeded.</summary>
-    public bool Success { get; init; }
-
-    /// <summary>Gets the result text or failure reason.</summary>
-    public string? Message { get; init; }
 }
 
 /// <summary>
@@ -133,6 +94,63 @@ public sealed record AiSettingsDto
 
     /// <summary>Gets the provider name.</summary>
     public string? Provider { get; init; }
+
+    /// <summary>Gets a value indicating whether the acting user holds the Administrator role.</summary>
+    public bool IsAdministrator { get; init; }
+}
+
+/// <summary>
+/// The outcome of confirming or declining a pending administration operation.
+/// </summary>
+public sealed record AiAdminDecisionDto
+{
+    /// <summary>Gets whether the decision succeeded (confirmation executed successfully or decline accepted).</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the outcome status (<c>confirmed</c>, <c>declined</c>, <c>expired</c>, <c>forbidden</c>, ...).</summary>
+    public string? Status { get; init; }
+
+    /// <summary>Gets the operation output when a confirmed operation succeeded.</summary>
+    public string? Output { get; init; }
+
+    /// <summary>Gets a caller-safe error message otherwise.</summary>
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// The outcome of confirming or declining a pending file write.
+/// </summary>
+public sealed record AiFileWriteDecisionDto
+{
+    /// <summary>Gets whether the decision succeeded (confirmation wrote the file or decline was accepted).</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the outcome status (<c>confirmed</c>, <c>declined</c>, <c>expired</c>, <c>forbidden</c>, ...).</summary>
+    public string? Status { get; init; }
+
+    /// <summary>Gets the written file node id when the confirmed write succeeded.</summary>
+    public string? NodeId { get; init; }
+
+    /// <summary>Gets a short summary of the executed write when successful.</summary>
+    public string? Output { get; init; }
+
+    /// <summary>Gets a caller-safe error message otherwise.</summary>
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>Gets the consent scopes the user must approve before the write can succeed.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
+}
+
+/// <summary>
+/// The outcome of a conversation mode change.
+/// </summary>
+public sealed record AiConversationModeDto
+{
+    /// <summary>Gets a value indicating whether the mode was changed.</summary>
+    public bool Success { get; init; }
+
+    /// <summary>Gets the accepted mode.</summary>
+    public string? Mode { get; init; }
 }
 
 /// <summary>
@@ -175,4 +193,31 @@ public sealed record AiStreamChunk
 
     /// <summary>Gets whether a manual compaction is available on <c>context</c> frames.</summary>
     public bool CanCompact { get; init; }
+
+    /// <summary>Gets whether an administration operation awaits confirmation.</summary>
+    public bool AdminConfirmationRequired { get; init; }
+
+    /// <summary>Gets the tool-call bound confirmation identifier.</summary>
+    public string? AdminConfirmationId { get; init; }
+
+    /// <summary>Gets the allowlisted operation proposed for confirmation.</summary>
+    public string? AdminOperation { get; init; }
+
+    /// <summary>Gets the short proposal summary shown in the confirmation prompt.</summary>
+    public string? AdminOperationSummary { get; init; }
+
+    /// <summary>Gets whether a file write proposed by a tool awaits confirmation.</summary>
+    public bool FileWriteConfirmationRequired { get; init; }
+
+    /// <summary>Gets the tool-call bound identifier of the proposed file write.</summary>
+    public string? FileWriteConfirmationId { get; init; }
+
+    /// <summary>Gets the proposed write action: <c>create</c>, <c>append</c> or <c>update</c>.</summary>
+    public string? FileWriteAction { get; init; }
+
+    /// <summary>Gets the target file name of the proposed write.</summary>
+    public string? FileWriteFileName { get; init; }
+
+    /// <summary>Gets the short proposal summary shown in the confirmation prompt.</summary>
+    public string? FileWriteSummary { get; init; }
 }

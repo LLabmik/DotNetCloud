@@ -3,9 +3,11 @@ name: Publish Module SDK
 # Publishes DotNetCloud.Modules.Sdk to GitHub Packages (NuGet).
 #
 # The platform release workflow (release.yml, on a `v*` tag) is the primary publisher: it packs the
-# SDK from the same commit, pushes it to GitHub Packages after the tests pass, and creates the
-# matching `sdk-v*` tag, so the platform and the contract cannot drift. Publishing uses the
-# workflow's own GITHUB_TOKEN, so no external NuGet key is needed.
+# SDK from the same commit, pushes it to nuget.org (Trusted Publishing, NUGET_USER secret) and
+# GitHub Packages after the tests pass, and creates the matching `sdk-v*` tag, so the platform and
+# the contract cannot drift. GitHub Packages uses the workflow's own GITHUB_TOKEN; nuget.org uses a
+# short-lived API key requested with NuGet/login, so no long-lived NuGet key is needed. This
+# backfill workflow publishes to GitHub Packages only.
 #
 # This workflow is the supported backfill/manual path for a version that was released before the
 # package was published (for example v0.7.6, whose SDK lived only in the release tarball). Run it

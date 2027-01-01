@@ -103,6 +103,53 @@ namespace DotNetCloud.Core.Data.SqlServer.Migrations
                     b.ToTable("AdminBroadcastDismissals");
                 });
 
+            modelBuilder.Entity("DotNetCloud.Core.Data.Entities.Admin.AdminCliHistoryEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier")
+                        .HasDefaultValueSql("NEWSEQUENTIALID()");
+
+                    b.Property<string>("CommandLine")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<long?>("DurationMs")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("ExitCode")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("FinishedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Risk")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetime2")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "StartedAtUtc")
+                        .HasDatabaseName("ix_admin_cli_history_entries_user_started");
+
+                    b.ToTable("AdminCliHistoryEntries");
+                });
+
             modelBuilder.Entity("DotNetCloud.Core.Data.Entities.Audit.AuditLog", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1950,6 +1997,16 @@ namespace DotNetCloud.Core.Data.SqlServer.Migrations
                         .HasForeignKey("BroadcastId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DotNetCloud.Core.Data.Entities.Admin.AdminCliHistoryEntry", b =>
+                {
+                    b.HasOne("DotNetCloud.Core.Data.Entities.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_admin_cli_history_entries_asp_net_users_user_id");
                 });
 
             modelBuilder.Entity("DotNetCloud.Core.Data.Entities.Auth.FidoCredential", b =>

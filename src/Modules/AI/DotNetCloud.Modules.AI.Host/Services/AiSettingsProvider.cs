@@ -24,6 +24,9 @@ namespace DotNetCloud.Modules.AI.Host.Services;
 /// </remarks>
 public sealed class AiSettingsProvider : IAiSettingsProvider
 {
+    private const string DefaultApiBaseUrl = "http://localhost:11434/";
+    private const int MinRequestTimeoutSeconds = 10;
+    private const int MaxRequestTimeoutSeconds = 240;
     private readonly IDncModuleApi _moduleApi;
     private readonly IConfiguration _configuration;
     private readonly ILogger<AiSettingsProvider> _logger;
@@ -51,7 +54,16 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     /// <inheritdoc />
     public async Task<string> GetApiBaseUrlAsync(CancellationToken cancellationToken = default)
     {
-        return await GetStringSettingAsync("ApiBaseUrl", "AI:Ollama:BaseUrl", "http://localhost:11434/", cancellationToken);
+        var value = await GetStringSettingAsync("ApiBaseUrl", "AI:Ollama:BaseUrl", DefaultApiBaseUrl, cancellationToken);
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return value;
+        }
+
+        // The value may contain credentials, so it is never logged.
+        _logger.LogWarning("The configured AI base URL is not an absolute http/https URL; using the default");
+        return DefaultApiBaseUrl;
     }
 
     /// <inheritdoc />
@@ -69,7 +81,7 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     /// <inheritdoc />
     public async Task<string> GetDefaultModelAsync(CancellationToken cancellationToken = default)
     {
-        return await GetStringSettingAsync("DefaultModel", "AI:Ollama:DefaultModel", "gpt-oss:20b", cancellationToken);
+        return await GetStringSettingAsync("DefaultModel", "AI:Ollama:DefaultModel", "gemma4:12b", cancellationToken);
     }
 
     /// <inheritdoc />
@@ -80,7 +92,9 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     public async Task<int> GetRequestTimeoutSecondsAsync(CancellationToken cancellationToken = default)
     {
         var value = await GetIntSettingAsync("RequestTimeoutSeconds", "AI:RequestTimeoutSeconds", 300, cancellationToken);
-        return value >= 10 ? value : 300;
+        // Must fire before the shared HttpClient.Timeout (5 minutes), otherwise the transport
+        // aborts first and the caller sees an opaque socket error.
+        return Math.Clamp(value, MinRequestTimeoutSeconds, MaxRequestTimeoutSeconds);
     }
 
     /// <inheritdoc />
@@ -127,7 +141,18 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     {
         var value = await GetIntSettingAsync(
             "HighWaterTokens", "AI:Context:HighWaterTokens", AiContextDefaults.HighWaterTokens, cancellationToken);
-        return value > 0 ? value : AiContextDefaults.HighWaterTokens;
+        if (value <= 0)
+        {
+            value = AiContextDefaults.HighWaterTokens;
+        }
+
+        // The high-water mark can never exceed the window left after reserving the reply and the
+        // estimator margin, or compaction would never trigger before the provider rejects the prompt.
+        var window = await GetContextWindowTokensAsync(cancellationToken);
+        var reserve = await GetOutputReserveTokensAsync(cancellationToken)
+                      + await GetSafetyMarginTokensAsync(cancellationToken);
+        var ceiling = window - reserve;
+        return ceiling > 0 ? Math.Min(value, ceiling) : value;
     }
 
     /// <inheritdoc />
@@ -135,7 +160,14 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
     {
         var value = await GetIntSettingAsync(
             "LowWaterTokens", "AI:Context:LowWaterTokens", AiContextDefaults.LowWaterTokens, cancellationToken);
-        return value >= 0 ? value : AiContextDefaults.LowWaterTokens;
+        if (value < 0)
+        {
+            value = AiContextDefaults.LowWaterTokens;
+        }
+
+        // Compaction must free space: the low-water mark has to stay below the high-water mark.
+        var highWater = await GetHighWaterTokensAsync(cancellationToken);
+        return value < highWater ? value : Math.Max(0, highWater - 1);
     }
 
     /// <inheritdoc />
@@ -173,6 +205,10 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
                 return setting;
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             // A settings-plane outage must not break chat: fall back to configuration. Neither the
@@ -183,6 +219,8 @@ public sealed class AiSettingsProvider : IAiSettingsProvider
                 key);
         }
 
-        return _configuration.GetValue<string>(configKey) ?? defaultValue;
+        var configured = _configuration.GetValue<string>(configKey);
+        // An empty configuration value is not a setting; keep the documented default instead.
+        return string.IsNullOrWhiteSpace(configured) ? defaultValue : configured;
     }
 }

@@ -1,3 +1,4 @@
+using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Errors;
 using DotNetCloud.Modules.Files.Models;
@@ -244,7 +245,7 @@ internal sealed class DownloadService : IDownloadService
                 RegisterMountedAncestorDescriptors(definition.Id, descriptor.RelativePath);
                 _logger.LogInformation(
                     "Recovered virtual mounted node descriptor {NodeId} for shared folder {SharedFolderId} at '{RelativePath}'",
-                    nodeId, definition.Id, descriptor.RelativePath);
+                    nodeId, definition.Id, LogSanitizer.Sanitize(descriptor.RelativePath));
                 return descriptor;
             }
         }
@@ -411,7 +412,10 @@ internal sealed class DownloadService : IDownloadService
             ? root
             : root + Path.DirectorySeparatorChar;
 
-        if (!combined.Equals(root, StringComparison.Ordinal) && !combined.StartsWith(rootPrefix, StringComparison.Ordinal))
+        // IndexOf on the full path, not StartsWith: the containment check must run on the same
+        // resolved variable the filesystem call uses.
+        if (!string.Equals(combined, root, StringComparison.Ordinal)
+            && combined.IndexOf(rootPrefix, StringComparison.Ordinal) != 0)
         {
             throw new Core.Errors.ValidationException("RelativePath", "Mounted path escapes the configured shared-folder root.");
         }

@@ -1,0 +1,138 @@
+@page "/admin/cli"
+@rendermode @(new Microsoft.AspNetCore.Components.Web.InteractiveAutoRenderMode(prerender: false))
+@attribute [Authorize(Policy = "RequireAdmin")]
+@implements IAsyncDisposable
+
+<PageTitle>DotNetCloud Command Console</PageTitle>
+
+<div class="page-header cli-header">
+    <div>
+        <h1>DotNetCloud Command Console</h1>
+    </div>
+    <div class="cli-header-actions">
+        <button class="btn btn-outline" @onclick="ToggleBrowser"
+                aria-expanded="@(!_browserCollapsed)" aria-controls="cli-browser">
+            <MaterialIcon Icon="@(_browserCollapsed ? "chevron_right" : "chevron_left")" Size="MaterialIconSize.Sm" />
+            @(_browserCollapsed ? "Show commands" : "Hide commands")
+        </button>
+        <span class="cli-state cli-state-@_state">@StateLabel</span>
+        <button class="btn btn-outline" @onclick="RefreshCatalogAsync" disabled="@_loading">Refresh</button>
+    </div>
+</div>
+
+@if (_loading && _catalog is null)
+{
+    <LoadingIndicator Message="Loading dncc..." />
+}
+else if (_catalog is not null && !_catalog.Enabled)
+{
+    <div class="empty-state cli-unavailable">
+        <MaterialIcon Icon="terminal" Size="MaterialIconSize.Xl" />
+        <p>Admin CLI is disabled in server configuration.</p>
+    </div>
+}
+else if (_catalog is not null && !_catalog.Available)
+{
+    <div class="empty-state cli-unavailable">
+        <MaterialIcon Icon="terminal" Size="MaterialIconSize.Xl" />
+        <p>@(_catalog.Reason ?? "The dotnetcloud CLI binary is not available on this server.")</p>
+        @if (!string.IsNullOrWhiteSpace(_catalog.CliPath))
+        {
+            <code>@_catalog.CliPath</code>
+        }
+    </div>
+}
+else if (_catalog is not null)
+{
+    <div class="cli-layout @(_browserCollapsed ? "cli-layout-collapsed" : string.Empty)">
+        @if (!_browserCollapsed)
+        {
+            <aside id="cli-browser" class="cli-browser">
+                <input class="cli-search" type="search" placeholder="Search commands..."
+                       aria-label="Search commands" @bind="_search" @bind:event="oninput" />
+                <div class="cli-command-list">
+                    @foreach (var group in FilteredCommands)
+                    {
+                        <div class="cli-group">
+                            <h3>@group.Key</h3>
+                            @foreach (var cmd in group)
+                            {
+                                <button type="button" class="cli-command @RiskClass(cmd.Risk)"
+                                        title="@cmd.Description" @onclick="() => FillCommandAsync(cmd)">
+                                    <span class="cli-command-head">
+                                        <span class="cli-command-path">@cmd.Path</span>
+                                        <span class="cli-risk @RiskClass(cmd.Risk)">@cmd.Risk</span>
+                                    </span>
+                                    <span class="cli-command-desc">@cmd.Description</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                    @if (!FilteredCommands.Any())
+                    {
+                        <p class="cli-no-results">No commands match “@_search”.</p>
+                    }
+                </div>
+            </aside>
+        }
+
+        <section class="cli-main">
+            @if (!string.IsNullOrWhiteSpace(LastCommandText))
+            {
+                <div class="cli-last-command-bar" title="@LastCommandText">
+                    <span class="cli-last-command-label">Last command</span>
+                    <code class="cli-last-command">@LastCommandText</code>
+                </div>
+            }
+            <div class="cli-terminal" @ref="_terminalElement">
+                <pre class="cli-output">@foreach (var seg in _output)
+                {<span class="@seg.Css">@seg.Text</span>}</pre>
+            </div>
+
+            <div class="cli-input-row">
+                <span class="cli-prompt">dncc &gt;</span>
+                <input class="cli-input" type="@(_maskInput ? "password" : "text")"
+                       @ref="_commandInput"
+                       autocomplete="off" spellcheck="false"
+                       aria-label="Command or input"
+                       placeholder="@InputPlaceholder"
+                       @oninput="OnInputChanged"
+                       @onkeydown="OnInputKeyDown" />
+                <button class="btn btn-primary" @onclick="SubmitAsync" disabled="@_sending">
+                    @(IsRunning ? "Send" : "Run")
+                </button>
+                @if (IsRunning)
+                {
+                    <button class="btn btn-outline" @onclick="CancelAsync">Cancel</button>
+                }
+            </div>
+
+            <div class="cli-actions-row">
+                <button class="cli-link-btn" @onclick="ClearConsole">Clear console</button>
+                <button class="cli-link-btn" @onclick="ClearHistoryAsync">Clear history</button>
+                <span class="cli-hint">Empty Enter lists all commands · <code>help &lt;command&gt;</code> explains a command</span>
+            </div>
+
+            @if (_history.Count > 0)
+            {
+                <div class="cli-history">
+                    <h2>Recent commands</h2>
+                    <ul>
+                        @foreach (var entry in _history)
+                        {
+                            <li>
+                                <button type="button" class="cli-history-item" title="Re-fill this command"
+                                        @onclick="() => ReuseHistoryAsync(entry)">
+                                    <span class="cli-history-command">@entry.CommandLine</span>
+                                    <span class="cli-history-meta">@entry.Status@(entry.ExitCode.HasValue ? $" · exit {entry.ExitCode}" : "")</span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </section>
+    </div>
+}
+
+<DncConfirmDialog @ref="_confirmDialog" ConfirmText="Run command" ConfirmButtonClass="btn-danger" />

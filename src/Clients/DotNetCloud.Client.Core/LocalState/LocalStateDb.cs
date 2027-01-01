@@ -27,6 +27,14 @@ public sealed class LocalStateDb : ILocalStateDb
     /// <inheritdoc/>
     public async Task InitializeAsync(string dbPath, CancellationToken cancellationToken = default)
     {
+        // Verify write access up front. A state.db restored from a backup/copy keeps the Windows
+        // Read-only attribute, and a folder whose permissions deny the current user fails the same
+        // way: SQLite opens the file for reading and every later write dies with SQLITE_READONLY
+        // (error 8) — surfaced much later as "An error occurred while saving the entity changes".
+        // Failing here (outside the corruption handling below) keeps the healthy database intact
+        // and reports the real cause at startup.
+        EnsureStateDbWritable(dbPath);
+
         var isCorrupt = false;
 
         try
@@ -112,26 +120,52 @@ public sealed class LocalStateDb : ILocalStateDb
     /// <inheritdoc/>
     public async Task UpsertFileRecordAsync(string dbPath, LocalFileRecord record, CancellationToken cancellationToken = default)
     {
-        await using var ctx = CreateContext(dbPath);
-        var existing = await ctx.FileRecords.FirstOrDefaultAsync(r => r.LocalPath == record.LocalPath, cancellationToken);
-        if (existing is null)
+        // Two writers can race on the same LocalPath: placeholder seeding and the remote-change
+        // loop both look the row up, see nothing, and insert — the loser dies with
+        // "UNIQUE constraint failed: FileRecords.LocalPath". Retry once: the winning row is now
+        // there, so the second attempt takes the update branch instead of inserting.
+        const int maxAttempts = 2;
+        for (var attempt = 1; ; attempt++)
         {
-            ctx.FileRecords.Add(record);
+            try
+            {
+                await using var ctx = CreateContext(dbPath);
+                var existing = await ctx.FileRecords.FirstOrDefaultAsync(r => r.LocalPath == record.LocalPath, cancellationToken);
+                if (existing is null)
+                {
+                    ctx.FileRecords.Add(record);
+                }
+                else
+                {
+                    existing.NodeId = record.NodeId;
+                    existing.ContentHash = record.ContentHash;
+                    existing.LastSyncedAt = record.LastSyncedAt;
+                    existing.LocalModifiedAt = record.LocalModifiedAt;
+                    existing.SyncStateTag = record.SyncStateTag;
+                    existing.PosixMode = record.PosixMode;
+                    existing.LinkTarget = record.LinkTarget;
+                    existing.HydrationState = record.HydrationState;
+                    existing.FileSize = record.FileSize;
+                }
+
+                await ctx.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateException ex) when (attempt < maxAttempts && IsTransientWriteConflict(ex))
+            {
+                _logger.LogDebug(
+                    ex, "Concurrent upsert for {LocalPath}; retrying once.", record.LocalPath);
+            }
         }
-        else
-        {
-            existing.NodeId = record.NodeId;
-            existing.ContentHash = record.ContentHash;
-            existing.LastSyncedAt = record.LastSyncedAt;
-            existing.LocalModifiedAt = record.LocalModifiedAt;
-            existing.SyncStateTag = record.SyncStateTag;
-            existing.PosixMode = record.PosixMode;
-            existing.LinkTarget = record.LinkTarget;
-            existing.HydrationState = record.HydrationState;
-            existing.FileSize = record.FileSize;
-        }
-        await ctx.SaveChangesAsync(cancellationToken);
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> for the SQLite write conflicts an upsert can recover from by
+    /// retrying once: a UNIQUE violation (error 19 — a concurrent writer inserted the same row) or
+    /// a busy database (error 5).
+    /// </summary>
+    private static bool IsTransientWriteConflict(DbUpdateException ex) =>
+        ex.InnerException is SqliteException { SqliteErrorCode: 19 or 5 };
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<LocalFileRecord>> GetAllFileRecordsAsync(string dbPath, CancellationToken cancellationToken = default)
@@ -568,6 +602,43 @@ public sealed class LocalStateDb : ILocalStateDb
         await ctx.SaveChangesAsync(cancellationToken);
     }
 
+    /// <inheritdoc/>
+    public async Task ResetForPhysicalResyncAsync(string dbPath, CancellationToken cancellationToken = default)
+    {
+        await using var ctx = CreateContext(dbPath);
+
+        // A record whose content is NOT on disk is the dangerous one: in physical mode the scan
+        // reads a missing file as a user deletion. Demote exactly those to cloud-only placeholders
+        // — the scan skips them and the tree reconciliation re-downloads them. Records whose
+        // content is already on disk keep their state, so switching back to Download All does not
+        // delete and re-download a library that is already local.
+        var records = await ctx.FileRecords.ToListAsync(cancellationToken);
+        foreach (var record in records)
+        {
+            if (record.HydrationState == HydrationState.CloudOnly)
+                continue;
+
+            var contentOnDisk = string.Equals(record.SyncStateTag, "Directory", StringComparison.Ordinal)
+                ? Directory.Exists(record.LocalPath)
+                : File.Exists(record.LocalPath);
+            if (contentOnDisk)
+                continue;
+
+            record.HydrationState = HydrationState.CloudOnly;
+        }
+
+        await ctx.SaveChangesAsync(cancellationToken);
+
+        // Clear the sync cursor so the next pass replays the tree like a full sync — the folder
+        // changes recreate the directory structure, including empty folders.
+        var checkpoint = await ctx.Checkpoints.FindAsync([1], cancellationToken);
+        if (checkpoint is not null)
+        {
+            checkpoint.SyncCursor = null;
+            await ctx.SaveChangesAsync(cancellationToken);
+        }
+    }
+
     // ── Active Upload Sessions ───────────────────────────────────────────
 
     /// <inheritdoc/>
@@ -741,6 +812,101 @@ public sealed class LocalStateDb : ILocalStateDb
     }
 
     // ── Private helpers ─────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Clears the Windows Read-only attribute from the state database files when present and
+    /// verifies the current process can open the database read-write and create files next to it
+    /// (SQLite must create its journal/WAL files in the same folder).
+    /// </summary>
+    /// <param name="dbPath">Path of the per-context SQLite state database.</param>
+    /// <exception cref="UnauthorizedAccessException">The database or its folder is not writable.</exception>
+    private void EnsureStateDbWritable(string dbPath)
+    {
+        var fullPath = Path.GetFullPath(dbPath);
+        var directory = Path.GetDirectoryName(fullPath);
+
+        try
+        {
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw BuildNotWritable(dbPath, ex);
+        }
+
+        foreach (var file in new[] { fullPath, fullPath + "-wal", fullPath + "-shm" })
+        {
+            if (!File.Exists(file))
+                continue;
+
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                        _logger.LogWarning(
+                            "Cleared the Read-only attribute from local state DB file {Path}.", file);
+                    }
+                }
+
+                // Confirm this process can write an existing database file. Shared access mirrors
+                // how SQLite opens its own files, so an idle pooled connection does not block us.
+                using var stream = new FileStream(
+                    file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw BuildNotWritable(dbPath, ex);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(directory))
+        {
+            var probePath = Path.Combine(directory, $".state-write-probe-{Guid.CreateVersion7():N}");
+            try
+            {
+                using (var probe = File.Create(probePath))
+                    probe.WriteByte(0x1);
+                File.Delete(probePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try
+                {
+                    if (File.Exists(probePath))
+                        File.Delete(probePath);
+                }
+                catch
+                {
+                    // Best-effort cleanup.
+                }
+
+                throw BuildNotWritable(dbPath, ex);
+            }
+        }
+    }
+
+    private static UnauthorizedAccessException BuildNotWritable(string dbPath, Exception inner)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return new UnauthorizedAccessException(
+                $"The local sync state database '{dbPath}' is not writable. Clear the Read-only " +
+                "attribute on the file and its folder, or repair the folder permissions " +
+                "(elevated PowerShell: icacls \"<sync data folder>\" /grant \"Users:(OI)(CI)F\" /T) " +
+                "if it was created by an elevated run, then restart SyncTray.",
+                inner);
+        }
+
+        return new UnauthorizedAccessException(
+            $"The local sync state database '{dbPath}' is not writable. Ensure the current user " +
+            "owns the sync data directory and has write permission on it, then restart SyncTray.",
+            inner);
+    }
 
     private static string BuildConnectionString(string dbPath) =>
         $"Data Source={dbPath}";

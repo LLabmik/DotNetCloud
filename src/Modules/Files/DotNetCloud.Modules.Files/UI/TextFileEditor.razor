@@ -1,0 +1,67 @@
+@namespace DotNetCloud.Modules.Files.UI
+
+@*
+    Full-screen plain-text editor modal — the lightweight alternative to Collabora for text files
+    (used when Collabora is not installed). Loads the file content, edits it with the shared
+    TextEditor component (monospaced font with a dotted zero, line numbers, undo/redo, find,
+    indent) and saves it back as a new version.
+    Code-behind: TextFileEditor.razor.cs
+*@
+
+<div class="text-file-editor-container" tabindex="-1" @ref="_containerRef"
+     role="dialog" aria-modal="true" aria-labelledby="text-file-editor-title"
+     @onkeydown="HandleKeyDown">
+    <div class="text-file-editor-header">
+        <div class="text-file-editor-title">
+            <MaterialIcon Icon="text_snippet" Size="MaterialIconSize.Sm" />
+            <h3 id="text-file-editor-title">@Node.Name</h3>
+            @if (IsDirty && !IsLoading)
+            {
+                <span class="text-file-editor-dirty" title="Unsaved changes">Unsaved changes</span>
+            }
+        </div>
+        <div class="text-file-editor-actions">
+            @if (!string.IsNullOrEmpty(StatusMessage))
+            {
+                <span class="text-file-editor-status" role="status" aria-live="polite">@StatusMessage</span>
+            }
+            <button type="button" class="btn btn-primary btn-sm" @onclick="SaveAsync"
+                    disabled="@(!CanSave)" title="Save (Ctrl+S)">
+                <MaterialIcon Icon="save" Size="MaterialIconSize.Sm" />
+                @(IsSaving ? "Saving…" : "Save")
+            </button>
+            <button type="button" class="btn btn-sm" @onclick="CloseAsync" disabled="@IsSaving"
+                    title="Close editor">
+                Close
+            </button>
+        </div>
+    </div>
+
+    <div class="text-file-editor-body">
+        @if (IsLoading)
+        {
+            <div class="text-file-editor-notice">
+                <div class="spinner"></div>
+                <p>Opening file…</p>
+            </div>
+        }
+        else if (!string.IsNullOrEmpty(LoadError))
+        {
+            <div class="text-file-editor-notice">
+                <p class="text-file-editor-error">@LoadError</p>
+                <div class="text-file-editor-notice-actions">
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="LoadAsync">Retry</button>
+                    <button type="button" class="btn btn-sm" @onclick="CloseAsync">Close</button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <TextEditor Content="@_content" ContentChanged="OnEditorContentChanged"
+                        FillHeight="true" SpellCheck="true"
+                        Placeholder="Start typing…"
+                        AriaLabel="@($"Text editor for {Node.Name}")"
+                        OnSaveRequested="SaveAsync" />
+        }
+    </div>
+</div>

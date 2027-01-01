@@ -5,7 +5,9 @@ using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Auth.Services;
@@ -20,6 +22,7 @@ public sealed class UserManagementService : IUserManagementService
     private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<UserManagementService> _logger;
     private readonly CoreDbContext? _dbContext;
+    private readonly IUserStore<ApplicationUser>? _userStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UserManagementService"/>.
@@ -29,13 +32,15 @@ public sealed class UserManagementService : IUserManagementService
         IEventBus eventBus,
         IAccountCredentialInvalidator credentialInvalidator,
         ILogger<UserManagementService> logger,
-        CoreDbContext? dbContext = null)
+        CoreDbContext? dbContext = null,
+        IUserStore<ApplicationUser>? userStore = null)
     {
         _userManager = userManager;
         _eventBus = eventBus;
         _credentialInvalidator = credentialInvalidator;
         _logger = logger;
         _dbContext = dbContext;
+        _userStore = userStore;
     }
 
     /// <inheritdoc/>
@@ -236,7 +241,41 @@ public sealed class UserManagementService : IUserManagementService
         // Revoke first: once the row is gone the tokens would otherwise stay valid until expiry.
         await _credentialInvalidator.InvalidateAsync(userId, "account deleted");
 
-        var result = await _userManager.DeleteAsync(user);
+        // CoreDbContext defaults to NoTracking, so the read above handed back a detached instance.
+        // InvalidateAsync rolls the security stamp through the same scoped UserManager, which leaves
+        // a *tracked* ApplicationUser for this key in its change tracker. Deleting the detached
+        // instance makes EF attach a second copy with the same key and throws
+        // "another instance with the same key value for {'Id'} is already being tracked".
+        // FindByIdAsync returns the tracked instance when one exists, so re-read before deleting.
+        var userToDelete = await _userManager.FindByIdAsync(userId.ToString()) ?? user;
+
+        // CoreDbContext is registered as transient (Blazor Server workaround), so the injected
+        // _dbContext and the context behind UserManager's UserStore are usually two different
+        // instances on two different connections. Clean up on the store's own context so the
+        // restricted references and the identity delete share one connection and transaction:
+        // a cleanup transaction on the other connection holds a FK KEY SHARE lock on the user
+        // row and deadlocks the DELETE until the command timeout.
+        var storeContext = TryGetUserStoreContext(_userStore);
+        var cleanupContext = storeContext ?? _dbContext;
+
+        IdentityResult result;
+        if (cleanupContext is null)
+        {
+            result = await _userManager.DeleteAsync(userToDelete);
+        }
+        else if (storeContext is not null)
+        {
+            result = await DeleteWithRestrictedReferenceCleanupAsync(storeContext, userToDelete, userId);
+        }
+        else
+        {
+            // The cleanup context is not the store's context (custom store), so the two cannot
+            // share a transaction. Commit the cleanup first — SaveChanges releases the FK locks
+            // on the user row — then delete through the UserManager.
+            await RemoveRestrictedUserReferencesAsync(cleanupContext, userId);
+            result = await _userManager.DeleteAsync(userToDelete);
+        }
+
         if (!result.Succeeded)
         {
             var errors = string.Join(", ", result.Errors.Select(e => $"{e.Code}: {e.Description}"));
@@ -264,6 +303,152 @@ public sealed class UserManagementService : IUserManagementService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Gets the <see cref="CoreDbContext"/> the Identity user store is bound to, when the store
+    /// is the standard Entity Framework store.
+    /// </summary>
+    /// <param name="userStore">The Identity user store registered for <see cref="ApplicationUser"/>.</param>
+    /// <returns>The store's database context, or <c>null</c> for a custom store.</returns>
+    private static CoreDbContext? TryGetUserStoreContext(IUserStore<ApplicationUser>? userStore)
+        => userStore is UserStore<ApplicationUser, ApplicationRole, CoreDbContext, Guid,
+            IdentityUserClaim<Guid>, IdentityUserRole<Guid>, IdentityUserLogin<Guid>,
+            IdentityUserToken<Guid>, IdentityRoleClaim<Guid>> store
+            ? store.Context
+            : null;
+
+    /// <summary>
+    /// Deletes the identity row after clearing the rows whose restricted foreign keys point at
+    /// the user. Organization/group/team memberships and module capability-grant references use
+    /// <see cref="DeleteBehavior.Restrict"/>, so leaving them in place makes the user delete fail
+    /// with a 23503 foreign-key violation (this is what kept expired demo accounts alive).
+    /// </summary>
+    /// <param name="db">The context the identity user store is bound to.</param>
+    /// <param name="user">The tracked user instance to delete.</param>
+    /// <param name="userId">The id of the user being deleted.</param>
+    /// <returns>The identity result of the delete.</returns>
+    private async Task<IdentityResult> DeleteWithRestrictedReferenceCleanupAsync(
+        CoreDbContext db,
+        ApplicationUser user,
+        Guid userId)
+    {
+        // The core database context is configured with a retrying execution strategy, which
+        // rejects user-initiated transactions unless the whole unit of work runs through
+        // CreateExecutionStrategy().ExecuteAsync(...).
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            // A single transaction keeps the cleanup and the identity delete together: if the
+            // delete still fails (some other constraint), the memberships come back instead of
+            // being silently stripped from a user that still exists. The in-memory provider used
+            // by unit tests does not support transactions, so only relational providers get one.
+            IDbContextTransaction? transaction = null;
+            if (db.Database.IsRelational())
+            {
+                transaction = await db.Database.BeginTransactionAsync();
+            }
+
+            try
+            {
+                await RemoveRestrictedUserReferencesAsync(db, userId);
+
+                var result = await _userManager.DeleteAsync(user);
+                if (!result.Succeeded)
+                {
+                    if (transaction is not null)
+                    {
+                        await transaction.RollbackAsync();
+                    }
+
+                    return result;
+                }
+
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                return result;
+            }
+            finally
+            {
+                if (transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Removes the rows that hold a restricted foreign key onto the user row.
+    /// </summary>
+    /// <param name="db">The scoped core database context.</param>
+    /// <param name="userId">The id of the user being deleted.</param>
+    private static async Task RemoveRestrictedUserReferencesAsync(CoreDbContext db, Guid userId)
+    {
+        // IgnoreQueryFilters: a membership of a soft-deleted organization, group or team is
+        // hidden from normal queries but still holds the restricted constraint.
+        var organizationMemberships = await db.OrganizationMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+        var groupMemberships = await db.GroupMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+        var teamMemberships = await db.TeamMembers
+            .IgnoreQueryFilters()
+            .Where(m => m.UserId == userId)
+            .ToListAsync();
+
+        // Capability grants keep their audit trail; only the reference to the deleted
+        // administrator is cleared (both columns are optional, but the FK is Restrict).
+        var grants = await db.ModuleCapabilityGrants
+            .Where(g => g.GrantedByUserId == userId || g.RejectedByUserId == userId)
+            .ToListAsync();
+
+        if (organizationMemberships.Count == 0 && groupMemberships.Count == 0 &&
+            teamMemberships.Count == 0 && grants.Count == 0)
+        {
+            return;
+        }
+
+        if (organizationMemberships.Count > 0)
+        {
+            db.OrganizationMembers.RemoveRange(organizationMemberships);
+        }
+
+        if (groupMemberships.Count > 0)
+        {
+            db.GroupMembers.RemoveRange(groupMemberships);
+        }
+
+        if (teamMemberships.Count > 0)
+        {
+            db.TeamMembers.RemoveRange(teamMemberships);
+        }
+
+        foreach (var grant in grants)
+        {
+            if (grant.GrantedByUserId == userId)
+            {
+                grant.GrantedByUserId = null;
+            }
+
+            if (grant.RejectedByUserId == userId)
+            {
+                grant.RejectedByUserId = null;
+            }
+        }
+
+        if (grants.Count > 0)
+        {
+            db.ModuleCapabilityGrants.UpdateRange(grants);
+        }
+
+        await db.SaveChangesAsync();
     }
 
     /// <inheritdoc/>
@@ -355,7 +540,7 @@ public sealed class UserManagementService : IUserManagementService
             CreatedAt = user.CreatedAt,
             LastLoginAt = user.LastLoginAt,
             IsDemoUser = user.IsDemoUser,
-            DemoExpiresAt = user.IsDemoUser ? user.CreatedAt.AddDays(5) : null,
+            DemoExpiresAt = user.IsDemoUser ? user.CreatedAt.Add(DemoAccountPolicy.AccountLifetime) : null,
             Roles = roles.ToList(),
         };
     }

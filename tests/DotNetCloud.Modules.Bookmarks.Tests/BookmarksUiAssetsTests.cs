@@ -164,6 +164,24 @@ public class BookmarksUiAssetsTests
     }
 
     [TestMethod]
+    public void WidgetScript_DoesNotUseCredentialedFetch()
+    {
+        // The widget frame is sandboxed without allow-same-origin, so its fetch is cross-origin.
+        // The module proxy answers Access-Control-Allow-Origin: null and omits
+        // Access-Control-Allow-Credentials by design; credentials: "include" makes the browser
+        // reject the response and the card shows "Unable to load bookmarks." even though the
+        // module's own UI works.
+        var script = ReadUiFile("widget/widget.js");
+
+        Assert.IsFalse(
+            Regex.IsMatch(
+                script,
+                "\\bcredentials\\s*:\\s*['\"]include['\"]",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            "widget.js must not use credentials: \"include\": the opaque-origin frame is authenticated by the bridge's dnc-frame-ticket header, not cookies");
+    }
+
+    [TestMethod]
     public void Bridge_IsShippedAsAStaticAsset()
     {
         var bridge = ReadUiFile("js/dncModuleBridge.js");

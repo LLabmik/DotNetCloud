@@ -103,6 +103,13 @@ service ModuleApi {
   // Lists the scopes the acting user has granted this module (empty target = acting user).
   rpc GetGrantedScopes (GetGrantedScopesRequest) returns (GetGrantedScopesResponse);
 
+  // --- Assertion renewal ----------------------------------------------------------------------
+
+  // Renews a currently valid user assertion for the calling module: same user, audience and
+  // operation, the original issue time copied unchanged, and a fresh expiry. Refused once the
+  // renewal chain cap is reached or the assertion is no longer valid.
+  rpc RenewUserAssertion (RenewUserAssertionRequest) returns (RenewUserAssertionResponse);
+
   // --- Files (IFileDirectory read / IFileWriter write) -----------------------------------------
   //
   // The core brokers these to the Files module; a module never talks to Files directly, never sees
@@ -119,6 +126,18 @@ service ModuleApi {
 
   // Streams the current content of one of the acting user's files. Requires `files:read` consent.
   rpc DownloadFile (DownloadFileRequest) returns (stream FileContentChunk);
+
+  // Extracts bounded text from one of the acting user's documents (PDF, DOCX, PPTX, ODT, RTF,
+  // HTML, ...) through the out-of-process extraction worker. Requires `files:read` consent.
+  rpc ExtractFileText (ExtractFileTextRequest) returns (ExtractFileTextResponse);
+
+  // Reads a bounded range from one of the acting user's spreadsheets (XLSX/XLSM/XLS/ODS).
+  // Requires `files:read` consent.
+  rpc ExtractSheet (ExtractSheetRequest) returns (ExtractSheetResponse);
+
+  // Full-text content search across the acting user's visible files (own and shared).
+  // Requires `files:read` consent.
+  rpc SearchContent (SearchContentRequest) returns (SearchContentResponse);
 
   // Stores content in the acting user's files (new file, or a new version of the same name).
   // Requires `files:write` consent. The first message must be the metadata message.
@@ -199,15 +218,12 @@ service ModuleApi {
 
   // --- Administration (IAdminOperations) ------------------------------------------------------
   //
-  // Executes one allowlisted DotNetCloud administration operation for the acting user. The
-  // capability is Privileged (the module needs an explicit grant) and every call additionally
-  // requires the acting user to hold the Administrator role in the core — the role is the grant;
-  // there is no per-user consent scope. Read-only operations run directly; a mutating operation is
-  // only proposed to the user by the assistant and executed after their explicit confirmation.
-  // Output is length-capped and credential-scrubbed, and every call (including refusals) is
-  // audited.
+  // Allowlisted, typed administration operations (module list/info/verify/lifecycle/rollback,
+  // logs tail, version, service status). Requires the privileged IAdminOperations grant AND the
+  // acting user's Administrator role, re-checked on the core side for every call. Mutating
+  // operations are proposed to the user for confirmation before the module calls this RPC.
 
-  // Executes one allowlisted admin operation (see AdminOperationCatalog).
+  // Executes one allowlisted administration operation for the asserted administrator.
   rpc ExecuteAdminOperation (ExecuteAdminOperationRequest) returns (ExecuteAdminOperationResponse);
 }
 
@@ -523,22 +539,35 @@ message GetGrantedScopesResponse {
   repeated string scopes = 1;
 }
 
+// --- Assertion renewal ------------------------------------------------------------------------
+
+message RenewUserAssertionRequest {
+  reserved 1;
+  reserved "caller";
+
+  // The currently valid assertion to renew. Must match the assertion presented to this call.
+  string assertion = 2;
+}
+
+message RenewUserAssertionResponse {
+  // The freshly signed assertion when success is true.
+  string assertion = 1;
+  bool success = 2;
+}
+
 // --- Files ------------------------------------------------------------------------------------
 
 message ListFilesRequest {
   reserved 1;
   reserved "caller";
 
-  // Folder to list; empty = the root selected by `scope`.
+  // Folder to list; empty = the root of the acting user's files.
   string parent_id = 2;
   // One-based page number (0 is treated as 1).
   int32 page = 3;
   // Requested page size; the core caps it.
   int32 page_size = 4;
-  // Which tree to list: "own" (default, the acting user's own files), "shared" (files shared
-  // with the acting user: user/team/group shares and folder inheritance, excluding expired
-  // shares) or "visible" (own plus shared). Visibility is resolved by the Files module's
-  // permission service; a folder outside this scope answers as empty.
+  // Which nodes to list: "own" (default), "shared" or "visible".
   string scope = 5;
 }
 
@@ -715,6 +744,89 @@ message DeleteModuleFileSharesResponse {
   bool success = 1;
   string error_message = 2;
   int32 removed = 3;
+}
+
+// --- File content extraction and search -------------------------------------------------------
+
+message ExtractFileTextRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+  // Zero-based character offset into the extracted text.
+  int32 offset = 3;
+  // Maximum characters to return; 0 uses the default (8000), capped at 32000.
+  int32 max_chars = 4;
+}
+
+message ExtractFileTextResponse {
+  bool found = 1;
+  bool success = 2;
+  string error = 3;
+  string text = 4;
+  int32 total_chars = 5;
+  bool truncated = 6;
+  string mime_type = 7;
+  // JSON object of extractor metadata (page count, sheet count, author, title, ...).
+  string metadata = 8;
+}
+
+message ExtractSheetRequest {
+  reserved 1;
+  reserved "caller";
+
+  string node_id = 2;
+  // Sheet name; empty reads the first sheet.
+  string sheet = 3;
+  // 1-based first row to return (0 = 1).
+  int32 from_row = 4;
+  // Maximum rows to return; 0 lists sheet names only (cap 200).
+  int32 max_rows = 5;
+  // Maximum columns per row; 0 uses the default (30), capped at 30.
+  int32 max_columns = 6;
+}
+
+message ExtractSheetResponse {
+  bool found = 1;
+  bool success = 2;
+  string error = 3;
+  repeated string sheet_names = 4;
+  string sheet_name = 5;
+  repeated FileSheetRow rows = 6;
+  int32 total_rows = 7;
+  string mime_type = 8;
+}
+
+message FileSheetRow {
+  int32 row_number = 1;
+  repeated string cells = 2;
+}
+
+message SearchContentRequest {
+  reserved 1;
+  reserved "caller";
+
+  string query = 2;
+  // Reserved for future scope filtering ('own' / 'visible'); empty searches visible files.
+  string scope = 3;
+  int32 page = 4;
+  int32 page_size = 5;
+}
+
+message SearchContentResponse {
+  bool success = 1;
+  string error = 2;
+  int32 total_count = 3;
+  repeated SearchContentHit items = 4;
+}
+
+message SearchContentHit {
+  string node_id = 1;
+  string name = 2;
+  string path_hint = 3;
+  string snippet = 4;
+  double score = 5;
+  string mime_type = 6;
 }
 
 // --- Anonymous share links --------------------------------------------------------------------
@@ -928,30 +1040,44 @@ message PruneMediaLibraryItemsNotInSourcesResponse {
   string error_message = 3;
 }
 
-// --- Administration ---------------------------------------------------------------------------
+// --- Administration (IAdminOperations) --------------------------------------------------------
 
 message ExecuteAdminOperationRequest {
   reserved 1;
   reserved "caller";
 
-  // Allowlisted operation name, e.g. "module.list", "module.restart" or "logs.tail".
+  // One of the allowlisted operation names (module.list, module.info, module.verify,
+  // module.start, module.stop, module.restart, module.rollback, logs.tail, version,
+  // service.status, status, component.status, component.restart, datastore.status,
+  // datastore.provision, datastore.rotate, files.default_content.*, backup.manifest,
+  // backup.create).
   string operation = 2;
-  // Target module id for module.* operations; empty when the operation takes none. Named
-  // target_module_id (not module_id) because module_id is reserved for caller identity, which
-  // never travels in a request — the transport credential is the only module identity.
+  // The installed module the operation acts on. Named target_module_id so the request can never
+  // be mistaken for the caller identifying itself: a module's own id always comes from the
+  // authenticated transport (dnc-module-id).
   string target_module_id = 3;
-  // Line count for logs.tail (clamped by the core; 0 = core default).
+  // 0 means the operation's default (logs.tail defaults to 50 lines).
   int32 lines = 4;
+  string level = 5;
+  // Optional conversation id used to correlate the core audit record.
+  string conversation_id = 6;
+  // Component name for component.status / component.restart
+  // (database, server, modules, signalr, grpc).
+  string component = 7;
+}
+
+enum AdminOperationResultStatus {
+  ADMIN_OPERATION_RESULT_STATUS_UNKNOWN = 0;
+  ADMIN_OPERATION_RESULT_STATUS_SUCCEEDED = 1;
+  ADMIN_OPERATION_RESULT_STATUS_REFUSED = 2;
+  ADMIN_OPERATION_RESULT_STATUS_FORBIDDEN = 3;
+  ADMIN_OPERATION_RESULT_STATUS_NOT_FOUND = 4;
+  ADMIN_OPERATION_RESULT_STATUS_FAILED = 5;
 }
 
 message ExecuteAdminOperationResponse {
-  // True when the operation ran and completed successfully.
-  bool success = 1;
-  // Length-capped, credential-scrubbed result text.
-  string output = 2;
-  // Stable error code when success = false (e.g. ADMIN_REQUIRED, UNKNOWN_OPERATION, NOT_FOUND).
-  string error_code = 3;
+  bool succeeded = 1;
+  AdminOperationResultStatus status = 2;
+  string output = 3;
   string error_message = 4;
-  // Wall-clock duration of the operation in milliseconds.
-  int64 duration_ms = 5;
 }

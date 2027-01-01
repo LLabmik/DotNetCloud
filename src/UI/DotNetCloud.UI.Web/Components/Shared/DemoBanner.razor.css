@@ -1,0 +1,21 @@
+/* Demo banner — a compact, non-dismissible notice pinned above the page content.
+   The banner must never be shrunk by a tight flex parent and its icon stays aligned
+   with the first line of text. */
+.demo-banner {
+    flex-shrink: 0;
+}
+
+.demo-banner-content {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.demo-banner-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.demo-banner-text {
+    line-height: 1.5;
+}

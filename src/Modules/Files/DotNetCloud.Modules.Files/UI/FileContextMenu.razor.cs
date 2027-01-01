@@ -35,6 +35,15 @@ public partial class FileContextMenu : ComponentBase
     /// <summary>Raised when the user selects "Open".</summary>
     [Parameter] public EventCallback<Guid> OnOpen { get; set; }
 
+    /// <summary>
+    /// Whether the target file can be opened in the built-in plain-text editor (a text file the
+    /// user can write to).
+    /// </summary>
+    [Parameter] public bool CanEdit { get; set; }
+
+    /// <summary>Raised when the user selects "Edit" (open in the plain-text editor).</summary>
+    [Parameter] public EventCallback<Guid> OnEdit { get; set; }
+
     /// <summary>Raised when the user selects "Rename".</summary>
     [Parameter] public EventCallback<Guid> OnRename { get; set; }
 
@@ -66,6 +75,7 @@ public partial class FileContextMenu : ComponentBase
     [Parameter] public EventCallback OnDismiss { get; set; }
 
     private async Task HandleOpen() => await OnOpen.InvokeAsync(NodeId);
+    private async Task HandleEdit() => await OnEdit.InvokeAsync(NodeId);
     private async Task HandleRename() => await OnRename.InvokeAsync(NodeId);
     private async Task HandleMove() => await OnMove.InvokeAsync(NodeId);
     private async Task HandleCopy() => await OnCopy.InvokeAsync(NodeId);

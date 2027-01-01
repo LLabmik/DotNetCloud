@@ -43,6 +43,10 @@ public interface ICalendarApiClient
 /// <summary>
 /// Represents a contact search result for attendee autocomplete in the Calendar event editor.
 /// </summary>
+/// <remarks>
+/// Mirrored in <c>DotNetCloud.Core.Services.ModuleApis</c> for the core gRPC client;
+/// keep the two in sync.
+/// </remarks>
 public sealed record ContactSearchResultDto
 {
     /// <summary>The unique identifier of the contact.</summary>
@@ -51,8 +55,24 @@ public sealed record ContactSearchResultDto
     /// <summary>The display name of the contact.</summary>
     public required string DisplayName { get; init; }
 
-    /// <summary>Email addresses associated with this contact. Each entry is (Address, Label).</summary>
-    public required IReadOnlyList<(string Address, string Label)> Emails { get; init; }
+    /// <summary>Email addresses associated with this contact.</summary>
+    public required IReadOnlyList<ContactSearchEmailDto> Emails { get; init; }
+}
+
+/// <summary>
+/// An email address belonging to a contact search result.
+/// </summary>
+/// <remarks>
+/// Deliberately a record rather than a value tuple: System.Text.Json serializes ValueTuple
+/// fields as <c>{}</c>, which silently dropped the addresses over the REST transport.
+/// </remarks>
+public sealed record ContactSearchEmailDto
+{
+    /// <summary>The email address.</summary>
+    public required string Address { get; init; }
+
+    /// <summary>Label for the address (e.g. "work", "home", "other").</summary>
+    public required string Label { get; init; }
 }
 
 /// <summary>

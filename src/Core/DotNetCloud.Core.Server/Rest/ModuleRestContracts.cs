@@ -46,6 +46,34 @@ internal static class ModuleRestContracts
         }
     }
 
+    /// <summary>Body of <c>POST /admin/operations</c>.</summary>
+    /// <param name="Operation">The allowlisted operation name.</param>
+    /// <param name="ModuleId">Optional target module id.</param>
+    /// <param name="Lines">Optional log line count.</param>
+    /// <param name="Level">Optional log level filter.</param>
+    /// <param name="ConversationId">Optional conversation id for audit correlation.</param>
+    /// <param name="Component">Optional component name for component.status / component.restart.</param>
+    public sealed record AdminOperationRequest(
+        string? Operation,
+        string? ModuleId,
+        int? Lines,
+        string? Level,
+        string? ConversationId,
+        string? Component = null)
+    {
+        /// <summary>Maps the request onto the canonical message.</summary>
+        /// <returns>The canonical request.</returns>
+        public Api.ExecuteAdminOperationRequest ToProto() => new()
+        {
+            Operation = Operation ?? string.Empty,
+            TargetModuleId = ModuleId ?? string.Empty,
+            Lines = Lines ?? 0,
+            Level = Level ?? string.Empty,
+            ConversationId = ConversationId ?? string.Empty,
+            Component = Component ?? string.Empty,
+        };
+    }
+
     /// <summary>Body of <c>POST /events</c>.</summary>
     /// <param name="EventType">The platform event type name.</param>
     /// <param name="PayloadJson">The event payload as JSON.</param>
@@ -57,22 +85,6 @@ internal static class ModuleRestContracts
         {
             EventType = EventType ?? string.Empty,
             PayloadJson = PayloadJson ?? string.Empty,
-        };
-    }
-
-    /// <summary>Body of <c>POST /admin-operations</c>.</summary>
-    /// <param name="Operation">Allowlisted operation name (for example <c>module.list</c>).</param>
-    /// <param name="ModuleId">Target module id for module-scoped operations.</param>
-    /// <param name="Lines">Line count for <c>logs.tail</c>.</param>
-    public sealed record AdminOperationRequest(string? Operation, string? ModuleId, int? Lines)
-    {
-        /// <summary>Maps the request onto the canonical message.</summary>
-        /// <returns>The canonical request.</returns>
-        public Api.ExecuteAdminOperationRequest ToProto() => new()
-        {
-            Operation = Operation ?? string.Empty,
-            TargetModuleId = ModuleId ?? string.Empty,
-            Lines = Lines ?? 0,
         };
     }
 

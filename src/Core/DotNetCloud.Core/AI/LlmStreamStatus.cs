@@ -23,10 +23,15 @@ public enum LlmStreamStatus
     /// <summary>Context-usage metadata frame (not model output); sent before and after generation.</summary>
     Context = 5,
 
-    /// <summary>
-    /// The model requested one or more tool calls and the server is executing them. The chunk
-    /// carries the calls in <see cref="LlmResponseChunk.ToolCalls"/>; it is never streamed into
-    /// the answer content.
-    /// </summary>
-    ToolCall = 6
+    /// <summary>The assistant requested tool calls; the server is executing them.</summary>
+    ToolCall = 6,
+
+    /// <summary>A tool needs user consent before it can continue; request the listed scopes.</summary>
+    ConsentRequired = 7,
+
+    /// <summary>A mutating administration operation awaits explicit user confirmation.</summary>
+    AdminConfirmationRequired = 8,
+
+    /// <summary>A file write proposed by a tool awaits explicit user confirmation.</summary>
+    FileWriteConfirmationRequired = 9
 }

@@ -64,4 +64,60 @@ public sealed class ExtractionGrpcService : ExtractionService.ExtractionServiceB
             };
         }
     }
+
+    /// <inheritdoc />
+    public override async Task<ExtractSheetResponse> ExtractSheet(
+        ExtractSheetRequest request,
+        ServerCallContext context)
+    {
+        try
+        {
+            var extracted = await _extractionService.ExtractSheetAsync(
+                request.Content.ToByteArray(),
+                request.MimeType,
+                string.IsNullOrWhiteSpace(request.SheetName) ? null : request.SheetName,
+                request.FromRow <= 0 ? 1 : request.FromRow,
+                request.MaxRows < 0 ? 0 : request.MaxRows,
+                request.MaxColumns <= 0 ? 30 : request.MaxColumns,
+                context.CancellationToken);
+
+            if (extracted is null)
+            {
+                return new ExtractSheetResponse
+                {
+                    Success = false,
+                    ErrorMessage = "The file is not a supported spreadsheet or extraction failed."
+                };
+            }
+
+            var response = new ExtractSheetResponse
+            {
+                Success = true,
+                SheetName = extracted.SheetName ?? string.Empty,
+                TotalRows = extracted.TotalRows
+            };
+            response.SheetNames.AddRange(extracted.SheetNames);
+            foreach (var row in extracted.Rows)
+            {
+                var message = new SheetRow { RowNumber = row.RowNumber };
+                message.Cells.AddRange(row.Cells);
+                response.Rows.Add(message);
+            }
+
+            return response;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Spreadsheet extraction failed for MIME type {MimeType}", request.MimeType);
+            return new ExtractSheetResponse
+            {
+                Success = false,
+                ErrorMessage = "The spreadsheet could not be read."
+            };
+        }
+    }
 }

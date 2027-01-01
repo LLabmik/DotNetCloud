@@ -6,6 +6,20 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        // A redirected stdout (the admin CLI web console) may inherit an OEM code page on Windows,
+        // which would mangle the box-drawing/status glyphs. Decode as UTF-8 there.
+        if (Console.IsOutputRedirected)
+        {
+            try
+            {
+                Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            }
+            catch (IOException)
+            {
+                // No underlying stream (e.g. closed output) — keep the default encoding.
+            }
+        }
+
         // Resolve an explicit --config-dir first: the configuration directory is captured from the
         // environment the first time any configuration type is touched, and the sudo re-exec below
         // reads it as well. The option is then removed from the arguments, so it is accepted in any

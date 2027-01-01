@@ -1,5 +1,6 @@
 using System.Text.Json;
-using DotNetCloud.Modules.AI.Data.Services;
+using DotNetCloud.Core.Authorization;
+using DotNetCloud.Modules.AI.Data.Services.Tools;
 using DotNetCloud.Modules.AI.Services;
 
 namespace DotNetCloud.Modules.AI.Tests;
@@ -10,11 +11,17 @@ namespace DotNetCloud.Modules.AI.Tests;
 [TestClass]
 public class CalculateToolTests
 {
+    private static readonly AiToolExecutionContext Context = new()
+    {
+        Caller = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User),
+        ConversationId = Guid.CreateVersion7()
+    };
+
     private static async Task<AiToolResult> RunAsync(string expression)
     {
         var tool = new CalculateTool();
         using var args = JsonDocument.Parse(JsonSerializer.Serialize(new { expression }));
-        return await tool.ExecuteAsync(Guid.CreateVersion7(), args.RootElement, CancellationToken.None);
+        return await tool.ExecuteAsync(Context, args.RootElement.Clone());
     }
 
     [TestMethod]
@@ -116,11 +123,12 @@ public class CalculateToolTests
     }
 
     [TestMethod]
-    public async Task Calculate_IsAlwaysAvailable()
+    public void Calculate_IsAlwaysAvailable_AndDescriptionSaysWhenToUseIt()
     {
-        var tool = new CalculateTool();
+        IAiTool tool = new CalculateTool();
 
-        Assert.IsTrue(await tool.IsAvailableAsync(new AiToolRequestContext { UserId = Guid.CreateVersion7() }));
-        StringAssert.Contains(tool.Description, "ALWAYS use this");
+        Assert.IsTrue(tool.IsAvailable(Context));
+        Assert.AreEqual("calculate", tool.Definition.Name);
+        StringAssert.Contains(tool.Definition.Description, "ALWAYS use this");
     }
 }

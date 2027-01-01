@@ -33,7 +33,8 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
             throw new ArgumentException("Event name cannot be null or empty.", nameof(eventName));
         ArgumentNullException.ThrowIfNull(message);
 
-        _logger.LogDebug("Broadcasting event {EventName} to group {Group}", eventName, group);
+        _logger.LogDebug("Broadcasting event {EventName} to group {Group}",
+            LogSanitizer.Sanitize(eventName), LogSanitizer.Sanitize(group));
 
         await _hubContext.Clients.Group(group).SendAsync(eventName, message, cancellationToken);
     }
@@ -67,7 +68,7 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
 
         _logger.LogDebug(
             "Broadcasting event {EventName} to group {Group} excluding {Count} connection(s) of user {ExcludedUserId}",
-            eventName, group, excludedConnections.Count, excludedUserId);
+            LogSanitizer.Sanitize(eventName), LogSanitizer.Sanitize(group), excludedConnections.Count, excludedUserId);
 
         await _hubContext.Clients.GroupExcept(group, excludedConnections).SendAsync(eventName, message, cancellationToken);
     }
@@ -82,11 +83,13 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
         var connections = _connectionTracker.GetConnections(userId);
         if (connections.Count == 0)
         {
-            _logger.LogDebug("User {UserId} has no active connections; skipping send for {EventName}", userId, eventName);
+            _logger.LogDebug("User {UserId} has no active connections; skipping send for {EventName}",
+                userId, LogSanitizer.Sanitize(eventName));
             return;
         }
 
-        _logger.LogDebug("Sending event {EventName} to user {UserId} ({Count} connections)", eventName, userId, connections.Count);
+        _logger.LogDebug("Sending event {EventName} to user {UserId} ({Count} connections)",
+            LogSanitizer.Sanitize(eventName), userId, connections.Count);
 
         await _hubContext.Clients.Clients(connections).SendAsync(eventName, message, cancellationToken);
     }
@@ -100,7 +103,8 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
             throw new ArgumentException("Event name cannot be null or empty.", nameof(eventName));
         ArgumentNullException.ThrowIfNull(message);
 
-        _logger.LogDebug("Sending event {EventName} to all users with role {Role}", eventName, role);
+        _logger.LogDebug("Sending event {EventName} to all users with role {Role}",
+            LogSanitizer.Sanitize(eventName), LogSanitizer.Sanitize(role));
 
         // SignalR doesn't natively support role-based groups, so we use a convention:
         // users are added to a group named "role:{roleName}" during connection.
@@ -124,7 +128,8 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
             await _hubContext.Groups.AddToGroupAsync(connectionId, group, cancellationToken);
         }
 
-        _logger.LogDebug("Added user {UserId} to group {Group} ({Count} connections)", userId, group, connections.Count);
+        _logger.LogDebug("Added user {UserId} to group {Group} ({Count} connections)",
+            userId, LogSanitizer.Sanitize(group), connections.Count);
     }
 
     /// <inheritdoc />
@@ -142,6 +147,7 @@ internal sealed class RealtimeBroadcasterService : IRealtimeBroadcaster
             await _hubContext.Groups.RemoveFromGroupAsync(connectionId, group, cancellationToken);
         }
 
-        _logger.LogDebug("Removed user {UserId} from group {Group} ({Count} connections)", userId, group, connections.Count);
+        _logger.LogDebug("Removed user {UserId} from group {Group} ({Count} connections)",
+            userId, LogSanitizer.Sanitize(group), connections.Count);
     }
 }

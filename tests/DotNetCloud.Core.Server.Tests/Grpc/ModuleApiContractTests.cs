@@ -47,6 +47,9 @@ public class ModuleApiContractTests
         "CreateAnonymousShare",
         "RevokeAnonymousShare",
         "RotateAnonymousShare",
+        "ExtractFileText",
+        "ExtractSheet",
+        "SearchContent",
         "GetMediaLibrarySources",
         "SetMediaLibrarySources",
         "ListMediaLibraryFolders",
@@ -56,6 +59,7 @@ public class ModuleApiContractTests
         "CancelMediaLibraryScan",
         "CountMediaLibraryItemsNotInSources",
         "PruneMediaLibraryItemsNotInSources",
+        "RenewUserAssertion",
         "ExecuteAdminOperation",
     ];
 

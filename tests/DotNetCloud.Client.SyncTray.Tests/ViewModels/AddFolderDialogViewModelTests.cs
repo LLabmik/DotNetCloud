@@ -170,4 +170,20 @@ public sealed class AddFolderDialogViewModelTests
             i => i.CreateRemoteFolderAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+    [TestMethod]
+    public async Task AddFolder_WhenLocalRootOverlapsExisting_StillRejected()
+    {
+        var syncMock = new Mock<ISyncContextManager>();
+        var existingRoot = Path.Combine(Path.GetTempPath(), "dnc-overlap-parent", "sync");
+        var vm = CreateVm(syncMock, [existingRoot]);
+        vm.LocalFolderPath = Path.Combine(existingRoot, "nested");
+        vm.UseExistingRemoteFolder = true;
+        vm.SetExistingRemoteFolder(Guid.CreateVersion7(), "Documents");
+
+        await vm.ConfirmAsync();
+
+        Assert.IsNull(vm.DialogResult);
+        StringAssert.Contains(vm.ErrorMessage, "already inside");
+    }
 }

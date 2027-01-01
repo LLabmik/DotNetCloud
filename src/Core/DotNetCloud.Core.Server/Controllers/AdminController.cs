@@ -4,19 +4,18 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Constants;
 using DotNetCloud.Core.DTOs;
-using DotNetCloud.Core.Grpc.Lifecycle;
-using HealthStatusGrpc = DotNetCloud.Core.Grpc.Lifecycle.HealthStatus;
 using HealthStatusCore = Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Services;
+using DotNetCloud.Core.Server.HealthChecks;
 using DotNetCloud.Core.Server.Services;
 using DotNetCloud.ModulePackaging;
-using Grpc.Net.Client;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using System.Globalization;
 
 namespace DotNetCloud.Core.Server.Controllers;
@@ -40,6 +39,7 @@ public class AdminController : ApiControllerBase
     private readonly IAuditLogger _auditLogger;
     private readonly IHostApplicationLifetime _hostLifetime;
     private readonly ILogger<AdminController> _logger;
+    private readonly TimeSpan _moduleStartupTimeout;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AdminController"/> class.
@@ -55,6 +55,7 @@ public class AdminController : ApiControllerBase
         IAuditLogger auditLogger,
         IHostApplicationLifetime hostLifetime,
         Supervisor.IModuleGrpcChannelProvider channelProvider,
+        IOptions<ProcessSupervisorOptions> supervisorOptions,
         ILogger<AdminController> logger)
     {
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
@@ -67,6 +68,8 @@ public class AdminController : ApiControllerBase
         _channelProvider = channelProvider ?? throw new ArgumentNullException(nameof(channelProvider));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _hostLifetime = hostLifetime ?? throw new ArgumentNullException(nameof(hostLifetime));
+        _moduleStartupTimeout = (supervisorOptions ?? throw new ArgumentNullException(nameof(supervisorOptions)))
+            .Value.StartupTimeout;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -1659,6 +1662,14 @@ public class AdminController : ApiControllerBase
         var moduleId = moduleInfo.ModuleId;
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
+        // Defensive: the supervisor publishes a handle only after its process has been spawned
+        // (status Running), so a Starting handle cannot be observed today.
+        if (moduleInfo.Status == ModuleProcessStatus.Starting)
+        {
+            sw.Stop();
+            return CreateStartingModuleHealthResult(moduleInfo, sw.Elapsed.TotalMilliseconds);
+        }
+
         // If the process isn't running, report unhealthy immediately.
         if (moduleInfo.Status != ModuleProcessStatus.Running &&
             moduleInfo.Status != ModuleProcessStatus.Degraded)
@@ -1686,25 +1697,24 @@ public class AdminController : ApiControllerBase
             };
         }
 
-        try
+        // The module host rejects unauthenticated data-plane calls; the provider's channel
+        // carries the supervisor-issued credential.
+        var probe = await ModuleHealthProbe.ProbeAsync(_channelProvider, moduleId, endpoint);
+        sw.Stop();
+
+        // An endpoint that is not listening yet — or a probe that timed out — inside the startup
+        // window means the module is still starting, not failing. The supervisor records its own
+        // probes in LastHealthCheckAt on a slower cadence, so this stays conservative about what
+        // counts as "already answered".
+        if (probe.Outcome is ModuleProbeOutcome.EndpointNotReady or ModuleProbeOutcome.TimedOut
+            && ModuleStartupHealth.IsStillStarting(moduleInfo, DateTime.UtcNow, _moduleStartupTimeout))
         {
-            // The module host rejects unauthenticated data-plane calls; the provider's channel
-            // carries the supervisor-issued credential.
-            var channel = _channelProvider.GetOrCreateChannel(moduleId, endpoint);
-            var client = new ModuleLifecycle.ModuleLifecycleClient(channel);
-            var callOptions = new global::Grpc.Core.CallOptions(
-                deadline: DateTime.UtcNow.AddSeconds(5));
+            _logger.LogDebug(probe.Exception, "gRPC endpoint for module {ModuleId} is not ready yet (still starting)", moduleId);
+            return CreateStartingModuleHealthResult(moduleInfo, sw.Elapsed.TotalMilliseconds);
+        }
 
-            var response = await client.HealthCheckAsync(new HealthCheckRequest(), callOptions);
-            sw.Stop();
-
-            var status = response.Status switch
-            {
-                HealthStatusGrpc.Healthy => HealthStatusCore.Healthy,
-                HealthStatusGrpc.Degraded => HealthStatusCore.Degraded,
-                _ => HealthStatusCore.Unhealthy
-            };
-
+        if (probe.Outcome == ModuleProbeOutcome.Answered)
+        {
             var data = new Dictionary<string, object?>
             {
                 ["module_id"] = moduleId,
@@ -1716,26 +1726,42 @@ public class AdminController : ApiControllerBase
             return new ModuleHealthResult
             {
                 ModuleId = moduleId,
-                Status = status,
-                Description = string.IsNullOrEmpty(response.Description)
-                    ? $"gRPC health check returned {response.Status}"
-                    : response.Description,
+                Status = probe.Status,
+                Description = probe.Description,
                 DurationMs = sw.Elapsed.TotalMilliseconds,
                 Data = data,
             };
         }
-        catch (Exception ex)
+
+        return new ModuleHealthResult
         {
-            sw.Stop();
-            return new ModuleHealthResult
-            {
-                ModuleId = moduleId,
-                Status = HealthStatusCore.Unhealthy,
-                Description = $"gRPC health check failed: {ex.Message}",
-                DurationMs = sw.Elapsed.TotalMilliseconds,
-            };
-        }
+            ModuleId = moduleId,
+            Status = HealthStatusCore.Unhealthy,
+            Description = probe.Description,
+            DurationMs = sw.Elapsed.TotalMilliseconds,
+        };
     }
+
+    /// <summary>
+    /// Describes a module that is inside its startup window and has not answered a probe yet.
+    /// </summary>
+    private static ModuleHealthResult CreateStartingModuleHealthResult(
+        ModuleProcessInfo moduleInfo,
+        double durationMs) => new()
+        {
+            ModuleId = moduleInfo.ModuleId,
+            Status = HealthStatusCore.Degraded,
+            Description = ModuleStartupHealth.StillStartingDescription,
+            DurationMs = durationMs,
+            Data = new Dictionary<string, object?>
+            {
+                ["module_id"] = moduleInfo.ModuleId,
+                ["module_name"] = moduleInfo.ModuleName,
+                ["version"] = moduleInfo.Version,
+                ["process_status"] = moduleInfo.Status.ToString(),
+                ["starting"] = true,
+            },
+        };
 
     /// <summary>
     /// Describes a single module health entry for the admin health response.

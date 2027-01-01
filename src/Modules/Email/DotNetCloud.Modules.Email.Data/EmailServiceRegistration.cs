@@ -31,6 +31,12 @@ public static class EmailServiceRegistration
         services.AddSingleton<EmailSyncService>();
         services.AddSingleton<IEmailSyncService>(sp => sp.GetRequiredService<EmailSyncService>());
 
+        // IMAP IDLE watcher: pushes new-mail hints to the core for servers that advertise IDLE.
+        // Those accounts are not polled; polling stays for servers without IDLE.
+        services.AddSingleton<ImapIdleWatcher>();
+        services.AddSingleton<IIdleWatchRegistry>(sp => sp.GetRequiredService<ImapIdleWatcher>());
+        services.AddHostedService(sp => sp.GetRequiredService<ImapIdleWatcher>());
+
         // Attachment storage
         services.Configure<AttachmentStorageOptions>(configuration.GetSection("Email:AttachmentStorage"));
         services.AddScoped<IAttachmentStorage, FileSystemAttachmentStorage>();

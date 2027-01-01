@@ -29,6 +29,9 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan CopiedResetDelay = TimeSpan.FromSeconds(2);
+    private const string ChatMode = "chat";
+    private const string AdminMode = "admin";
+    private const int AdminOutputDisplayLimit = 4_000;
 
     private readonly List<AiConversationDto> _conversations = [];
     private readonly List<ChatMessage> _messages = [];
@@ -39,6 +42,17 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool _loading;
     private bool _helpOpen;
     private string? _error;
+
+    private bool _isAdministrator;
+    private string _conversationMode = ChatMode;
+    private bool _adminModeBusy;
+    private AdminConfirmationPrompt? _adminPrompt;
+    private bool _adminDecisionBusy;
+    private string? _adminDecisionNotice;
+    private string? _adminDecisionOutput;
+    private FileWritePrompt? _fileWritePrompt;
+    private bool _fileWriteDecisionBusy;
+    private string? _fileWriteDecisionNotice;
 
     private bool _streaming;
     private string _pendingText = string.Empty;
@@ -67,12 +81,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private int? _compactionPosition;
     private int? _compactionTotal;
     private CancellationTokenSource? _compactionPoll;
-
-    private bool _isAdministrator;
-    private string _mode = "normal";
-    private readonly List<PendingConfirmation> _pendingConfirmations = [];
-    private bool _confirmationBusy;
-    private string? _confirmationNotice;
+    private int _openRequestVersion;
 
     private DotNetObjectReference<Ai>? _self;
 
@@ -98,6 +107,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
     private bool CompactionBusy => !string.Equals(_compactionState, "idle", StringComparison.OrdinalIgnoreCase);
 
     private bool CanCompactNow => !_loading && !CompactionBusy && _canCompact;
+
+    private bool IsAdminMode => string.Equals(_conversationMode, AdminMode, StringComparison.OrdinalIgnoreCase);
+
+    private bool CanToggleAdminMode =>
+        _isAdministrator && _activeId is not null && !_streaming && !_loading && !_adminModeBusy;
 
     private int ContextPercent => _contextWindowTokens > 0
         ? Math.Clamp((int)Math.Round(_contextTokens * 100.0 / _contextWindowTokens), 0, 100)
@@ -133,20 +147,11 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         {
             var settings = await Api.GetSettingsAsync();
             _defaultModel = settings?.DefaultModel ?? string.Empty;
+            _isAdministrator = settings?.IsAdministrator ?? false;
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
         {
-            // A missing settings read only costs the model label.
-        }
-
-        try
-        {
-            var me = await Api.GetMeAsync();
-            _isAdministrator = me?.IsAdministrator ?? false;
-        }
-        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
-        {
-            // The admin toggle stays hidden; every admin operation is still refused server-side.
+            // A missing settings read only costs the model label and the admin-mode button.
         }
 
         _modelHealthy = await Api.IsModelHealthyAsync();
@@ -213,10 +218,10 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _conversations.Insert(0, conversation with { Title = "New Conversation" });
             _activeId = conversation.Id;
             _messages.Clear();
-            _pendingConfirmations.Clear();
-            _confirmationNotice = null;
-            ApplyMode(conversation);
             ApplyContext(conversation);
+            ApplyMode(conversation.Mode);
+            ClearAdminPrompt();
+            ClearFileWritePrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             _scrollPending = true;
@@ -240,10 +245,17 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
         _error = null;
         _helpOpen = false;
+        var requestVersion = ++_openRequestVersion;
 
         try
         {
             var detail = await Api.GetConversationAsync(conversationId);
+            if (requestVersion != _openRequestVersion)
+            {
+                // A newer open request superseded this one; its result must not overwrite the view.
+                return;
+            }
+
             if (detail is null)
             {
                 _error = "Failed to load the conversation.";
@@ -252,11 +264,14 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             _activeId = detail.Id;
             _messages.Clear();
-            _messages.AddRange(detail.Messages.Where(message => !IsToolMessage(message)).Select(ToChatMessage));
-            RebuildPendingConfirmations(detail.Messages);
-            _confirmationNotice = null;
-            ApplyMode(detail);
+            _messages.AddRange(detail.Messages
+                .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
+                .Where(m => !string.IsNullOrWhiteSpace(m.Content))
+                .Select(ToChatMessage));
             ApplyContext(detail);
+            ApplyMode(detail.Mode);
+            ClearAdminPrompt();
+            ClearFileWritePrompt();
             _compactedChip = false;
             CancelCompactionPoll();
             if (CompactionBusy)
@@ -336,6 +351,10 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             {
                 _activeId = null;
                 _messages.Clear();
+                CancelCompactionPoll();
+                _compactionState = "idle";
+                _compactionPosition = null;
+                _compactionTotal = null;
             }
         }
         catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
@@ -359,6 +378,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         _pendingThinking = string.Empty;
         _queuePosition = null;
         _queueTotal = null;
+        ClearFileWritePrompt();
 
         _messages.Add(new ChatMessage($"local-{Guid.NewGuid():N}", IsUser: true, text));
         _input = string.Empty;
@@ -404,11 +424,28 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
             var status = GetString(root, "status");
 
-            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
             {
+                var streamError = GetString(root, "error");
                 _ = InvokeAsync(() =>
                 {
-                    ApplyContextFrame(root);
+                    _error = string.IsNullOrWhiteSpace(streamError)
+                        ? "The assistant request failed."
+                        : streamError;
+                    FinishStreaming();
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            if (string.Equals(status, "context", StringComparison.OrdinalIgnoreCase))
+            {
+                // The document is disposed when this method returns; clone the frame so the
+                // deferred render does not read a disposed JsonElement.
+                var contextFrame = root.Clone();
+                _ = InvokeAsync(() =>
+                {
+                    ApplyContextFrame(contextFrame);
                     StateHasChanged();
                 });
                 return;
@@ -431,6 +468,60 @@ public partial class Ai : ComponentBase, IAsyncDisposable
                 _queueTotal = GetInt(root, "total") ?? 1;
                 _lastChunkAt = DateTimeOffset.UtcNow;
                 _ = InvokeAsync(StateHasChanged);
+                return;
+            }
+
+            if (string.Equals(status, "admin_confirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                var confirmationId = GetString(root, "adminConfirmationId");
+                var operation = GetString(root, "adminOperation") ?? string.Empty;
+                var summary = GetString(root, "adminOperationSummary") ?? operation;
+                if (!string.IsNullOrWhiteSpace(confirmationId))
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        _adminPrompt = new AdminConfirmationPrompt(confirmationId, operation, summary);
+                        _adminDecisionNotice = null;
+                        _adminDecisionOutput = null;
+                        StateHasChanged();
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(status, "file_write_confirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                var confirmationId = GetString(root, "fileWriteConfirmationId");
+                var action = GetString(root, "fileWriteAction") ?? string.Empty;
+                var fileName = GetString(root, "fileWriteFileName") ?? string.Empty;
+                var summary = GetString(root, "fileWriteSummary") ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(confirmationId))
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        _fileWritePrompt = new FileWritePrompt(confirmationId, action, fileName, summary);
+                        _fileWriteDecisionNotice = null;
+                        StateHasChanged();
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(status, "consent_required", StringComparison.OrdinalIgnoreCase))
+            {
+                var scopes = GetStringArray(root, "requiredScopes");
+                _ = InvokeAsync(async () =>
+                {
+                    if (scopes.Length > 0)
+                    {
+                        await Bridge.RequestConsentAsync(scopes);
+                    }
+
+                    _error = "The assistant is asking for permission — press Approve in the permission bar at the top of this page, then try again.";
+                    StateHasChanged();
+                });
                 return;
             }
 
@@ -512,41 +603,34 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             _ = StartCompactionPollingAsync();
         }
 
-        // Tool results (including a pending admin confirmation) are only known after the server
-        // persisted them, so refresh the conversation once the answer is done.
-        _ = RefreshPendingConfirmationsAsync();
-
         _scrollPending = true;
         _ = InvokeAsync(StateHasChanged);
     }
 
-    // ── Admin mode and confirmations ────────────────────────
+    // ── Administration ───────────────────────────────────────
 
     private async Task ToggleAdminModeAsync()
     {
-        if (!_isAdministrator || _streaming || _activeId is not { } conversationId)
+        if (!CanToggleAdminMode || _activeId is not { } conversationId)
         {
             return;
         }
 
-        var target = _mode == "admin" ? "normal" : "admin";
+        var next = IsAdminMode ? ChatMode : AdminMode;
+        _adminModeBusy = true;
         _error = null;
+        StateHasChanged();
 
         try
         {
-            var result = await Api.SetConversationModeAsync(conversationId, target);
-            _mode = string.IsNullOrWhiteSpace(result?.Mode) ? target : result!.Mode!;
-            ReplaceConversation(conversationId, item => item with { Mode = _mode });
-            _confirmationNotice = _mode == "admin"
-                ? "Admin mode is on: the assistant can run allowlisted server administration operations. Mutating operations still wait for your Confirm."
-                : "Admin mode is off: the assistant can use your files again, not administer the server.";
-
-            if (_mode != "admin")
-            {
-                _pendingConfirmations.Clear();
-            }
-
-            StateHasChanged();
+            await Api.SetConversationModeAsync(conversationId, next);
+            _conversationMode = next;
+            ClearAdminPrompt();
+            ClearFileWritePrompt();
+            _adminDecisionNotice = next == AdminMode
+                ? "Admin mode enabled. Mutating administration operations still require your confirmation."
+                : "Admin mode disabled. The assistant is back to normal chat mode.";
+            ReplaceConversation(conversationId, item => item with { Mode = next });
         }
         catch (ModuleApiException ex)
         {
@@ -556,36 +640,128 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         {
             _error = "The assistant is unavailable right now.";
         }
+        finally
+        {
+            _adminModeBusy = false;
+            StateHasChanged();
+        }
     }
 
-    private async Task ConfirmOperationAsync(string toolCallId, bool approved)
+    private async Task ConfirmAdminOperationAsync()
     {
-        if (_confirmationBusy || _activeId is not { } conversationId)
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
         {
             return;
         }
 
-        _confirmationBusy = true;
+        _adminDecisionBusy = true;
         _error = null;
-        _confirmationNotice = null;
         StateHasChanged();
 
         try
         {
-            var result = await Api.ConfirmAdminOperationAsync(conversationId, toolCallId, approved);
-            _pendingConfirmations.RemoveAll(pending => pending.ToolCallId == toolCallId);
+            var result = await Api.ConfirmAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = TruncateAdminOutput(result?.Output);
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation confirmed and executed."
+                : DescribeAdminDecision(result, "The administration operation could not be confirmed.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
 
-            if (!approved || result is null || string.Equals(result.Outcome, "declined", StringComparison.OrdinalIgnoreCase))
+    private async Task DeclineAdminOperationAsync()
+    {
+        if (_adminDecisionBusy || _adminPrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _adminDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.DeclineAdminOperationAsync(conversationId, prompt.ToolCallId);
+            _adminPrompt = null;
+            _adminDecisionOutput = null;
+            _adminDecisionNotice = result?.Success == true
+                ? "Administration operation declined. Nothing was executed."
+                : DescribeAdminDecision(result, "The administration operation could not be declined.");
+        }
+        catch (ModuleApiException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _adminDecisionBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ApplyMode(string? mode) => _conversationMode = NormalizeMode(mode);
+
+    private void ClearAdminPrompt()
+    {
+        _adminPrompt = null;
+        _adminDecisionNotice = null;
+        _adminDecisionOutput = null;
+    }
+
+    private void ClearFileWritePrompt()
+    {
+        _fileWritePrompt = null;
+        _fileWriteDecisionNotice = null;
+    }
+
+    private async Task ConfirmFileWriteAsync()
+    {
+        if (_fileWriteDecisionBusy || _fileWritePrompt is not { } prompt || _activeId is not { } conversationId)
+        {
+            return;
+        }
+
+        _fileWriteDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Api.ConfirmFileWriteAsync(conversationId, prompt.ToolCallId);
+            _fileWritePrompt = null;
+            if (result?.RequiredScopes is { Count: > 0 } scopes)
             {
-                _confirmationNotice = "The operation was declined. Nothing was changed.";
-            }
-            else if (result.Success)
-            {
-                _confirmationNotice = $"Operation {result.Operation} completed:\n{result.Message}";
+                // The write was refused for a missing consent (files:write): ask the shell to
+                // show its permission bar so the user can approve it and try again.
+                await Bridge.RequestConsentAsync([.. scopes]);
+                _fileWriteDecisionNotice = "The assistant needs permission to change your files — "
+                    + "press Approve in the permission bar at the top of this page, then ask again.";
             }
             else
             {
-                _confirmationNotice = $"Operation {result.Operation} failed: {result.Message}";
+                _fileWriteDecisionNotice = result?.Success == true
+                    ? (string.IsNullOrWhiteSpace(result.Output)
+                        ? "File write confirmed and executed."
+                        : result.Output)
+                    : DescribeFileWriteDecision(result, "The file write could not be confirmed.");
             }
         }
         catch (ModuleApiException ex)
@@ -598,90 +774,103 @@ public partial class Ai : ComponentBase, IAsyncDisposable
         }
         finally
         {
-            _confirmationBusy = false;
+            _fileWriteDecisionBusy = false;
             StateHasChanged();
         }
     }
 
-    private async Task RefreshPendingConfirmationsAsync()
+    private async Task DeclineFileWriteAsync()
     {
-        if (_activeId is not { } conversationId)
+        if (_fileWriteDecisionBusy || _fileWritePrompt is not { } prompt || _activeId is not { } conversationId)
         {
             return;
         }
 
+        _fileWriteDecisionBusy = true;
+        _error = null;
+        StateHasChanged();
+
         try
         {
-            var detail = await Api.GetConversationAsync(conversationId);
-            if (detail is null)
-            {
-                return;
-            }
-
-            await InvokeAsync(() =>
-            {
-                if (_activeId == conversationId)
-                {
-                    RebuildPendingConfirmations(detail.Messages);
-                    StateHasChanged();
-                }
-            });
+            var result = await Api.DeclineFileWriteAsync(conversationId, prompt.ToolCallId);
+            _fileWritePrompt = null;
+            _fileWriteDecisionNotice = result?.Success == true
+                ? "File write declined. Nothing was written."
+                : DescribeFileWriteDecision(result, "The file write could not be declined.");
         }
-        catch (Exception ex) when (ex is ModuleApiException or HttpRequestException)
+        catch (ModuleApiException ex)
         {
-            // A transient refresh failure leaves the previous confirmation list in place.
+            _error = ex.Message;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "The assistant is unavailable right now.";
+        }
+        finally
+        {
+            _fileWriteDecisionBusy = false;
+            StateHasChanged();
         }
     }
 
-    private void RebuildPendingConfirmations(IReadOnlyList<AiMessageDto> messages)
+    private static string DescribeFileWriteDecision(AiFileWriteDecisionDto? result, string fallback)
     {
-        _pendingConfirmations.Clear();
-
-        foreach (var message in messages)
+        if (result is null)
         {
-            if (!IsToolMessage(message)
-                || !string.Equals(message.ToolName, "admin.operation", StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrWhiteSpace(message.ToolCallId)
-                || string.IsNullOrWhiteSpace(message.Content))
-            {
-                continue;
-            }
-
-            try
-            {
-                using var document = JsonDocument.Parse(message.Content);
-                var root = document.RootElement;
-
-                if (root.ValueKind != JsonValueKind.Object
-                    || !string.Equals(GetString(root, "status"), "confirmation_required", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var operation = GetString(root, "operation");
-                if (string.IsNullOrWhiteSpace(operation))
-                {
-                    continue;
-                }
-
-                _pendingConfirmations.Add(new PendingConfirmation(
-                    message.ToolCallId!,
-                    operation!,
-                    GetString(root, "module"),
-                    GetInt(root, "lines")));
-            }
-            catch (JsonException)
-            {
-                // Not a proposal payload: nothing to confirm.
-            }
+            return fallback;
         }
+
+        if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            return result.ErrorMessage;
+        }
+
+        return result.Status switch
+        {
+            "expired" => "This confirmation has expired. Nothing was written.",
+            "confirmed" or "declined" => "This confirmation was already decided.",
+            "not_found" => "This confirmation is no longer available.",
+            "forbidden" => "Only the user who proposed this file write can confirm it.",
+            _ => fallback
+        };
     }
 
-    private static bool IsToolMessage(AiMessageDto message) =>
-        string.Equals(message.Role, "tool", StringComparison.OrdinalIgnoreCase);
+    private static string NormalizeMode(string? mode) =>
+        string.Equals(mode, AdminMode, StringComparison.OrdinalIgnoreCase) ? AdminMode : ChatMode;
 
-    private void ApplyMode(AiConversationDto conversation) =>
-        _mode = string.IsNullOrWhiteSpace(conversation.Mode) ? "normal" : conversation.Mode;
+    private static string? TruncateAdminOutput(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        return output.Length <= AdminOutputDisplayLimit
+            ? output
+            : output[..AdminOutputDisplayLimit] + "\n…";
+    }
+
+    private static string DescribeAdminDecision(AiAdminDecisionDto? result, string fallback)
+    {
+        if (result is null)
+        {
+            return fallback;
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            return result.ErrorMessage;
+        }
+
+        return result.Status switch
+        {
+            "expired" => "This confirmation has expired. Nothing was executed.",
+            "confirmed" or "declined" => "This confirmation was already decided.",
+            "not_found" => "This confirmation is no longer available.",
+            "forbidden" => "Only the administrator who proposed this operation can confirm it.",
+            _ => fallback
+        };
+    }
 
     // ── Context ─────────────────────────────────────────────
 
@@ -1003,6 +1192,16 @@ public partial class Ai : ComponentBase, IAsyncDisposable
             ? value.GetString()
             : null;
 
+    private static string[] GetStringArray(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString())
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .Select(item => item!)
+                .ToArray()
+            : [];
+
     private static int? GetInt(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
 
@@ -1020,8 +1219,7 @@ public partial class Ai : ComponentBase, IAsyncDisposable
 
     private sealed record ChatMessage(string Key, bool IsUser, string Content);
 
-    private sealed record PendingConfirmation(string ToolCallId, string Operation, string? Module, int? Lines)
-    {
-        public string Summary => string.IsNullOrWhiteSpace(Module) ? Operation : $"{Operation} · {Module}";
-    }
+    private sealed record AdminConfirmationPrompt(string ToolCallId, string Operation, string Summary);
+
+    private sealed record FileWritePrompt(string ToolCallId, string Action, string FileName, string Summary);
 }

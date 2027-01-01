@@ -32,16 +32,16 @@ public interface IAiApiClient
     /// <summary>Sends a message and streams the response.</summary>
     IAsyncEnumerable<MessageChunkDto> SendMessageStreamingAsync(Guid userId, Guid conversationId, string message, CancellationToken ct = default);
 
-    /// <summary>Checks whether the configured Ollama backend is healthy.</summary>
+    /// <summary>Checks whether the configured Ollama backend is healthy on behalf of a user.</summary>
     Task<bool> IsOllamaHealthyAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Lists available models.</summary>
+    /// <summary>Lists available models on behalf of a user.</summary>
     Task<IReadOnlyList<ModelInfoDto>> ListModelsAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Gets AI settings.</summary>
+    /// <summary>Gets AI settings on behalf of a user.</summary>
     Task<SettingsDto?> GetSettingsAsync(Guid userId, CancellationToken ct = default);
 
-    /// <summary>Updates AI settings.</summary>
+    /// <summary>Updates AI settings on behalf of a user.</summary>
     Task<SettingsDto?> UpdateSettingsAsync(Guid userId, SettingsDto dto, CancellationToken ct = default);
 }
 
@@ -99,6 +99,12 @@ public sealed record MessageDto
     public int? TokenCount { get; init; }
     /// <summary>Prompt tokens reported when this assistant message was generated, if known.</summary>
     public int? PromptTokens { get; init; }
+    /// <summary>Tool calls requested by this assistant message, if any.</summary>
+    public IReadOnlyList<LlmToolCall> ToolCalls { get; init; } = [];
+    /// <summary>Identifier of the tool call this tool-result message answers, if any.</summary>
+    public string? ToolCallId { get; init; }
+    /// <summary>Name of the tool this tool-result message answers, if any.</summary>
+    public string? ToolName { get; init; }
     /// <summary>Creation timestamp.</summary>
     public DateTime CreatedAt { get; init; }
 }
@@ -116,6 +122,10 @@ public sealed record ChatResponseDto
     public int PromptEvalCount { get; init; }
     /// <summary>Response evaluation count.</summary>
     public int EvalCount { get; init; }
+    /// <summary>Tool calls requested by the assistant, if any.</summary>
+    public IReadOnlyList<LlmToolCall> ToolCalls { get; init; } = [];
+    /// <summary>Consent scopes the user must approve before tools can continue, if any.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
 }
 
 /// <summary>Streaming message chunk DTO.</summary>
@@ -131,6 +141,10 @@ public sealed record MessageChunkDto
     public int? PromptEvalCount { get; init; }
     /// <summary>The model's reasoning text (present during the thinking phase).</summary>
     public string Thinking { get; init; } = "";
+    /// <summary>Tool calls requested by the assistant on this chunk, if any.</summary>
+    public IReadOnlyList<LlmToolCall> ToolCalls { get; init; } = [];
+    /// <summary>Consent scopes the user must approve (only on ConsentRequired status chunks).</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
     /// <summary>Stream lifecycle status (Queued / Generating / Done).</summary>
     public LlmStreamStatus Status { get; init; } = LlmStreamStatus.Generating;
     /// <summary>1-based queue position (only on Queued status chunks).</summary>

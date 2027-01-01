@@ -237,6 +237,20 @@ public class NoteServiceTests
     }
 
     [TestMethod]
+    public async Task UpdateNote_SkipVersionSnapshot_DoesNotSaveVersionHistory()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "Checklist", Content = "- [ ] task" }, _caller);
+
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Content = "- [x] task", SkipVersionSnapshot = true }, _caller);
+
+        var versions = await _service.GetVersionHistoryAsync(created.Id, _caller);
+
+        Assert.AreEqual(0, versions.Count);
+    }
+
+    [TestMethod]
     public async Task UpdateNote_VersionConflict_Throws()
     {
         var created = await _service.CreateNoteAsync(new CreateNoteDto { Title = "Original" }, _caller);
@@ -521,5 +535,143 @@ public class NoteServiceTests
 
         await Assert.ThrowsExactlyAsync<Core.Errors.ValidationException>(
             () => _service.RestoreVersionAsync(created.Id, Guid.CreateVersion7(), _caller));
+    }
+
+    [TestMethod]
+    public async Task DeleteVersion_WithMultipleVersions_RemovesOnlyThatVersion()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "V1", Content = "first" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V2", Content = "second" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V3", Content = "third" }, _caller);
+
+        var versions = await _service.GetVersionHistoryAsync(created.Id, _caller);
+        Assert.AreEqual(2, versions.Count);
+
+        await _service.DeleteVersionAsync(created.Id, versions[0].Id, _caller);
+
+        var remaining = await _service.GetVersionHistoryAsync(created.Id, _caller);
+        Assert.AreEqual(1, remaining.Count);
+        Assert.AreEqual("V1", remaining[0].Title);
+    }
+
+    [TestMethod]
+    public async Task DeleteVersion_UnknownVersionId_Throws()
+    {
+        var created = await _service.CreateNoteAsync(new CreateNoteDto { Title = "V1" }, _caller);
+
+        var ex = await Assert.ThrowsExactlyAsync<Core.Errors.ValidationException>(
+            () => _service.DeleteVersionAsync(created.Id, Guid.CreateVersion7(), _caller));
+
+        // Matches the Notes module convention: the error code is carried as the
+        // ValidationException field name and the controller maps it to a 404.
+        Assert.IsTrue(ex.Errors.TryGetValue(Core.Errors.ErrorCodes.NoteVersionNotFound, out var messages));
+        Assert.AreEqual("Note version not found.", messages[0]);
+    }
+
+    [TestMethod]
+    public async Task DeleteVersion_NonOwner_Throws()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "V1", Content = "first" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V2", Content = "second" }, _caller);
+        var versions = await _service.GetVersionHistoryAsync(created.Id, _caller);
+
+        var otherCaller = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+
+        await Assert.ThrowsExactlyAsync<Core.Errors.ValidationException>(
+            () => _service.DeleteVersionAsync(created.Id, versions[0].Id, otherCaller));
+
+        var remaining = await _service.GetVersionHistoryAsync(created.Id, _caller);
+        Assert.AreEqual(1, remaining.Count);
+    }
+
+    [TestMethod]
+    public async Task DeleteAllVersions_MultipleVersions_RemovesAllHistoryAndKeepsCurrentContent()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "V1", Content = "first" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V2", Content = "second" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V3", Content = "third" }, _caller);
+
+        var deleted = await _service.DeleteAllVersionsAsync(created.Id, _caller);
+
+        Assert.AreEqual(2, deleted);
+        var remaining = await _service.GetVersionHistoryAsync(created.Id, _caller);
+        Assert.AreEqual(0, remaining.Count);
+
+        var current = await _service.GetNoteAsync(created.Id, _caller);
+        Assert.IsNotNull(current);
+        Assert.AreEqual("V3", current.Title);
+        Assert.AreEqual("third", current.Content);
+    }
+
+    [TestMethod]
+    public async Task DeleteAllVersions_NoHistory_ReturnsZero()
+    {
+        var created = await _service.CreateNoteAsync(new CreateNoteDto { Title = "V1" }, _caller);
+
+        var deleted = await _service.DeleteAllVersionsAsync(created.Id, _caller);
+
+        Assert.AreEqual(0, deleted);
+    }
+
+    [TestMethod]
+    public async Task DeleteAllVersions_NonOwner_Throws()
+    {
+        var created = await _service.CreateNoteAsync(
+            new CreateNoteDto { Title = "V1", Content = "first" }, _caller);
+        await _service.UpdateNoteAsync(created.Id,
+            new UpdateNoteDto { Title = "V2", Content = "second" }, _caller);
+
+        var otherCaller = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User);
+
+        await Assert.ThrowsExactlyAsync<Core.Errors.ValidationException>(
+            () => _service.DeleteAllVersionsAsync(created.Id, otherCaller));
+
+        var remaining = await _service.GetVersionHistoryAsync(created.Id, _caller);
+        Assert.AreEqual(1, remaining.Count);
+    }
+
+    [TestMethod]
+    public async Task DeleteAllVersions_FreshContext_DeletesStoredSnapshots()
+    {
+        // Each HTTP request runs in a fresh DbContext where no snapshot is tracked, so the
+        // delete has to work from keys alone.
+        var options = new DbContextOptionsBuilder<NotesDbContext>()
+            .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+            .Options;
+
+        Guid noteId;
+        await using (var seedDb = new NotesDbContext(options))
+        {
+            var seedService = new NoteService(
+                seedDb,
+                _eventBusMock.Object,
+                Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(),
+                NullLogger<NoteService>.Instance);
+            var created = await seedService.CreateNoteAsync(
+                new CreateNoteDto { Title = "V1", Content = "first" }, _caller);
+            await seedService.UpdateNoteAsync(created.Id,
+                new UpdateNoteDto { Title = "V2", Content = "second" }, _caller);
+            noteId = created.Id;
+        }
+
+        await using var deleteDb = new NotesDbContext(options);
+        var deleteService = new NoteService(
+            deleteDb,
+            _eventBusMock.Object,
+            Mock.Of<DotNetCloud.Core.Capabilities.IAuditLogger>(),
+            NullLogger<NoteService>.Instance);
+
+        var deleted = await deleteService.DeleteAllVersionsAsync(noteId, _caller);
+
+        Assert.AreEqual(1, deleted);
+        Assert.AreEqual(0, await deleteDb.NoteVersions.CountAsync(v => v.NoteId == noteId));
     }
 }

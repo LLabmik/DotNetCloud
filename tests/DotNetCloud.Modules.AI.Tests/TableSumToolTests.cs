@@ -1,8 +1,10 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
-using DotNetCloud.Core.Grpc;
-using DotNetCloud.Modules.AI.Data.Services;
+using DotNetCloud.Core.AI;
+using DotNetCloud.Core.Authorization;
+using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Modules.AI.Data.Services.Tools;
 using DotNetCloud.Modules.AI.Services;
 using DotNetCloud.Modules.Sdk.Api;
 using DocumentFormat.OpenXml;
@@ -20,7 +22,11 @@ namespace DotNetCloud.Modules.AI.Tests;
 [TestClass]
 public class TableSumToolTests
 {
-    private static readonly Guid UserId = Guid.CreateVersion7();
+    private static readonly AiToolExecutionContext Context = new()
+    {
+        Caller = new CallerContext(Guid.CreateVersion7(), ["user"], CallerType.User),
+        ConversationId = Guid.CreateVersion7()
+    };
 
     private static JsonElement Args(object value) =>
         JsonDocument.Parse(JsonSerializer.Serialize(value)).RootElement.Clone();
@@ -37,9 +43,11 @@ public class TableSumToolTests
 
     private static TableSumTool CreateTool(Mock<IDncModuleApi> core)
     {
-        var accessor = new Mock<IModuleUserAssertionAccessor>();
-        accessor.Setup(a => a.GetCurrentUserId()).Returns(UserId);
-        return new TableSumTool(core.Object, accessor.Object, NullLogger<TableSumTool>.Instance);
+        var auditLogger = new Mock<IAuditLogger>();
+        auditLogger
+            .Setup(a => a.LogAsync(It.IsAny<AuditEntry>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        return new TableSumTool(core.Object, auditLogger.Object, NullLogger<AiFileToolBase>.Instance);
     }
 
     private static JsonDocument ResultJson(AiToolResult result)
@@ -60,7 +68,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
+            Context, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
 
         Assert.AreEqual(1300.25m, json.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(2, json.RootElement.GetProperty("cells").GetInt32());
@@ -74,9 +82,9 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         using var byLetter = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "B" }), CancellationToken.None));
+            Context, Args(new { source = csv, column = "B" }), CancellationToken.None));
         using var byHeader = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
+            Context, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
 
         Assert.AreEqual(15.5m, byLetter.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(byHeader.RootElement.GetProperty("value").GetDecimal(), byLetter.RootElement.GetProperty("value").GetDecimal());
@@ -89,7 +97,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
+            Context, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
 
         Assert.AreEqual(30m, json.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(2, json.RootElement.GetProperty("cells").GetInt32());
@@ -107,7 +115,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
+            Context, Args(new { source = csv, column = "Debit" }), CancellationToken.None));
 
         Assert.AreEqual(1000.15m, json.RootElement.GetProperty("value").GetDecimal());
         Assert.IsTrue(json.RootElement.GetProperty("reconciled").GetBoolean());
@@ -119,9 +127,9 @@ public class TableSumToolTests
         var csv = "Name,Amount\na,10\nb,30.5\nc,2\n";
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
-        using var count = ResultJson(await tool.ExecuteAsync(UserId, Args(new { source = csv, column = "Amount", operation = "count" }), CancellationToken.None));
-        using var min = ResultJson(await tool.ExecuteAsync(UserId, Args(new { source = csv, column = "Amount", operation = "min" }), CancellationToken.None));
-        using var max = ResultJson(await tool.ExecuteAsync(UserId, Args(new { source = csv, column = "Amount", operation = "max" }), CancellationToken.None));
+        using var count = ResultJson(await tool.ExecuteAsync(Context, Args(new { source = csv, column = "Amount", operation = "count" }), CancellationToken.None));
+        using var min = ResultJson(await tool.ExecuteAsync(Context, Args(new { source = csv, column = "Amount", operation = "min" }), CancellationToken.None));
+        using var max = ResultJson(await tool.ExecuteAsync(Context, Args(new { source = csv, column = "Amount", operation = "max" }), CancellationToken.None));
 
         Assert.AreEqual(3m, count.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(2m, min.RootElement.GetProperty("value").GetDecimal());
@@ -135,7 +143,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         var result = await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Amount", sheet = "December" }), CancellationToken.None);
+            Context, Args(new { source = csv, column = "Amount", sheet = "December" }), CancellationToken.None);
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "SHEET_NOT_FOUND");
@@ -148,7 +156,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         var result = await tool.ExecuteAsync(
-            UserId, Args(new { source = csv, column = "Z" }), CancellationToken.None);
+            Context, Args(new { source = csv, column = "Z" }), CancellationToken.None);
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "NO_NUMERIC_CELLS");
@@ -232,9 +240,9 @@ public class TableSumToolTests
         var tool = CreateTool(core);
 
         using var debit = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, column = "Debit" }), CancellationToken.None));
+            Context, Args(new { source = fileId, column = "Debit" }), CancellationToken.None));
         using var credit = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, column = "Credit" }), CancellationToken.None));
+            Context, Args(new { source = fileId, column = "Credit" }), CancellationToken.None));
 
         Assert.AreEqual(1000.15m, debit.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(2, debit.RootElement.GetProperty("cells").GetInt32());
@@ -256,7 +264,7 @@ public class TableSumToolTests
 
         // Column C is Debit (A=Date, B=Description, C=Debit).
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, sheet = "Feb", column = "C" }), CancellationToken.None));
+            Context, Args(new { source = fileId, sheet = "Feb", column = "C" }), CancellationToken.None));
 
         Assert.AreEqual(50m, json.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(1, json.RootElement.GetProperty("sheets").GetInt32());
@@ -278,7 +286,7 @@ public class TableSumToolTests
         var tool = CreateTool(CoreWithFile(fileId, "repeated.ods", ZipWithContentXml(content)));
 
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, column = "C" }), CancellationToken.None));
+            Context, Args(new { source = fileId, column = "C" }), CancellationToken.None));
 
         // Debit is column C (A=Date, B=Description, C=Debit): 25 + 10 + 10 for the repeated row.
         Assert.AreEqual(45m, json.RootElement.GetProperty("value").GetDecimal());
@@ -352,7 +360,7 @@ public class TableSumToolTests
         var tool = CreateTool(CoreWithFile(fileId, "amounts.xlsx", xlsx));
 
         using var json = ResultJson(await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, column = "Amount" }), CancellationToken.None));
+            Context, Args(new { source = fileId, column = "Amount" }), CancellationToken.None));
 
         Assert.AreEqual(31m, json.RootElement.GetProperty("value").GetDecimal());
         Assert.AreEqual(2, json.RootElement.GetProperty("cells").GetInt32());
@@ -369,7 +377,7 @@ public class TableSumToolTests
         var tool = CreateTool(core);
 
         var result = await tool.ExecuteAsync(
-            UserId, Args(new { source = Guid.CreateVersion7().ToString(), column = "D" }), CancellationToken.None);
+            Context, Args(new { source = Guid.CreateVersion7().ToString(), column = "D" }), CancellationToken.None);
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "NOT_FOUND");
@@ -382,7 +390,7 @@ public class TableSumToolTests
         var tool = CreateTool(CoreWithFile(fileId, "manual.pdf", "%PDF-1.7"u8.ToArray()));
 
         var result = await tool.ExecuteAsync(
-            UserId, Args(new { source = fileId, column = "D" }), CancellationToken.None);
+            Context, Args(new { source = fileId, column = "D" }), CancellationToken.None);
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "UNSUPPORTED_FILE_TYPE");
@@ -394,7 +402,7 @@ public class TableSumToolTests
         var tool = CreateTool(new Mock<IDncModuleApi>());
 
         var result = await tool.ExecuteAsync(
-            UserId, Args(new { source = "a,b\n1,2\n", column = "B", operation = "median" }), CancellationToken.None);
+            Context, Args(new { source = "a,b\n1,2\n", column = "B", operation = "median" }), CancellationToken.None);
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(result.Content, "INVALID_ARGUMENTS");
@@ -429,7 +437,7 @@ public class TableSumToolTests
             var tool = CreateTool(CoreWithFile(fileId, fileName, bytes));
 
             var result = await tool.ExecuteAsync(
-                UserId, Args(new { source = fileId, column = "Amount" }), CancellationToken.None);
+                Context, Args(new { source = fileId, column = "Amount" }), CancellationToken.None);
 
             Assert.IsTrue(result.IsError, fileName);
             StringAssert.Contains(result.Content, "UNREADABLE_TABLE");

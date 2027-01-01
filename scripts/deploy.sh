@@ -1007,7 +1007,24 @@ if $CORE_NEEDS_PUBLISH || [ ! -f "$DEPLOY_DIR/DotNetCloud.Core.Server.dll" ]; th
     # a self-consistent set.
     log "  Cleaning stale static assets from $DEPLOY_DIR/wwwroot/_framework..."
     rm -rf "$DEPLOY_DIR/wwwroot/_framework" 2>/dev/null || true
-    rm -f "$DEPLOY_DIR/DotNetCloud.Core.Server.staticwebassets.endpoints.json" 2>/dev/null || true
+
+    # Also delete every asset the PREVIOUS endpoints manifest listed. dotnet publish
+    # copies static web assets with PreserveNewest semantics, so a deployed file whose
+    # mtime is newer than its source (the deployed copy's mtime is the copy time; a
+    # later git checkout can leave the source older) is skipped, while the regenerated
+    # manifest carries the NEW Content-Length → SendFileFallback throws
+    # ArgumentOutOfRangeException (HTTP 400) and the page renders without its CSS/JS.
+    # Seen 2026-12-26: app.css, shared-components.css, *.styles.css, markdown-editor.js.
+    STATIC_MANIFEST="$DEPLOY_DIR/DotNetCloud.Core.Server.staticwebassets.endpoints.json"
+    if [ -f "$STATIC_MANIFEST" ] && command -v jq >/dev/null 2>&1; then
+        log "  Cleaning static assets listed by the previous endpoints manifest..."
+        while IFS= read -r asset; do
+            [ -n "$asset" ] || continue
+            rm -f "$DEPLOY_DIR/wwwroot/$asset" 2>/dev/null || true
+        done < <(jq -r '.Endpoints[] | select(.AssetFile != null and .AssetFile != "") | .AssetFile' \
+                    "$STATIC_MANIFEST" 2>/dev/null | sort -u)
+    fi
+    rm -f "$STATIC_MANIFEST" 2>/dev/null || true
 
     # Also clean the .NET 10 JS-module-initializers manifest and the Debug-only
     # hot-reload module. A Debug build emits {Assembly}.modules.json listing
@@ -1026,6 +1043,47 @@ if $CORE_NEEDS_PUBLISH || [ ! -f "$DEPLOY_DIR/DotNetCloud.Core.Server.dll" ]; th
     # everything, so this is mostly up-to-date plus publish-time asset generation.
     dotnet publish "$CORE_SERVER_CSPROJ" "${BUILD_FLAGS[@]}" -o "$DEPLOY_DIR" --no-self-contained --no-restore 2>&1 | sed "s/^/    /"
     CORE_PUBLISHED=true
+
+    # Verify the regenerated manifest agrees with the files on disk. A mismatch means
+    # publish skipped a stale file and the server would answer HTTP 400 for it, or (for
+    # the scoped-CSS bundle) a stylesheet that @imports hashed bundle names that 404.
+    # Compare the ETag (base64 SHA-256 of the file bytes) because a stale file can have
+    # the same length as the new one (Core.Server.styles.css: 1079 bytes both ways).
+    if [ -f "$STATIC_MANIFEST" ] && command -v jq >/dev/null 2>&1; then
+        static_mismatches=0
+        while IFS=$'\t' read -r asset declared etag; do
+            [ -n "$asset" ] || continue
+            file="$DEPLOY_DIR/wwwroot/$asset"
+            if [ ! -f "$file" ]; then
+                static_mismatches=$((static_mismatches + 1))
+                log "  ⚠ static asset missing: $asset"
+                continue
+            fi
+            if [ "$etag" != "-" ]; then
+                actual_etag=$(openssl dgst -sha256 -binary "$file" 2>/dev/null | base64 -w0 || echo "")
+                if [ "$actual_etag" != "$etag" ]; then
+                    static_mismatches=$((static_mismatches + 1))
+                    log "  ⚠ static asset content mismatch: $asset"
+                fi
+            elif [ "$declared" != "-" ]; then
+                actual=$(stat -c %s "$file" 2>/dev/null || echo -1)
+                if [ "$actual" != "$declared" ]; then
+                    static_mismatches=$((static_mismatches + 1))
+                    log "  ⚠ static asset size mismatch: $asset (manifest $declared, disk $actual)"
+                fi
+            fi
+        done < <(jq -r '.Endpoints[] | select(.AssetFile != null and .AssetFile != "")
+                           | . as $e
+                           | [ $e.AssetFile,
+                               (((($e.ResponseHeaders // [])[] | select(.Name == "Content-Length") | .Value)) // "-"),
+                               (((($e.ResponseHeaders // [])[] | select(.Name == "ETag") | .Value | gsub("\""; ""))) // "-") ]
+                           | @tsv' "$STATIC_MANIFEST" 2>/dev/null | sort -u)
+        if [ "$static_mismatches" -gt 0 ]; then
+            log "  ⚠ $static_mismatches static asset(s) do not match the endpoints manifest — the page may render unstyled"
+        else
+            log "  ✓ static assets match the endpoints manifest"
+        fi
+    fi
 else
     # Core.Server's inputs are unchanged, so the deployed copy is already current.
     # Skipping the republish avoids re-copying its full (~hundreds of MB) closure.
@@ -1264,10 +1322,10 @@ while IFS= read -r -d '' owned_child; do
         log "  Re-owned module directory: $(basename "$owned_child") (was $child_owner)"
     fi
 done < <(find "$MODULES_DIR" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
-# Ensure the server log dir exists and is writable (Serilog writes logs/ relative
-# to the server working directory).
-mkdir -p "$DEPLOY_DIR/logs"
-chown "$SERVICE_USER:$SERVICE_USER" "$DEPLOY_DIR/logs" 2>/dev/null || true
+# Ensure the log directories exist and are writable by the service account.
+# Serilog writes into DOTNETCLOUD_LOG_DIR (/var/log/dotnetcloud on systemd installs).
+mkdir -p "$DEPLOY_DIR/logs" /var/log/dotnetcloud
+chown "$SERVICE_USER:$SERVICE_USER" "$DEPLOY_DIR/logs" /var/log/dotnetcloud 2>/dev/null || true
 # Revert repo build artifacts back to the original user
 ORIGINAL_USER="${SUDO_USER:-$(who am i | awk '{print $1}')}"
 if [ -n "$ORIGINAL_USER" ] && [ "$ORIGINAL_USER" != "root" ]; then

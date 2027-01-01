@@ -17,6 +17,12 @@ public sealed class Conversation
     /// <summary>The model used for this conversation (e.g., "gpt-oss:20b").</summary>
     public string Model { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Conversation mode: <c>chat</c> (file tools) or <c>admin</c> (administration tools).
+    /// Only an explicit administrator action can switch a conversation to admin mode.
+    /// </summary>
+    public string Mode { get; set; } = "chat";
+
     /// <summary>System prompt for the conversation, if any.</summary>
     public string? SystemPrompt { get; set; }
 
@@ -43,13 +49,6 @@ public sealed class Conversation
 
     /// <summary>When the rolling summary (or a hard-drop watermark) was last updated.</summary>
     public DateTime? SummaryUpdatedAt { get; set; }
-
-    /// <summary>
-    /// Conversation mode: <c>normal</c> (default) or <c>admin</c>. Admin mode is enabled by an
-    /// explicit user action visible only to administrators and re-checked on every use; admin and
-    /// file tools have disjoint tool sets.
-    /// </summary>
-    public string Mode { get; set; } = "normal";
 
     /// <summary>Whether this conversation has been soft-deleted.</summary>
     public bool IsDeleted { get; set; }

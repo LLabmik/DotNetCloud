@@ -37,6 +37,8 @@ public static class MauiProgram
                 fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular");
                 fonts.AddFont("OpenSans-Semibold.ttf", "OpenSansSemibold");
                 fonts.AddFont("MaterialIcons-Regular.ttf", "MaterialIcons");
+                // Dotted-zero monospace for the plain-text editor (0 vs O are distinguishable).
+                fonts.AddFont("JetBrainsMono-Regular.ttf", "JetBrainsMono");
             })
             .ConfigureMauiHandlers(handlers =>
             {
@@ -195,6 +197,8 @@ public static class MauiProgram
         builder.Services.AddTransient<EventEditPage>();
         builder.Services.AddTransient<ImageViewerPage>();
         builder.Services.AddTransient<DocumentEditorPage>();
+        builder.Services.AddTransient<TextEditorViewModel>();
+        builder.Services.AddTransient<TextEditorPage>();
         builder.Services.AddTransient<NotesPage>();
         builder.Services.AddTransient<NoteEditPage>();
         builder.Services.AddTransient<DmUserPickerPage>();

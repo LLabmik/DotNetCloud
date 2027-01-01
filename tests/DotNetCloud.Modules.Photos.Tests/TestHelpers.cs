@@ -213,7 +213,7 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
         throw new NotSupportedException();
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<DncFileNode>> ListFilesAsync(string? parentId = null, int page = 1, int pageSize = 200, FileListScope scope = FileListScope.Own, CancellationToken cancellationToken = default) =>
+    public Task<IReadOnlyList<DncFileNode>> ListFilesAsync(string? parentId = null, int page = 1, int pageSize = 200, string? scope = null, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     /// <inheritdoc />
@@ -323,6 +323,36 @@ internal sealed class FakeFileModuleApi : IDncModuleApi
     public Task<DncMediaLibraryOperationResult> PruneMediaLibraryItemsNotInSourcesAsync(IReadOnlyList<DncMediaLibrarySource> sources, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
-    public Task<DncAdminOperationResult> ExecuteAdminOperationAsync(string operation, string? moduleId = null, int? lines = null, CancellationToken cancellationToken = default) =>
+    /// <inheritdoc />
+    public Task<DncAdminOperationResult> ExecuteAdminOperationAsync(
+        DncAdminOperationRequest request,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset,
+        int maxChars,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    /// <inheritdoc />
+    public Task<DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 }

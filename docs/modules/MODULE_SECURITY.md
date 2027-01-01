@@ -242,16 +242,22 @@ rpc CreateModuleFile (CreateModuleFileRequest) returns (CreateModuleFileResponse
 rpc UpdateModuleFile (UpdateModuleFileRequest) returns (UpdateModuleFileResponse); // IFileWriter, files:write
 rpc CreateModuleFileShare (CreateModuleFileShareRequest) returns (CreateModuleFileShareResponse); // IFileWriter, files:write
 rpc DeleteModuleFileShares (DeleteModuleFileSharesRequest) returns (DeleteModuleFileSharesResponse); // IFileWriter, files:write
+rpc ExtractFileText (ExtractFileTextRequest) returns (ExtractFileTextResponse); // IFileDirectory, files:read
+rpc ExtractSheet (ExtractSheetRequest) returns (ExtractSheetResponse);         // IFileDirectory, files:read
+rpc SearchContent (SearchContentRequest) returns (SearchContentResponse);     // IFileDirectory, files:read
 ```
 
-REST facade: `GET /internal/moduleapi/v1/files?parentId=`,
-`GET /internal/moduleapi/v1/files/{nodeId}` (node metadata; `found = false` for unknown/not-owned),
+REST facade: `GET /internal/moduleapi/v1/files?parentId=&scope=`,
+`GET /internal/moduleapi/v1/files/{nodeId}` (node metadata; `found = false` for unknown/not-accessible),
 `GET /internal/moduleapi/v1/files/{nodeId}/content`,
 `POST /internal/moduleapi/v1/files?parentId=&fileName=&contentType=` (the request body is the content),
 `DELETE /internal/moduleapi/v1/files/{nodeId}`,
 `POST /internal/moduleapi/v1/files/folders?parentId=&name=`,
 `POST/DELETE /internal/moduleapi/v1/files/module-files/{nodeId}/shares` (module-managed `User`/`Team`/`Group`
-Files shares on the acting user's node; a module-owned node must belong to the calling module).
+Files shares on the acting user's node; a module-owned node must belong to the calling module),
+`POST /internal/moduleapi/v1/files/{nodeId}/extract-text` (bounded document text; `offset`, `maxChars`),
+`POST /internal/moduleapi/v1/files/{nodeId}/extract-sheet` (bounded spreadsheet range; `sheet`, `fromRow`,
+`maxRows`, `maxColumns`), `GET /internal/moduleapi/v1/files/search-content?q=&page=&pageSize=`.
 
 **Why it is brokered rather than direct.** A module may not dial another module's socket, read its
 schema or hold its credential (§4.1 of the sandbox plan). The core calls the Files module over the
@@ -272,6 +278,13 @@ still apply (including shared-folder and quota rules). The module never names a 
 There is **no module-scope form**: a call without a verified end-user assertion is answered
 `UNAUTHENTICATED` rather than guessed at, because "whose files" has no safe default.
 
+**Visibility scope.** `ListFiles` accepts `scope` = `own` (default), `shared` or `visible`
+(`own` + `shared`). The Files module resolves every node through `IPermissionService` — ownership,
+user/team/group shares, folder inheritance (`MaterializedPath`) and non-expired shares — and never
+filters by `OwnerId` alone. `GetFileInfo` and `DownloadFile` use the same effective-permission rule;
+a third user receives `found = false` / `NOT_FOUND`, never an existence signal. Invalid scopes are
+rejected with `INVALID_ARGUMENT`; direct `ListNodes` calls outside the core default to `own`.
+
 **Bounds.** One save may carry at most 100 MiB; a listing is capped at 500 entries per page; a file
 or folder name is reduced to a single sanitized path segment by the core (a module cannot write
 outside the user's tree by naming `../../…`, and a folder name with nothing usable is rejected with
@@ -282,6 +295,96 @@ Files UI performs, so the user can restore it — and deleting a node that is al
 **Boundary statement.** The capability is only as strong as the Files module's own authorization:
 the core asserts _who_ is asking, and the Files module decides _what that user may touch_. A module
 granted the capability therefore sees exactly what the user sees, and nothing more.
+
+**Bounds (content RPCs).** `ExtractFileText` slices the extracted text to `maxChars` (default 8 000,
+cap 32 000) and reports `totalChars` + `truncated` so a caller continues with `offset` instead of
+pulling a whole PDF; files over 10 MB are refused before any extraction runs. `ExtractSheet` returns
+sheet names and a bounded row/column window (≤ 200 rows, ≤ 30 columns). `SearchContent` caps the
+query at 256 characters and the page at 10 hits, and filters through the acting user's search
+visibility (own + shared groups). Extraction runs in the out-of-process extraction host; an
+unsupported MIME type or extractor failure is reported as `success = false` with a short reason.
+
+**AI file tools (module consumer).** `dotnetcloud.ai` declares `IFileDirectory` and the `files:read`
+consent scope. Its read-only tools (`files.search`, `files.list`, `files.get_meta`, `files.read`,
+`files.read_document`, `files.sheet`, `files.search_content`, `files.read_many`) call the module API
+per tool invocation with the asserted user, audit one row per access, fail closed (an inaccessible
+node answers the same as a missing one), bound reads to 32 000 characters (default 8 000) and wrap
+extracted text, sheet rows and search hits in `<document … untrusted="true">` so the model treats
+them as data. Large files over 2 MB are refused unless read with an offset/length range; binary,
+archive and media files are rejected by `files.read` (use `files.read_document` for PDF/DOCX/PPTX/
+ODT/RTF/HTML and `files.sheet` for XLSX/XLS/ODS). One user message may consume at most 6 content
+reads (`AiFileReadDefaults.ReadsPerMessage`). Writes are a separate capability — see §7.3.
+
+## 7.2 Administration operations (IAdminOperations)
+
+**Capability tier:** Privileged (`CapabilityCatalog.PrivilegedCapabilities`). The module must be
+granted `IAdminOperations` by an administrator (it is not declared in the AI manifest and is never
+auto-granted).
+
+**RPC:** `dotnetcloud.moduleapi.v1.ModuleApi/ExecuteAdminOperation` → `IAdminOperations`
+(`CoreAdminOperationsService`).
+
+**Per-call gate.** The core resolves the acting user from the verified assertion and requires the
+`Administrator` role from the identity store on **every** call; the capability grant alone is not
+enough. A module-scoped call (no end-user assertion) is acted for an empty user and refused
+`Forbidden`. Every call — executed, refused, unknown operation or malformed arguments — writes one
+`IAuditLogger` row (`AdminOperationExecuted` / `AdminOperationDenied`).
+
+**Allowlist and typed arguments.** Only named operations with typed, server-validated arguments are
+accepted. The single source of truth is `AdminOperationCatalog` in `DotNetCloud.Core` (name, group,
+summary, risk tier, typed arguments); `AdminOperationsCatalog` in `DotNetCloud.Admin.Operations`
+validates every request against it, and the assistant's `admin.cli.help` tool is generated from it.
+
+| Risk tier | Operations | Behaviour |
+| --- | --- | --- |
+| ReadOnly | `module.list`, `module.info`, `module.verify`, `logs.tail`, `version`, `service.status`, `status`, `component.status`, `datastore.status`, `files.default_content.status`, `files.default_content.validate`, `backup.manifest` | Run directly (audited, output scrubbed and capped) |
+| Mutating | `module.start`, `module.stop`, `module.restart`, `module.rollback`, `component.restart`, `datastore.provision`, `datastore.rotate`, `files.default_content.reconcile`, `files.default_content.seed_defaults`, `files.default_content.sync_seed`, `backup.create` | Proposed to the user for confirmation before the module calls the RPC; the execution is bound to the tool-call id and recorded with who confirmed it |
+| Destructive (not offered in v1) | `module.uninstall`, `datastore.destroy`, `backup.restore`/`restore`, `migrate` | Deliberately absent from the allowlist; adding one later requires a second-tier confirmation (single-use 60 s token bound to user + normalised operation) and full audit |
+
+Typed arguments: a module id matching the reverse-DNS pattern (`module.*`, `datastore.provision`/`rotate`),
+a component name from the fixed allowlist `database` / `server` / `modules` / `signalr` / `grpc`
+(`component.status`/`restart`), and log options (`logs.tail` only). There is **no shell, no process
+spawn, no path argument** and no shell command string: the `dotnetcloud` CLI's path-taking commands
+(`module verify <package>`, `files default-content export/import <path>`, `backup restore --data-dir`)
+stay human-console only. All operations run in-process — the shared `AdminOperationsService` for the
+module/log/status operations and `CoreAdminExtendedOperations` in the core host for data stores,
+default content and backups.
+
+**Mutating operations.** No user-consent scope is required: the Administrator role is the grant.
+
+**Output guard.** Output and error text are scrubbed for credentials, connection strings, URL
+credentials, bearer tokens and sensitive environment values, then capped; the regexes run
+linear-time (`RegexOptions.NonBacktracking`) because the input is attacker-influenced.
+
+**AI admin tools (module consumer).** `dotnetcloud.ai` exposes the allowlisted operations only in an
+admin-mode conversation (`Conversation.Mode = admin`) when the acting user holds the Administrator
+role; chat-mode and admin-mode tool sets are disjoint, so document content cannot add an admin tool.
+To stay inside the schema budget the model sees five grouped tools — `admin.module`, `admin.logs`,
+`admin.system`, `admin.maintenance` (each carrying an `operation` enum validated server-side against
+the catalogue) and `admin.cli.help` (discovery, generated from the catalogue). For administrators
+the session-state block states whether admin tools are available (admin mode) or unavailable
+(chat mode), so the model does not answer "I see no CLI tools".
+
+---
+
+## 7.3 AI file write tools (IFileWriter)
+
+`dotnetcloud.ai` 2.2.0 adds `files.create`, `files.append` and `files.update`, gated exactly like
+the read tools — a restricted capability grant **plus** a per-user consent — and on top of that an
+explicit confirmation before any bytes are written.
+
+| Layer | Control |
+| --- | --- |
+| Manifest | `capabilities` includes `IFileWriter`; `userConsentScopes` includes `files:write` |
+| Capability | `UploadFile` maps to `IFileWriter` (`CapabilityCatalog`); store modules start `Pending`, so an administrator must grant it |
+| Consent | `ModuleFileAccessService.SaveAsync` → `RequireConsentAsync(FilesWrite)`; missing consent answers `MODULE_CONSENT_REQUIRED` (`consent_required` SSE frame with `files:write`) |
+| Confirmation | Two-phase, tool-call-bound: the tool validates and stores a proposal (`FileWriteConfirmations`, 15 min TTL, payload hash); nothing is written until the user presses **Confirm**; declined/expired/replayed confirmations never execute and the executed payload is the stored proposal, not the model's re-read arguments |
+| Scope | Writes target the acting user's **own** files only; shared/visible folders are read-only for the assistant in v1 |
+| Content | Plain text only (same MIME gate as `files.read`); binary/archive/media refused |
+| Bounds | 256 KiB payload per call, 32 000-char append cap, 2 MiB rewrite cap, 3 writes per message; the core's 100 MiB `MaxUploadBytes` and name sanitization still apply |
+| Data loss | No delete, move or share tool in v1; writes are same-name uploads that become a new Files version (older versions restorable); read-only default-content nodes raise `FileReadOnlyException` and are reported as read-only |
+| Audit | One `IAuditLogger` row per executed write and one per refusal/decline |
+| Prompt injection | Write proposals are built from validated arguments; the confirmation prompt shows action, target file and a summary, so model-steered writes need an explicit human click |
 
 ---
 
@@ -451,6 +554,24 @@ processes owned by the same service. Identity is carried by the per-launch **mod
   logged by the supervisor; set `Modules:UnixSocketDirectory` to a short path instead.
 - The core's own module-facing gRPC listener stays on loopback TCP (`TcpPortRangeStart`, default
   50100). Modules dial it with `DOTNETCLOUD_CORE_ENDPOINT`.
+
+### 9.6 Module user assertions and renewal
+
+The per-call `dnc-user-assertion` lives for **60 seconds**. A long flow (a streaming LLM reply, a
+queued job, a tool loop) must not silently lose the acting user, so the assertion is renewable:
+
+- **Core** — `ModuleApi/RenewUserAssertion` (`self-service`, no new capability) accepts a valid
+  assertion for the calling module and re-mints one for the same subject/audience/operation with a
+  fresh `exp` and `jti`, keeping the original `iat`.
+- **Chain cap** — renewal is bounded from the original `iat`: **12 h** for `ui` / `ui-read`
+  operations, **1 h** for everything else. An expired, malformed or cross-module token is refused
+  with `UNAUTHENTICATED`, never downgraded to a module-scoped call.
+- **SDK (transparent)** — `ModuleUserAssertionContext` holds a mutable holder; the module→core
+  refresh interceptor renews (single-flight) before each call when the token is inside the 20 s
+  margin, and the module's incoming-request middleware renews in place every 45 s while a request
+  is open. Modules should **not** cache the token string; read `ModuleUserAssertionContext.Current`
+  (or the ambient holder) instead. The AI completion queue carries the holder, not the string, so
+  a queued item waiting longer than 60 s still acts for its user.
 
 ---
 

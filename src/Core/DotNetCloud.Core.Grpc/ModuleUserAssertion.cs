@@ -31,6 +31,13 @@ public sealed record ModuleUserAssertion
     [JsonPropertyName("exp")]
     public required long ExpiresAtUnixSeconds { get; init; }
 
+    /// <summary>
+    /// Gets the moment the assertion chain was first issued, as a Unix timestamp in seconds.
+    /// Renewals copy this value unchanged so the core can enforce a maximum chain lifetime.
+    /// </summary>
+    [JsonPropertyName("iat")]
+    public long IssuedAtUnixSeconds { get; init; }
+
     /// <summary>Gets the unique assertion id, for audit correlation.</summary>
     [JsonPropertyName("jti")]
     public required Guid Id { get; init; }
@@ -169,8 +176,48 @@ public static class ModuleUserAssertions
             return false;
         }
 
+        if (decoded.IssuedAtUnixSeconds > 0
+            && (decoded.IssuedAtUnixSeconds > now.ToUnixTimeSeconds() + 300
+                || decoded.IssuedAtUnixSeconds > decoded.ExpiresAtUnixSeconds))
+        {
+            return false;
+        }
+
         assertion = decoded;
         return true;
+    }
+
+    /// <summary>
+    /// Decodes an assertion payload without verifying its signature. Callers must only use this
+    /// for advisory checks (for example deciding when to renew); the core still verifies every call.
+    /// </summary>
+    /// <param name="token">The compact token.</param>
+    /// <param name="assertion">The decoded payload when the payload is well formed.</param>
+    /// <returns><see langword="true"/> when the payload decoded.</returns>
+    public static bool TryReadPayload(string? token, out ModuleUserAssertion? assertion)
+    {
+        assertion = null;
+        if (string.IsNullOrEmpty(token))
+        {
+            return false;
+        }
+
+        var separator = token.IndexOf('.', StringComparison.Ordinal);
+        if (separator <= 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var payload = Base64UrlDecode(token[..separator]);
+            assertion = JsonSerializer.Deserialize<ModuleUserAssertion>(payload, SerializerOptions);
+            return assertion is not null;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            return false;
+        }
     }
 
     private static string Base64UrlEncode(byte[] value) =>

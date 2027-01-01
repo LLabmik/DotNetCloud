@@ -80,6 +80,27 @@ Generate a shareable URL that anyone with the link can access. No DotNetCloud ac
 
 When a folder is shared, the permission level applies to all files and subfolders within it. There is no per-child override; the share applies uniformly to the entire subtree.
 
+### Module-facing visibility
+
+Modules that consume `IFileDirectory` (through the core module API) list files with a `scope`:
+
+| Scope | Returns |
+| --- | --- |
+| `own` (default) | Nodes owned by the acting user |
+| `shared` | Root nodes shared with the acting user (direct user, team and group shares, folder cascade), excluding expired shares and the user's own nodes |
+| `visible` | Own root nodes plus the shared roots above |
+
+Visibility is resolved server-side through the Files module's `IPermissionService`, not by owner or
+`GetSharedWithMeAsync` filters. A folder share exposes its subtree when the folder is listed; a
+direct share on a file is reported as a shared root. Existence is never revealed: an inaccessible
+node answers the same as a missing one. See [MODULE_SECURITY.md](MODULE_SECURITY.md#71-the-users-files-ifiledirectory--ifilewriter).
+
+**Module writes stay `own`-scope.** A module granted `IFileWriter` + the user's `files:write`
+consent can create files in (or upload over) the acting user's **own** tree only — shared and
+visible folders are read-only for module callers. The assistant's `files.create` / `files.append` /
+`files.update` tools follow the same rule and additionally need a per-write user confirmation; see
+[MODULE_SECURITY.md §7.3](MODULE_SECURITY.md#73-ai-file-write-tools-ifilewriter).
+
 ---
 
 ## Public Link Features

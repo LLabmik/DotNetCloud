@@ -94,4 +94,45 @@ public sealed class ContentExtractionService
     {
         return _extractors.Any(e => e.CanExtract(mimeType));
     }
+
+    /// <summary>
+    /// Extracts a bounded range from a spreadsheet (sheet names and optionally rows of one sheet).
+    /// Returns null when the MIME type is not a supported spreadsheet or extraction fails.
+    /// </summary>
+    /// <param name="content">The spreadsheet bytes.</param>
+    /// <param name="mimeType">The spreadsheet MIME type.</param>
+    /// <param name="sheetName">Sheet to read; <see langword="null"/> reads the first sheet.</param>
+    /// <param name="fromRow">1-based first row to return.</param>
+    /// <param name="maxRows">Maximum rows to return; 0 lists sheet names only.</param>
+    /// <param name="maxColumns">Maximum columns per row.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The extracted slice, or <see langword="null"/>.</returns>
+    public Task<ExtractedSheet?> ExtractSheetAsync(
+        byte[] content,
+        string mimeType,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+
+        if (!SpreadsheetRangeExtractor.CanExtract(mimeType))
+        {
+            return Task.FromResult<ExtractedSheet?>(null);
+        }
+
+        try
+        {
+            using var stream = new MemoryStream(content, writable: false);
+            return Task.FromResult(
+                SpreadsheetRangeExtractor.Extract(stream, mimeType, sheetName, fromRow, maxRows, maxColumns, cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Spreadsheet extraction failed for MIME type {MimeType}", mimeType);
+            return Task.FromResult<ExtractedSheet?>(null);
+        }
+    }
 }

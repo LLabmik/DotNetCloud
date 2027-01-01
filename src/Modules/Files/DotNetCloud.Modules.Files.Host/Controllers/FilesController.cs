@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using DotNetCloud.Modules.Files.DTOs;
 using DotNetCloud.Modules.Files.Options;
 using DotNetCloud.Modules.Files.Services;
+using DotNetCloud.Modules.Files.UI;
 using DotNetCloud.Modules.Files.Data.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -441,7 +442,7 @@ public class FilesController : FilesControllerBase
     /// Used by the inline text editor to save changes.
     /// </summary>
     [HttpPut("{nodeId:guid}/content")]
-    [RequestSizeLimit(10 * 1024 * 1024)] // 10 MB max for inline edits
+    [RequestSizeLimit(TextEditorLimits.MaxSaveBytes)] // inline text editor save limit (10 MB)
     public Task<IActionResult> UpdateContentAsync(Guid nodeId) => ExecuteAsync(async () =>
     {
         var caller = GetAuthenticatedCaller();

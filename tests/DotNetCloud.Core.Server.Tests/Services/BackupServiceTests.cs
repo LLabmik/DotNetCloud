@@ -22,6 +22,13 @@ namespace DotNetCloud.Core.Server.Tests.Services;
 [DoNotParallelize]
 public class BackupServiceTests
 {
+    /// <summary>
+    /// Line-break character used in the hostile file name: CRLF on Unix (legal there) and the
+    /// Unicode line separator U+2028 on Windows, which forbids CR/LF in file names.
+    /// <c>string.ReplaceLineEndings</c> treats both as line endings.
+    /// </summary>
+    private static readonly string PathLineBreak = OperatingSystem.IsWindows() ? "\u2028" : "\r\n";
+
     private string _root = null!;
 
     [TestInitialize]
@@ -205,7 +212,7 @@ public class BackupServiceTests
     public async Task CreateBackupAsync_CrlfInOutputPath_SanitizesLogEntry()
     {
         var backupDirectory = Path.Combine(_root, "backups");
-        var outputPath = Path.Combine(backupDirectory, "evil\r\nINFO forged.zip");
+        var outputPath = Path.Combine(backupDirectory, $"evil{PathLineBreak}INFO forged.zip");
         var logger = new CapturingLogger<BackupService>();
 
         var result = await CreateService(logger).CreateBackupAsync(
@@ -216,7 +223,7 @@ public class BackupServiceTests
             logger.Messages.Any(m => m.Contains("evil INFO forged.zip", StringComparison.Ordinal)),
             "the sanitized backup path should still be logged");
         Assert.IsFalse(
-            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n') || m.Contains('\u2028')),
             "the backup path must not inject line breaks into the log");
     }
 
@@ -225,7 +232,7 @@ public class BackupServiceTests
     {
         var backupDirectory = Path.Combine(_root, "backups");
         Directory.CreateDirectory(backupDirectory);
-        var hostilePath = Path.Combine(backupDirectory, "evil\r\nINFO forged.zip");
+        var hostilePath = Path.Combine(backupDirectory, $"evil{PathLineBreak}INFO forged.zip");
 
         using (var archive = ZipFile.Open(hostilePath, ZipArchiveMode.Create))
         {
@@ -263,7 +270,7 @@ public class BackupServiceTests
             logger.Messages.Any(m => m.Contains("evil INFO forged.zip", StringComparison.Ordinal)),
             "the sanitized archive path should still be logged");
         Assert.IsFalse(
-            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n')),
+            logger.Messages.Any(m => m.Contains('\r') || m.Contains('\n') || m.Contains('\u2028')),
             "the archive path must not inject line breaks into the log");
     }
 

@@ -1,5 +1,6 @@
 using DotNetCloud.Core;
 using DotNetCloud.Core.Authorization;
+using FileListScopes = DotNetCloud.Core.Capabilities.FileListScopes;
 using IAuditLogger = DotNetCloud.Core.Capabilities.IAuditLogger;
 using AuditEntry = DotNetCloud.Core.Capabilities.AuditEntry;
 using AuditAction = DotNetCloud.Core.Capabilities.AuditAction;
@@ -9,6 +10,7 @@ using DotNetCloud.Core.Events;
 using DotNetCloud.Core.Services;
 using DotNetCloud.Modules.Files.Data;
 using DotNetCloud.Modules.Files.Data.Services;
+using DotNetCloud.Modules.Files.DTOs;
 using DotNetCloud.Modules.Files.Events;
 using DotNetCloud.Modules.Files.Host.Protos;
 using DotNetCloud.Modules.Files.Models;
@@ -45,6 +47,8 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     private readonly DefaultUserContentQueue? _defaultUserContentQueue;
     private readonly IDownloadService? _downloadService;
     private readonly IFileService? _fileService;
+    private readonly IPermissionService? _permissionService;
+    private readonly IShareAccessMembershipResolver? _shareAccessMembershipResolver;
     private readonly ITrashService? _trashService;
     private readonly IQuotaService? _quotaService;
     private readonly long _maxFileSizeBytes;
@@ -69,7 +73,9 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         IQuotaService? quotaService = null,
         ITrashService? trashService = null,
         IOptions<FileUploadOptions>? uploadOptions = null,
-        IOptions<FileSystemOptions>? fileSystemOptions = null)
+        IOptions<FileSystemOptions>? fileSystemOptions = null,
+        IPermissionService? permissionService = null,
+        IShareAccessMembershipResolver? shareAccessMembershipResolver = null)
     {
         _db = db;
         _eventBus = eventBus;
@@ -82,6 +88,8 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _defaultUserContentQueue = defaultUserContentQueue;
         _downloadService = downloadService;
         _fileService = fileService;
+        _permissionService = permissionService;
+        _shareAccessMembershipResolver = shareAccessMembershipResolver;
         _trashService = trashService;
         _quotaService = quotaService;
         _maxFileSizeBytes = uploadOptions?.Value.MaxFileSizeBytes ?? new FileUploadOptions().MaxFileSizeBytes;
@@ -112,7 +120,43 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             ? null
             : Guid.TryParse(request.ParentId, out var pid) ? pid : null;
 
-        // Validate parent exists if specified
+        if (_fileService is not null)
+        {
+            // Delegate to the real service so the materialized path, sibling-name uniqueness,
+            // sync sequence and search/index events match the UI folder creation path.
+            FileNode? created;
+            try
+            {
+                var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+                var createdDto = await _fileService.CreateFolderAsync(
+                    new CreateFolderDto { Name = request.Name, ParentId = parentId },
+                    caller,
+                    context.CancellationToken);
+
+                created = await _db.FileNodes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(n => n.Id == createdDto.Id, context.CancellationToken);
+            }
+            catch (NotFoundException)
+            {
+                return new CreateFolderResponse { Success = false, ErrorMessage = "Parent folder not found." };
+            }
+            catch (DotNetCloudException ex)
+            {
+                return new CreateFolderResponse { Success = false, ErrorMessage = ex.Message };
+            }
+
+            if (created is null)
+            {
+                return new CreateFolderResponse { Success = false, ErrorMessage = "The folder was not returned." };
+            }
+
+            await WriteFolderCreatedAuditAndLogAsync(created, userId, context);
+            return new CreateFolderResponse { Success = true, Node = ToMessage(created) };
+        }
+
+        // Fallback for hosts without the file service (tests only): keep the parent path exact —
+        // appending the parent id again would produce a double-parent materialized path.
         string materializedPath;
         int depth;
 
@@ -131,7 +175,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                 return new CreateFolderResponse { Success = false, ErrorMessage = "Parent folder not found." };
             }
 
-            materializedPath = $"{parent.MaterializedPath}/{parent.Id}";
+            var duplicate = await _db.FileNodes
+                .AsNoTracking()
+                .AnyAsync(n => n.ParentId == parentId && n.Name == request.Name && !n.IsDeleted,
+                    context.CancellationToken);
+            if (duplicate)
+            {
+                return new CreateFolderResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"A folder named '{request.Name}' already exists in this location."
+                };
+            }
+
+            materializedPath = parent.MaterializedPath;
             depth = parent.Depth + 1;
         }
         else
@@ -146,7 +203,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             NodeType = FileNodeType.Folder,
             OwnerId = userId,
             ParentId = parentId,
-            MaterializedPath = materializedPath,
             Depth = depth
         };
         // Set the full path including this node's ID
@@ -157,6 +213,14 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         _db.FileNodes.Add(folder);
         await _db.SaveChangesAsync(context.CancellationToken);
 
+        await WriteFolderCreatedAuditAndLogAsync(folder, userId, context);
+
+        return new CreateFolderResponse { Success = true, Node = ToMessage(folder) };
+    }
+
+    private async Task WriteFolderCreatedAuditAndLogAsync(
+        FileNode folder, Guid userId, ServerCallContext context)
+    {
         await _auditLogger.LogAsync(new AuditEntry
         {
             Caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User),
@@ -168,8 +232,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }, context.CancellationToken);
 
         _logger.LogInformation("Folder {FolderId} '{Name}' created", folder.Id, LogSanitizer.Sanitize(folder.Name));
-
-        return new CreateFolderResponse { Success = true, Node = ToMessage(folder) };
     }
 
     /// <inheritdoc />
@@ -269,18 +331,22 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         }
         catch (NotFoundException)
         {
-            return new UpdateModuleFileResponse
-            {
-                Success = false,
-                Found = false,
-                ErrorMessage = "Node not found.",
-            };
+            return UpdateModuleFileNotFound();
         }
-        catch (DotNetCloudException ex)
+        catch (DotNetCloudException)
         {
-            return new UpdateModuleFileResponse { Success = false, Found = true, ErrorMessage = ex.Message };
+            // "Not found" and "not permitted" answer identically so the caller cannot probe for
+            // the existence of a node it may not own.
+            return UpdateModuleFileNotFound();
         }
     }
+
+    private static UpdateModuleFileResponse UpdateModuleFileNotFound() => new()
+    {
+        Success = false,
+        Found = false,
+        ErrorMessage = "The module file node was not found or is not owned by this module.",
+    };
 
     /// <inheritdoc />
     public override async Task<CreateModuleFileShareResponse> CreateModuleFileShare(
@@ -478,14 +544,33 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return response;
         }
 
+        if (!FileListScopes.TryNormalize(request.Scope, out var scope))
+        {
+            return response;
+        }
+
         Guid? parentId = string.IsNullOrEmpty(request.ParentId)
             ? null
             : Guid.TryParse(request.ParentId, out var pid) ? pid : null;
 
-        var scope = ParseListScope(request.Scope);
-        if (scope != ListScope.Own)
+        var pageSize = request.PageSize > 0 ? Math.Min(request.PageSize, 500) : 50;
+        var page = request.Page > 0 ? request.Page : 1;
+
+        if (_fileService is not null)
         {
-            return await ListScopedNodesAsync(userId, parentId, scope, request, context);
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            var pageResult = await _fileService.ListVisibleAsync(
+                caller, parentId, scope, page, pageSize, context.CancellationToken);
+
+            response.TotalCount = pageResult.TotalCount;
+            response.Nodes.AddRange(pageResult.Items.Select(ToMessage));
+            return response;
+        }
+
+        // Fallback for hosts/tests without IFileService: owner-only; shared/visible fail closed.
+        if (scope != FileListScopes.Own)
+        {
+            return response;
         }
 
         var query = _db.FileNodes
@@ -505,10 +590,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         response.TotalCount = await query.CountAsync(context.CancellationToken);
 
-        // Pagination
-        var pageSize = request.PageSize > 0 ? Math.Min(request.PageSize, 500) : 50;
-        var page = request.Page > 0 ? request.Page : 1;
-
         var nodes = await query
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
@@ -516,104 +597,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         response.Nodes.AddRange(nodes.Select(ToMessage));
         return response;
-    }
-
-    /// <summary>Which tree a <see cref="ListNodesRequest"/> asks for.</summary>
-    private enum ListScope
-    {
-        Own,
-        Shared,
-        Visible,
-    }
-
-    private static ListScope ParseListScope(string? scope)
-    {
-        return scope?.Trim().ToLowerInvariant() switch
-        {
-            "shared" => ListScope.Shared,
-            "visible" => ListScope.Visible,
-            _ => ListScope.Own,
-        };
-    }
-
-    /// <summary>
-    /// Lists files for the <c>shared</c> and <c>visible</c> scopes. Visibility is resolved by
-    /// <see cref="IFileService"/> / <see cref="IPermissionService"/> (owner, direct user share,
-    /// team/group share, folder inheritance, expiry), never by the owner-only filter the
-    /// <c>own</c> scope uses. A folder the caller cannot read answers as an empty listing — the
-    /// same answer for "no permission" and "does not exist", so there is no existence oracle.
-    /// </summary>
-    private async Task<ListNodesResponse> ListScopedNodesAsync(
-        Guid userId,
-        Guid? parentId,
-        ListScope scope,
-        ListNodesRequest request,
-        ServerCallContext context)
-    {
-        var response = new ListNodesResponse();
-        if (_fileService is null)
-        {
-            return response;
-        }
-
-        var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
-        IReadOnlyList<DotNetCloud.Modules.Files.DTOs.FileNodeDto> nodes;
-
-        try
-        {
-            if (parentId.HasValue)
-            {
-                // Permission-checked listing of one folder (own or shared, inherited or direct).
-                nodes = await _fileService.ListChildrenAsync(parentId.Value, caller, context.CancellationToken);
-            }
-            else if (scope == ListScope.Shared)
-            {
-                nodes = await _fileService.ListSharedWithMeAsync(caller, context.CancellationToken);
-            }
-            else
-            {
-                // visible = own root nodes plus the nodes shared with the caller, de-duplicated.
-                var ownRoots = (await _fileService.ListRootAsync(caller, context.CancellationToken))
-                    .Where(n => !n.IsVirtual);
-                var shared = await _fileService.ListSharedWithMeAsync(caller, context.CancellationToken);
-                nodes = VisibleFileListing.Merge(ownRoots, shared);
-            }
-        }
-        catch (DotNetCloud.Core.Errors.ForbiddenException)
-        {
-            return response;
-        }
-        catch (DotNetCloud.Core.Errors.NotFoundException)
-        {
-            return response;
-        }
-
-        nodes = ApplyListSort(nodes, request.SortBy, request.SortDesc);
-
-        var pageSize = request.PageSize > 0 ? Math.Min(request.PageSize, 500) : 50;
-        var page = request.Page > 0 ? request.Page : 1;
-
-        response.TotalCount = nodes.Count;
-        response.Nodes.AddRange(nodes
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .Select(ToMessage));
-
-        return response;
-    }
-
-    private static IReadOnlyList<DotNetCloud.Modules.Files.DTOs.FileNodeDto> ApplyListSort(
-        IReadOnlyList<DotNetCloud.Modules.Files.DTOs.FileNodeDto> nodes, string? sortBy, bool sortDesc)
-    {
-        return sortBy?.ToLowerInvariant() switch
-        {
-            "size" => sortDesc ? nodes.OrderByDescending(n => n.Size).ToList() : nodes.OrderBy(n => n.Size).ToList(),
-            "updated_at" => sortDesc ? nodes.OrderByDescending(n => n.UpdatedAt).ToList() : nodes.OrderBy(n => n.UpdatedAt).ToList(),
-            "created_at" => sortDesc ? nodes.OrderByDescending(n => n.CreatedAt).ToList() : nodes.OrderBy(n => n.CreatedAt).ToList(),
-            _ => sortDesc
-                ? nodes.OrderByDescending(n => n.NodeType).ThenByDescending(n => n.Name).ToList()
-                : nodes.OrderBy(n => n.NodeType).ThenBy(n => n.Name).ToList(),
-        };
     }
 
     /// <inheritdoc />
@@ -631,19 +614,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new GetNodeResponse { Found = false };
         }
 
-        // Permission-based lookup: the caller sees a node they own, an ancestor of a node they own,
-        // a node shared with them directly or through a team/group (including by folder
-        // inheritance), or a virtual root. Anything else answers found = false — the same answer as
-        // a nonexistent id, so this cannot be used as an existence oracle.
-        if (_fileService is not null)
-        {
-            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
-            var dto = await _fileService.GetNodeAsync(nodeId, caller, context.CancellationToken);
-            return dto is null
-                ? new GetNodeResponse { Found = false }
-                : new GetNodeResponse { Found = true, Node = ToMessage(dto) };
-        }
-
         // Parity with IFileDirectory.GetFileInfoAsync: the virtual root resolves as a folder node.
         if (nodeId == VirtualMountedNodeRegistry.DotNetCloudRootId)
         {
@@ -658,6 +628,25 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     OwnerId = userId.ToString(),
                 },
             };
+        }
+
+        if (_permissionService is not null)
+        {
+            var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+            var permission = await _permissionService.GetEffectivePermissionAsync(
+                nodeId, caller, context.CancellationToken);
+            if (permission is null)
+            {
+                return new GetNodeResponse { Found = false };
+            }
+
+            var accessibleNode = await _db.FileNodes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(n => n.Id == nodeId && !n.IsDeleted, context.CancellationToken);
+
+            return accessibleNode is null
+                ? new GetNodeResponse { Found = false }
+                : new GetNodeResponse { Found = true, Node = ToMessage(accessibleNode) };
         }
 
         var node = await _db.FileNodes
@@ -784,6 +773,33 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new RenameNodeResponse { Success = false, ErrorMessage = callerError };
         }
 
+        if (_fileService is not null)
+        {
+            // Delegate to the real service so read-only guards, sibling-name uniqueness, the sync
+            // sequence and rename events match the UI path.
+            try
+            {
+                var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+                await _fileService.RenameAsync(
+                    nodeId,
+                    new RenameNodeDto { Name = request.NewName },
+                    caller,
+                    context.CancellationToken);
+
+                _logger.LogInformation(
+                    "Node {NodeId} renamed to '{NewName}'", nodeId, LogSanitizer.Sanitize(request.NewName));
+                return new RenameNodeResponse { Success = true };
+            }
+            catch (NotFoundException)
+            {
+                return new RenameNodeResponse { Success = false, ErrorMessage = "Node not found." };
+            }
+            catch (DotNetCloudException ex)
+            {
+                return new RenameNodeResponse { Success = false, ErrorMessage = ex.Message };
+            }
+        }
+
         var node = await _db.FileNodes
             .FirstOrDefaultAsync(n => n.Id == nodeId && n.OwnerId == userId && !n.IsDeleted, context.CancellationToken);
         if (node is null)
@@ -805,7 +821,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         await _db.SaveChangesAsync(context.CancellationToken);
 
-        _logger.LogInformation("Node {NodeId} renamed to '{NewName}'", nodeId, request.NewName);
+        _logger.LogInformation("Node {NodeId} renamed to '{NewName}'", nodeId, LogSanitizer.Sanitize(request.NewName));
 
         return new RenameNodeResponse { Success = true };
     }
@@ -828,6 +844,33 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         if (!Guid.TryParse(request.TargetParentId, out var targetParentId))
         {
             return new MoveNodeResponse { Success = false, ErrorMessage = "Invalid target parent ID." };
+        }
+
+        if (_fileService is not null)
+        {
+            // Delegate to the real service so descendant materialized paths are rewritten (an
+            // inherited share is revoked when a subtree leaves a shared folder), read-only guards,
+            // sibling-name uniqueness and move events are all applied consistently.
+            try
+            {
+                var caller = new CallerContext(userId, Array.Empty<string>(), CallerType.User);
+                await _fileService.MoveAsync(
+                    nodeId,
+                    new MoveNodeDto { TargetParentId = targetParentId },
+                    caller,
+                    context.CancellationToken);
+
+                _logger.LogInformation("Node {NodeId} moved to parent {TargetParentId}", nodeId, targetParentId);
+                return new MoveNodeResponse { Success = true };
+            }
+            catch (NotFoundException)
+            {
+                return new MoveNodeResponse { Success = false, ErrorMessage = "Target folder not found." };
+            }
+            catch (DotNetCloudException ex)
+            {
+                return new MoveNodeResponse { Success = false, ErrorMessage = ex.Message };
+            }
         }
 
         var node = await _db.FileNodes
@@ -866,10 +909,26 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             return new MoveNodeResponse { Success = false, ErrorMessage = "Cannot move a folder into itself or a descendant." };
         }
 
+        // Fallback path (tests only): rewrite descendant materialized paths on a subtree move.
+        var previousPath = node.MaterializedPath;
         node.ParentId = targetParentId;
-        node.MaterializedPath = $"{targetParent.MaterializedPath}/{node.Id}";
         node.Depth = targetParent.Depth + 1;
+        var newPath = $"{targetParent.MaterializedPath}/{node.Id}";
+        node.MaterializedPath = newPath;
         node.UpdatedAt = DateTime.UtcNow;
+
+        if (node.NodeType == FileNodeType.Folder && !string.IsNullOrEmpty(previousPath))
+        {
+            var descendants = await _db.FileNodes
+                .Where(n => n.MaterializedPath.StartsWith(previousPath + "/"))
+                .ToListAsync(context.CancellationToken);
+
+            foreach (var descendant in descendants)
+            {
+                descendant.MaterializedPath = newPath + descendant.MaterializedPath[previousPath.Length..];
+                descendant.Depth = descendant.MaterializedPath.Count(c => c == '/') - 1;
+            }
+        }
 
         await _db.SaveChangesAsync(context.CancellationToken);
 
@@ -1247,7 +1306,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             FileName = request.FileName,
             TargetParentId = parentId,
             TotalSize = request.TotalSize,
-            MimeType = request.MimeType,
+            // gRPC strings default to "", not null — a desktop upload for an extension the
+            // client does not map arrives as "". Fall back to the shared extension guesser so
+            // the node is never stored with an empty MIME type.
+            MimeType = string.IsNullOrWhiteSpace(request.MimeType)
+                ? MimeTypeGuesser.FromFileName(request.FileName)
+                : request.MimeType,
             TotalChunks = request.ChunkHashes.Count,
             ReceivedChunks = existingHashes.Count,
             ChunkManifest = System.Text.Json.JsonSerializer.Serialize(request.ChunkHashes.ToList()),
@@ -1276,7 +1340,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Upload session {SessionId} initiated for '{FileName}' ({TotalChunks} chunks, {Existing} existing)",
-            session.Id, request.FileName, request.ChunkHashes.Count, existingHashes.Count);
+            session.Id, LogSanitizer.Sanitize(request.FileName), request.ChunkHashes.Count, existingHashes.Count);
 
         var response = new InitiateUploadResponse
         {
@@ -1617,7 +1681,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         _logger.LogInformation(
             "Upload completed: {FileName} ({Size} bytes) -> node {NodeId}",
-            session.FileName, session.TotalSize, fileNode.Id);
+            LogSanitizer.Sanitize(session.FileName), session.TotalSize, fileNode.Id);
 
         // Publish event so thumbnail generation and other handlers can react
         var caller = new DotNetCloud.Core.Authorization.CallerContext(
@@ -2137,32 +2201,6 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         return null;
     }
 
-    private static FileNodeMessage ToMessage(FileNode node)
-    {
-        var message = new FileNodeMessage
-        {
-            Id = node.Id.ToString(),
-            Name = node.Name,
-            NodeType = node.NodeType.ToString(),
-            MimeType = node.MimeType ?? string.Empty,
-            Size = node.Size,
-            ParentId = node.ParentId?.ToString() ?? string.Empty,
-            OwnerId = node.OwnerId.ToString(),
-            CurrentVersion = node.CurrentVersion,
-            IsFavorite = node.IsFavorite,
-            ContentHash = node.ContentHash ?? string.Empty,
-            CreatedAt = node.CreatedAt.ToString("O"),
-            UpdatedAt = node.UpdatedAt.ToString("O"),
-            PosixOwnerHint = node.PosixOwnerHint ?? string.Empty,
-            LinkTarget = node.LinkTarget ?? string.Empty,
-            ModuleId = node.ModuleId ?? string.Empty,
-            ExternalId = node.ExternalId ?? string.Empty
-        };
-        if (node.PosixMode.HasValue)
-            message.PosixMode = node.PosixMode.Value;
-        return message;
-    }
-
     private static FileNodeMessage ToMessage(DotNetCloud.Modules.Files.DTOs.FileNodeDto node)
     {
         var message = new FileNodeMessage
@@ -2179,7 +2217,33 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             ContentHash = node.ContentHash ?? string.Empty,
             CreatedAt = node.CreatedAt.ToString("O"),
             UpdatedAt = node.UpdatedAt.ToString("O"),
-            ChildCount = node.ChildCount,
+            PosixOwnerHint = node.PosixOwnerHint ?? string.Empty,
+            LinkTarget = node.LinkTarget ?? string.Empty,
+            ModuleId = node.ModuleId ?? string.Empty,
+            ExternalId = node.ExternalId ?? string.Empty,
+            ChildCount = node.ChildCount
+        };
+        if (node.PosixMode.HasValue)
+            message.PosixMode = node.PosixMode.Value;
+        return message;
+    }
+
+    private static FileNodeMessage ToMessage(FileNode node)
+    {
+        var message = new FileNodeMessage
+        {
+            Id = node.Id.ToString(),
+            Name = node.Name,
+            NodeType = node.NodeType.ToString(),
+            MimeType = node.MimeType ?? string.Empty,
+            Size = node.Size,
+            ParentId = node.ParentId?.ToString() ?? string.Empty,
+            OwnerId = node.OwnerId.ToString(),
+            CurrentVersion = node.CurrentVersion,
+            IsFavorite = node.IsFavorite,
+            ContentHash = node.ContentHash ?? string.Empty,
+            CreatedAt = node.CreatedAt.ToString("O"),
+            UpdatedAt = node.UpdatedAt.ToString("O"),
             PosixOwnerHint = node.PosixOwnerHint ?? string.Empty,
             LinkTarget = node.LinkTarget ?? string.Empty,
             ModuleId = node.ModuleId ?? string.Empty,
@@ -2388,7 +2452,7 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
             {
                 // Shared mounts use filesystem walking, not FileNode traversal
                 await CollectMatchingFilesystemFilesAsync(
-                    source, extensions, candidates, context.CancellationToken);
+                    source, userId, extensions, candidates, context.CancellationToken);
                 continue;
             }
 
@@ -2419,12 +2483,23 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
     private async Task CollectMatchingFilesystemFilesAsync(
         MediaLibrarySource source,
+        Guid userId,
         HashSet<string> extensions,
         List<MediaFileCandidateMessage> candidates,
         CancellationToken cancellationToken)
     {
         if (!source.SharedFolderId.HasValue)
             return;
+
+        // Fail closed: a media source must not let the caller enumerate an admin shared folder
+        // that is disabled or not granted to one of the caller's groups.
+        if (!await IsSharedFolderAccessibleAsync(source.SharedFolderId.Value, userId, cancellationToken))
+        {
+            _logger.LogWarning(
+                "Ignoring media scan source for shared folder {SharedFolderId}: not accessible to the acting user.",
+                source.SharedFolderId);
+            return;
+        }
 
         var folder = await _db.AdminSharedFolders
             .AsNoTracking()
@@ -2465,13 +2540,120 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
 
         var sourceName = string.IsNullOrWhiteSpace(source.DisplayName) ? null : source.DisplayName.TrimEnd();
 
+        // Mounted-node ids are always derived from a path relative to the shared folder's root — that
+        // is what the Files browse/download paths use. A scan rooted at a subfolder source must carry
+        // that prefix too, otherwise every candidate id is a dead end that no lookup can resolve.
+        var sharePathPrefix = VirtualMountedNodeRegistry.NormalizeRelativePath(source.RelativePath ?? string.Empty);
+
+        // Media candidates are created from the filesystem walk, not from browsing, so their virtual
+        // node descriptors do not exist yet. Without them, DownloadService has to recover each node by
+        // walking the whole shared folder from the root (one full tree walk per imported file). Record
+        // every candidate here so the import resolves each file with a single indexed lookup.
+        var mountedEntries = new List<(Guid Id, string RelativePath, bool IsDirectory)>();
+        AddMountedDirectoryAncestors(sharePathPrefix, source.SharedFolderId.Value, mountedEntries);
+
         _logger.LogInformation(
             "Scanning filesystem for shared mount: {SourcePath} (sharedFolderId={SharedFolderId}, extensions={Extensions})",
             LogSanitizer.Sanitize(basePath), source.SharedFolderId, string.Join(",", extensions));
 
         await WalkFilesystemForMediaAsync(
-            basePath, source.SharedFolderId.Value, string.Empty,
-            extensions, candidates, sourceName, cancellationToken, depth: 0);
+            basePath, source.SharedFolderId.Value, string.Empty, sharePathPrefix,
+            extensions, candidates, mountedEntries, sourceName, cancellationToken, depth: 0);
+
+        await PersistMountedNodeEntriesAsync(source.SharedFolderId.Value, mountedEntries, cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds a mounted-node descriptor for every directory between the shared folder root and
+    /// <paramref name="shareRelativeDirectory"/>, so navigating to a scan root never falls back to
+    /// the recovery walk either. No-op for the shared folder root itself.
+    /// </summary>
+    private static void AddMountedDirectoryAncestors(
+        string shareRelativeDirectory,
+        Guid sharedFolderId,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> entries)
+    {
+        if (string.IsNullOrEmpty(shareRelativeDirectory))
+        {
+            return;
+        }
+
+        var segments = shareRelativeDirectory.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var currentPath = string.Empty;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            currentPath = i == 0 ? segments[i] : $"{currentPath}/{segments[i]}";
+            var id = VirtualMountedNodeRegistry.GetMountedNodeId(sharedFolderId, currentPath, isDirectory: true);
+            entries.Add((id, currentPath, true));
+        }
+    }
+
+    /// <summary>
+    /// Persists the mounted-node descriptors discovered by a shared-mount walk. Existing ids are
+    /// skipped (after one lookup for the shared folder), so repeated scans and discovery checks stay
+    /// read-only once the descriptors are recorded.
+    /// </summary>
+    private async Task PersistMountedNodeEntriesAsync(
+        Guid sharedFolderId,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> entries,
+        CancellationToken cancellationToken)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        const int BatchSize = 500;
+
+        var existingIds = (await _db.MountedNodeEntries
+            .AsNoTracking()
+            .Where(e => e.SharedFolderId == sharedFolderId)
+            .Select(e => e.Id)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
+        var missing = new List<MountedNodeEntry>(entries.Count);
+        var queuedIds = new HashSet<Guid>();
+        foreach (var entry in entries)
+        {
+            if (existingIds.Contains(entry.Id) || !queuedIds.Add(entry.Id))
+            {
+                continue;
+            }
+
+            missing.Add(new MountedNodeEntry
+            {
+                Id = entry.Id,
+                SharedFolderId = sharedFolderId,
+                RelativePath = entry.RelativePath,
+                IsDirectory = entry.IsDirectory,
+            });
+        }
+
+        for (var offset = 0; offset < missing.Count; offset += BatchSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var batch = missing.GetRange(offset, Math.Min(BatchSize, missing.Count - offset));
+            _db.MountedNodeEntries.AddRange(batch);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex)
+            {
+                // A concurrent browse or import persisted one of the same descriptors first. Drop
+                // this batch's inserts (the unique path index rejects the duplicates) and keep going:
+                // the rows that did land are still usable.
+                foreach (var entry in batch)
+                {
+                    _db.Entry(entry).State = EntityState.Detached;
+                }
+
+                _logger.LogDebug(ex,
+                    "Skipped {Count} mounted-node descriptor(s) already persisted for shared folder {SharedFolderId}.",
+                    batch.Count, sharedFolderId);
+            }
+        }
     }
 
     /// <summary>
@@ -2495,6 +2677,20 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
     }
 
     /// <summary>
+    /// Combines the shared-folder-relative prefix of a media source with a path relative to the
+    /// source root, returning a normalized path relative to the shared folder.
+    /// </summary>
+    private static string CombineShareRelativePath(string sharePathPrefix, string sourceRelativePath)
+    {
+        var combined = string.IsNullOrEmpty(sharePathPrefix)
+            ? sourceRelativePath
+            : string.IsNullOrEmpty(sourceRelativePath)
+                ? sharePathPrefix
+                : $"{sharePathPrefix}/{sourceRelativePath}";
+        return VirtualMountedNodeRegistry.NormalizeRelativePath(combined);
+    }
+
+    /// <summary>
     /// Returns true for a symlink or other reparse point, or when the attributes cannot be read.
     /// </summary>
     private static bool IsReparsePoint(string path)
@@ -2513,8 +2709,10 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         string currentPath,
         Guid sharedFolderId,
         string relativePath,
+        string sharePathPrefix,
         HashSet<string> extensions,
         List<MediaFileCandidateMessage> candidates,
+        List<(Guid Id, string RelativePath, bool IsDirectory)> mountedEntries,
         string? sourceName,
         CancellationToken cancellationToken,
         int depth)
@@ -2549,8 +2747,12 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     ? fileName
                     : $"{relativePath}/{fileName}";
 
+                // The deterministic id must be derived from the shared-folder-relative path (what the
+                // Files browse/download paths use), not the source-relative one.
+                var shareRelativePath = CombineShareRelativePath(sharePathPrefix, fileRelativePath);
                 var nodeId = VirtualMountedNodeRegistry.GetMountedNodeId(
-                    sharedFolderId, fileRelativePath, isDirectory: false);
+                    sharedFolderId, shareRelativePath, isDirectory: false);
+                mountedEntries.Add((nodeId, shareRelativePath, false));
 
                 candidates.Add(new MediaFileCandidateMessage
                 {
@@ -2581,14 +2783,19 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
                     ? dirName
                     : $"{relativePath}/{dirName}";
 
+                var dirShareRelativePath = CombineShareRelativePath(sharePathPrefix, dirRelativePath);
+                var dirId = VirtualMountedNodeRegistry.GetMountedNodeId(
+                    sharedFolderId, dirShareRelativePath, isDirectory: true);
+                mountedEntries.Add((dirId, dirShareRelativePath, true));
+
                 await WalkFilesystemForMediaAsync(
-                    dirPath, sharedFolderId, dirRelativePath,
-                    extensions, candidates, sourceName, cancellationToken, depth + 1);
+                    dirPath, sharedFolderId, dirRelativePath, sharePathPrefix,
+                    extensions, candidates, mountedEntries, sourceName, cancellationToken, depth + 1);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Failed to walk filesystem path {Path}", currentPath);
+            _logger.LogWarning(ex, "Failed to walk filesystem path {Path}", LogSanitizer.Sanitize(currentPath));
         }
     }
 
@@ -2630,6 +2837,32 @@ public sealed class FilesGrpcService : FilesService.FilesServiceBase
         ".heif" => "image/heif",
         _ => "application/octet-stream",
     };
+
+    private async Task<bool> IsSharedFolderAccessibleAsync(
+        Guid sharedFolderId,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        if (_shareAccessMembershipResolver is null)
+        {
+            return false;
+        }
+
+        var memberships = await _shareAccessMembershipResolver.ResolveAsync(userId, cancellationToken);
+        var groupIds = memberships.GroupIds;
+        if (groupIds.Count == 0)
+        {
+            return false;
+        }
+
+        return await _db.AdminSharedFolders
+            .AsNoTracking()
+            .AnyAsync(
+                folder => folder.Id == sharedFolderId
+                          && folder.IsEnabled
+                          && folder.Grants.Any(grant => groupIds.Contains(grant.GroupId)),
+                cancellationToken);
+    }
 
     private async Task<List<FileNode>> ResolveScanSourceRootsAsync(
         MediaLibrarySource source, Guid userId, CancellationToken cancellationToken)

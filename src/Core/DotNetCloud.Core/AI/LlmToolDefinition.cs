@@ -1,24 +1,19 @@
 namespace DotNetCloud.Core.AI;
 
 /// <summary>
-/// Describes a tool the model may call during a completion: a name, a description that says
-/// <em>when</em> to use it, and a JSON-schema document for its parameters.
+/// Describes a tool that an LLM may invoke.
 /// </summary>
-/// <param name="Name">Tool name (unique per request; lower snake case by convention).</param>
-/// <param name="Description">When and why to use the tool (the main lever for the model choosing it).</param>
-/// <param name="ParametersJsonSchema">A JSON-schema object describing the tool's parameters.</param>
-public sealed record LlmToolDefinition(
-    string Name,
-    string Description,
-    string ParametersJsonSchema);
+public sealed record LlmToolDefinition
+{
+    /// <summary>The tool name as exposed to the model.</summary>
+    public required string Name { get; init; }
 
-/// <summary>
-/// A tool invocation requested by the model.
-/// </summary>
-/// <param name="Id">Provider-assigned call id (echoed back on the tool result message).</param>
-/// <param name="Name">The name of the tool to call.</param>
-/// <param name="ArgumentsJson">The arguments object as raw JSON text (never trusted by the executor).</param>
-public sealed record LlmToolCall(
-    string Id,
-    string Name,
-    string ArgumentsJson);
+    /// <summary>Human-readable description of what the tool does.</summary>
+    public string Description { get; init; } = string.Empty;
+
+    /// <summary>
+    /// JSON schema describing the tool's argument object (for example
+    /// <c>{"type":"object","properties":{...},"required":[...]}</c>).
+    /// </summary>
+    public string ParametersJson { get; init; } = """{"type":"object","properties":{}}""";
+}

@@ -50,7 +50,7 @@ public class ModuleApiFilesRpcTests
 
         var harness = new Harness();
         harness.Files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScope.Own, It.IsAny<CancellationToken>()))
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Own, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FileListResult
             {
                 Status = FilesAccessStatus.Success,
@@ -81,38 +81,20 @@ public class ModuleApiFilesRpcTests
     }
 
     [TestMethod]
-    public async Task ListFiles_SharedScope_PassesSharedScopeToTheFilesClient()
+    public async Task ListFiles_SharedScope_IsForwardedToFiles()
     {
         var harness = new Harness();
         harness.Files
-            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScope.Shared, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FileListResult
-            {
-                Status = FilesAccessStatus.Success,
-                TotalCount = 1,
-                Nodes = [new FileNodeInfo { Id = Guid.CreateVersion7(), Name = "shared.pdf", NodeType = "File" }],
-            });
+            .Setup(client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Shared, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileListResult { Status = FilesAccessStatus.Success, TotalCount = 0 });
 
-        var response = await harness.Service.ListFiles(
-            new Api.ListFilesRequest { Scope = "shared" },
+        await harness.Service.ListFiles(
+            new Api.ListFilesRequest { Scope = FileListScopes.Shared },
             UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ListFiles"));
 
-        Assert.AreEqual(1, response.TotalCount);
-        Assert.AreEqual("shared.pdf", response.Nodes[0].Name);
-    }
-
-    [TestMethod]
-    public async Task ListFiles_UnknownScope_ThrowsInvalidArgument()
-    {
-        var harness = new Harness();
-
-        var ex = await Assert.ThrowsExactlyAsync<RpcException>(
-            () => harness.Service.ListFiles(
-                new Api.ListFilesRequest { Scope = "everything" },
-                UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/ListFiles")));
-
-        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
-        harness.Files.VerifyNoOtherCalls();
+        harness.Files.Verify(
+            client => client.ListChildrenAsync(UserId, null, 1, 200, FileListScopes.Shared, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [TestMethod]
@@ -381,6 +363,25 @@ public class ModuleApiFilesRpcTests
                 ShareType = "PublicLink",
                 SharedWithId = Guid.CreateVersion7().ToString(),
                 Permission = "Read",
+            },
+            UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateModuleFileShare")));
+
+        Assert.AreEqual(StatusCode.InvalidArgument, ex.StatusCode);
+        harness.Files.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task CreateModuleFileShare_NumericPermissionValue_ThrowsInvalidArgument()
+    {
+        var harness = new Harness();
+
+        var ex = await Assert.ThrowsExactlyAsync<RpcException>(() => harness.Service.CreateModuleFileShare(
+            new Api.CreateModuleFileShareRequest
+            {
+                NodeId = Guid.CreateVersion7().ToString(),
+                ShareType = "User",
+                SharedWithId = Guid.CreateVersion7().ToString(),
+                Permission = "99",
             },
             UserContext("/dotnetcloud.moduleapi.v1.ModuleApi/CreateModuleFileShare")));
 

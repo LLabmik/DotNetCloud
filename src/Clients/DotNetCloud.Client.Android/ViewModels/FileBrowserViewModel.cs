@@ -354,14 +354,48 @@ public sealed partial class FileBrowserViewModel : ObservableObject
                 ["FolderId"] = CurrentFolderId?.ToString() ?? ""
             });
         }
+        else if (!item.IsReadOnly && TextFileEditability.IsDefaultTextEditorFile(item.Name, item.NodeType))
+        {
+            // .txt files open in the built-in plain-text editor by default — the same default as
+            // the web UI. Markdown stays on its own path.
+            await OpenTextEditorAsync(item);
+        }
         else if (await CanEditInCollaboraAsync(item, ct))
         {
             await OpenDocumentEditorAsync(item);
+        }
+        else if (!item.IsReadOnly
+            && TextFileEditability.IsTextFile(item.Name, item.MimeType)
+            && !TextFileEditability.IsMarkdown(item.Name, item.MimeType))
+        {
+            // Other text files (json, csv, source code…) are handled by neither Collabora nor a
+            // native viewer, so offer the built-in text editor alongside the download. Non-text
+            // files are never offered to the text editor — decoding them as text would corrupt them.
+            await PromptOpenInTextEditorAsync(item, ct);
         }
         else
         {
             await DownloadAndOpenFileAsync(item, ct);
         }
+    }
+
+    /// <summary>
+    /// Offers the built-in plain-text editor for a writable text file that Collabora does not
+    /// handle, so the user can choose between the text editor and the previous download-and-open
+    /// behaviour.
+    /// </summary>
+    private async Task PromptOpenInTextEditorAsync(FileItemViewModel item, CancellationToken ct)
+    {
+        const string textEditorChoice = "Open in text editor";
+        const string downloadChoice = "Download & open";
+
+        var choice = await Shell.Current.DisplayActionSheetAsync(
+            item.Name, "Cancel", null, textEditorChoice, downloadChoice);
+
+        if (choice == textEditorChoice)
+            await OpenTextEditorAsync(item);
+        else if (choice == downloadChoice)
+            await DownloadAndOpenFileAsync(item, ct);
     }
 
     private static bool IsFolder(string nodeType) =>
@@ -398,6 +432,14 @@ public sealed partial class FileBrowserViewModel : ObservableObject
     /// <summary>Pushes the document editor page for a file.</summary>
     private static Task OpenDocumentEditorAsync(FileItemViewModel item) =>
         Shell.Current.GoToAsync("DocumentEditor", new Dictionary<string, object>
+        {
+            ["NodeId"] = item.Id.ToString(),
+            ["Name"] = item.Name
+        });
+
+    /// <summary>Pushes the plain-text editor page for a text file.</summary>
+    private static Task OpenTextEditorAsync(FileItemViewModel item) =>
+        Shell.Current.GoToAsync("TextEditor", new Dictionary<string, object>
         {
             ["NodeId"] = item.Id.ToString(),
             ["Name"] = item.Name

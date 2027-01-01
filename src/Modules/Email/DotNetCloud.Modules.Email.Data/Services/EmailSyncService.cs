@@ -25,9 +25,17 @@ namespace DotNetCloud.Modules.Email.Data.Services;
 /// </remarks>
 public sealed class EmailSyncService : IEmailSyncService
 {
+    /// <summary>
+    /// How old an IDLE-watched account's last sync may be before the core's polling pass picks it up
+    /// again. IDLE only watches the INBOX message count: flags, other folders and deletions still
+    /// need a periodic pass, and it also re-syncs an account whose notification the core stream missed.
+    /// </summary>
+    internal static readonly TimeSpan IdleSafetySyncInterval = TimeSpan.FromMinutes(15);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<EmailSyncService> _logger;
     private readonly IBackgroundServiceTracker? _tracker;
+    private readonly IIdleWatchRegistry? _idleWatcher;
     private readonly Dictionary<Guid, EmailSyncStatus> _statuses = new();
 
     /// <summary>
@@ -36,11 +44,13 @@ public sealed class EmailSyncService : IEmailSyncService
     public EmailSyncService(
         IServiceScopeFactory scopeFactory,
         ILogger<EmailSyncService> logger,
-        IBackgroundServiceTracker? tracker = null)
+        IBackgroundServiceTracker? tracker = null,
+        IIdleWatchRegistry? idleWatcher = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
         _tracker = tracker;
+        _idleWatcher = idleWatcher;
     }
 
     /// <inheritdoc />
@@ -50,20 +60,49 @@ public sealed class EmailSyncService : IEmailSyncService
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
 
-        var cutoff = DateTime.UtcNow - (minAge > TimeSpan.Zero ? minAge : TimeSpan.Zero);
+        var now = DateTime.UtcNow;
+        var syncAll = minAge <= TimeSpan.Zero;
+        var cutoff = now - (syncAll ? TimeSpan.Zero : minAge);
 
         // "Last sync" is the account's UpdatedAt, which a successful sync always refreshes.
         // Editing an account also bumps it, which only postpones that account's next sync.
         var accounts = await db.EmailAccounts
             .AsNoTracking()
-            .Where(a => a.IsEnabled && !a.IsDeleted && a.UpdatedAt <= cutoff)
+            .Where(a => a.IsEnabled && !a.IsDeleted)
             .OrderBy(a => a.UpdatedAt)
             .Select(a => new { a.Id, a.OwnerId, a.UpdatedAt })
             .ToListAsync(ct);
 
-        return accounts
-            .Select(a => new EmailSyncCandidate(a.Id, a.OwnerId, a.UpdatedAt))
-            .ToList();
+        var candidates = new List<EmailSyncCandidate>();
+
+        foreach (var account in accounts)
+        {
+            bool due;
+
+            if (syncAll)
+            {
+                // An explicit sync-all (module start/restart) still covers every account.
+                due = true;
+            }
+            else if (_idleWatcher is not null && _idleWatcher.IsWatching(account.Id))
+            {
+                // IDLE pushes new mail to the core; polling only stays as a slow safety pass and as
+                // the fallback when a notification was missed.
+                var pending = _idleWatcher.ConsumePending(account.Id);
+                due = pending || account.UpdatedAt <= now - IdleSafetySyncInterval;
+            }
+            else
+            {
+                due = account.UpdatedAt <= cutoff;
+            }
+
+            if (due)
+            {
+                candidates.Add(new EmailSyncCandidate(account.Id, account.OwnerId, account.UpdatedAt));
+            }
+        }
+
+        return candidates;
     }
 
     /// <inheritdoc />
@@ -92,8 +131,7 @@ public sealed class EmailSyncService : IEmailSyncService
             return false;
         }
 
-        await SyncAccountInternalAsync(account, db, providers, ct);
-        return true;
+        return await SyncAccountInternalAsync(account, db, providers, ct);
     }
 
     /// <inheritdoc />
@@ -105,7 +143,14 @@ public sealed class EmailSyncService : IEmailSyncService
         }
     }
 
-    private async Task SyncAccountInternalAsync(EmailAccount account, EmailDbContext db,
+    /// <summary>
+    /// Runs the sync for one account and reports whether it completed.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when every mailbox synced; <see langword="false"/> when no provider is
+    /// registered or the sync failed (the failure is recorded on the status and never echoed back).
+    /// </returns>
+    private async Task<bool> SyncAccountInternalAsync(EmailAccount account, EmailDbContext db,
         IEnumerable<IEmailProvider> providers, CancellationToken ct)
     {
         var provider = providers.FirstOrDefault(p => p.ProviderType == account.ProviderType);
@@ -115,7 +160,7 @@ public sealed class EmailSyncService : IEmailSyncService
             _logger.LogWarning(
                 "No provider is registered for the account provider type {ProviderType}",
                 account.ProviderType);
-            return;
+            return false;
         }
 
         _logger.LogInformation("Starting a mail account sync");
@@ -200,11 +245,20 @@ public sealed class EmailSyncService : IEmailSyncService
             // Never echo the provider exception to the caller: a failed connection to an internal
             // host would otherwise be usable as a port scanner.
             status.ErrorMessage = "Mailbox sync failed. Check the server logs for details.";
+            RecordStatus(account.Id, status);
+            return false;
         }
 
+        RecordStatus(account.Id, status);
+        _idleWatcher?.ClearPending(account.Id);
+        return true;
+    }
+
+    private void RecordStatus(Guid accountId, EmailSyncStatus status)
+    {
         lock (_statuses)
         {
-            _statuses[account.Id] = status;
+            _statuses[accountId] = status;
         }
     }
 }

@@ -61,6 +61,9 @@ internal static class ModuleRestEndpointExtensions
         group.MapPost("/audit",
             (HttpContext http, ModuleRestApiService api, ModuleRestContracts.AuditRequest request) =>
                 api.LogAuditAsync(http, request));
+        group.MapPost("/admin/operations",
+            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.AdminOperationRequest request) =>
+                api.ExecuteAdminOperationAsync(http, request));
 
         group.MapGet("/settings/{key}", (HttpContext http, ModuleRestApiService api, string key) =>
             api.GetSettingAsync(http, key));
@@ -81,6 +84,15 @@ internal static class ModuleRestEndpointExtensions
             api.GetFileInfoAsync(http, nodeId));
         group.MapGet("/files/{nodeId}/content", (HttpContext http, ModuleRestApiService api, string nodeId) =>
             api.DownloadFileAsync(http, nodeId));
+        group.MapPost("/files/{nodeId}/extract-text",
+            (HttpContext http, ModuleRestApiService api, string nodeId, int? offset, int? maxChars) =>
+                api.ExtractFileTextAsync(http, nodeId, offset, maxChars));
+        group.MapPost("/files/{nodeId}/extract-sheet",
+            (HttpContext http, ModuleRestApiService api, string nodeId, string? sheet, int? fromRow, int? maxRows, int? maxColumns) =>
+                api.ExtractSheetAsync(http, nodeId, sheet, fromRow, maxRows, maxColumns));
+        group.MapGet("/files/search-content",
+            (HttpContext http, ModuleRestApiService api, string? query, string? scope, int? page, int? pageSize) =>
+                api.SearchContentAsync(http, query, scope, page, pageSize));
         group.MapPost("/files", (HttpContext http, ModuleRestApiService api, string? parentId, string fileName, string? contentType) =>
             api.UploadFileAsync(http, parentId, fileName, contentType));
         group.MapDelete("/files/{nodeId}", (HttpContext http, ModuleRestApiService api, string nodeId) =>
@@ -133,10 +145,6 @@ internal static class ModuleRestEndpointExtensions
         group.MapPost("/media-library/prune-not-in-sources",
             (HttpContext http, ModuleRestApiService api, ModuleRestContracts.MediaSourcesRequest request) =>
                 api.PruneMediaLibraryItemsNotInSourcesAsync(http, request));
-
-        group.MapPost("/admin-operations",
-            (HttpContext http, ModuleRestApiService api, ModuleRestContracts.AdminOperationRequest request) =>
-                api.ExecuteAdminOperationAsync(http, request));
 
         return app;
     }

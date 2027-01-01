@@ -169,7 +169,11 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
             TargetParentId = dto.ParentId,
             FileName = dto.FileName,
             TotalSize = dto.TotalSize,
-            MimeType = dto.MimeType ?? GuessMimeTypeFromFileName(dto.FileName),
+            // A client that sends "" rather than null must still get the extension guess;
+            // storing "" leaves the node with an unusable content type (WOPI GetFile 500).
+            MimeType = string.IsNullOrWhiteSpace(dto.MimeType)
+                ? GuessMimeTypeFromFileName(dto.FileName)
+                : dto.MimeType,
             TotalChunks = dto.ChunkHashes.Count,
             ReceivedChunks = existingHashes.Count,
             ChunkManifest = JsonSerializer.Serialize(dto.ChunkHashes),
@@ -448,6 +452,8 @@ internal sealed class ChunkedUploadService : IChunkedUploadService
                         existingNode.PosixMode = session.PosixMode ?? existingNode.PosixMode;
                         existingNode.PosixOwnerHint = session.PosixOwnerHint ?? existingNode.PosixOwnerHint;
                         existingNode.OriginatingDeviceId = session.DeviceId ?? _deviceContext.DeviceId ?? existingNode.OriginatingDeviceId;
+                        if (string.IsNullOrWhiteSpace(existingNode.MimeType) && !string.IsNullOrWhiteSpace(session.MimeType))
+                            existingNode.MimeType = session.MimeType;
                         fileNode = existingNode;
                     }
                     else

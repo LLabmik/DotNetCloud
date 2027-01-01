@@ -76,6 +76,25 @@ public interface IFileRestClient
         string serverBaseUrl, string accessToken,
         Guid nodeId, CancellationToken ct = default);
 
+    // ── Text content ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// Reads a file's current content as UTF-8 text from the inline content endpoint. Used by the
+    /// built-in plain-text editor (the lightweight alternative to Collabora).
+    /// </summary>
+    Task<string> GetTextContentAsync(
+        string serverBaseUrl, string accessToken,
+        Guid nodeId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Replaces a file's content with text, creating a new file version
+    /// (<c>PUT /api/v1/files/{id}/content</c>).
+    /// </summary>
+    Task SaveTextContentAsync(
+        string serverBaseUrl, string accessToken,
+        Guid nodeId, string content,
+        CancellationToken ct = default);
+
     // ── Quota ────────────────────────────────────────────────────────
 
     /// <summary>Gets quota information for the authenticated user.</summary>

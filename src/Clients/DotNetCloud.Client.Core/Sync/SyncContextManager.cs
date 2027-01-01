@@ -9,6 +9,7 @@ using DotNetCloud.Client.Core.Sync;
 using DotNetCloud.Client.Core.SyncIgnore;
 using DotNetCloud.Client.Core.Transfer;
 using DotNetCloud.Client.Core.VirtualFiles;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Client.Core.Sync;
@@ -28,12 +29,21 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<SyncContextManager> _logger;
     private readonly VirtualFileSettings? _virtualFileSettings;
+    private readonly IVirtualFileProviderFactory? _vfsProviderFactory;
 
     // Dictionary is protected by _lock after startup.
     // LoadContextsAsync is called once before IPC server starts (no lock needed there).
     private readonly Dictionary<Guid, RunningContext> _contexts = [];
     private readonly SemaphoreSlim _lock = new(1, 1);
     private const string DataRootEnvVar = "DOTNETCLOUD_SYNC_DATA_ROOT";
+
+    /// <summary>
+    /// Marker file written into a context's data directory when the user switches Storage Mode
+    /// from Files On Demand to Download All. The next physical start resets the context's state
+    /// for a full resync (<see cref="ILocalStateDb.ResetForPhysicalResyncAsync"/>) before the
+    /// engine's first pass and deletes the marker.
+    /// </summary>
+    public const string PhysicalResyncMarkerFileName = "pending-physical-resync";
 
     /// <inheritdoc/>
     public event EventHandler<SyncProgressEventArgs>? SyncProgress;
@@ -64,12 +74,14 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         IHttpClientFactory httpClientFactory,
         ILoggerFactory loggerFactory,
         ILogger<SyncContextManager> logger,
-        VirtualFileSettings? virtualFileSettings = null)
+        VirtualFileSettings? virtualFileSettings = null,
+        IVirtualFileProviderFactory? vfsProviderFactory = null)
     {
         _httpClientFactory = httpClientFactory;
         _loggerFactory = loggerFactory;
         _logger = logger;
         _virtualFileSettings = virtualFileSettings;
+        _vfsProviderFactory = vfsProviderFactory;
 
         _dataRoot = GetSystemDataRoot();
         _registryPath = Path.Combine(_dataRoot, "contexts.json");
@@ -120,32 +132,42 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     /// <inheritdoc/>
     public async Task StopAllAsync(CancellationToken cancellationToken = default)
     {
+        // Snapshot and detach every context under the lock, then stop engines and providers
+        // outside it: Linux FUSE unmounts can wait up to 10 s per mount and must not block
+        // other callers of the context manager.
+        List<RunningContext> contexts;
         await _lock.WaitAsync(cancellationToken);
         try
         {
-            var stopTasks = _contexts.Values.Select(async ctx =>
-            {
-                try
-                {
-                    if (ctx.Engine is not null)
-                    {
-                        await ctx.Engine.StopAsync(cancellationToken);
-                        await ctx.Engine.DisposeAsync();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error stopping context {ContextId}.", ctx.Registration.Id);
-                }
-            });
-
-            await Task.WhenAll(stopTasks);
+            contexts = _contexts.Values.ToList();
             _contexts.Clear();
         }
         finally
         {
             _lock.Release();
         }
+
+        var stopTasks = contexts.Select(async ctx =>
+        {
+            try
+            {
+                if (ctx.Engine is not null)
+                {
+                    await ctx.Engine.StopAsync(cancellationToken);
+                    await ctx.Engine.DisposeAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error stopping context {ContextId}.", ctx.Registration.Id);
+            }
+
+            // Provider shutdowns run in parallel across contexts (Linux FUSE unmount can
+            // wait up to 10 s per mount).
+            await ShutdownProviderAsync(ctx.VfsProvider, ctx.Registration.Id);
+        });
+
+        await Task.WhenAll(stopTasks);
     }
 
     // ── Context management ─────────────────────────────────────────────────
@@ -337,6 +359,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         IDotNetCloudApiClient? removedApiClient = null;
         Guid? removedServerFolderId = null;
         string? removedDataDirectory = null;
+        IVirtualFileProvider? removedVfsProvider = null;
 
         await _lock.WaitAsync(cancellationToken);
         try
@@ -357,6 +380,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             removedApiClient = running.ApiClient;
             removedServerFolderId = running.Registration.ServerFolderId;
             removedDataDirectory = running.Registration.DataDirectory;
+            removedVfsProvider = running.VfsProvider;
 
             var tokenStore = CreateTokenStore(running.Registration.DataDirectory);
             await tokenStore.DeleteAsync(running.Registration.AccountKey, cancellationToken);
@@ -372,8 +396,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             _lock.Release();
         }
 
-        // Best-effort server-side unregistration of the sync folder.
-        await TryUnregisterSyncFolderOnServerAsync(removedApiClient, removedServerFolderId, cancellationToken);
+        // Best-effort server-side unregistration of the sync folder, in parallel with the
+        // provider shutdown (Linux fusermount3 -u can wait up to 10 s).
+        await Task.WhenAll(
+            TryUnregisterSyncFolderOnServerAsync(removedApiClient, removedServerFolderId, cancellationToken),
+            ShutdownProviderAsync(removedVfsProvider, contextId));
 
         // Best-effort cleanup of the removed context's data directory (state DB, tokens, …)
         // so it doesn't linger as an orphan after the context is removed.
@@ -381,6 +408,12 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         {
             try
             {
+                // Microsoft.Data.Sqlite pools connections: a pooled handle to the removed context's
+                // state.db keeps the file open after the engine is disposed, so the directory
+                // delete failed with "state.db is being used by another process". Clear the pools
+                // first — remaining contexts simply reopen on their next query.
+                SqliteConnection.ClearAllPools();
+
                 if (Directory.Exists(removedDataDirectory))
                     Directory.Delete(removedDataDirectory, recursive: true);
             }
@@ -788,7 +821,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     {
         // Create the engine first so the context can carry its authenticated transfer client
         // (files-on-demand hydration downloads through it).
-        var (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync) = CreateEngine(registration);
+        var (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync, syncIgnore) = CreateEngine(registration);
 
         var syncContext = new SyncContext
         {
@@ -818,6 +851,30 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         // tables (e.g. SyncFolderRules). SyncEngine.StartAsync runs this again later, which
         // is idempotent.
         await stateDb.InitializeAsync(stateDatabasePath, cancellationToken);
+
+        // A Files On Demand → Download All switch leaves virtual-mode records (files hydrated on
+        // demand, folders created in the mount) without a file on disk. Reset the context for a
+        // full physical resync before the engine's first pass — otherwise the physical scan reads
+        // those records as local deletions and deletes the folders on the server.
+        if (!engine.VirtualFileMode)
+        {
+            var resyncMarker = Path.Combine(registration.DataDirectory, PhysicalResyncMarkerFileName);
+            if (File.Exists(resyncMarker))
+            {
+                await stateDb.ResetForPhysicalResyncAsync(stateDatabasePath, cancellationToken);
+                try
+                { File.Delete(resyncMarker); }
+                catch (IOException ex)
+                {
+                    _logger.LogWarning(ex, "Could not delete the physical-resync marker {Path}.", resyncMarker);
+                }
+
+                _logger.LogInformation(
+                    "Reset context {ContextId} for a full physical resync after switching to Download All.",
+                    registration.Id);
+            }
+        }
+
         await selectiveSync.LoadAsync(stateDb, stateDatabasePath, registration.Id, cancellationToken);
 
         // One-time migration from the legacy per-folder .selective-sync.json file (if present).
@@ -893,9 +950,54 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
                 LimitBytes = args.LimitBytes,
             });
 
-        await engine.StartAsync(syncContext, cancellationToken);
+        // Load the access token before the virtual provider connects. A virtual sync root can
+        // receive FETCH_DATA callbacks as soon as it is connected (e.g. the engine reading
+        // .syncignore during StartAsync), and those hydration downloads need the authenticated
+        // API client — otherwise they fail with HTTP 401.
+        await EnsureAccessTokenAsync(
+            new RunningContext
+            {
+                Registration = registration,
+                SyncContext = syncContext,
+                ApiClient = apiClient,
+                SelectiveSync = selectiveSync,
+            },
+            cancellationToken);
 
-        _contexts[registration.Id] = new RunningContext
+        // Virtual (files-on-demand) contexts need their own provider (FUSE mount / Cloud Filter
+        // sync root) initialised before the engine starts so the first sync pass is metadata-only.
+        IVirtualFileProvider? vfsProvider = null;
+        if (engine.VirtualFileMode && _vfsProviderFactory is not null)
+        {
+            vfsProvider = _vfsProviderFactory.Create();
+            try
+            {
+                await vfsProvider.InitializeAsync(syncContext, cancellationToken);
+            }
+            catch
+            {
+                await DisposeProviderAsync(vfsProvider, registration.Id);
+                throw;
+            }
+        }
+
+        // Hand the provider to the engine so remote files discovered while it runs can be
+        // materialised as placeholders without waiting for the next restart.
+        if (engine is SyncEngine syncEngine)
+            syncEngine.VirtualFileProvider = vfsProvider;
+
+        try
+        {
+            await engine.StartAsync(syncContext, cancellationToken);
+        }
+        catch
+        {
+            if (vfsProvider is not null)
+                await DisposeProviderAsync(vfsProvider, registration.Id);
+            throw;
+        }
+
+        var runningContext = new RunningContext
         {
             Registration = registration,
             SyncContext = syncContext,
@@ -904,9 +1006,109 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             ApiClient = apiClient,
             Transfer = transfer,
             SelectiveSync = selectiveSync,
+            VfsProvider = vfsProvider,
         };
 
+        _contexts[registration.Id] = runningContext;
+
+        // Virtual (files-on-demand) contexts: materialise the server tree as platform
+        // placeholders (Windows Cloud Filter) once the engine has started. FUSE mounts
+        // synthesise their view from the state DB and treat this as a no-op.
+        // Runs outside the manager lock: the tree fetch and token refresh can take long on a slow
+        // or unreachable server, and the lock also guards GetContextsAsync and StopAllAsync — a
+        // caller holding it would block shutdown.
+        if (vfsProvider is not null)
+        {
+            var excludedFolderIds = engine.ExcludedServerFolderIds;
+            _ = Task.Run(() => MaterializePlaceholdersAsync(
+                runningContext, vfsProvider, selectiveSync, syncIgnore, excludedFolderIds, cancellationToken));
+        }
+
         _logger.LogDebug("Started sync engine for context {ContextId}.", registration.Id);
+    }
+
+    /// <summary>
+    /// Creates the platform placeholders for everything the context syncs. Best-effort: a failure
+    /// only delays placeholders until the next sync pass.
+    /// </summary>
+    private async Task MaterializePlaceholdersAsync(
+        RunningContext runningContext,
+        IVirtualFileProvider vfsProvider,
+        SelectiveSyncConfig selectiveSync,
+        ISyncIgnoreParser syncIgnore,
+        IReadOnlyList<Guid> excludedFolderIds,
+        CancellationToken cancellationToken)
+    {
+        var registration = runningContext.Registration;
+        var syncContext = runningContext.SyncContext;
+
+        try
+        {
+            await EnsureAccessTokenAsync(runningContext, cancellationToken);
+
+            // Fetch the subtree this context actually syncs. A scoped context (added via
+            // "Add Folder") must only materialise its own server folder — passing null
+            // returned the whole account tree and dumped every folder into its local root.
+            var apiClient = runningContext.ApiClient;
+            if (apiClient is null)
+                return;
+
+            var tree = await apiClient.GetFolderTreeAsync(syncContext.ServerFolderId, cancellationToken);
+            if (tree is null)
+                return;
+
+            // Only materialise placeholders for the part of the tree this context syncs.
+            var filteredTree = PruneExcludedNodes(
+                tree,
+                string.Empty,
+                relativePath => selectiveSync.IsIncluded(registration.Id, relativePath)
+                                && !syncIgnore.IsIgnored(relativePath),
+                excludedFolderIds);
+
+            await vfsProvider.CreatePlaceholdersAsync(filteredTree, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown — placeholders are created on the next start.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex, "Failed to create virtual file placeholders for context {ContextId}.", registration.Id);
+        }
+    }
+
+    /// <summary>Best-effort shutdown + dispose of a per-context VFS provider.</summary>
+    private async Task ShutdownProviderAsync(IVirtualFileProvider? provider, Guid contextId)
+    {
+        if (provider is null)
+            return;
+
+        try
+        {
+            await provider.ShutdownAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error shutting down VFS provider for context {ContextId}.", contextId);
+        }
+
+        await DisposeProviderAsync(provider, contextId);
+    }
+
+    private async Task DisposeProviderAsync(IVirtualFileProvider? provider, Guid contextId)
+    {
+        if (provider is null)
+            return;
+
+        try
+        {
+            await provider.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error disposing VFS provider for context {ContextId}.", contextId);
+        }
     }
 
     /// <summary>
@@ -974,7 +1176,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         }
     }
 
-    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, IChunkedTransferClient transfer, SelectiveSyncConfig selectiveSync) CreateEngine(
+    private (ISyncEngine engine, ConflictResolver conflictResolver, LocalStateDb stateDb, IDotNetCloudApiClient apiClient, IChunkedTransferClient transfer, SelectiveSyncConfig selectiveSync, ISyncIgnoreParser syncIgnore) CreateEngine(
         SyncContextRegistration registration)
     {
         var tokenStore = CreateTokenStore(registration.DataDirectory);
@@ -1078,7 +1280,34 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             VirtualFileMode = _virtualFileSettings?.StorageMode == VirtualFileStorageMode.FilesOnDemand,
         };
 
-        return (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync);
+        return (engine, conflictResolver, stateDb, apiClient, transfer, selectiveSync, syncIgnore);
+    }
+
+    /// <summary>
+    /// Returns a copy of <paramref name="node"/> with subtrees removed that are excluded from
+    /// this context (selective-sync rules, .syncignore, or folders owned by sibling contexts).
+    /// </summary>
+    private static SyncTreeNodeResponse PruneExcludedNodes(
+        SyncTreeNodeResponse node,
+        string relativePath,
+        Func<string, bool> isIncluded,
+        IReadOnlyList<Guid> excludedServerFolderIds)
+    {
+        var children = new List<SyncTreeNodeResponse>(node.Children.Count);
+        foreach (var child in node.Children)
+        {
+            var childPath = string.IsNullOrEmpty(relativePath) ? child.Name : $"{relativePath}/{child.Name}";
+
+            if (excludedServerFolderIds.Contains(child.NodeId))
+                continue;
+
+            if (!isIncluded(childPath))
+                continue;
+
+            children.Add(PruneExcludedNodes(child, childPath, isIncluded, excludedServerFolderIds));
+        }
+
+        return node with { Children = children };
     }
 
     private async Task MigrateLegacySelectiveSyncAsync(
@@ -1308,39 +1537,99 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             return configuredPath;
         }
 
+        var userRoot = GetUserLocalDataRoot();
+
         if (OperatingSystem.IsWindows())
         {
             // MSIX-packaged processes run in a sandbox that cannot rely on write access
             // to ProgramData, so always use the per-user location for them.
             if (AppContext.BaseDirectory.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
             {
-                return GetUserLocalDataRoot();
+                return userRoot;
             }
 
-            // Prefer the machine-wide location, but only when the current user can actually
-            // create AND overwrite files there. If it is not usable (e.g. a previous elevated or
-            // SYSTEM run owns it, or the machine restricts user writes), fall back to the per-user
-            // location so token/state files stay owned by the current user. This prevents the
-            // "Access to ... .tok is denied" failure when the client later tries to save tokens.
-            return CanUseDirectory(GetMachineDataRoot())
-                ? GetMachineDataRoot()
-                : GetUserLocalDataRoot();
+            // Prefer the machine-wide location, but only when the current user can write it —
+            // including the state files that already exist there. See ResolveDataRoot.
+            return ResolveDataRoot(GetMachineDataRoot(), userRoot);
         }
 
         // Prefer the system-wide location when writable (service/root context).
-        var systemPath = "/var/lib/dotnetcloud/sync";
-        if (CanUseDirectory(systemPath))
+        return ResolveDataRoot("/var/lib/dotnetcloud/sync", userRoot);
+    }
+
+    /// <summary>
+    /// Chooses between the machine-wide state root (<paramref name="preferredRoot"/>) and the
+    /// per-user root (<paramref name="userRoot"/>).
+    /// </summary>
+    /// <remarks>
+    /// The machine-wide root is only usable when the current user can write it, including state
+    /// files that already exist there. Files created by an elevated run (for example the updater
+    /// relaunching SyncTray as Administrator) are owned by Administrators, so SQLite opens the
+    /// state database read-only and every write fails with SQLITE_READONLY ("attempt to write a
+    /// readonly database"). In that case the existing state is copied to the per-user root —
+    /// which the current user owns — so accounts, tokens and sync state survive without a full
+    /// resync. A per-user root that already holds state always wins, so a stale machine-wide copy
+    /// cannot take over again if its ACLs are repaired later.
+    /// </remarks>
+    /// <param name="preferredRoot">Machine-wide root (ProgramData on Windows).</param>
+    /// <param name="userRoot">Per-user root (%LOCALAPPDATA% on Windows).</param>
+    /// <returns>The root the current user can write.</returns>
+    internal static string ResolveDataRoot(string preferredRoot, string userRoot)
+    {
+        if (HasStateData(userRoot))
         {
-            return systemPath;
+            return userRoot;
+        }
+
+        if (CanUseDirectory(preferredRoot))
+        {
+            return preferredRoot;
+        }
+
+        // The machine-wide root holds state this user cannot overwrite. Copy it to the per-user
+        // root so the current user owns it and the account keeps working without a resync.
+        if (HasStateData(preferredRoot) && TryCopyStateData(preferredRoot, userRoot))
+        {
+            return userRoot;
         }
 
         // Fallback for non-root developer/runtime sessions.
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".local",
-            "share",
-            "DotNetCloud",
-            "Sync");
+        return userRoot;
+    }
+
+    private static bool HasStateData(string root) =>
+        File.Exists(Path.Combine(root, "contexts.json"));
+
+    /// <summary>
+    /// Copies the state files (context registry, tokens, per-context state databases and
+    /// settings) from the machine-wide root to the per-user root.
+    /// </summary>
+    /// <returns><see langword="true"/> when the target ends up with a usable registry.</returns>
+    private static bool TryCopyStateData(string sourceRoot, string targetRoot)
+    {
+        try
+        {
+            Directory.CreateDirectory(targetRoot);
+
+            foreach (var sourceFile in Directory.EnumerateFiles(sourceRoot, "*", SearchOption.AllDirectories))
+            {
+                // SQLite rebuilds its shared-memory index on open; copying a stale one can
+                // bring back pages the database no longer has.
+                if (sourceFile.EndsWith("-shm", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var relativePath = Path.GetRelativePath(sourceRoot, sourceFile);
+                var targetFile = Path.Combine(targetRoot, relativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
+                File.Copy(sourceFile, targetFile, overwrite: true);
+            }
+
+            return HasStateData(targetRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string GetMachineDataRoot() =>
@@ -1356,9 +1645,11 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
             "Sync");
 
     /// <summary>
-    /// Verifies the current user can create, write, overwrite, and delete a probe file in
-    /// <paramref name="path"/> (creating the directory first when needed). Overwrite matters:
-    /// a folder may allow creating new files yet forbid replacing existing ones.
+    /// Verifies the current user can write under <paramref name="path"/>: every existing state
+    /// file must be openable for writing, and every directory must accept a new probe file that
+    /// can be written, overwritten and deleted. Existing-file and overwrite checks matter — a
+    /// folder can allow creating new files while refusing to replace files owned by another
+    /// user (e.g. written by an elevated run).
     /// </summary>
     private static bool CanUseDirectory(string path)
     {
@@ -1366,19 +1657,35 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
         {
             Directory.CreateDirectory(path);
 
-            var probePath = Path.Combine(path, $".write-test-{Guid.CreateVersion7():N}");
-            using (var stream = File.Create(probePath))
+            // Files created by an elevated run are owned by Administrators: readable, but not
+            // writable by the current user. SQLite would open the state database read-only and
+            // fail every write with SQLITE_READONLY, so treat that root as unusable.
+            foreach (var existingFile in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
             {
-                stream.WriteByte(0x1);
+                using var stream = new FileStream(
+                    existingFile,
+                    FileMode.Open,
+                    FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete);
             }
 
-            // Re-open and overwrite to mirror how token/state files are updated in place.
-            using (var stream = File.Create(probePath))
+            foreach (var directory in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories).Prepend(path))
             {
-                stream.WriteByte(0x2);
+                var probePath = Path.Combine(directory, $".write-test-{Guid.CreateVersion7():N}");
+                using (var stream = File.Create(probePath))
+                {
+                    stream.WriteByte(0x1);
+                }
+
+                // Re-open and overwrite to mirror how token/state files are updated in place.
+                using (var stream = File.Create(probePath))
+                {
+                    stream.WriteByte(0x2);
+                }
+
+                File.Delete(probePath);
             }
 
-            File.Delete(probePath);
             return true;
         }
         catch
@@ -1388,17 +1695,7 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
     }
 
     /// <summary>Flattens a start-up failure into a single, human-readable line for the UI.</summary>
-    private static string FormatStartFailure(Exception ex)
-    {
-        var message = ex.Message?.Trim();
-        if (string.IsNullOrWhiteSpace(message))
-        {
-            return ex.GetType().Name;
-        }
-
-        var firstLine = message.Split('\n')[0].Trim();
-        return firstLine.Length > 300 ? firstLine[..300] : firstLine;
-    }
+    private static string FormatStartFailure(Exception ex) => SyncExceptionFormatter.Describe(ex);
 
     /// <summary>
     /// Persists bandwidth limits to <c>sync-settings.json</c> so they survive service restarts.
@@ -1596,6 +1893,9 @@ public sealed class SyncContextManager : ISyncContextManager, IAsyncDisposable
 
         /// <summary>Selective sync rules used by the running engine and persisted config file.</summary>
         public required ISelectiveSyncConfig SelectiveSync { get; init; }
+
+        /// <summary>Per-context virtual file provider (virtual mode only); null when offline or physical.</summary>
+        public IVirtualFileProvider? VfsProvider { get; init; }
 
         /// <summary>True when the sync engine is running.</summary>
         public bool IsOnline => Engine is not null;

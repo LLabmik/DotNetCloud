@@ -34,4 +34,10 @@ public interface INoteService
 
     /// <summary>Restores a note to a specific version.</summary>
     Task<NoteDto> RestoreVersionAsync(Guid noteId, Guid versionId, CallerContext caller, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes a single past version from a note's history.</summary>
+    Task DeleteVersionAsync(Guid noteId, Guid versionId, CallerContext caller, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes every past version of a note, keeping the current content.</summary>
+    Task<int> DeleteAllVersionsAsync(Guid noteId, CallerContext caller, CancellationToken cancellationToken = default);
 }

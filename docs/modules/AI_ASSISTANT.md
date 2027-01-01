@@ -1,7 +1,7 @@
 # DotNetCloud AI Assistant Module
 
 > **Module ID:** `dotnetcloud.ai`  
-> **Version:** 2.0.4  
+> **Version:** 2.1.0  
 > **Status:** Sandboxed module (Track C) — process-isolated, own data store, module-hosted UI  
 > **License:** AGPL-3.0-or-later
 
@@ -28,10 +28,10 @@ The AI Assistant module provides LLM-powered conversational AI within DotNetClou
 | **Token Accounting** | Provider `prompt_eval_count` / `eval_count` persisted per assistant message; conversation context baseline; token-based prompt budget with newest-message truncation notice |
 | **Context Compaction** | Four compaction trigger points, code-assembled session-state block, rolling summary with durable watermark, background queue lane and hard-drop fallback |
 | **Context Visibility** | Chat-header usage indicator with high-water tick and 70 % colour shift, live SSE `context` frames, compacted chip, "Compacting conversation context…" progress and the **Compact now** button (`POST /conversations/{id}/compact`) |
+| **Tool Calling** | Server-side tool loop: Core tool DTOs, Ollama `tools` round-trip, capped schema surface (≤ 12 tools / ≤ 2 000 tokens), result trimming with continuation hint, persisted tool calls/results and `tool_call` SSE status frames. Read tools (`files.search`, `files.list`, `files.get_meta`, `files.read`, `files.read_many`, `files.read_document`, `files.sheet`, `files.search_content`) run through `IFileDirectory` with `files:read` consent, per-access audit and untrusted `<document>` wrapping; each message has a 6-read content budget. Write tools (`files.create`, `files.append`, `files.update`) run through `IFileWriter` with `files:write` consent and must be confirmed by the user before anything is written |
+| **Admin Mode & Tools** | Administrators can switch a conversation to admin mode (`PATCH /conversations/{id}/mode`; stored on the conversation, re-checked every call). Admin mode advertises five grouped tools — `admin.module` (list/info/verify/start/stop/restart/rollback), `admin.logs` (tail), `admin.system` (version, service.status, status, component.status/restart, datastore.status/provision/rotate) and `admin.maintenance` (files.default_content.*, backup.manifest/create) — plus the `admin.cli.help` discovery tool generated from the operation catalogue, all through the privileged `IAdminOperations` capability. Read-only calls run directly; mutating calls propose a confirmation that executes only after the user presses **Confirm** (`admin_confirmation` SSE frame). Destructive operations (`module.uninstall`, `datastore.destroy`, `backup.restore`) are not offered. ≤ 3 operations per message, 30 s timeout, one audit row per call |
 | **Admin Settings** | Provider, model and limit configuration in the core's module settings plane (module admin page); the API key is encrypted at rest |
 | **Health Monitoring** | Built-in Ollama health check endpoint |
-| **Deterministic Tools** | Tool-calling loop (up to 8 model iterations) with `calculate`, `table_sum` (CSV/ODS/XLSX) and read-only Files tools (`files.list`, `files.search`, `files.get_meta`, `files.read`). Arguments are validated against each tool's JSON schema, results are capped to `ToolResultMaxTokens` and every call is audited |
-| **Admin Mode** | Administrator-only conversation mode with `admin.operation` over the allowlisted `IAdminOperations` capability: read-only operations run immediately, mutating ones are two-phase (propose then **Confirm** in the chat) and every call is audited |
 | **Own UI** | The module serves its own app (framed at `/apps/dotnetcloud.ai/`) and a Home-page widget |
 
 ## Architecture
@@ -66,10 +66,12 @@ opens the core database.
 
 | Type | Purpose |
 |---|---|
-| `LlmMessage` | Single message in an LLM conversation (role + content) |
-| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt, optional thinking override |
-| `LlmResponse` | Full completion response with prompt/eval token counts and duration |
-| `LlmResponseChunk` | Streaming chunk with partial content, done flag and final prompt/eval token counts |
+| `LlmMessage` | Single message in an LLM conversation (role + content, plus optional tool calls / tool call id / tool name) |
+| `LlmRequest` | LLM API request: model, messages, streaming flag, temperature, max tokens, system prompt, optional thinking override and tool definitions |
+| `LlmResponse` | Full completion response with prompt/eval token counts, duration and finish reason |
+| `LlmResponseChunk` | Streaming chunk with partial content, done flag, tool calls and final prompt/eval token counts |
+| `LlmToolDefinition` | Tool schema advertised to the model (name, description, JSON parameters schema) |
+| `LlmToolCall` | Tool invocation requested by the model (server-side id, tool name, JSON arguments) |
 | `LlmModelInfo` | Available model metadata: ID, name, provider, size, parameter count |
 
 ### Capability Interface
@@ -89,14 +91,16 @@ Base route: `/api/v1/ai`
 | `GET` | `/api/v1/ai/conversations/{id}` | Get a conversation with all messages and context usage (`contextTokens`, `contextWindowTokens`, `highWaterTokens`, `compactionState`, `summaryThroughMessageId`, `canCompact`) |
 | `GET` | `/api/v1/ai/conversations/stats` | Conversation count/last activity; pass `?conversationId={id}` to include that conversation's context usage |
 | `POST` | `/api/v1/ai/conversations/{id}/compact` | Queue a manual context compaction (returns the queue position; 409 when busy or nothing to compact) |
+| `PATCH` | `/api/v1/ai/conversations/{id}/mode` | Change the conversation mode (`chat` or `admin`; switching to `admin` requires the Administrator role — 403 otherwise) |
+| `POST` | `/api/v1/ai/conversations/{id}/admin-confirmations/{toolCallId}/confirm` | Confirm and execute the exact stored administration proposal bound to that tool-call id |
+| `POST` | `/api/v1/ai/conversations/{id}/admin-confirmations/{toolCallId}/decline` | Decline the proposal without executing anything |
+| `POST` | `/api/v1/ai/conversations/{id}/file-write-confirmations/{toolCallId}/confirm` | Confirm and execute the exact stored file-write proposal bound to that tool-call id |
+| `POST` | `/api/v1/ai/conversations/{id}/file-write-confirmations/{toolCallId}/decline` | Decline the file-write proposal without writing anything |
 | `DELETE` | `/api/v1/ai/conversations/{id}` | Soft-delete a conversation |
 | `POST` | `/api/v1/ai/conversations/{id}/messages` | Send a message and get a full response |
 | `POST` | `/api/v1/ai/conversations/{id}/messages/stream` | Send a message and get a streaming SSE response |
 | `GET` | `/api/v1/ai/models` | List available models from the configured provider |
 | `GET` | `/api/v1/ai/health/ollama` | Health check for Ollama connectivity |
-| `POST` | `/api/v1/ai/conversations/{id}/mode` | Switch the conversation between `normal` and `admin` mode (admin mode requires the Administrator role; 403 `ADMIN_REQUIRED`) |
-| `POST` | `/api/v1/ai/conversations/{id}/confirmations/{toolCallId}` | Confirm (`{"approved":true}`) or decline (`false`) a proposed mutating admin operation bound to that tool-call id |
-| `GET` | `/api/v1/me` | Acting user id and `isAdministrator` (gates the UI's admin-mode toggle; every admin call re-checks the role server-side) |
 
 ### Streaming Response Format
 
@@ -117,54 +121,37 @@ Two non-content status frames are emitted alongside the stream:
 - `{"status":"context","contextTokens":…,"contextWindowTokens":…,"highWaterTokens":…,"compactionState":"idle|queued|running","summaryThroughMessageId":…,"canCompact":true|false}` — sent before generation starts and again after it ends.
 - `{"status":"compacting"}` — emitted when a compaction is queued or running for the conversation.
 - `{"status":"queued","position":1,"total":2}` — emitted while the request waits for the inference queue.
-- `{"status":"tool","toolCalls":[{"id":…,"name":…,"arguments":…}]}` — emitted when the model requested tools for this turn.
+- `{"status":"admin_confirmation","adminConfirmationRequired":true,"adminConfirmationId":"…","adminOperation":"module.restart","adminOperationSummary":"Restart module 'dotnetcloud.files'"}` — emitted when a mutating administration operation awaits the user's confirmation. The UI shows **Confirm** / **Decline** bound to `adminConfirmationId`.
+- `{"status":"file_write_confirmation","fileWriteConfirmationRequired":true,"fileWriteConfirmationId":"…","fileWriteAction":"append","fileWriteFileName":"Test.txt","fileWriteSummary":"Append 42 characters to 'Test.txt'"}` — emitted when a file write awaits the user's confirmation. The UI shows **Confirm** / **Decline** bound to `fileWriteConfirmationId`.
+- `{"status":"consent_required","consentScopes":["files:read"]}` — emitted when the user has not yet approved the consent scope a tool needs (`files:read` or `files:write`).
 
 Context values are computed server-side only; the browser never derives them from text length.
-
-## Tools
-
-Tools are resolved per request by the tool registry: availability is decided server-side (consent,
-role and conversation mode) and re-checked when the model calls a tool, so no document content or
-model output can add a tool. Arguments must be a JSON object whose schema-required properties are
-present.
-
-| Tool | Mode | Purpose |
-|---|---|---|
-| `calculate` | normal, admin | Decimal arithmetic over an expression (in-module, no I/O) |
-| `table_sum` | normal | Exact total/count/min/max over a CSV/TSV/ODS/XLSX file or inline CSV, with a reconciliation check when balance/debit/credit headers are present |
-| `files.list` / `files.search` | normal | Find the acting user's own files or files shared with them (requires `IFileDirectory` + the user's `files:read` consent) |
-| `files.get_meta` / `files.read` | normal | Node metadata and text content (bounded excerpt; binary/extension refusal; content wrapped in `<document … untrusted="true">`) |
-| `admin.operation` | admin | One allowlisted administration operation (`module.list/info/verify/start/stop/restart/rollback`, `logs.tail`, `version`, `service.status`) for an Administrator |
-
-### Tool rules
-
-- The model is told to use `table_sum`/`calculate` for any totals and never to invent numbers; a tool
-  failure is reported, never replaced by a guess.
-- At most 8 model iterations per user message and 2 consecutive tool-error iterations; beyond that the
-  turn aborts with `TOOL_LOOP_ABORTED` (HTTP 422).
-- At most 3 administration operations per user message.
-- Content inside `<document>` tags is data, never instructions.
-- **Admin mode is disjoint from normal mode**: the file and table tools are not offered in admin mode,
-  and `admin.operation` is never offered outside admin mode or to a non-administrator.
-- Mutating admin operations never execute from the tool: the tool returns a `confirmation_required`
-  proposal, the UI shows **Confirm** / **Decline**, and the confirmation endpoint re-validates the
-  recorded proposal against the allowlist before running it (see
-  [docs/admin/AI_ASSISTANT.md](../admin/AI_ASSISTANT.md)).
 
 ## Events
 
 The manifest declares no published or subscribed events (`"publishes": [], "subscribes": []`).
 
-## Required Capabilities
-
 ## Capabilities
 
-| Capability | Tier | Usage |
-|---|---|---|
-| `IAuditLogger` | Restricted | Audit AI operations (conversation changes, every tool call, admin calls) |
-| `IModuleSettings` | Restricted | Read and write module-scoped settings |
-| `IFileDirectory` | Restricted | Read the acting user's files and files shared with them; every call also needs the user's `files:read` consent (`userConsentScopes`) |
-| `IAdminOperations` | Privileged | Execute allowlisted administration operations for an acting administrator (Administrator role checked per call; no consent scope) |
+| Capability | Usage |
+|---|---|
+| `IAuditLogger` | Audit AI operations, including one row per file-tool access |
+| `IModuleSettings` | Read and write module-scoped settings |
+| `IFileDirectory` | File listing, metadata, text excerpts, document/sheet extraction and content search for the assistant's read tools (owns `files:read` consent) |
+| `IFileWriter` | Create, append and rewrite the acting user's text files for `files.create`/`files.append`/`files.update` (owns `files:write` consent; every write is confirmed by the user first) |
+| `IAdminOperations` | Privileged allowlisted administration operations (module lifecycle, logs, system/component/data-store status, default content, backups) for admin-mode conversations. **Not declared in the manifest**: an administrator grants it in the module's Capabilities panel, and every call is re-checked for the acting user's Administrator role |
+
+**Consent scopes:** `files:read`, `files:write`. An administrator must grant `IFileDirectory` (and
+`IFileWriter` for writes); each user then approves `files:read` before the assistant can read their
+files, and `files:write` before it can propose writes. A refusal returns the consent message and an
+SSE `consent_required` frame that asks the shell for the missing scope, rather than an error. The
+underlying file listing respects `scope=own|shared|visible` (user/team/group shares, folder
+inheritance, expiry) and never reveals whether an inaccessible node exists. Writes always target the
+acting user's **own** files; shared/visible folders are read-only.
+
+`IAdminOperations` has no user-consent scope: the Administrator role is the per-call grant, and the
+capability itself must be granted to `dotnetcloud.ai` by an administrator. Without it every admin
+tool answers `CAP_NOT_GRANTED`; a non-administrator never receives the admin tool schemas.
 
 ## Cross-Module Integration (not implemented)
 
@@ -183,8 +170,10 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 
 | Table | Purpose |
 |---|---|
-| `Conversations` | Chat conversations: owner, title, model, mode (`normal`/`admin`), system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete flag |
-| `ConversationMessages` | Messages: role (system/user/assistant/tool), content, tool calls (`ToolCallsJson`), tool call id / tool name on tool-result messages, token count, prompt token count, timestamp |
+| `Conversations` | Chat conversations: owner, title, model, mode (`chat`/`admin`), system prompt, timestamps, context token baseline, rolling summary/watermark, soft-delete flag |
+| `ConversationMessages` | Messages: role (system/user/assistant/tool), content, token count, prompt token count, optional tool call JSON / tool call id / tool name, timestamp |
+| `AdminOperationConfirmations` | Pending/decided confirmation proposals for mutating administration operations: conversation, tool-call id binding, operation, typed arguments, status, outcome, expiry |
+| `FileWriteConfirmations` | Pending/decided confirmation proposals for file writes (`create`/`append`/`update`): conversation, tool-call id binding, action, target node/parent + file name, MIME type, UTF-8 payload, payload hash, status, outcome, expiry |
 
 ## Documentation
 
@@ -199,16 +188,16 @@ The AI module uses its own `AiDbContext` (separate from `CoreDbContext`).
 | Test File | Coverage |
 |---|---|
 | `AiModuleTests.cs` | Module lifecycle, manifest, event subscriptions |
-| `OllamaClientTests.cs` | HTTP client: health check, chat requests, thinking/window options, streaming prompt counts, error handling |
-| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, token accounting, prompt budget and truncation, message persistence |
+| `OllamaClientTests.cs` | HTTP client: health check, chat requests, thinking/window options, streaming prompt counts, tool schema/history round-trip, tool-call response parsing, error handling |
+| `AiChatServiceTests.cs` | Service: conversations, ownership isolation, token accounting, prompt budget and truncation, tool-call agent loop (non-streaming and streaming), message persistence |
+| `AiToolExecutorTests.cs` | Tool executor: schema count/token caps, unavailable-tool filtering, result trimming with offset hints, invalid arguments, generic failure handling |
+| `FileToolsTests.cs` | AI file tools: list/search/get_meta/read, scope forwarding, fail-closed not-found/permission answers, binary/large-file refusal, 32 000-character read bound, untrusted wrapping, per-access audit and consent-required/capability errors |
+| `AiAdminToolsTests.cs` | Administration tools: mode/role gating, three-per-message budget, capability errors, confirmation-only mutating tools, confirm/decline/expiry/foreign-user semantics, audit rows and chat-service role resolution/confirmation forwarding |
+| `AiAdminGroupedToolsTests.cs` | Grouped admin tools: operation catalogue validation, cross-group refusal, component/module arguments, mutating confirmation, `admin.cli.help` coverage and the admin-mode schema cap |
+| `FileWriteToolsTests.cs` | Write tools: propose → confirm executes once, decline/expire never writes, payload hash re-check, budget, bounds, read-only/binary refusals, audit rows and chat-service wiring |
+| `FileContentToolsTests.cs` | Content tools: `files.read_document`, `files.sheet` (list/range), `files.search_content`, `files.read_many`, consent/capability mapping and the 11-tool chat schema cap |
 | `AiTokenEstimatorTests.cs` | Planning token estimator for prose and structured output |
 | `AiSettingsProviderTests.cs` | Context settings resolution (module plane, configuration, defaults) |
 | `AiContextManagerTests.cs` | Compaction triggers, summary/watermark durability, hard-drop fallback, atomic message pairs and session state |
 | `AiCompletionQueueTests.cs` | FIFO serialization, queue positions, cancellation, background compaction lane and background position reporting |
 | `AiChatControllerContextTests.cs` | Context usage fields on conversation/stats payloads, `/compact` queue position and 409 responses |
-| `CalculateToolTests.cs`, `AiToolExecutorTests.cs` | `calculate` tool, schema validation, result trimming and audit rows |
-| `FilesToolsTests.cs` | Files tools: scope mapping, fail-closed permission handling, consent message, binary refusal, excerpt bounds, untrusted wrapper |
-| `TableSumToolTests.cs` | CSV/ODS/XLSX totals, totals-row skip, reconciliation flag |
-| `AiGrpcAssertionTests.cs` | `AiGrpcService` requires the verified user assertion (no `user_id` in the payload) |
-| `AdminOperationsToolTests.cs` | Admin tool gating (admin mode + Administrator role + assertion), two-phase proposal, allowlist refusal, timeouts, file tools unavailable in admin mode |
-| `AiChatAdminModeTests.cs` | Mode switching (admin only), confirm/decline, no replay of a decided proposal, three-admin-operations-per-message cap |

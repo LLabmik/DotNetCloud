@@ -28,9 +28,25 @@ its own web UI and Home-page widget.
   after a turn and falls back to a hard drop if the provider reports a context-length error. The
   chat header shows server-computed usage with a high-water tick and **Compact now**, and SSE
   `context` frames keep it current before and after each answer.
-- **No capability over-request.** The module declares only `IAuditLogger` and `IModuleSettings` — audit,
-  and the settings plane it reads its configuration through. Conversations never leave the module's
-  schema, and the module publishes no cross-module events.
+- **No capability over-request.** The module declares `IAuditLogger`, `IModuleSettings`, `IFileDirectory`
+  and `IFileWriter` plus the `files:read` and `files:write` consent scopes. Conversations never leave
+  the module's schema, and the module publishes no cross-module events; file tools are audited and
+  consent-gated, and writes additionally need an explicit user confirmation.
+- **Tool calling.** A server-side agent loop executes capped tools through `OllamaClient` `tools`.
+  Read tools: `files.search`, `files.list`, `files.get_meta`, `files.read`, `files.read_many`,
+  `files.read_document` (PDF/DOCX/PPTX/ODT/RTF/HTML extraction), `files.sheet` (XLSX/XLS/ODS sheet
+  names and bounded ranges) and `files.search_content` (full-text content search), with
+  untrusted-document wrapping, bounded excerpts and a 6-read content budget per message. Write
+  tools: `files.create`, `files.append`, `files.update` — two-phase, tool-call-bound confirmation
+  before anything is written (3 writes per message).
+- **Admin mode.** Administrators can switch a conversation to admin mode; it advertises grouped
+  administration tools — `admin.module`, `admin.logs`, `admin.system`, `admin.maintenance` — plus
+  the `admin.cli.help` discovery tool (generated from the shared operation catalogue), behind the
+  privileged `IAdminOperations` capability. Read-only operations run directly; mutating ones are
+  proposed and execute only after the user presses **Confirm** in the chat UI
+  (`admin_confirmation` SSE frame, 15-minute expiry, tool-call bound). Destructive operations
+  (`module.uninstall`, `datastore.destroy`, `backup.restore`) are not offered. Budget: three
+  operations per message, 30 s timeout, one audit row per call.
 - **Erasure.** `AiUserErasureHandler` deletes the deleted user's conversations and messages,
   including conversations the user had soft-deleted.
 
@@ -40,8 +56,9 @@ its own web UI and Home-page widget.
 | ----- | ----- |
 | `id` | `dotnetcloud.ai` |
 | `dataStore` | `isolated` |
-| `capabilities` | `IAuditLogger`, `IModuleSettings` |
-| `userConsentScopes` | none — the module reads and writes only its own data |
+| `capabilities` | `IAuditLogger`, `IModuleSettings`, `IFileDirectory`, `IFileWriter` |
+| `userConsentScopes` | `files:read`, `files:write` — required before file tools can read or write a user's files |
+| admin capability | `IAdminOperations` (privileged) — **not declared**; an administrator grants it in the Capabilities panel to enable admin mode, and every call re-checks the Administrator role |
 | `ui` | iframe app with a sidebar entry and a Home-page widget |
 
 ## Settings

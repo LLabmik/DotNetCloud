@@ -1,11 +1,14 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:DotNetCloud.Client.SyncTray.Views"
+        xmlns:vmc="clr-namespace:DotNetCloud.Client.SyncTray.ViewModels"
+        xmlns:vf="clr-namespace:DotNetCloud.Client.Core.VirtualFiles;assembly=DotNetCloud.Client.Core"
         x:Class="DotNetCloud.Client.SyncTray.Views.AddAccountDialog"
         x:DataType="vm:AddAccountDialogViewModel"
         Title="Add DotNetCloud Account"
-        Width="420"
-        Height="240"
+        Width="480"
+        MinWidth="420"
+        MinHeight="240"
         WindowStartupLocation="CenterOwner"
         CanResize="False"
         SizeToContent="Height">
@@ -39,6 +42,20 @@
                         Command="{Binding BrowseFolderCommand}" />
             </Grid>
         </Grid>
+
+        <StackPanel Spacing="4" IsVisible="{Binding ShowStorageModePicker}">
+            <TextBlock Text="Sync mode" FontWeight="SemiBold" />
+            <RadioButton GroupName="SyncMode"
+                         Content="Physical sync — download all files to this device"
+                         IsChecked="{Binding SelectedStorageMode, Converter={x:Static vmc:EnumConverters.IsEqual}, ConverterParameter={x:Static vf:VirtualFileStorageMode.DownloadAll}}" />
+            <RadioButton GroupName="SyncMode"
+                         Content="Virtual sync — files on demand (download when opened)"
+                         IsEnabled="{Binding SupportsVirtualFiles}"
+                         IsChecked="{Binding SelectedStorageMode, Converter={x:Static vmc:EnumConverters.IsEqual}, ConverterParameter={x:Static vf:VirtualFileStorageMode.FilesOnDemand}}" />
+            <TextBlock Text="Virtual sync is not available on this device."
+                       FontSize="11" Foreground="#8A9AB5"
+                       IsVisible="{Binding !SupportsVirtualFiles}" />
+        </StackPanel>
 
         <TextBlock Text="{Binding ErrorMessage}"
                    Foreground="Red" FontSize="11"

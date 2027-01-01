@@ -30,10 +30,18 @@ public interface IAiContextManager
     /// request. On an agent-loop iteration it may compact synchronously; on a normal chat turn it
     /// only reports <see cref="AiContextDecision.Trim"/> when the high-water mark is crossed.
     /// </summary>
+    /// <param name="conversation">The conversation about to call the model.</param>
+    /// <param name="pendingMessage">The newest message that will be included in the prompt.</param>
+    /// <param name="callSite">Where in the turn the check runs.</param>
+    /// <param name="toolSchemaTokens">
+    /// Estimated tokens the tool schemas add to the prompt, when the model will be given tools.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     Task<AiContextFitResult> EnsureFitsAsync(
         Conversation conversation,
         ConversationMessage pendingMessage,
         AiContextCallSite callSite,
+        int toolSchemaTokens = 0,
         CancellationToken cancellationToken = default);
 
     /// <summary>

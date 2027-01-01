@@ -23,6 +23,9 @@ public sealed record EmailAccountDto
 
     /// <summary>Gets a value indicating whether the account is enabled.</summary>
     public bool IsEnabled { get; init; }
+
+    /// <summary>Gets a value indicating whether the module watches the account over IMAP IDLE.</summary>
+    public bool IsIdleWatched { get; init; }
 }
 
 /// <summary>
@@ -245,4 +248,19 @@ public sealed record EmailGmailStatusDto
 {
     /// <summary>Gets a value indicating whether an administrator configured Google OAuth.</summary>
     public bool Configured { get; init; }
+}
+
+/// <summary>
+/// The module host's <c>api/info</c> response.
+/// </summary>
+public sealed record EmailModuleInfoDto
+{
+    /// <summary>Gets the module id.</summary>
+    public string Module { get; init; } = string.Empty;
+
+    /// <summary>Gets the module version.</summary>
+    public string Version { get; init; } = string.Empty;
+
+    /// <summary>Gets the status label.</summary>
+    public string Status { get; init; } = string.Empty;
 }

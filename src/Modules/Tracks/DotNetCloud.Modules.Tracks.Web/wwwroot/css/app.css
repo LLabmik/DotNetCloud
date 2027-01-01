@@ -100,16 +100,47 @@ body {
    and friends follow the shell's light/dark switch the same way the core chrome does.
    ============================================================ */
 :root {
+  /* Base palette (light) — tuned for WCAG AA contrast. Mirrors the core shell's tokens. */
   --color-bg: #f5f7fa;
   --color-surface: #ffffff;
-  --color-primary: #3b82f6;
-  --color-primary-hover: #2563eb;
-  --color-danger: #ef4444;
-  --color-warning: #f59e0b;
-  --color-success: #10b981;
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-danger: #dc2626;
+  --color-warning: #b45309;
+  --color-success: #047857;
   --color-text: var(--tracks-text);
   --color-text-secondary: var(--tracks-muted);
   --color-border: var(--tracks-border);
+  /* Semantic tokens the ported pages reference (aliases follow the tracks-* palette). */
+  --color-text-primary: var(--tracks-text);
+  --color-text-muted: var(--tracks-muted);
+  --color-text-tertiary: var(--tracks-muted);
+  --color-muted: var(--tracks-muted);
+  --color-accent: var(--color-primary);
+  --color-accent-subtle: #eff6ff;
+  --color-primary-light: rgba(37, 99, 235, 0.12);
+  --color-surface-alt: var(--color-surface);
+  --color-surface-elevated: var(--color-surface);
+  --color-surface-secondary: #f1f5f9;
+  --color-surface-hover: rgba(0, 0, 0, 0.04);
+  --color-hover: rgba(0, 0, 0, 0.04);
+  --color-border-light: #e2e8f0;
+  --color-border-subtle: #e2e8f0;
+  --border-color: var(--color-border);
+  --bg-surface: var(--color-surface);
+  /* Legacy aliases still referenced by ported pages (command palette, CSV wizard, webhooks) so
+     they follow the same light/dark palette instead of falling back to light-only literals. */
+  --surface-bg: var(--color-surface);
+  --surface-secondary: var(--color-surface-secondary);
+  --surface-hover: var(--color-surface-hover);
+  --text-primary: var(--color-text-primary);
+  --text-secondary: var(--color-text-secondary);
+  --text-tertiary: var(--color-text-muted);
+  --border-color-light: var(--color-border-light);
+  --accent-color: var(--color-primary);
+  --tracks-accent: var(--color-primary);
+  /* Inverse toast surface: its text is fixed white, so it stays dark in both themes. */
+  --color-surface-inverse: #1a1a2e;
   --radius: 8px;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -123,6 +154,18 @@ body {
     --color-text: var(--tracks-text);
     --color-text-secondary: var(--tracks-muted);
     --color-border: var(--tracks-border);
+    --color-primary: #3b82f6;
+    --color-primary-hover: #2563eb;
+    --color-danger: #ef4444;
+    --color-warning: #f59e0b;
+    --color-success: #10b981;
+    --color-accent-subtle: #1e3a5f;
+    --color-primary-light: rgba(59, 130, 246, 0.2);
+    --color-surface-secondary: #273449;
+    --color-surface-hover: rgba(255, 255, 255, 0.08);
+    --color-hover: rgba(255, 255, 255, 0.08);
+    --color-border-light: #334155;
+    --color-border-subtle: #334155;
   }
 }
 
@@ -132,6 +175,18 @@ body {
   --color-text: var(--tracks-text);
   --color-text-secondary: var(--tracks-muted);
   --color-border: var(--tracks-border);
+  --color-primary: #3b82f6;
+  --color-primary-hover: #2563eb;
+  --color-danger: #ef4444;
+  --color-warning: #f59e0b;
+  --color-success: #10b981;
+  --color-accent-subtle: #1e3a5f;
+  --color-primary-light: rgba(59, 130, 246, 0.2);
+  --color-surface-secondary: #273449;
+  --color-surface-hover: rgba(255, 255, 255, 0.08);
+  --color-hover: rgba(255, 255, 255, 0.08);
+  --color-border-light: #334155;
+  --color-border-subtle: #334155;
 }
 
 [data-theme="light"] {
@@ -140,6 +195,18 @@ body {
   --color-text: var(--tracks-text);
   --color-text-secondary: var(--tracks-muted);
   --color-border: var(--tracks-border);
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-danger: #dc2626;
+  --color-warning: #b45309;
+  --color-success: #047857;
+  --color-accent-subtle: #eff6ff;
+  --color-primary-light: rgba(37, 99, 235, 0.12);
+  --color-surface-secondary: #f1f5f9;
+  --color-surface-hover: rgba(0, 0, 0, 0.04);
+  --color-hover: rgba(0, 0, 0, 0.04);
+  --color-border-light: #e2e8f0;
+  --color-border-subtle: #e2e8f0;
 }
 
 .btn {

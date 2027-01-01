@@ -1,6 +1,9 @@
 using DotNetCloud.Core.Capabilities;
+using DotNetCloud.Core.DTOs.Search;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.FileHandlers;
+using DotNetCloud.Core.Search;
+using DotNetCloud.Core.Search.Services;
 using DotNetCloud.Core.Server.Grpc.ModuleAccess;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Services.ModuleApis;
@@ -39,6 +42,24 @@ internal sealed class ModuleFileAccessService
     /// <summary>Page size used when the caller does not ask for one.</summary>
     internal const int DefaultPageSize = 200;
 
+    /// <summary>Largest file read for document extraction (10 MB).</summary>
+    internal const long MaxExtractBytes = 10L * 1024 * 1024;
+
+    /// <summary>Largest extracted text slice one call may request.</summary>
+    internal const int MaxExtractChars = 32_000;
+
+    /// <summary>Default extracted text slice.</summary>
+    internal const int DefaultExtractChars = 8_000;
+
+    /// <summary>Largest content-search page size.</summary>
+    internal const int MaxSearchPageSize = 10;
+
+    /// <summary>Default content-search page size.</summary>
+    internal const int DefaultSearchPageSize = 10;
+
+    /// <summary>Longest content-search query accepted.</summary>
+    internal const int MaxSearchQueryChars = 256;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ModuleConsentPolicy _consentPolicy;
     private readonly IModuleManifestRegistry _manifests;
@@ -61,13 +82,13 @@ internal sealed class ModuleFileAccessService
         _logger = logger;
     }
 
-    /// <summary>Lists one folder of the acting user's files (or the roots selected by scope).</summary>
+    /// <summary>Lists one folder of the acting user's files.</summary>
     /// <param name="moduleId">The authenticated module.</param>
     /// <param name="userId">The acting user, from the verified assertion.</param>
-    /// <param name="parentId">Folder to list; <see langword="null"/> lists the roots selected by scope.</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the user's root.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Page size.</param>
-    /// <param name="scope">Which tree to list: own, shared-with-me, or both (visible).</param>
+    /// <param name="scope">Listing scope: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder listing.</returns>
     public async Task<FileListResult> ListAsync(
@@ -76,9 +97,16 @@ internal sealed class ModuleFileAccessService
         Guid? parentId,
         int page,
         int pageSize,
-        FileListScope scope,
+        string? scope,
         CancellationToken cancellationToken)
     {
+        if (!FileListScopes.TryNormalize(scope, out var normalizedScope))
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "scope must be 'own', 'shared' or 'visible'."));
+        }
+
         await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesRead, cancellationToken);
 
         // Normalize here rather than trusting the caller: an unbounded page size is a cheap way for a
@@ -86,16 +114,11 @@ internal sealed class ModuleFileAccessService
         var safePage = page > 0 ? page : 1;
         var safePageSize = pageSize > 0 ? Math.Min(pageSize, MaxPageSize) : DefaultPageSize;
 
-        using var requestScope = _scopeFactory.CreateScope();
-        var files = requestScope.ServiceProvider.GetRequiredService<IFilesApiClient>();
+        using var scopeFactoryScope = _scopeFactory.CreateScope();
+        var files = scopeFactoryScope.ServiceProvider.GetRequiredService<IFilesApiClient>();
 
         var result = await files.ListChildrenAsync(
-            userId,
-            parentId,
-            safePage,
-            safePageSize,
-            scope,
-            cancellationToken);
+            userId, parentId, safePage, safePageSize, normalizedScope, cancellationToken);
         ThrowIfFailed(result.Status, result.ErrorMessage, "list files");
 
         return result;
@@ -154,6 +177,373 @@ internal sealed class ModuleFileAccessService
         return result.Node;
     }
 
+    /// <summary>
+    /// Extracts bounded text from one of the acting user's documents (PDF, DOCX, PPTX, ODT, RTF,
+    /// HTML, …) through the out-of-process extraction worker. Requires <c>files:read</c> consent.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="nodeId">The file node.</param>
+    /// <param name="offset">Zero-based character offset into the extracted text.</param>
+    /// <param name="maxChars">Maximum characters to return; 0 uses the default (8000), capped at 32000.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The extracted slice and metadata.</returns>
+    public async Task<FileExtractionResult> ExtractTextAsync(
+        string moduleId,
+        Guid userId,
+        Guid nodeId,
+        int offset,
+        int maxChars,
+        CancellationToken cancellationToken)
+    {
+        var safeOffset = Math.Max(0, offset);
+        var safeMax = maxChars <= 0 ? DefaultExtractChars : Math.Min(maxChars, MaxExtractChars);
+
+        var node = await GetNodeInfoAsync(moduleId, userId, nodeId, cancellationToken);
+        if (node is null)
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.NotFound,
+                ErrorMessage = "The file does not exist, was deleted, or does not belong to the acting user."
+            };
+        }
+
+        if (!string.Equals(node.NodeType, "File", StringComparison.OrdinalIgnoreCase))
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "Only files can be extracted."
+            };
+        }
+
+        if (node.Size > MaxExtractBytes)
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "The file is larger than 10 MB and cannot be extracted."
+            };
+        }
+
+        var bytes = await ReadFileBytesAsync(moduleId, userId, nodeId, cancellationToken);
+        if (bytes is null)
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "The file is larger than 10 MB and cannot be extracted."
+            };
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var extraction = scope.ServiceProvider.GetService<IExtractionService>();
+        if (extraction is null)
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "Document extraction is unavailable right now."
+            };
+        }
+
+        var mimeType = string.IsNullOrWhiteSpace(node.MimeType) ? "application/octet-stream" : node.MimeType;
+        ExtractedContent? extracted;
+        try
+        {
+            extracted = await extraction.ExtractAsync(bytes, mimeType, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "Document extraction failed with {ExceptionType}",
+                ex.GetType().Name);
+            extracted = null;
+        }
+
+        if (extracted is null)
+        {
+            return new FileExtractionResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "No extractor supports this file type or extraction failed.",
+                MimeType = mimeType
+            };
+        }
+
+        var text = extracted.Text ?? string.Empty;
+        var total = text.Length;
+        var slice = safeOffset >= total
+            ? string.Empty
+            : text.Substring(safeOffset, Math.Min(safeMax, total - safeOffset));
+
+        return new FileExtractionResult
+        {
+            Status = FilesAccessStatus.Success,
+            Success = true,
+            Text = slice,
+            TotalChars = total,
+            Truncated = safeOffset + slice.Length < total,
+            MimeType = mimeType,
+            Metadata = extracted.Metadata
+        };
+    }
+
+    /// <summary>
+    /// Reads a bounded range from one of the acting user's spreadsheets (XLSX/XLSM/XLS/ODS).
+    /// Requires <c>files:read</c> consent.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="nodeId">The file node.</param>
+    /// <param name="sheetName">Sheet to read; <see langword="null"/> reads the first sheet.</param>
+    /// <param name="fromRow">1-based first row to return.</param>
+    /// <param name="maxRows">Maximum rows to return; 0 lists sheet names only.</param>
+    /// <param name="maxColumns">Maximum columns per row; 0 uses the default (30).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The sheet names and the requested rows.</returns>
+    public async Task<FileSheetResult> ExtractSheetAsync(
+        string moduleId,
+        Guid userId,
+        Guid nodeId,
+        string? sheetName,
+        int fromRow,
+        int maxRows,
+        int maxColumns,
+        CancellationToken cancellationToken)
+    {
+        var node = await GetNodeInfoAsync(moduleId, userId, nodeId, cancellationToken);
+        if (node is null)
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.NotFound,
+                ErrorMessage = "The file does not exist, was deleted, or does not belong to the acting user."
+            };
+        }
+
+        if (!string.Equals(node.NodeType, "File", StringComparison.OrdinalIgnoreCase))
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "Only files can be read as spreadsheets."
+            };
+        }
+
+        if (node.Size > MaxExtractBytes)
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "The file is larger than 10 MB and cannot be extracted."
+            };
+        }
+
+        var bytes = await ReadFileBytesAsync(moduleId, userId, nodeId, cancellationToken);
+        if (bytes is null)
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "The file is larger than 10 MB and cannot be extracted."
+            };
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var extraction = scope.ServiceProvider.GetService<IExtractionService>();
+        if (extraction is null)
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "Document extraction is unavailable right now."
+            };
+        }
+
+        var mimeType = string.IsNullOrWhiteSpace(node.MimeType) ? "application/octet-stream" : node.MimeType;
+        ExtractedSheet? sheet;
+        try
+        {
+            sheet = await extraction.ExtractSheetAsync(
+                bytes,
+                mimeType,
+                string.IsNullOrWhiteSpace(sheetName) ? null : sheetName,
+                Math.Max(1, fromRow),
+                maxRows < 0 ? 0 : maxRows,
+                maxColumns <= 0 ? 30 : maxColumns,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "Spreadsheet extraction failed with {ExceptionType}",
+                ex.GetType().Name);
+            sheet = null;
+        }
+
+        if (sheet is null)
+        {
+            return new FileSheetResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "The file is not a supported spreadsheet (XLSX, XLS or ODS) or it could not be read.",
+                MimeType = mimeType
+            };
+        }
+
+        return new FileSheetResult
+        {
+            Status = FilesAccessStatus.Success,
+            Success = true,
+            SheetNames = sheet.SheetNames,
+            SheetName = sheet.SheetName,
+            Rows = sheet.Rows,
+            TotalRows = sheet.TotalRows,
+            MimeType = mimeType
+        };
+    }
+
+    /// <summary>
+    /// Full-text content search across the acting user's visible files (own plus shared), using
+    /// the existing search index with the user's visibility filter. Requires <c>files:read</c> consent.
+    /// </summary>
+    /// <param name="moduleId">The authenticated module.</param>
+    /// <param name="userId">The acting user, from the verified assertion.</param>
+    /// <param name="query">The search text.</param>
+    /// <param name="page">One-based page number.</param>
+    /// <param name="pageSize">Requested page size (capped at 10).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The matching files for the requested page.</returns>
+    public async Task<ContentSearchResult> SearchContentAsync(
+        string moduleId,
+        Guid userId,
+        string? query,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
+        await RequireConsentAsync(moduleId, userId, ModuleScopes.FilesRead, cancellationToken);
+
+        var text = (query ?? string.Empty).Trim();
+        if (text.Length == 0)
+        {
+            return new ContentSearchResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "A non-empty search query is required."
+            };
+        }
+
+        if (text.Length > MaxSearchQueryChars)
+        {
+            text = text[..MaxSearchQueryChars];
+        }
+
+        var safePage = Math.Max(1, page);
+        var safePageSize = pageSize <= 0 ? DefaultSearchPageSize : Math.Min(pageSize, MaxSearchPageSize);
+
+        using var scope = _scopeFactory.CreateScope();
+        var search = scope.ServiceProvider.GetService<SearchQueryService>();
+        if (search is null)
+        {
+            return new ContentSearchResult
+            {
+                Status = FilesAccessStatus.Failed,
+                ErrorMessage = "Content search is unavailable right now."
+            };
+        }
+
+        IReadOnlyList<Guid> groupIds = [];
+        var groups = scope.ServiceProvider.GetService<IGroupDirectory>();
+        if (groups is not null)
+        {
+            try
+            {
+                groupIds = (await groups.GetGroupsForUserAsync(userId, cancellationToken))
+                    .Select(group => group.Id)
+                    .Distinct()
+                    .ToArray();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "Resolving group visibility for content search failed ({ExceptionType})",
+                    ex.GetType().Name);
+            }
+        }
+
+        var result = await search.SearchAsync(
+            new SearchQuery
+            {
+                QueryText = text,
+                ModuleFilter = "files",
+                UserId = userId,
+                GroupIds = groupIds,
+                Page = safePage,
+                PageSize = safePageSize
+            },
+            cancellationToken);
+
+        return new ContentSearchResult
+        {
+            Status = FilesAccessStatus.Success,
+            Success = true,
+            Total = result.TotalCount,
+            Hits = result.Items.Select(item => new ContentSearchHit
+            {
+                NodeId = item.EntityId,
+                Name = item.Title,
+                PathHint = item.Metadata.TryGetValue("Path", out var path) ? path : string.Empty,
+                Snippet = item.Snippet,
+                Score = item.RelevanceScore,
+                MimeType = item.Metadata.TryGetValue("MimeType", out var mime) ? mime : string.Empty
+            }).ToArray()
+        };
+    }
+
+    private async Task<byte[]?> ReadFileBytesAsync(
+        string moduleId,
+        Guid userId,
+        Guid nodeId,
+        CancellationToken cancellationToken)
+    {
+        var read = await OpenReadAsync(moduleId, userId, nodeId, cancellationToken);
+        if (read.Content is null)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "The file has no readable content."));
+        }
+
+        await using var content = read.Content;
+        using var buffer = new MemoryStream();
+        var chunk = new byte[32 * 1024];
+        int count;
+        while ((count = await content.ReadAsync(chunk.AsMemory(), cancellationToken)) > 0)
+        {
+            if (buffer.Length + count > MaxExtractBytes)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, count);
+        }
+
+        return buffer.ToArray();
+    }
+
     /// <summary>Stores content in the acting user's files.</summary>
     /// <param name="moduleId">The authenticated module.</param>
     /// <param name="userId">The acting user, from the verified assertion.</param>
@@ -181,17 +571,94 @@ internal sealed class ModuleFileAccessService
         using var scope = _scopeFactory.CreateScope();
         var files = scope.ServiceProvider.GetRequiredService<IFilesApiClient>();
 
+        // Enforced here so every path — gRPC streaming and the REST /files upload — shares one cap.
+        using var limited = new LimitedReadStream(content, MaxUploadBytes);
         var result = await files.UploadFileAsync(
             userId,
             parentId,
             safeName,
             string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
-            content,
+            limited,
             cancellationToken);
 
         ThrowIfFailed(result.Status, result.ErrorMessage, "save file");
 
         return result;
+    }
+
+    /// <summary>
+    /// Pass-through read stream that rejects content larger than the module upload cap instead of
+    /// buffering it.
+    /// </summary>
+    private sealed class LimitedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _limit;
+        private long _read;
+
+        public LimitedReadStream(Stream inner, long limit)
+        {
+            _inner = inner;
+            _limit = limit;
+        }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => _read;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            Track(read);
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.ReadAsync(buffer, cancellationToken);
+            Track(read);
+            return read;
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        private void Track(int read)
+        {
+            _read += read;
+            if (_read > _limit)
+            {
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    $"A module may store at most {_limit} bytes in one call."));
+            }
+        }
     }
 
     /// <summary>

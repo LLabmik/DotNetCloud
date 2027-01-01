@@ -41,6 +41,7 @@ public partial class Store : ComponentBase
     private ModuleInstallResultDto? _result;
     private IReadOnlyList<ModuleStoreCatalogueEntry> _catalogue = [];
     private IReadOnlyList<ModuleRevocationWarningDto> _warnings = [];
+    private string? _catalogueError;
 
     /// <summary>Module ids whose full version list is expanded in the catalogue table.</summary>
     private readonly HashSet<string> _expandedModules = new(StringComparer.Ordinal);
@@ -125,6 +126,7 @@ public partial class Store : ComponentBase
     private async Task LoadCatalogueAsync()
     {
         _loadingCatalogue = true;
+        _catalogueError = null;
 
         try
         {
@@ -134,6 +136,12 @@ public partial class Store : ComponentBase
 
             var knownModules = _catalogue.Select(entry => entry.ModuleId).ToHashSet(StringComparer.Ordinal);
             _expandedModules.RemoveWhere(moduleId => !knownModules.Contains(moduleId));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException
+                                       or TaskCanceledException or InvalidOperationException)
+        {
+            _catalogue = [];
+            _catalogueError = ex.Message;
         }
         finally
         {

@@ -9,6 +9,7 @@
 @using DotNetCloud.UI.Shared.Components.Dialogs
 @using DotNetCloud.UI.Shared.Services
 @inject ICalendarApiClient ApiClient
+@inject DotNetCloud.Core.Services.IUserSettingsService UserSettingsService
 @inject IOrganizationDirectory OrgDirectory
 @inject IUserDirectory UserDirectory
 @inject ITeamDirectory TeamDirectory
@@ -79,7 +80,7 @@
             {
                 <button class="calendar-item @(_selectedCalendar?.Id == calendar.Id ? "selected" : "")"
                         title="@calendar.Name" @onclick="() => SelectCalendarAsync(calendar.Id)">
-                    <span class="calendar-dot" style="background:@(calendar.Color ?? "#3b82f6")"></span>
+                    <span class="calendar-dot" style="background:@NormalizeColor(calendar.Color)"></span>
                     @if (!_sidebarCollapsed)
                     {
                         <span>@calendar.Name</span>
@@ -87,6 +88,27 @@
                 </button>
             }
         </div>
+
+        @if (!_sidebarCollapsed)
+        {
+            <div class="calendar-holiday-section">
+                <div class="calendar-list-heading">Holidays</div>
+                <div class="calendar-holiday-list">
+                    <label class="calendar-holiday-toggle" title="Show US federal holidays">
+                        <input type="checkbox" @bind="_showUsFederalHolidays"
+                               @bind:after="OnHolidaySettingsChangedAsync" />
+                        <span class="calendar-dot" style="background:@UsHolidayCatalog.FederalHolidayColor"></span>
+                        <span>US Federal Holidays</span>
+                    </label>
+                    <label class="calendar-holiday-toggle" title="Show US national observances">
+                        <input type="checkbox" @bind="_showUsNationalObservances"
+                               @bind:after="OnHolidaySettingsChangedAsync" />
+                        <span class="calendar-dot" style="background:@UsHolidayCatalog.NationalObservanceColor"></span>
+                        <span>National Observances</span>
+                    </label>
+                </div>
+            </div>
+        }
 
         @if (!_sidebarCollapsed && _calendars.Count == 0 && _selectedOrgId.HasValue)
         {
@@ -190,7 +212,7 @@
                         @foreach (var evt in visibleEvents)
                         {
                             <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                 style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                 style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                  @onclick="() => BeginEditEvent(evt)" title="@evt.Title">
                                 @if (!evt.IsAllDay)
                                 {
@@ -231,7 +253,7 @@
                                 @foreach (var evt in dayEvents)
                                 {
                                     <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                         style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                         style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                          @onclick="() => BeginEditEvent(evt)">
                                         @if (!evt.IsAllDay)
                                         {
@@ -260,7 +282,7 @@
                             @foreach (var evt in hourEvents)
                             {
                                 <div class="calendar-day-event @(evt.IsAllDay ? "all-day" : "")"
-                                     style="background:@(GetEventColor(evt))" @onclick:stopPropagation
+                                     style="--event-color: @(GetEventColor(evt))" @onclick:stopPropagation
                                      @onclick="() => BeginEditEvent(evt)">
                                     <span class="calendar-event-title">@evt.Title</span>
                                     @if (!evt.IsAllDay)
@@ -505,8 +527,8 @@
                                                 <div class="contact-search-box">
                                                     <input class="form-control" placeholder="Search contacts..."
                                                            value="@(_contactSearchActiveIndex == index ? _contactSearchQuery : string.Empty)"
-                                                           @oninput="(ChangeEventArgs e) => { _contactSearchQuery = e.Value?.ToString() ?? string.Empty; _ = SearchContactsAsync(_contactSearchQuery, index); }"
-                                                           @onfocus="() => _contactSearchActiveIndex = index" style="max-width:200px;" />
+                                                           @oninput="e => OnContactSearchInputAsync(e, index)"
+                                                           @onfocus="() => OnContactSearchFocus(index)" style="max-width:200px;" />
                                                     @if (_contactSearchVisible && _contactSearchActiveIndex == index &&
                                         _contactSearchResults.Count > 0)
                                                     {
@@ -615,8 +637,8 @@
                             {
                                 @foreach (var evt in _dayModalEvents.OrderBy(e => e.IsAllDay ? 0 : 1).ThenBy(e => e.StartUtc))
                                 {
-                                    <div class="calendar-day-detail-event" style="border-left-color: @(GetEventColor(evt))"
-                                         @onclick="() => { CloseDayModal(); BeginEditEvent(evt); }">
+                                    <div class="calendar-day-detail-event" style="--event-color: @(GetEventColor(evt))"
+                                         @onclick="() => DayDetailEventClicked(evt)">
                                         <div class="calendar-day-detail-time">
                                             @if (evt.IsAllDay)
                                             {

@@ -292,6 +292,20 @@ The `DocumentEditor.razor` component:
 4. Shows co-editing indicators (who is currently editing)
 5. For end-to-end encrypted files, displays a "download to edit locally" fallback
 
+### Plain-text editor fallback (when Collabora is not installed)
+
+A built-in, text-only editor (`DotNetCloud.UI.Shared/Components/Editors/TextEditor` + the Files UI
+`TextFileEditor` modal, and the Android `TextEditorPage`) covers text files without Collabora:
+
+- `.txt` files open in the text editor by default — even when Collabora is installed.
+- `.md` files open in the markdown editor (`MarkdownEditor`), not the text editor.
+- Other writable **text** files (json, csv, source code…) offer the editor: context-menu Edit or the
+  preview's Edit button on the web, an action sheet on Android. Binary files are never offered to the
+  text editor — decoding them as text and saving would corrupt them.
+- Size limits: files above **2 MB** are not opened; the inline save endpoint accepts up to **10 MB**.
+- The editor uses JetBrains Mono (bundled) — a monospaced font whose zero is dotted, so `0` and `O`
+  are always distinguishable — plus line numbers, undo/redo, find, indent/outdent and word wrap.
+
 ---
 
 ## Health Check

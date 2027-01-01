@@ -58,6 +58,23 @@
         </section>
 
         <section class="settings-section">
+            <h2>Demo accounts</h2>
+            <div class="form-group">
+                <label for="demo-max-active-accounts">Maximum active demo accounts</label>
+                <input id="demo-max-active-accounts" type="number" min="1" max="10000" class="input input-sm"
+                       @bind="_demoMaxActiveAccountsInput" @bind:event="oninput" style="width: 120px;" />
+                <span class="hint">
+                    Maximum number of enabled, unexpired demo accounts allowed at the same time.
+                    Once every slot is taken, new demo sign-ups are politely turned away until an
+                    existing demo account expires (5 days after creation). Range 1–10000; default 50.
+                    Changes apply immediately — no server restart needed.
+                </span>
+            </div>
+            <button class="btn btn-primary btn-sm" @onclick="SaveDemoMaxActiveAccountsAsync"
+                    disabled="@_actionInProgress">Save</button>
+        </section>
+
+        <section class="settings-section">
             <h2>Module store</h2>
             <div class="form-group">
                 <label for="store-index-url">Store index URL</label>

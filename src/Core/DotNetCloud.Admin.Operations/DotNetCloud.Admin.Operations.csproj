@@ -10,16 +10,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="../DotNetCloud.Core/DotNetCloud.Core.csproj" />
-    <ProjectReference Include="../DotNetCloud.Core.Data/DotNetCloud.Core.Data.csproj" />
+    <ProjectReference Include="..\DotNetCloud.Core\DotNetCloud.Core.csproj" />
+    <ProjectReference Include="..\DotNetCloud.Core.Data\DotNetCloud.Core.Data.csproj" />
+    <ProjectReference Include="..\DotNetCloud.Core.Packaging\DotNetCloud.Core.Packaging.csproj" />
   </ItemGroup>
 
 </Project>

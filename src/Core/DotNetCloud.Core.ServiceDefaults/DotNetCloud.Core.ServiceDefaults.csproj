@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="DotNetCloud.Core.Tests" />
+    <InternalsVisibleTo Include="DotNetCloud.Core.Server.Tests" />
   </ItemGroup>
 
   <ItemGroup>

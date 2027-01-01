@@ -27,8 +27,14 @@ builder.Services.AddSingleton<IContentExtractor, OdfContentExtractor>();
 builder.Services.AddSingleton<IContentExtractor, XlsContentExtractor>();
 
 // gRPC
+// Extract requests carry the whole file content as one protobuf message, so the framework default
+// of 4 MB rejects any file above ~4 MB.
 builder.Services.AddGrpc(options =>
-    options.Interceptors.Add<DotNetCloud.Core.Grpc.ModulePeerAuthenticationInterceptor>());
+{
+    options.MaxReceiveMessageSize = GrpcMessageLimits.MaxMessageSize;
+    options.MaxSendMessageSize = GrpcMessageLimits.MaxMessageSize;
+    options.Interceptors.Add<DotNetCloud.Core.Grpc.ModulePeerAuthenticationInterceptor>();
+});
 
 // Health checks
 builder.Services.AddHealthChecks()

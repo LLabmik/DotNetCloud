@@ -84,6 +84,29 @@ The header of a conversation shows how much of the model's context window is in 
 - **Compact now** summarises older turns immediately. It is disabled while a compaction is already
   queued or running, or when there is not enough history yet.
 
+### Reading Your Files
+
+The assistant can search and read your own files and files shared with you when you ask it to. It only
+reads plain-text files, returns bounded excerpts, and wraps file content as untrusted data.
+
+The first time it needs your files it asks you to approve the **files:read** permission. Approve the
+prompt to continue; without it the assistant can still chat normally but cannot open your files.
+
+### Admin Mode (Administrators Only)
+
+If you have the **Administrator** role and your administrator has granted the assistant the
+`IAdminOperations` capability, the conversation header shows an **Admin mode** button. Switching it
+on lets the assistant read the allowlisted DotNetCloud administration information (installed
+modules, module details/verification, recent server logs, version and service status) and propose
+module lifecycle actions (start, stop, restart, rollback).
+
+- Restarting or stopping a module is **never automatic**: the chat shows a **Confirm** / **Decline**
+  prompt for the exact operation, and nothing runs until you press **Confirm**. Declining changes
+  nothing, and a prompt expires after 15 minutes.
+- At most 3 administration operations are processed per message.
+- Switch **Admin mode** off to return to normal chat mode with your file tools.
+- Normal users never see the button or any administration tool.
+
 ### Model Loading
 
 If the AI model isn't already loaded in memory (e.g., first request after a server restart), you'll see:

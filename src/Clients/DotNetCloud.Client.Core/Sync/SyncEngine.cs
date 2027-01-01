@@ -6,8 +6,11 @@ using DotNetCloud.Client.Core.Platform;
 using DotNetCloud.Client.Core.SelectiveSync;
 using DotNetCloud.Client.Core.SyncIgnore;
 using DotNetCloud.Client.Core.Transfer;
+using DotNetCloud.Client.Core.VirtualFiles;
 using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.Versioning;
 
 namespace DotNetCloud.Client.Core.Sync;
@@ -71,6 +74,14 @@ public sealed class SyncEngine : ISyncEngine
     private HashSet<string> _scopedFolderExcludedPaths = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+    /// <summary>
+    /// Node ids of the excluded scoped subtrees and everything inside them. The change feed is
+    /// account-wide, so changes for these nodes still arrive; without this set they cannot be
+    /// resolved to a path (the subtree is pruned from this context's tree) and the old fallback
+    /// put the file at the sync root.
+    /// </summary>
+    private readonly HashSet<Guid> _scopedFolderExcludedNodeIds = [];
+
     private SyncState _state = SyncState.Idle;
     private string? _lastError;
     private bool _paused;
@@ -87,6 +98,12 @@ public sealed class SyncEngine : ISyncEngine
     /// Exposed as internal for test overrides.
     /// </summary>
     internal TimeSpan FswDebounceDelay { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Whether the engine's own lifetime token has been cancelled (see <see cref="StartAsync"/>).
+    /// Exposed as internal for tests.
+    /// </summary>
+    internal bool IsLifetimeTokenCancelled => _cts?.IsCancellationRequested == true;
 
     /// <summary>
     /// Delay for the file-stability check before uploading. If a file's size changes
@@ -109,6 +126,13 @@ public sealed class SyncEngine : ISyncEngine
     /// placeholders instead of being downloaded. Defaults to <see langword="false"/>.
     /// </summary>
     public bool VirtualFileMode { get; set; }
+
+    /// <summary>
+    /// Platform VFS provider used to materialise placeholders for remote files discovered while
+    /// the engine is running (files-on-demand mode). Set by the context manager once the provider
+    /// is initialised; <see langword="null"/> in physical mode.
+    /// </summary>
+    public IVirtualFileProvider? VirtualFileProvider { get; set; }
 
     /// <inheritdoc/>
     public event EventHandler<SyncStatusChangedEventArgs>? StatusChanged;
@@ -166,7 +190,15 @@ public sealed class SyncEngine : ISyncEngine
     {
         _activeContext = context;
         _serverFolderId = context.ServerFolderId;
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        // The engine's lifetime token is deliberately NOT linked to the caller's token: callers
+        // pass start-up-scoped tokens (the tray's add-account flow cancels its token after 30 s),
+        // and linking them cancelled the engine moments after it started — the SSE listener, the
+        // periodic scan and every later sync pass ended silently (a cancelled WaitAsync(0, token)
+        // inside SyncAsync looks exactly like "already syncing"). Tearing the engine down is
+        // StopAsync's (and DisposeAsync's) job; the caller's token still cancels the start-up
+        // work below.
+        _cts = new CancellationTokenSource();
 
         await _stateDb.InitializeAsync(context.StateDatabasePath, cancellationToken);
 
@@ -246,7 +278,9 @@ public sealed class SyncEngine : ISyncEngine
         // Must run AFTER RefreshAccessTokenAsync so the API client has a valid Bearer token.
         await RecoverCursorFromServerAsync(context, cancellationToken);
 
-        _periodicScanTask = RunPeriodicScanAsync(context, _cts.Token);
+        // Start on the thread pool so its continuations never marshal to the caller's
+        // SynchronizationContext (see SyncStreamListener.Start — StopAsync would deadlock).
+        _periodicScanTask = Task.Run(() => RunPeriodicScanAsync(context, _cts.Token));
 
         // Start SSE listener if available — enables push-based sync
         if (_streamListener is not null)
@@ -336,17 +370,22 @@ public sealed class SyncEngine : ISyncEngine
                 ReportPhaseProgress(context, "Scanning local changes…", 0, 0);
 
             var localFilesQueued = 0;
-            if (VirtualFileMode)
+            if (VirtualFileMode && VirtualFileProvider?.SupportsLocalChangeScan != true)
             {
-                // The virtual filesystem's write/create/unlink handlers queue uploads and deletes
-                // directly. Scanning the mount would read placeholder metadata (size 0, synthetic
-                // mtime) and mistake every cloud-only file for an empty local edit.
+                // FUSE: the kernel write/create/unlink handlers queue uploads and deletes directly.
+                // Scanning the mount would read placeholder metadata (size 0, synthetic mtime) and
+                // mistake every cloud-only file for an empty local edit.
                 _logger.LogDebug(
                     "FilesOnDemand: skipping local change scan for context {ContextId}; changes arrive via the virtual filesystem.",
                     context.Id);
             }
             else
             {
+                // Includes the Windows Cloud Filter provider: its placeholders carry synthetic
+                // size/mtime, but the platform exposes the in-sync state (IVirtualFileProvider
+                // .IsPlaceholderInSync) for the scan to skip untouched placeholders. The scan is
+                // the only way to notice brand-new local files — Cloud Filter has no
+                // "file created" callback.
                 localFilesQueued = await ScanLocalDirectoryAsync(context, serverTree, cancellationToken);
             }
 
@@ -439,7 +478,10 @@ public sealed class SyncEngine : ISyncEngine
             else
             {
                 _logger.LogError(ex, "Sync error for context {ContextId}.", context.Id);
-                _lastError = ex.Message;
+                // Include the inner-exception chain: EF Core reports every failed SaveChanges as
+                // the generic "An error occurred while saving the entity changes..." wrapper,
+                // which hides the real cause (UNIQUE constraint, database is locked, disk I/O).
+                _lastError = SyncExceptionFormatter.DescribeSyncFailure(ex, context.StateDatabasePath);
                 SetState(SyncState.Error, context);
             }
         }
@@ -672,6 +714,14 @@ public sealed class SyncEngine : ISyncEngine
             if (!_selectiveSync.IsIncluded(context.Id, relativePath))
                 continue;
 
+            // Files On Demand (Windows Cloud Filter): a placeholder the platform still reports as
+            // in sync has not been modified locally. Its size/mtime are synthetic and hashing it
+            // would hydrate a cloud-only file, so it is never a local edit. A placeholder that
+            // lost the in-sync state (user wrote to it) or a plain file that replaced one falls
+            // through to the normal comparison.
+            if (VirtualFileMode && VirtualFileProvider?.IsPlaceholderInSync(localPath) == true)
+                continue;
+
             // Skip if an upload is already queued for this path, UNLESS the file
             // has no tracking record (e.g. remote-deleted-and-re-queued files whose
             // record was removed but upload failed). In that case, treat as new file.
@@ -693,6 +743,29 @@ public sealed class SyncEngine : ISyncEngine
 
             if (trackedByPath.TryGetValue(localPath, out var record))
             {
+                // A CloudOnly record is leftover virtual-mode metadata (placeholder) — never a
+                // user edit. In physical mode drop the placeholder locally and remove the record
+                // so the file is re-downloaded; never upload placeholder bytes over the server copy.
+                if (!VirtualFileMode && record.HydrationState == HydrationState.CloudOnly)
+                {
+                    try
+                    {
+                        File.Delete(localPath);
+                        pendingRemoves.Add(localPath);
+                        _logger.LogInformation(
+                            "Removed leftover cloud-only placeholder and tracking record (physical mode): {RelPath}",
+                            relativePath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _logger.LogWarning(ex,
+                            "Could not delete leftover cloud-only placeholder {Path}; leaving its record in place.",
+                            localPath);
+                    }
+
+                    continue;
+                }
+
                 // Known file — only re-queue if modified since last sync.
                 if (!IsLocallyModified(record, localPath))
                 {
@@ -984,6 +1057,32 @@ public sealed class SyncEngine : ISyncEngine
         var serverFoldersByRelPath = new Dictionary<string, SyncTreeNodeResponse>(StringComparer.OrdinalIgnoreCase);
         BuildServerFolderMap(serverTree, "", serverFoldersByRelPath, isRoot: true);
 
+        // Paths with a queued download. Their missing local copy is coming back from the server,
+        // not deleted by the user. This is what makes the first physical pass after switching
+        // from Files On Demand safe: the virtual records (hydrated placeholders, folders created
+        // in the mount) are not on disk yet, and treating them as deletions wiped server folders.
+        var pendingDownloadPaths = (await _stateDb.GetPendingOperationsAsync(context.StateDatabasePath, cancellationToken))
+            .OfType<PendingDownload>()
+            .Select(d => d.LocalPath.TrimEnd('/', '\\'))
+            .ToList();
+        var pendingDownloadComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        bool IsPendingDownload(string path)
+        {
+            var normalized = path.TrimEnd('/', '\\');
+            foreach (var pendingPath in pendingDownloadPaths)
+            {
+                if (string.Equals(normalized, pendingPath, pendingDownloadComparison)
+                    || normalized.StartsWith(pendingPath + Path.DirectorySeparatorChar, pendingDownloadComparison)
+                    || pendingPath.StartsWith(normalized + Path.DirectorySeparatorChar, pendingDownloadComparison))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // Phase 1: Collect all missing tracked files.
         var missingFiles = new List<LocalFileRecord>();
 
@@ -999,9 +1098,18 @@ public sealed class SyncEngine : ISyncEngine
 
             if (record.NodeId == Guid.Empty)
                 continue;
-            if (File.Exists(record.LocalPath))
+            // Folder records (SyncStateTag "Directory") never satisfy File.Exists, so a folder
+            // that is still on disk used to be reported as a local deletion and deleted on the
+            // server. Directories count as present.
+            if (File.Exists(record.LocalPath) || Directory.Exists(record.LocalPath))
                 continue;
             if (queuedDeleteNodeIds.Contains(record.NodeId))
+                continue;
+
+            // A queued download means the server still has this content and it is on its way
+            // back — never a local deletion (covers the first pass after a Files On Demand →
+            // Download All switch, where virtual records have no file on disk yet).
+            if (IsPendingDownload(record.LocalPath))
                 continue;
 
             var relPath = Path.GetRelativePath(context.LocalFolderPath, record.LocalPath);
@@ -1030,6 +1138,11 @@ public sealed class SyncEngine : ISyncEngine
                 excludedRecords.Add(record);
                 continue;
             }
+
+            // A CloudOnly record is leftover metadata from virtual mode — its missing local
+            // file is never a user deletion in physical mode and must not be propagated.
+            if (!VirtualFileMode && record.HydrationState == HydrationState.CloudOnly)
+                continue;
 
             missingFiles.Add(record);
         }
@@ -1292,6 +1405,14 @@ public sealed class SyncEngine : ISyncEngine
         // Apply folder size-limit exclusions (skips over-limit folders; prompts for undecided ones).
         ApplySizeLimitExclusions(context, tree);
 
+        // Nodes with a pending local upload (an edit or a rename through the virtual filesystem).
+        // Their server-side change entries still carry the pre-rename name/path.
+        var pendingUploadNodeIds = (await _stateDb.GetPendingOperationsAsync(context.StateDatabasePath, cancellationToken))
+            .OfType<PendingUpload>()
+            .Where(u => u.NodeId.HasValue && u.NodeId.Value != Guid.Empty)
+            .Select(u => u.NodeId!.Value)
+            .ToHashSet();
+
         // Paginated cursor loop — keeps fetching until HasMore == false
         var hasMore = true;
         while (hasMore)
@@ -1316,7 +1437,24 @@ public sealed class SyncEngine : ISyncEngine
                         continue;
                     }
 
+                    // The state-DB-backed view (FUSE) shows a folder from its record, not from a
+                    // physical directory — EnsureVirtualFolderRecordsAsync creates the record.
+                    // Calling Directory.CreateDirectory here would re-enter the FUSE MkDir
+                    // handler and queue a duplicate folder upload for a folder the server
+                    // already has.
+                    if (VirtualFileMode && VirtualFileProvider?.ViewIsStateDbBacked == true)
+                        continue;
+
                     var dirPath = Path.Combine(context.LocalFolderPath, relPath);
+
+                    // A renamed/moved folder's change entry carries the new name while the local
+                    // copy still has the old name. Creating the destination directory here would
+                    // make the rename below fail ("directory already exists") on Windows, leaving
+                    // an empty folder at the new name and the original folder unrenamed.
+                    // Let TryHandleRemoteRenameAsync move the existing directory instead.
+                    if (await IsPendingLocalRenameAsync(context, change.NodeId, dirPath, cancellationToken))
+                        continue;
+
                     try
                     {
                         Directory.CreateDirectory(dirPath);
@@ -1337,16 +1475,61 @@ public sealed class SyncEngine : ISyncEngine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                // The change feed is account-wide: a change inside a subtree owned by a sibling
+                // scoped context cannot be resolved against this context's (pruned) tree. It used
+                // to fall back to the sync-root path, putting the file in the wrong place.
+                if (_scopedFolderExcludedNodeIds.Contains(change.NodeId)
+                    || (change.ParentId.HasValue && _scopedFolderExcludedNodeIds.Contains(change.ParentId.Value)))
+                {
+                    continue;
+                }
+
                 string localPath;
                 try
                 {
-                    localPath = await ResolveLocalPathAsync(
-                        context,
-                        change.NodeId,
-                        change.ParentId,
-                        change.Name,
-                        pathMap,
-                        cancellationToken);
+                    if (change.IsDeleted)
+                    {
+                        // A deleted node is absent from the server tree, so its path cannot be
+                        // built from pathMap. Resolve it from the tracked record, or — for a
+                        // folder delete whose children are tracked but which has no record of its
+                        // own — from its parent's path. The name-only fallback (sync root + name)
+                        // is deliberately not used here: it can point at a *different*,
+                        // still-existing node that reused the name (e.g. a folder deleted and
+                        // re-created on the server), and deleting that subtree would wipe live
+                        // records. A deletion with neither a record nor a resolvable parent is a
+                        // stale change-feed entry with nothing tracked locally.
+                        var trackedRecord = await _stateDb.GetFileRecordByNodeIdAsync(
+                            context.StateDatabasePath, change.NodeId, cancellationToken);
+                        if (trackedRecord is not null)
+                        {
+                            localPath = ValidatePathWithinSyncRoot(
+                                context.LocalFolderPath, trackedRecord.LocalPath);
+                        }
+                        else if (change.ParentId.HasValue
+                                 && pathMap.TryGetValue(change.ParentId.Value, out var deletedParentRel))
+                        {
+                            localPath = ValidatePathWithinSyncRoot(
+                                context.LocalFolderPath,
+                                Path.Combine(context.LocalFolderPath, deletedParentRel, change.Name));
+                        }
+                        else
+                        {
+                            _logger.LogDebug(
+                                "Skipping deletion of untracked node {NodeId} ('{Name}'): no local record and its parent is not in the server tree.",
+                                change.NodeId, change.Name);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        localPath = await ResolveLocalPathAsync(
+                            context,
+                            change.NodeId,
+                            change.ParentId,
+                            change.Name,
+                            pathMap,
+                            cancellationToken);
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -1378,6 +1561,18 @@ public sealed class SyncEngine : ISyncEngine
                 {
                     _logger.LogDebug("Skipping ignored remote change {RelPath} for context {ContextId}.",
                         relativePathForIgnore, context.Id);
+                    continue;
+                }
+
+                // A pending local upload for this node means a local edit or rename is waiting
+                // to be pushed in this pass. The server change still carries the old name/path —
+                // applying it here (as a remote rename) would undo the local rename before it
+                // is uploaded.
+                if (!change.IsDeleted && change.NodeId != Guid.Empty && pendingUploadNodeIds.Contains(change.NodeId))
+                {
+                    _logger.LogDebug(
+                        "Skipping remote change for {NodeId} ('{Name}'): a local upload for this node is pending.",
+                        change.NodeId, change.Name);
                     continue;
                 }
 
@@ -1435,7 +1630,11 @@ public sealed class SyncEngine : ISyncEngine
 
                     // The change feed will not replay this entry. Queue the download so the next
                     // pass retries it instead of the local copy silently keeping the old bytes.
-                    if (!change.IsDeleted && IsFileNodeType(change.NodeType))
+                    // Files-on-demand must not do this: the path lives inside the mount, so the
+                    // download would be written through the provider's own create/rename handlers
+                    // (EIO + a bogus upload of a .dnctmp file). The reconciliation pass at the end
+                    // of this sync pass re-creates the placeholder from the server tree instead.
+                    if (!VirtualFileMode && !change.IsDeleted && IsFileNodeType(change.NodeType))
                     {
                         try
                         {
@@ -1573,8 +1772,18 @@ public sealed class SyncEngine : ISyncEngine
         var serverFiles = new Dictionary<string, SyncTreeNodeResponse>(StringComparer.OrdinalIgnoreCase);
         BuildServerFileMap(tree, "", serverFiles, isRoot: true);
 
+        // All tracked records: used to create missing physical folders and for reverse
+        // reconciliation below.
+        var allRecords = await _stateDb.GetAllFileRecordsAsync(context.StateDatabasePath, cancellationToken);
+
         if (VirtualFileMode)
+        {
             await EnsureVirtualFolderRecordsAsync(context, tree, cancellationToken);
+        }
+        else
+        {
+            await EnsurePhysicalServerFolders(context, tree, allRecords, cancellationToken);
+        }
 
         // Build a set of all server node IDs (files + folders) for reverse-reconciliation.
         var serverNodeIds = new HashSet<Guid>();
@@ -1582,6 +1791,14 @@ public sealed class SyncEngine : ISyncEngine
 
         // Load pending delete node IDs so we don't re-download files the user just deleted locally.
         var pendingDeleteNodeIds = await _stateDb.GetPendingDeleteNodeIdsAsync(context.StateDatabasePath, cancellationToken);
+
+        // Nodes with a pending local upload (local edit or rename). Looking them up by their old
+        // server path would rename the local record back before the upload has run.
+        var pendingUploadNodeIds = (await _stateDb.GetPendingOperationsAsync(context.StateDatabasePath, cancellationToken))
+            .OfType<PendingUpload>()
+            .Where(u => u.NodeId.HasValue && u.NodeId.Value != Guid.Empty)
+            .Select(u => u.NodeId!.Value)
+            .ToHashSet();
 
         var reconciled = 0;
         foreach (var (relativePath, serverNode) in serverFiles)
@@ -1615,6 +1832,15 @@ public sealed class SyncEngine : ISyncEngine
 
             if (VirtualFileMode)
             {
+                // A pending local delete or upload is already being pushed in this pass — do not
+                // recreate the placeholder, or reset the record's path back to the server's
+                // (pre-rename) path.
+                if (pendingDeleteNodeIds.Contains(serverNode.NodeId)
+                    || pendingUploadNodeIds.Contains(serverNode.NodeId))
+                {
+                    continue;
+                }
+
                 if (await UpsertVirtualPlaceholderAsync(context, localPath, relativePath, serverNode, cancellationToken))
                     reconciled++;
                 continue;
@@ -1640,11 +1866,17 @@ public sealed class SyncEngine : ISyncEngine
                 if (File.Exists(existingRecord.LocalPath))
                     continue;
 
-                _logger.LogDebug(
-                    "Tracked file missing locally (likely user-deleted), skipping re-download: NodeId={NodeId}, Path={Path}.",
-                    serverNode.NodeId,
-                    existingRecord.LocalPath);
-                continue;
+                if (existingRecord.HydrationState != HydrationState.CloudOnly)
+                {
+                    _logger.LogDebug(
+                        "Tracked file missing locally (likely user-deleted), skipping re-download: NodeId={NodeId}, Path={Path}.",
+                        serverNode.NodeId,
+                        existingRecord.LocalPath);
+                    continue;
+                }
+
+                // CloudOnly records are leftover virtual-mode metadata — the file was never
+                // physically present, so fall through to the normal download path.
             }
 
             // Avoid immediate requeue churn for files that recently failed with terminal not-found.
@@ -1681,7 +1913,6 @@ public sealed class SyncEngine : ISyncEngine
         // Walk all tracked records and find ones whose NodeId is no longer in the server tree.
         // These represent files/folders deleted on the server after the cursor advanced past
         // the deletion event (e.g. long offline period, state.db kept but cursor stale).
-        var allRecords = await _stateDb.GetAllFileRecordsAsync(context.StateDatabasePath, cancellationToken);
         var remoteDeleteCount = 0;
 
         // A tree with no nodes at all, while records are still tracked, is a failed or partial
@@ -1735,11 +1966,55 @@ public sealed class SyncEngine : ISyncEngine
                 continue;
             }
 
+            // The change feed can deliver a brand-new file before the tree snapshot used for this
+            // pass includes it. Ask the server directly before acting on the missing NodeId: a node
+            // that still resolves is only absent from a stale snapshot — deleting the local file
+            // here would propagate that deletion back to the server.
+            try
+            {
+                var liveNode = await _api.GetNodeAsync(record.NodeId, cancellationToken);
+                if (liveNode is not null)
+                {
+                    _logger.LogDebug(
+                        "Node {NodeId} ({Path}) is missing from the tree snapshot but still exists on the server; keeping the local file.",
+                        record.NodeId, record.LocalPath);
+                    continue;
+                }
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                // Confirmed deleted on the server — fall through to the local reconciliation.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A failed probe must never authorise a delete.
+                _logger.LogDebug(ex, "Could not confirm remote deletion of {NodeId}; keeping the local file.", record.NodeId);
+                continue;
+            }
+
+            // The state-DB-backed view (FUSE) synthesises the entry from its record — there is no
+            // local content behind it. The mtime/hash comparison below would read through the
+            // mount (hydrating a node the server already deleted) and then mistake the failed
+            // read for a local modification. Dropping the record removes the entry, and nothing
+            // is re-uploaded.
+            if (VirtualFileMode && VirtualFileProvider?.ViewIsStateDbBacked == true)
+            {
+                await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, record.LocalPath, cancellationToken);
+                _logger.LogDebug(
+                    "Removed record for remotely-deleted node {NodeId} ({Path}) from the virtual view.",
+                    record.NodeId, record.LocalPath);
+                remoteDeleteCount++;
+                continue;
+            }
+
             // File exists locally but is gone from server.
             // IsLocallyModified uses mtime which can give false positives (e.g., backup tools,
             // file managers touching mtime). Use content hash comparison for definitive check.
+            // A cloud-only placeholder is metadata only: reading it to hash would hydrate it
+            // (and the server copy is already gone) — treat it as unmodified and delete it.
+            var isCloudOnlyPlaceholder = VirtualFileMode && record.HydrationState == HydrationState.CloudOnly;
             var isContentModified = false;
-            if (IsLocallyModified(record, record.LocalPath) && !string.IsNullOrEmpty(record.ContentHash))
+            if (!isCloudOnlyPlaceholder && IsLocallyModified(record, record.LocalPath) && !string.IsNullOrEmpty(record.ContentHash))
             {
                 try
                 {
@@ -1884,6 +2159,107 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
+    /// <summary>
+    /// Creates the local directory for every synced folder in the server tree (physical mode).
+    /// Folder creations only reach the client through the change feed, and the feed is replayed
+    /// from whatever cursor the client has — after a cursor reset the server-side device cursor
+    /// recovery jumps straight to "now", so folders (especially empty ones) would never appear
+    /// locally. The tree is the complete source of the folder structure, so the reconciliation
+    /// pass materialises it.
+    /// </summary>
+    private async Task EnsurePhysicalServerFolders(
+        SyncContext context,
+        SyncTreeNodeResponse tree,
+        IReadOnlyList<LocalFileRecord> allRecords,
+        CancellationToken cancellationToken)
+    {
+        var folders = new List<(string RelativePath, SyncTreeNodeResponse Node)>();
+        CollectFolderNodes(tree, "", folders, isRoot: true);
+        if (folders.Count == 0)
+            return;
+
+        // Folders that hold (or are) a record that was physically materialised — anything but a
+        // cloud-only placeholder. If such a folder is missing on disk now, the user deleted it
+        // locally; leave it to the scan so the deletion propagates as a folder-level
+        // PendingDelete instead of re-creating it from the tree.
+        var foldersWithPhysicalContent = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var record in allRecords)
+        {
+            if (record.HydrationState == HydrationState.CloudOnly)
+                continue;
+
+            // Start at the record path itself: a directory record names its folder directly, and a
+            // file record's path is harmless here (it never equals a folder path).
+            for (var dir = record.LocalPath;
+                 !string.IsNullOrEmpty(dir) && IsPathWithinSyncRoot(context.LocalFolderPath, dir);
+                 dir = Path.GetDirectoryName(dir))
+            {
+                if (!foldersWithPhysicalContent.Add(dir))
+                    break; // this path and its ancestors were added by an earlier record
+            }
+        }
+
+        foreach (var (relativePath, node) in folders)
+        {
+            if (!_selectiveSync.IsIncluded(context.Id, relativePath)
+                || IsUnderExcludedScopedFolder(relativePath)
+                || IsUnderSizeLimitExclusion(relativePath)
+                || _syncIgnore.IsIgnored(relativePath))
+            {
+                continue;
+            }
+
+            string localPath;
+            try
+            {
+                localPath = ValidatePathWithinSyncRoot(
+                    context.LocalFolderPath, Path.Combine(context.LocalFolderPath, relativePath));
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning(ex,
+                    "Skipping server folder '{RelativePath}' because its name resolves outside the sync root.",
+                    relativePath);
+                continue;
+            }
+
+            if (Directory.Exists(localPath) || foldersWithPhysicalContent.Contains(localPath))
+                continue;
+
+            try
+            {
+                Directory.CreateDirectory(localPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A folder name this OS cannot represent must not abort the sync pass.
+                _logger.LogWarning(ex,
+                    "Could not create local folder {Path} for server folder '{RelativePath}'.",
+                    localPath, relativePath);
+                continue;
+            }
+
+            _logger.LogDebug("Ensured server folder {Path}.", localPath);
+
+            // Record the folder as physically present: a later deletion of this (possibly empty)
+            // folder must propagate as a folder-level PendingDelete — without the record the next
+            // pass would see only a cloud-only placeholder and create the directory again.
+            if (node.NodeId != Guid.Empty)
+            {
+                await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+                {
+                    LocalPath = localPath,
+                    NodeId = node.NodeId,
+                    SyncStateTag = "Directory",
+                    HydrationState = HydrationState.Hydrated,
+                    LastSyncedAt = DateTime.UtcNow,
+                    LocalModifiedAt = DateTime.UtcNow,
+                }, cancellationToken);
+            }
+        }
+    }
+
     private static void CollectFolderNodes(
         SyncTreeNodeResponse node,
         string parentPath,
@@ -1931,6 +2307,20 @@ public sealed class SyncEngine : ISyncEngine
             if (!metadataChanged)
                 return false;
 
+            if (!string.Equals(existing.LocalPath, localPath, pathComparison))
+            {
+                // Rename the row by NodeId first. UpsertFileRecordAsync looks records up by
+                // LocalPath, so a record whose path was already changed would miss the row and
+                // INSERT a duplicate primary key ("UNIQUE constraint failed: FileRecords.Id").
+                await _stateDb.UpdateFileRecordPathAsync(
+                    context.StateDatabasePath,
+                    existing.NodeId,
+                    localPath,
+                    existing.ContentHash,
+                    existing.LocalModifiedAt,
+                    cancellationToken);
+            }
+
             existing.LocalPath = localPath;
             existing.FileSize = serverNode.Size;
             if (existing.HydrationState == HydrationState.CloudOnly)
@@ -1953,7 +2343,11 @@ public sealed class SyncEngine : ISyncEngine
             SyncStateTag = "Synced",
             HydrationState = HydrationState.CloudOnly,
             LastSyncedAt = DateTime.UtcNow,
-            LocalModifiedAt = DateTime.UtcNow,
+            // The placeholder is created with the server's UpdatedAt as its last-write time, so the
+            // record must carry that same instant. Recording "now" made IsLocallyModified report
+            // every cloud-only placeholder as a local edit whenever the platform could not answer
+            // the in-sync probe.
+            LocalModifiedAt = SyncTime.ToUtc(serverNode.UpdatedAt),
             PosixMode = serverNode.PosixMode,
             LinkTarget = serverNode.LinkTarget,
         }, cancellationToken);
@@ -1966,6 +2360,18 @@ public sealed class SyncEngine : ISyncEngine
 
     private async Task HandleRemoteDeletionAsync(SyncContext context, string localPath, Guid nodeId, CancellationToken cancellationToken)
     {
+        // A deletion is sometimes resolved by name (parent path + name) for a node that was never
+        // tracked locally. If the path is owned by a different node now — the server deleted and
+        // re-created it — acting on this deletion would destroy that node's live content/records.
+        var recordAtPath = await _stateDb.GetFileRecordAsync(context.StateDatabasePath, localPath, cancellationToken);
+        if (recordAtPath is not null && recordAtPath.NodeId != nodeId)
+        {
+            _logger.LogDebug(
+                "Ignoring remote deletion of {NodeId} at {Path}: the path now belongs to node {OtherNodeId}.",
+                nodeId, localPath, recordAtPath.NodeId);
+            return;
+        }
+
         if (File.Exists(localPath))
         {
             var localRecord = await _stateDb.GetFileRecordAsync(context.StateDatabasePath, localPath, cancellationToken);
@@ -1978,12 +2384,22 @@ public sealed class SyncEngine : ISyncEngine
                     "Remote deleted {NodeId} but {Path} is not tracked locally. Keeping the local file.",
                     nodeId, localPath);
             }
-            else if (IsLocallyModified(localRecord, localPath))
+            else if (!(VirtualFileMode && localRecord.HydrationState == HydrationState.CloudOnly)
+                     && IsLocallyModified(localRecord, localPath))
             {
                 // Local file was modified after deletion on server — keep it
                 _logger.LogWarning("Remote deleted {NodeId} but local file was modified. Keeping local.", nodeId);
                 await _stateDb.QueueOperationAsync(context.StateDatabasePath,
                     new PendingUpload { LocalPath = localPath, NodeId = nodeId }, cancellationToken);
+            }
+            else if (VirtualFileMode && VirtualFileProvider?.ViewIsStateDbBacked == true)
+            {
+                // The mount's view is synthesised from the state DB: dropping the record removes
+                // the entry. Deleting the path through the filesystem would re-enter the
+                // provider's own delete handler and queue a server deletion that bounces back
+                // (404) for the node the server already removed.
+                await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, localPath, cancellationToken);
+                _logger.LogDebug("Removed record for remotely deleted file {Path}.", localPath);
             }
             else
             {
@@ -2003,6 +2419,10 @@ public sealed class SyncEngine : ISyncEngine
 
             foreach (var childRecord in childRecords)
             {
+                // A cloud-only placeholder is metadata only — never a local edit.
+                if (VirtualFileMode && childRecord.HydrationState == HydrationState.CloudOnly)
+                    continue;
+
                 if (File.Exists(childRecord.LocalPath) && IsLocallyModified(childRecord, childRecord.LocalPath))
                 {
                     hasLocallyModified = true;
@@ -2064,9 +2484,21 @@ public sealed class SyncEngine : ISyncEngine
                 // No conflicts — delete local directory and clean up all child records.
                 try
                 {
-                    Directory.Delete(localPath, recursive: true);
-                    await _stateDb.RemoveFileRecordsUnderPathAsync(context.StateDatabasePath, localPath, cancellationToken);
-                    _logger.LogDebug("Deleted local directory {Path} (remote deletion).", localPath);
+                    if (VirtualFileMode && VirtualFileProvider?.ViewIsStateDbBacked == true)
+                    {
+                        // State-DB-backed view (FUSE): dropping the records removes the directory
+                        // entry; Directory.Delete would re-enter the provider's delete handler and
+                        // queue server deletions that bounce back (404).
+                        await _stateDb.RemoveFileRecordsUnderPathAsync(context.StateDatabasePath, localPath, cancellationToken);
+                        await _stateDb.RemoveFileRecordAsync(context.StateDatabasePath, localPath, cancellationToken);
+                        _logger.LogDebug("Removed records for remotely deleted directory {Path}.", localPath);
+                    }
+                    else
+                    {
+                        Directory.Delete(localPath, recursive: true);
+                        await _stateDb.RemoveFileRecordsUnderPathAsync(context.StateDatabasePath, localPath, cancellationToken);
+                        _logger.LogDebug("Deleted local directory {Path} (remote deletion).", localPath);
+                    }
                 }
                 catch (IOException ex)
                 {
@@ -2096,8 +2528,55 @@ public sealed class SyncEngine : ISyncEngine
         if (localRecord?.LinkTarget == change.LinkTarget)
             return; // Already up to date
 
+        if (VirtualFileMode)
+        {
+            // Files-on-demand: the mount synthesises the entry (including its link target) from
+            // the state DB, so the link target is just metadata. Queuing a download here would
+            // write into the mount through its own create handler.
+            await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, new LocalFileRecord
+            {
+                LocalPath = localPath,
+                NodeId = change.NodeId,
+                ContentHash = change.ContentHash,
+                FileSize = change.Size,
+                SyncStateTag = "Synced",
+                HydrationState = HydrationState.CloudOnly,
+                LinkTarget = change.LinkTarget,
+                PosixMode = change.PosixMode,
+                LastSyncedAt = DateTime.UtcNow,
+                LocalModifiedAt = SyncTime.ToUtc(change.UpdatedAt),
+            }, cancellationToken);
+            return;
+        }
+
         await _stateDb.QueueOperationAsync(context.StateDatabasePath,
             new PendingDownload { LocalPath = localPath, NodeId = change.NodeId, LinkTarget = change.LinkTarget }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a tracked record for <paramref name="nodeId"/> still
+    /// points at a different existing local directory than <paramref name="targetPath"/> — i.e.
+    /// the server renamed or moved this folder and the local directory is about to be moved by
+    /// <see cref="TryHandleRemoteRenameAsync"/>.
+    /// </summary>
+    private async Task<bool> IsPendingLocalRenameAsync(
+        SyncContext context,
+        Guid nodeId,
+        string targetPath,
+        CancellationToken cancellationToken)
+    {
+        var record = await _stateDb.GetFileRecordByNodeIdAsync(
+            context.StateDatabasePath, nodeId, cancellationToken);
+        if (record is null)
+            return false;
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(record.LocalPath, targetPath, comparison))
+            return false;
+
+        return Directory.Exists(record.LocalPath);
     }
 
     /// <summary>
@@ -2163,15 +2642,36 @@ public sealed class SyncEngine : ISyncEngine
                     comparison))
                 .ToList();
 
-            if (childRecords.Count > 0)
+            foreach (var child in childRecords)
             {
-                foreach (var child in childRecords)
+                if (child.NodeId == Guid.Empty)
+                    continue;
+
+                var newChildPath = Path.Combine(expectedLocalPath,
+                    Path.GetRelativePath(localRecord.LocalPath, child.LocalPath));
+
+                // A stale record can already sit at the target path (for example after an earlier
+                // delete+create cycle). Remove it so the rename cannot collide with the
+                // FileRecords.LocalPath UNIQUE index.
+                var existingAtTarget = await _stateDb.GetFileRecordAsync(
+                    context.StateDatabasePath, newChildPath, cancellationToken);
+                if (existingAtTarget is not null && existingAtTarget.NodeId != child.NodeId)
                 {
-                    child.LocalPath = Path.Combine(expectedLocalPath,
-                        Path.GetRelativePath(localRecord.LocalPath, child.LocalPath));
+                    await _stateDb.RemoveFileRecordAsync(
+                        context.StateDatabasePath, newChildPath, cancellationToken);
                 }
-                await _stateDb.UpsertFileRecordsBatchAsync(
-                    context.StateDatabasePath, childRecords, cancellationToken);
+
+                // Update by NodeId. Passing a record whose LocalPath was already changed to
+                // UpsertFileRecordsBatchAsync would miss the existing row (it looks up by the new
+                // path) and INSERT a second row carrying the original primary key —
+                // "UNIQUE constraint failed: FileRecords.Id".
+                await _stateDb.UpdateFileRecordPathAsync(
+                    context.StateDatabasePath,
+                    child.NodeId,
+                    newChildPath,
+                    child.ContentHash,
+                    child.LocalModifiedAt,
+                    cancellationToken);
             }
         }
         else
@@ -2235,10 +2735,16 @@ public sealed class SyncEngine : ISyncEngine
                 SyncStateTag = "Synced",
                 HydrationState = HydrationState.CloudOnly,
                 LastSyncedAt = DateTime.UtcNow,
-                LocalModifiedAt = DateTime.UtcNow,
+                // Same instant the placeholder is stamped with (see UpsertVirtualPlaceholderAsync).
+                LocalModifiedAt = SyncTime.ToUtc(change.UpdatedAt),
                 PosixMode = change.PosixMode,
                 LinkTarget = change.LinkTarget,
             }, cancellationToken);
+
+            // For a state-DB-backed view (FUSE) the record above *is* the placeholder — asking
+            // the provider to materialise it again is a no-op that only walks a synthetic tree.
+            if (VirtualFileProvider?.ViewIsStateDbBacked != true)
+                await TryCreateVirtualPlaceholderAsync(context, localPath, change, cancellationToken);
             return;
         }
 
@@ -2246,6 +2752,21 @@ public sealed class SyncEngine : ISyncEngine
         var staleHydratedContent = existing.HydrationState == HydrationState.Hydrated
             && !isSelfOriginated
             && !string.Equals(existing.ContentHash, change.ContentHash, StringComparison.OrdinalIgnoreCase);
+
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!string.Equals(existing.LocalPath, localPath, pathComparison))
+        {
+            // Update by NodeId before the metadata upsert — see UpsertVirtualPlaceholderAsync.
+            await _stateDb.UpdateFileRecordPathAsync(
+                context.StateDatabasePath,
+                existing.NodeId,
+                localPath,
+                existing.ContentHash,
+                existing.LocalModifiedAt,
+                cancellationToken);
+        }
 
         existing.LocalPath = localPath;
         existing.FileSize = change.Size;
@@ -2265,6 +2786,71 @@ public sealed class SyncEngine : ISyncEngine
         }
 
         await _stateDb.UpsertFileRecordAsync(context.StateDatabasePath, existing, cancellationToken);
+    }
+
+    /// <summary>
+    /// Materialises a placeholder for a remote file discovered while the engine is running in
+    /// files-on-demand mode. The engine has no direct platform access (the Cloud Filter / FUSE
+    /// provider lives in the context manager), so it asks <see cref="VirtualFileProvider"/> to
+    /// create the placeholder from a synthetic one-node subtree built from the change.
+    /// </summary>
+    private async Task TryCreateVirtualPlaceholderAsync(
+        SyncContext context, string localPath, Api.SyncChangeResponse change, CancellationToken cancellationToken)
+    {
+        var provider = VirtualFileProvider;
+        if (provider is null || change.NodeId == Guid.Empty)
+            return;
+
+        try
+        {
+            var relativePath = Path.GetRelativePath(context.LocalFolderPath, localPath);
+            var segments = relativePath.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+                return;
+
+            var now = DateTime.UtcNow;
+            SyncTreeNodeResponse node = new()
+            {
+                NodeId = change.NodeId,
+                Name = segments[^1],
+                NodeType = "File",
+                ContentHash = change.ContentHash,
+                Size = change.Size,
+                UpdatedAt = change.UpdatedAt == default ? now : change.UpdatedAt,
+            };
+
+            // Wrap the leaf in synthetic folder nodes for each parent segment so the provider
+            // places the placeholder at the right relative location (intermediate folders already
+            // exist on disk — the provider logs ERROR_ALREADY_EXISTS for them and moves on).
+            for (var i = segments.Length - 2; i >= 0; i--)
+            {
+                node = new SyncTreeNodeResponse
+                {
+                    NodeId = Guid.Empty,
+                    Name = segments[i],
+                    NodeType = "Folder",
+                    UpdatedAt = now,
+                    Children = [node],
+                };
+            }
+
+            var root = new SyncTreeNodeResponse
+            {
+                NodeId = Guid.Empty,
+                Name = "/",
+                NodeType = "Folder",
+                UpdatedAt = now,
+                Children = [node],
+            };
+
+            await provider.CreatePlaceholdersAsync(root, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to create placeholder for new remote file {Path}.", localPath);
+        }
     }
 
     private async Task HandleRemoteUpdateAsync(SyncContext context, string localPath, Api.SyncChangeResponse change, CancellationToken cancellationToken)
@@ -2470,7 +3056,9 @@ public sealed class SyncEngine : ISyncEngine
         var completedOperations = 0;
 
         // Build folder relativePath → NodeId map for parent folder resolution during uploads.
-        var folderPathMap = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        // Pending operations run in parallel and learn about folders they create while doing so,
+        // so the map must be thread-safe.
+        var folderPathMap = new ConcurrentDictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
         BuildFolderPathMap(serverTree, "", folderPathMap, isRoot: true);
 
         var parallelOptions = new ParallelOptions
@@ -2627,7 +3215,7 @@ public sealed class SyncEngine : ISyncEngine
             || ex.Message.Contains("Not Found", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task ExecutePendingOperationAsync(SyncContext context, PendingOperationRecord op, Dictionary<string, Guid> folderPathMap, CancellationToken cancellationToken)
+    private async Task ExecutePendingOperationAsync(SyncContext context, PendingOperationRecord op, ConcurrentDictionary<string, Guid> folderPathMap, CancellationToken cancellationToken)
     {
         if (op is PendingUpload upload)
         {
@@ -2647,6 +3235,13 @@ public sealed class SyncEngine : ISyncEngine
                     LastSyncedAt = DateTime.UtcNow,
                     LocalModifiedAt = DateTime.UtcNow,
                 }, cancellationToken);
+
+                // Sibling uploads in this pass (e.g. a file created inside the new folder) resolve
+                // their parent from this map first — without the entry they try to create the
+                // folder again and fail on the server's name conflict.
+                var relativeFolderPath = Path.GetRelativePath(context.LocalFolderPath, upload.LocalPath);
+                folderPathMap[relativeFolderPath] = created.Id;
+
                 _logger.LogInformation(
                     "Created remote folder for {Path} (NodeId={NodeId}).", upload.LocalPath, created.Id);
                 return;
@@ -2723,6 +3318,34 @@ public sealed class SyncEngine : ISyncEngine
                         await _stateDb.RemovePendingOperationByPathAsync(
                             context.StateDatabasePath, upload.LocalPath, cancellationToken);
                         return;
+                    }
+                }
+
+                // A local rename/move through the virtual filesystem (the FUSE Rename callback)
+                // changes the record's path and queues this upload. Mirror the new name/parent on
+                // the server first — otherwise the upload would create a second node next to the
+                // original instead of renaming it.
+                if (serverNode is not null && File.Exists(upload.LocalPath))
+                {
+                    var localFileName = Path.GetFileName(upload.LocalPath);
+                    if (!string.Equals(serverNode.Name, localFileName, StringComparison.Ordinal))
+                    {
+                        await _api.RenameAsync(serverNode.Id, localFileName, cancellationToken);
+                        serverNode = serverNode with { Name = localFileName };
+                        _logger.LogInformation(
+                            "Renamed server node {NodeId} to '{NewName}' (local rename).",
+                            serverNode.Id, localFileName);
+                    }
+
+                    var targetParentId = await EnsureParentFolderAsync(
+                        context, upload.LocalPath, folderPathMap, cancellationToken);
+                    if (targetParentId.HasValue && serverNode.ParentId != targetParentId)
+                    {
+                        await _api.MoveAsync(serverNode.Id, targetParentId.Value, cancellationToken);
+                        serverNode = serverNode with { ParentId = targetParentId };
+                        _logger.LogInformation(
+                            "Moved server node {NodeId} to parent {ParentId} (local move).",
+                            serverNode.Id, targetParentId.Value);
                     }
                 }
 
@@ -3210,7 +3833,7 @@ public sealed class SyncEngine : ISyncEngine
     /// Recursively builds a relative-path → NodeId map for folders only.
     /// Used by <see cref="ApplyLocalChangesAsync"/> to resolve parent folder IDs during uploads.
     /// </summary>
-    private static void BuildFolderPathMap(SyncTreeNodeResponse node, string parentPath, Dictionary<string, Guid> map, bool isRoot = false)
+    private static void BuildFolderPathMap(SyncTreeNodeResponse node, string parentPath, IDictionary<string, Guid> map, bool isRoot = false)
     {
         var currentPath = isRoot || node.NodeId == Guid.Empty
             ? parentPath
@@ -3230,6 +3853,7 @@ public sealed class SyncEngine : ISyncEngine
     private SyncTreeNodeResponse PruneScopedFolderExclusions(SyncTreeNodeResponse tree)
     {
         _scopedFolderExcludedPaths.Clear();
+        _scopedFolderExcludedNodeIds.Clear();
         if (ExcludedServerFolderIds.Count == 0)
             return tree;
 
@@ -3253,6 +3877,7 @@ public sealed class SyncEngine : ISyncEngine
         if (node.NodeId != Guid.Empty && excluded.Contains(node.NodeId))
         {
             _scopedFolderExcludedPaths.Add(nodePath.Replace('\\', '/'));
+            CollectAllServerNodeIds(node, _scopedFolderExcludedNodeIds);
             return null; // prune this node and its entire subtree
         }
 
@@ -3318,7 +3943,7 @@ public sealed class SyncEngine : ISyncEngine
     private async Task<Guid?> EnsureParentFolderAsync(
         SyncContext context,
         string localPath,
-        Dictionary<string, Guid> folderPathMap,
+        ConcurrentDictionary<string, Guid> folderPathMap,
         CancellationToken cancellationToken)
     {
         var parentDir = Path.GetDirectoryName(localPath);
@@ -3361,11 +3986,15 @@ public sealed class SyncEngine : ISyncEngine
                 currentParentId = folder.Id;
                 _logger.LogInformation("Created remote folder '{FolderPath}' (NodeId={NodeId}).", currentPath, folder.Id);
             }
-            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict)
+            catch (Exception ex) when (ex is NameConflictException
+                || (ex is HttpRequestException http && http.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict))
             {
-                // Folder likely already exists (race condition with another client).
-                // Re-fetch the subtree to find the existing folder.
-                _logger.LogDebug(ex, "Folder '{FolderPath}' creation returned {Status}; looking up existing folder.", currentPath, ex.StatusCode);
+                // Folder already exists — race with another client, or a sibling upload in this
+                // pass just created it. The API client reports a duplicate folder name as a
+                // NameConflictException (the server answers 409 VALIDATION_ERROR "already exists"),
+                // so both exception shapes are handled here. Re-fetch the subtree to find the
+                // existing folder.
+                _logger.LogDebug(ex, "Folder '{FolderPath}' creation reported a name conflict; looking up existing folder.", currentPath);
                 var subtree = await _api.GetFolderTreeAsync(currentParentId, cancellationToken);
                 var existing = subtree.Children.FirstOrDefault(c =>
                     string.Equals(c.Name, segment, StringComparison.OrdinalIgnoreCase)

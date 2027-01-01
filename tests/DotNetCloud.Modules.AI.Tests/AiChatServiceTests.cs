@@ -22,7 +22,6 @@ public class AiChatServiceTests
     private Mock<IOllamaClient> _ollamaMock;
     private Mock<IAiSettingsProvider> _settingsMock;
     private Mock<IAiContextManager> _contextManagerMock;
-    private Mock<IAiToolRegistry> _toolRegistryMock;
     private Mock<IAiToolExecutor> _toolExecutorMock;
     private AiCompletionQueue _queue;
     private CallerContext _caller;
@@ -41,7 +40,7 @@ public class AiChatServiceTests
         _contextManagerMock = new Mock<IAiContextManager>();
         _contextManagerMock
             .Setup(m => m.EnsureFitsAsync(
-                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), It.IsAny<AiContextCallSite>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AiContextFitResult());
         _contextManagerMock
             .Setup(m => m.OnTurnCompletedAsync(
@@ -58,22 +57,20 @@ public class AiChatServiceTests
                 ContextWindowTokens = 65536,
                 HighWaterTokens = 45000
             });
-        _queue = new AiCompletionQueue();
-        _toolRegistryMock = new Mock<IAiToolRegistry>();
-        _toolRegistryMock
-            .Setup(r => r.GetAvailableAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<IAiTool>());
         _toolExecutorMock = new Mock<IAiToolExecutor>();
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([]);
+        _queue = new AiCompletionQueue();
         _service = new AiChatService(
             _db,
             _ollamaMock.Object,
             _queue,
             _settingsMock.Object,
             _contextManagerMock.Object,
-            _toolRegistryMock.Object,
-            _toolExecutorMock.Object,
             Mock.Of<IAuditLogger>(),
-            NullLogger<AiChatService>.Instance);
+            NullLogger<AiChatService>.Instance,
+            _toolExecutorMock.Object);
         _caller = new CallerContext(Guid.CreateVersion7(), new[] { "user" }, CallerType.User);
     }
 
@@ -213,9 +210,6 @@ public class AiChatServiceTests
     [TestMethod]
     public async Task SendMessage_OversizedNewestMessage_IsTruncatedToTokenBudget()
     {
-        // The pinned system prompt (session state + tool rules) is ~250 tokens; leave ~150 for history.
-        SetupContextBudget(contextWindow: 1000, outputReserve: 0, safetyMargin: 0, highWater: 400);
-
         LlmRequest? captured = null;
         _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
             .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
@@ -227,6 +221,13 @@ public class AiChatServiceTests
             });
 
         var conversation = await _service.CreateConversationAsync(_caller, "Budget", null);
+        var systemTokens = AiTokenEstimator.EstimateTokens(
+            AiContextPromptBuilder.BuildSystemPrompt(conversation));
+        SetupContextBudget(
+            contextWindow: systemTokens + 300,
+            outputReserve: 0,
+            safetyMargin: 0,
+            highWater: systemTokens + 200);
         var oversized = new string('a', 2000);
 
         await _service.SendMessageAsync(_caller, conversation.Id, oversized);
@@ -244,9 +245,6 @@ public class AiChatServiceTests
     [TestMethod]
     public async Task SendMessage_LongHistory_SelectsNewestMessagesThatFitTheTokenBudget()
     {
-        // The pinned system prompt (session state + tool rules) is ~250 tokens; leave ~150 for history.
-        SetupContextBudget(contextWindow: 1000, outputReserve: 0, safetyMargin: 0, highWater: 400);
-
         LlmRequest? captured = null;
         _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
             .Callback<LlmRequest, CancellationToken>((request, _) => captured = request)
@@ -258,8 +256,15 @@ public class AiChatServiceTests
             });
 
         var conversation = await _service.CreateConversationAsync(_caller, "History", null);
-        var oldest = new string('a', 760); // ~200 tokens — does not fit next to the newer message
-        var newer = new string('b', 300);  // ~79 tokens — fits on its own
+        var systemTokens = AiTokenEstimator.EstimateTokens(
+            AiContextPromptBuilder.BuildSystemPrompt(conversation));
+        SetupContextBudget(
+            contextWindow: systemTokens + 300,
+            outputReserve: 0,
+            safetyMargin: 0,
+            highWater: systemTokens + 100);
+        var oldest = new string('a', 380); // ~100 tokens
+        var newer = new string('b', 190);  // ~50 tokens
         _db.ConversationMessages.Add(new ConversationMessage
         {
             Id = Guid.CreateVersion7(),
@@ -305,6 +310,175 @@ public class AiChatServiceTests
         Assert.AreEqual(2, assistant.TokenCount);
         Assert.AreEqual("Hi!", assistant.Content);
         Assert.AreEqual(11, loaded.ContextTokens);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ContextLimitBeforeContent_RecoversAndRetriesOnce()
+    {
+        var calls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                calls++;
+                return calls == 1
+                    ? ThrowingStream(new AiContextLimitException("The prompt exceeds the model's context length."))
+                    : StreamChunks();
+            });
+        _contextManagerMock
+            .Setup(m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult { Decision = AiContextDecision.HardDrop });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Recover stream", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "too long"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.AreEqual(2, calls);
+        Assert.IsTrue(chunks.Any(c => c.Done && c.Content == "!"));
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ContextLimitAfterContent_RecoversWithoutReplayingAnswer()
+    {
+        var calls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                calls++;
+                return StreamTextThenContextLimit();
+            });
+        _contextManagerMock
+            .Setup(m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiContextFitResult { Decision = AiContextDecision.HardDrop });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Recover mid-stream", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "too long"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.AreEqual(1, calls, "content was already streamed, so the answer must not be replayed");
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        var done = chunks.Last(c => c.Done);
+        StringAssert.Contains(done.Content, "context window was full");
+        Assert.IsFalse(done.Content.Contains("partial", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_OutputLengthTruncation_AppendsNoticeWithoutRecovery()
+    {
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamLengthTruncatedChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Truncated", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "write a lot"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var done = chunks.Last(c => c.Done);
+        Assert.AreEqual("length", done.DoneReason);
+        StringAssert.Contains(done.Content, "output token limit");
+        _contextManagerMock.Verify(
+            m => m.RecoverFromProviderErrorAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        var persisted = await _service.GetConversationAsync(_caller, conversation.Id);
+        StringAssert.Contains(persisted!.Messages.Last(m => m.Role == "assistant").Content, "output token limit");
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ToolRoundLimit_DoneChunkCarriesOnlyTheNotice()
+    {
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([new LlmToolDefinition { Name = "files.list", Description = "List" }]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.list",
+                Content = "[]",
+                OriginalTokens = 1
+            });
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamTextWithToolCallChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Tool loop", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "loop"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var done = chunks.Last(c => c.Done);
+        StringAssert.Contains(done.Content, "Stopped after");
+        Assert.IsFalse(
+            done.Content.Contains("Checking.", StringComparison.Ordinal),
+            "the Done chunk must carry only the notice — the answer text was already streamed");
+
+        var persisted = await _service.GetConversationAsync(_caller, conversation.Id);
+        var assistant = persisted!.Messages.Last(m => m.Role == "assistant");
+        StringAssert.Contains(assistant.Content, "Checking.");
+        Assert.AreEqual(
+            1,
+            assistant.Content.Split("Stopped after", StringSplitOptions.None).Length - 1);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ConsecutiveToolErrors_StopsEarly()
+    {
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([new LlmToolDefinition { Name = "files.list", Description = "List" }]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.list",
+                Content = "Unknown or unavailable tool 'files.list'.",
+                IsError = true,
+                OriginalTokens = 8
+            });
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) => StreamTextWithToolCallChunks());
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Error loop", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "loop"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var done = chunks.Last(c => c.Done);
+        StringAssert.Contains(done.Content, "failed tool rounds");
+        _toolExecutorMock.Verify(
+            e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()),
+            Times.Exactly(AiToolDefaults.MaxConsecutiveErrorRounds));
     }
 
     [TestMethod]
@@ -431,6 +605,352 @@ public class AiChatServiceTests
             () => _service.SendMessageAsync(_caller, Guid.CreateVersion7(), "Hello"));
     }
 
+    [TestMethod]
+    public async Task SendMessage_NoToolDefinitions_OmitsToolSchemas()
+    {
+        LlmRequest? captured = null;
+        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest request, CancellationToken _) =>
+            {
+                captured = request;
+                return Task.FromResult(new LlmResponse
+                {
+                    Model = "gpt-oss:20b",
+                    Message = new LlmMessage("assistant", "ok"),
+                    Done = true
+                });
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "No tools", null);
+        await _service.SendMessageAsync(_caller, conversation.Id, "Hello");
+
+        Assert.IsNotNull(captured);
+        Assert.IsNull(captured.Tools);
+    }
+
+    [TestMethod]
+    public async Task SendMessage_ToolCallRoundTrip_ExecutesToolAndReturnsFinalAnswer()
+    {
+        var toolDefinition = new LlmToolDefinition
+        {
+            Name = "files.list",
+            Description = "List files",
+            ParametersJson = """{"type":"object","properties":{}}"""
+        };
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([toolDefinition]);
+
+        AiToolExecutionContext? observedContext = null;
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<LlmToolCall, AiToolExecutionContext, CancellationToken>((_, context, _) => observedContext = context)
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.list",
+                Content = """[]""",
+                OriginalTokens = 1
+            });
+
+        var requests = new List<LlmRequest>();
+        var callCount = 0;
+        _ollamaMock
+            .Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest request, CancellationToken _) =>
+            {
+                requests.Add(request);
+                callCount++;
+                return Task.FromResult(callCount == 1
+                    ? new LlmResponse
+                    {
+                        Model = "gpt-4o",
+                        Message = new LlmMessage("assistant", string.Empty)
+                        {
+                            ToolCalls =
+                            [
+                                new LlmToolCall
+                                {
+                                    Id = "call-1",
+                                    Name = "files.list",
+                                    ArgumentsJson = """{"scope":"own"}"""
+                                }
+                            ]
+                        },
+                        Done = true,
+                        PromptEvalCount = 50,
+                        EvalCount = 5
+                    }
+                    : new LlmResponse
+                    {
+                        Model = "gpt-4o",
+                        Message = new LlmMessage("assistant", "Here are your files."),
+                        Done = true,
+                        PromptEvalCount = 80,
+                        EvalCount = 4
+                    });
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Tools", null);
+        var response = await _service.SendMessageAsync(_caller, conversation.Id, "list files");
+
+        Assert.AreEqual("Here are your files.", response.Message.Content);
+        Assert.HasCount(2, requests);
+        var firstTools = requests[0].Tools;
+        Assert.IsNotNull(firstTools);
+        Assert.HasCount(1, firstTools);
+        Assert.AreEqual("files.list", firstTools[0].Name);
+
+        var secondMessages = requests[1].Messages;
+        var assistantToolMessage = secondMessages.Single(m => m.Role == "assistant");
+        var assistantToolCalls = assistantToolMessage.ToolCalls;
+        Assert.IsNotNull(assistantToolCalls);
+        Assert.HasCount(1, assistantToolCalls);
+        Assert.AreEqual("files.list", assistantToolCalls[0].Name);
+        var toolResultMessage = secondMessages.Single(m => m.Role == "tool");
+        Assert.AreEqual("call-1", toolResultMessage.ToolCallId);
+        Assert.AreEqual("files.list", toolResultMessage.ToolName);
+        Assert.AreEqual("[]", toolResultMessage.Content);
+
+        Assert.IsNotNull(observedContext);
+        Assert.AreEqual(_caller.UserId, observedContext.Caller.UserId);
+        Assert.AreEqual(conversation.Id, observedContext.ConversationId);
+
+        var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
+        Assert.IsNotNull(loaded);
+        Assert.HasCount(4, loaded.Messages);
+        Assert.IsTrue(loaded.Messages.Any(m => m.Role == "tool" && m.ToolName == "files.list"));
+        Assert.IsTrue(loaded.Messages.Any(m => m.Role == "assistant" && !string.IsNullOrWhiteSpace(m.ToolCallsJson)));
+        Assert.AreEqual(4, loaded.Messages.Single(m => m.Role == "assistant" && m.Content.Length > 0).TokenCount);
+
+        _contextManagerMock.Verify(
+            m => m.EnsureFitsAsync(
+                It.IsAny<Conversation>(),
+                It.IsAny<ConversationMessage>(),
+                AiContextCallSite.AgentLoopIteration,
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ToolCallRoundTrip_StreamsFinalAnswer()
+    {
+        var toolDefinition = new LlmToolDefinition
+        {
+            Name = "files.list",
+            Description = "List files",
+            ParametersJson = """{"type":"object","properties":{}}"""
+        };
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([toolDefinition]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.list",
+                Content = """[]""",
+                OriginalTokens = 1
+            });
+
+        var streamCalls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                streamCalls++;
+                return streamCalls == 1 ? StreamToolCallChunks() : StreamFinalAnswerChunks();
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Stream tools", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "list files"))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.AreEqual(2, streamCalls);
+        Assert.IsTrue(chunks.Any(chunk =>
+            chunk.Status == LlmStreamStatus.ToolCall && chunk.ToolCalls.Count == 1));
+        Assert.IsTrue(chunks.Any(chunk => chunk.Done && chunk.Content == "done."));
+
+        var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
+        Assert.IsNotNull(loaded);
+        Assert.HasCount(4, loaded.Messages);
+        var finalAssistant = loaded.Messages.Single(m => m.Role == "assistant" && m.Content.Length > 0);
+        Assert.AreEqual("Tool done.", finalAssistant.Content);
+        Assert.IsTrue(loaded.Messages.Any(m => m.Role == "tool" && m.ToolName == "files.list"));
+
+        _contextManagerMock.Verify(
+            m => m.EnsureFitsAsync(
+                It.IsAny<Conversation>(),
+                It.IsAny<ConversationMessage>(),
+                AiContextCallSite.AgentLoopIteration,
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task SendMessage_ToolConsentRequired_ReturnsRequiredScopes()
+    {
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([new LlmToolDefinition { Name = "files.read", Description = "Read" }]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.read",
+                Content = "The assistant needs permission to read your files.",
+                ConsentRequired = true,
+                RequiredScopes = ["files:read"],
+                OriginalTokens = 10
+            });
+
+        var callCount = 0;
+        _ollamaMock
+            .Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                callCount++;
+                return Task.FromResult(callCount == 1
+                    ? ToolCallResponse()
+                    : new LlmResponse
+                    {
+                        Model = "gpt-4o",
+                        Message = new LlmMessage("assistant", "Please grant file access."),
+                        Done = true
+                    });
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Consent", null);
+        var response = await _service.SendMessageAsync(_caller, conversation.Id, "read my file");
+
+        Assert.AreEqual("Please grant file access.", response.Message.Content);
+        CollectionAssert.AreEquivalent(new[] { "files:read" }, response.RequiredScopes.ToArray());
+    }
+
+    [TestMethod]
+    public async Task SendMessageStreaming_ToolConsentRequired_EmitsConsentFrame()
+    {
+        _toolExecutorMock
+            .Setup(e => e.GetToolDefinitions(It.IsAny<AiToolExecutionContext?>()))
+            .Returns([new LlmToolDefinition { Name = "files.read", Description = "Read" }]);
+        _toolExecutorMock
+            .Setup(e => e.ExecuteAsync(
+                It.IsAny<LlmToolCall>(),
+                It.IsAny<AiToolExecutionContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiToolExecutionResult
+            {
+                CallId = "call-1",
+                ToolName = "files.read",
+                Content = "The assistant needs permission to read your files.",
+                ConsentRequired = true,
+                RequiredScopes = ["files:read"],
+                OriginalTokens = 10
+            });
+
+        var streamCalls = 0;
+        _ollamaMock
+            .Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LlmRequest _, CancellationToken _) =>
+            {
+                streamCalls++;
+                return streamCalls == 1 ? StreamToolCallChunks() : StreamFinalAnswerChunks();
+            });
+
+        var conversation = await _service.CreateConversationAsync(_caller, "Consent stream", null);
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "read my file"))
+        {
+            chunks.Add(chunk);
+        }
+
+        var consentFrame = chunks.SingleOrDefault(chunk => chunk.Status == LlmStreamStatus.ConsentRequired);
+        Assert.IsNotNull(consentFrame);
+        CollectionAssert.AreEquivalent(new[] { "files:read" }, consentFrame.RequiredScopes.ToArray());
+    }
+
+    private static LlmResponse ToolCallResponse()
+        => new()
+        {
+            Model = "gpt-4o",
+            Message = new LlmMessage("assistant", string.Empty)
+            {
+                ToolCalls =
+                [
+                    new LlmToolCall
+                    {
+                        Id = "call-1",
+                        Name = "files.read",
+                        ArgumentsJson = """{"fileId":"00000000-0000-0000-0000-000000000001"}"""
+                    }
+                ]
+            },
+            Done = true
+        };
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamToolCallChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            ToolCalls =
+            [
+                new LlmToolCall
+                {
+                    Id = "call-1",
+                    Name = "files.list",
+                    ArgumentsJson = """{"scope":"own"}"""
+                }
+            ],
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            Done = true,
+            EvalCount = 2,
+            PromptEvalCount = 20
+        };
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamFinalAnswerChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "Tool ",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "done.",
+            Done = true,
+            EvalCount = 3,
+            PromptEvalCount = 30
+        };
+    }
+
     private void SetupContextBudget(int contextWindow, int outputReserve, int safetyMargin, int highWater)
     {
         _settingsMock.Setup(s => s.GetContextWindowTokensAsync(It.IsAny<CancellationToken>()))
@@ -441,6 +961,83 @@ public class AiChatServiceTests
             .ReturnsAsync(safetyMargin);
         _settingsMock.Setup(s => s.GetHighWaterTokensAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(highWater);
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> ThrowingStream(Exception exception)
+    {
+        await Task.Yield();
+        if (exception is not null)
+        {
+            throw exception;
+        }
+
+        yield break;
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamTextThenContextLimit()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "partial answer",
+            Done = false
+        };
+        throw new AiContextLimitException("The model stopped because the context window was exhausted.");
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamLengthTruncatedChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "partial answer",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            Done = true,
+            DoneReason = "length",
+            EvalCount = 512,
+            PromptEvalCount = 40
+        };
+    }
+
+    private static async IAsyncEnumerable<LlmResponseChunk> StreamTextWithToolCallChunks()
+    {
+        await Task.Yield();
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = "Checking. ",
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            ToolCalls =
+            [
+                new LlmToolCall
+                {
+                    Id = "call-1",
+                    Name = "files.list",
+                    ArgumentsJson = """{"scope":"own"}"""
+                }
+            ],
+            Done = false
+        };
+        yield return new LlmResponseChunk
+        {
+            Model = "gpt-4o",
+            Content = string.Empty,
+            Done = true,
+            EvalCount = 2,
+            PromptEvalCount = 20
+        };
     }
 
     private static async IAsyncEnumerable<LlmResponseChunk> StreamChunks()
@@ -477,216 +1074,5 @@ public class AiChatServiceTests
 
         Assert.AreEqual(1, models.Count);
         Assert.AreEqual("gpt-oss:20b", models[0].Id);
-    }
-
-    [TestMethod]
-    public async Task SendMessage_ToolCall_ExecutesToolThenReturnsFinalAnswer()
-    {
-        var calls = 0;
-        LlmRequest? secondRequest = null;
-        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
-            .Returns((LlmRequest request, CancellationToken _) =>
-            {
-                calls++;
-                if (calls == 1)
-                {
-                    return Task.FromResult(new LlmResponse
-                    {
-                        Model = "gpt-oss:20b",
-                        Message = new LlmMessage("assistant", string.Empty),
-                        Done = true,
-                        PromptEvalCount = 30,
-                        EvalCount = 5,
-                        ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"17*23\"}")],
-                    });
-                }
-
-                secondRequest = request;
-                return Task.FromResult(new LlmResponse
-                {
-                    Model = "gpt-oss:20b",
-                    Message = new LlmMessage("assistant", "The answer is 391."),
-                    Done = true,
-                    PromptEvalCount = 50,
-                    EvalCount = 7,
-                });
-            });
-
-        _toolExecutorMock
-            .Setup(e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AiToolExecutionOutcome
-            {
-                Messages = [new LlmMessage("tool", "{\"value\":391}") { ToolCallId = "call-1", ToolName = "calculate" }],
-            });
-
-        var conversation = await _service.CreateConversationAsync(_caller, "Tools", null);
-        var response = await _service.SendMessageAsync(_caller, conversation.Id, "What is 17*23?");
-
-        Assert.AreEqual("The answer is 391.", response.Message.Content);
-        Assert.AreEqual(2, calls);
-        _toolExecutorMock.Verify(
-            e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()),
-            Times.Once);
-
-        // The second model call must replay the assistant tool call and the tool result.
-        Assert.IsNotNull(secondRequest);
-        var assistantCall = secondRequest.Messages.Single(m => m.ToolCalls is { Count: > 0 });
-        Assert.AreEqual("calculate", assistantCall.ToolCalls![0].Name);
-        var toolResult = secondRequest.Messages.Single(m => m.Role == "tool");
-        Assert.AreEqual("{\"value\":391}", toolResult.Content);
-        Assert.AreEqual("call-1", toolResult.ToolCallId);
-        Assert.AreEqual("calculate", toolResult.ToolName);
-
-        var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
-        Assert.IsNotNull(loaded);
-        Assert.AreEqual(1, loaded.Messages.Count(m => m.Role == "tool"));
-        Assert.IsTrue(loaded.Messages.Any(m => m.Role == "assistant" && m.ToolCallsJson is not null));
-    }
-
-    [TestMethod]
-    public async Task SendMessage_ToolCallLoop_ChecksFitsAtAgentLoopIteration()
-    {
-        var calls = 0;
-        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
-            .Returns((LlmRequest _, CancellationToken _) =>
-            {
-                calls++;
-                return Task.FromResult(calls == 1
-                    ? new LlmResponse
-                    {
-                        Model = "gpt-oss:20b",
-                        Message = new LlmMessage("assistant", string.Empty),
-                        Done = true,
-                        ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"1+1\"}")],
-                    }
-                    : new LlmResponse
-                    {
-                        Model = "gpt-oss:20b",
-                        Message = new LlmMessage("assistant", "2"),
-                        Done = true,
-                    });
-            });
-        _toolExecutorMock
-            .Setup(e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AiToolExecutionOutcome
-            {
-                Messages = [new LlmMessage("tool", "{\"value\":2}") { ToolCallId = "call-1", ToolName = "calculate" }],
-            });
-
-        var conversation = await _service.CreateConversationAsync(_caller, "Loop", null);
-        await _service.SendMessageAsync(_caller, conversation.Id, "1+1?");
-
-        _contextManagerMock.Verify(
-            m => m.EnsureFitsAsync(It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), AiContextCallSite.ChatTurn, It.IsAny<CancellationToken>()),
-            Times.Once);
-        _contextManagerMock.Verify(
-            m => m.EnsureFitsAsync(It.IsAny<Conversation>(), It.IsAny<ConversationMessage>(), AiContextCallSite.AgentLoopIteration, It.IsAny<CancellationToken>()),
-            Times.Once);
-    }
-
-    [TestMethod]
-    public async Task SendMessage_RepeatedToolErrors_ThrowsToolLoopException()
-    {
-        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new LlmResponse
-            {
-                Model = "gpt-oss:20b",
-                Message = new LlmMessage("assistant", string.Empty),
-                Done = true,
-                ToolCalls = [new LlmToolCall("call-1", "nope", "{}")],
-            });
-        _toolExecutorMock
-            .Setup(e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AiToolExecutionOutcome
-            {
-                HadError = true,
-                Messages = [new LlmMessage("tool", "{\"error\":{\"code\":\"UNKNOWN_TOOL\"}}") { ToolCallId = "call-1", ToolName = "nope" }],
-            });
-
-        var conversation = await _service.CreateConversationAsync(_caller, "Errors", null);
-
-        await Assert.ThrowsExactlyAsync<AiToolLoopException>(
-            () => _service.SendMessageAsync(_caller, conversation.Id, "Do something"));
-        _toolExecutorMock.Verify(
-            e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()),
-            Times.Exactly(2));
-    }
-
-    [TestMethod]
-    public async Task SendMessage_ToolIterationCap_ThrowsToolLoopException()
-    {
-        var calls = 0;
-        _ollamaMock.Setup(o => o.ChatAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
-            .Returns(() =>
-            {
-                calls++;
-                return Task.FromResult(new LlmResponse
-                {
-                    Model = "gpt-oss:20b",
-                    Message = new LlmMessage("assistant", string.Empty),
-                    Done = true,
-                    ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"1+1\"}")],
-                });
-            });
-        _toolExecutorMock
-            .Setup(e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AiToolExecutionOutcome
-            {
-                Messages = [new LlmMessage("tool", "{\"value\":2}") { ToolCallId = "call-1", ToolName = "calculate" }],
-            });
-
-        var conversation = await _service.CreateConversationAsync(_caller, "Cap", null);
-
-        await Assert.ThrowsExactlyAsync<AiToolLoopException>(
-            () => _service.SendMessageAsync(_caller, conversation.Id, "Loop forever"));
-        Assert.AreEqual(AiChatService.MaxToolIterations, calls);
-    }
-
-    [TestMethod]
-    public async Task SendMessageStreaming_ToolCall_EmitsToolFrameAndStreamsFinalAnswer()
-    {
-        var calls = 0;
-        _ollamaMock.Setup(o => o.ChatStreamingAsync(It.IsAny<LlmRequest>(), It.IsAny<CancellationToken>()))
-            .Returns((LlmRequest _, CancellationToken _) =>
-            {
-                calls++;
-                return calls == 1 ? StreamToolCallChunk() : StreamChunks();
-            });
-        _toolExecutorMock
-            .Setup(e => e.ExecuteAsync(It.IsAny<AiToolRequestContext>(), It.IsAny<IReadOnlyList<LlmToolCall>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AiToolExecutionOutcome
-            {
-                Messages = [new LlmMessage("tool", "{\"value\":391}") { ToolCallId = "call-1", ToolName = "calculate" }],
-            });
-
-        var conversation = await _service.CreateConversationAsync(_caller, "Stream tools", null);
-        var chunks = new List<LlmResponseChunk>();
-        await foreach (var chunk in _service.SendMessageStreamingAsync(_caller, conversation.Id, "17*23?"))
-        {
-            chunks.Add(chunk);
-        }
-
-        Assert.AreEqual(2, calls);
-        var toolFrame = chunks.Single(c => c.Status == LlmStreamStatus.ToolCall);
-        Assert.AreEqual("calculate", toolFrame.ToolCalls![0].Name);
-        Assert.AreEqual("Hi!", string.Concat(chunks.Where(c => c.Status != LlmStreamStatus.ToolCall && c.Status != LlmStreamStatus.Context).Select(c => c.Content)));
-
-        var loaded = await _service.GetConversationAsync(_caller, conversation.Id);
-        Assert.IsNotNull(loaded);
-        Assert.AreEqual(1, loaded.Messages.Count(m => m.Role == "tool"));
-    }
-
-    private static async IAsyncEnumerable<LlmResponseChunk> StreamToolCallChunk()
-    {
-        await Task.Yield();
-        yield return new LlmResponseChunk
-        {
-            Model = "gpt-oss:20b",
-            Content = string.Empty,
-            Done = true,
-            PromptEvalCount = 9,
-            EvalCount = 2,
-            ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"17*23\"}")],
-        };
     }
 }

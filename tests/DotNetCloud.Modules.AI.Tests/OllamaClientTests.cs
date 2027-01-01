@@ -33,6 +33,8 @@ public class OllamaClientTests
         var settingsProvider = new Mock<IAiSettingsProvider>();
         settingsProvider.Setup(s => s.GetApiBaseUrlAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync("http://localhost:11434/");
+        settingsProvider.Setup(s => s.GetContextWindowTokensAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(65_536);
 
         _client = new OllamaClient(_httpClient, settingsProvider.Object, NullLogger<OllamaClient>.Instance);
     }
@@ -228,119 +230,6 @@ public class OllamaClientTests
     }
 
     [TestMethod]
-    public async Task ChatAsync_WithTools_SendsToolDefinitionsAndReplaysToolMessages()
-    {
-        var capturedBody = CaptureRequestBody();
-
-        var request = new LlmRequest
-        {
-            Model = "gpt-4o",
-            Messages =
-            [
-                new LlmMessage("user", "What is 17*23?"),
-                new LlmMessage("assistant", string.Empty)
-                {
-                    ToolCalls = [new LlmToolCall("call-1", "calculate", "{\"expression\":\"17*23\"}")],
-                },
-                new LlmMessage("tool", "{\"value\":391}") { ToolCallId = "call-1", ToolName = "calculate" },
-            ],
-            Tools = [new LlmToolDefinition("calculate", "Does arithmetic.", "{\"type\":\"object\"}")],
-        };
-
-        await _client.ChatAsync(request);
-
-        Assert.IsNotNull(capturedBody.Value);
-        using var document = JsonDocument.Parse(capturedBody.Value!);
-        var root = document.RootElement;
-
-        var tool = root.GetProperty("tools")[0];
-        Assert.AreEqual("function", tool.GetProperty("type").GetString());
-        var function = tool.GetProperty("function");
-        Assert.AreEqual("calculate", function.GetProperty("name").GetString());
-        Assert.AreEqual("Does arithmetic.", function.GetProperty("description").GetString());
-        Assert.AreEqual("object", function.GetProperty("parameters").GetProperty("type").GetString());
-
-        var assistantCall = root.GetProperty("messages")[1].GetProperty("tool_calls")[0];
-        Assert.AreEqual("call-1", assistantCall.GetProperty("id").GetString());
-        Assert.AreEqual("calculate", assistantCall.GetProperty("function").GetProperty("name").GetString());
-        Assert.AreEqual("17*23", assistantCall.GetProperty("function").GetProperty("arguments").GetProperty("expression").GetString());
-
-        var toolMessage = root.GetProperty("messages")[2];
-        Assert.AreEqual("tool", toolMessage.GetProperty("role").GetString());
-        Assert.AreEqual("calculate", toolMessage.GetProperty("tool_name").GetString());
-        Assert.AreEqual("call-1", toolMessage.GetProperty("tool_call_id").GetString());
-    }
-
-    [TestMethod]
-    public async Task ChatAsync_ToolCallsResponse_IsParsedIntoCoreDtos()
-    {
-        var responseJson = JsonSerializer.Serialize(new
-        {
-            model = "gpt-4o",
-            message = new
-            {
-                role = "assistant",
-                content = string.Empty,
-                tool_calls = new[]
-                {
-                    new { function = new { name = "calculate", arguments = new { expression = "17*23" } } }
-                }
-            },
-            done = true,
-            prompt_eval_count = 20,
-            eval_count = 5
-        });
-        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
-
-        var response = await _client.ChatAsync(new LlmRequest
-        {
-            Model = "gpt-4o",
-            Messages = [new LlmMessage("user", "What is 17*23?")]
-        });
-
-        Assert.IsNotNull(response.ToolCalls);
-        Assert.AreEqual(1, response.ToolCalls!.Count);
-        Assert.AreEqual("calculate", response.ToolCalls[0].Name);
-        Assert.AreEqual("{\"expression\":\"17*23\"}", response.ToolCalls[0].ArgumentsJson);
-        Assert.IsFalse(string.IsNullOrWhiteSpace(response.ToolCalls[0].Id));
-        Assert.IsNotNull(response.Message.ToolCalls);
-    }
-
-    [TestMethod]
-    public async Task ChatStreaming_ToolCallsFinalChunk_AreSurfacedOnTheChunk()
-    {
-        var lines =
-            JsonSerializer.Serialize(new
-            {
-                model = "gpt-4o",
-                message = new
-                {
-                    role = "assistant",
-                    content = string.Empty,
-                    tool_calls = new[]
-                    {
-                        new { function = new { name = "calculate", arguments = new { expression = "1+1" } } }
-                    }
-                },
-                done = true
-            }) + "\n";
-        SetupResponse(HttpStatusCode.OK, lines, "/api/chat");
-
-        IReadOnlyList<LlmToolCall>? calls = null;
-        await foreach (var chunk in _client.ChatStreamingAsync(new LlmRequest
-        {
-            Model = "gpt-4o",
-            Messages = [new LlmMessage("user", "1+1?")]
-        }))
-        {
-            calls = chunk.ToolCalls ?? calls;
-        }
-
-        Assert.IsNotNull(calls);
-        Assert.AreEqual("calculate", calls![0].Name);
-    }
-
-    [TestMethod]
     public async Task ChatStreaming_FinalChunk_ReportsPromptEvalCount()
     {
         var lines =
@@ -396,14 +285,16 @@ public class OllamaClientTests
     }
 
     [TestMethod]
-    public async Task ChatAsync_DoneReasonLength_ThrowsAiContextLimitException()
+    public async Task ChatAsync_DoneReasonLengthAtContextWindow_ThrowsAiContextLimitException()
     {
         var responseJson = JsonSerializer.Serialize(new
         {
             model = "gpt-4o",
             message = new { role = "assistant", content = "partial" },
             done = true,
-            done_reason = "length"
+            done_reason = "length",
+            prompt_eval_count = 65_000,
+            eval_count = 600
         });
         SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
 
@@ -415,6 +306,213 @@ public class OllamaClientTests
 
         await Assert.ThrowsExactlyAsync<DotNetCloud.Modules.AI.Services.AiContextLimitException>(
             () => _client.ChatAsync(request));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_DoneReasonLengthOutputCap_ReturnsTruncatedResponse()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new { role = "assistant", content = "partial" },
+            done = true,
+            done_reason = "length",
+            prompt_eval_count = 1_000,
+            eval_count = 4_096
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = new[] { new LlmMessage("user", "Hello") }
+        };
+
+        var response = await _client.ChatAsync(request);
+
+        Assert.AreEqual("length", response.DoneReason);
+        Assert.AreEqual("partial", response.Message.Content);
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_WithTools_SendsToolSchemaAndToolHistory()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        var request = new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages =
+            [
+                new LlmMessage("user", "list my shared files"),
+                new LlmMessage("assistant", string.Empty)
+                {
+                    ToolCalls =
+                    [
+                        new LlmToolCall
+                        {
+                            Id = "call-1",
+                            Name = "files.list",
+                            ArgumentsJson = """{"scope":"shared"}"""
+                        }
+                    ]
+                },
+                new LlmMessage("tool", """[{"name":"report.txt"}]""")
+                {
+                    ToolCallId = "call-1",
+                    ToolName = "files.list"
+                }
+            ],
+            Tools =
+            [
+                new LlmToolDefinition
+                {
+                    Name = "files.list",
+                    Description = "List files visible to the user",
+                    ParametersJson = """{"type":"object","properties":{"scope":{"type":"string"}}}"""
+                }
+            ]
+        };
+
+        await _client.ChatAsync(request);
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        var root = document.RootElement;
+
+        var tool = root.GetProperty("tools")[0];
+        Assert.AreEqual("function", tool.GetProperty("type").GetString());
+        Assert.AreEqual("files.list", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.AreEqual(
+            "string",
+            tool.GetProperty("function").GetProperty("parameters").GetProperty("properties").GetProperty("scope").GetProperty("type").GetString());
+
+        var messages = root.GetProperty("messages");
+        var assistant = messages[1];
+        var toolCall = assistant.GetProperty("tool_calls")[0].GetProperty("function");
+        Assert.AreEqual("files.list", toolCall.GetProperty("name").GetString());
+        Assert.AreEqual("shared", toolCall.GetProperty("arguments").GetProperty("scope").GetString());
+
+        var toolResult = messages[2];
+        Assert.AreEqual("tool", toolResult.GetProperty("role").GetString());
+        Assert.AreEqual("files.list", toolResult.GetProperty("tool_name").GetString());
+        Assert.IsFalse(toolResult.TryGetProperty("thinking", out _));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_WithoutTools_OmitsToolSchema()
+    {
+        var capturedBody = CaptureRequestBody();
+
+        await _client.ChatAsync(new LlmRequest
+        {
+            Model = "gpt-oss:20b",
+            Messages = [new LlmMessage("user", "Hello")]
+        });
+
+        Assert.IsNotNull(capturedBody.Value);
+        using var document = JsonDocument.Parse(capturedBody.Value!);
+        Assert.IsFalse(document.RootElement.TryGetProperty("tools", out _));
+    }
+
+    [TestMethod]
+    public async Task ChatAsync_ToolCallResponse_ParsesToolCalls()
+    {
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            model = "gpt-4o",
+            message = new
+            {
+                role = "assistant",
+                content = string.Empty,
+                tool_calls = new[]
+                {
+                    new
+                    {
+                        function = new
+                        {
+                            name = "files.list",
+                            arguments = new { scope = "shared" }
+                        }
+                    }
+                }
+            },
+            done = true,
+            done_reason = "stop"
+        });
+        SetupResponse(HttpStatusCode.OK, responseJson, "/api/chat");
+
+        var response = await _client.ChatAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "list files")]
+        });
+
+        Assert.IsNotNull(response.Message.ToolCalls);
+        Assert.HasCount(1, response.Message.ToolCalls);
+        var call = response.Message.ToolCalls[0];
+        Assert.AreEqual("files.list", call.Name);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(call.Id));
+        using var arguments = JsonDocument.Parse(call.ArgumentsJson);
+        Assert.AreEqual("shared", arguments.RootElement.GetProperty("scope").GetString());
+        Assert.AreEqual("stop", response.DoneReason);
+    }
+
+    [TestMethod]
+    public async Task ChatStreaming_ToolCallChunk_ReportsToolCalls()
+    {
+        var lines =
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-4o",
+                message = new
+                {
+                    role = "assistant",
+                    content = string.Empty,
+                    tool_calls = new[]
+                    {
+                        new
+                        {
+                            function = new
+                            {
+                                name = "files.get_meta",
+                                arguments = new { fileId = "abc" }
+                            }
+                        }
+                    }
+                },
+                done = false
+            }) + "\n" +
+            JsonSerializer.Serialize(new
+            {
+                model = "gpt-4o",
+                message = new { role = "assistant", content = string.Empty },
+                done = true,
+                done_reason = "stop",
+                eval_count = 2,
+                prompt_eval_count = 20
+            }) + "\n";
+
+        SetupResponse(HttpStatusCode.OK, lines, "/api/chat");
+
+        var chunks = new List<LlmResponseChunk>();
+        await foreach (var chunk in _client.ChatStreamingAsync(new LlmRequest
+        {
+            Model = "gpt-4o",
+            Messages = [new LlmMessage("user", "meta")]
+        }))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.HasCount(2, chunks);
+        Assert.IsNotNull(chunks[0].ToolCalls);
+        Assert.HasCount(1, chunks[0].ToolCalls);
+        Assert.AreEqual("files.get_meta", chunks[0].ToolCalls[0].Name);
+        using var arguments = JsonDocument.Parse(chunks[0].ToolCalls[0].ArgumentsJson);
+        Assert.AreEqual("abc", arguments.RootElement.GetProperty("fileId").GetString());
+        Assert.IsTrue(chunks[1].Done);
+        Assert.AreEqual("stop", chunks[1].DoneReason);
     }
 
     private CapturedBody CaptureRequestBody()

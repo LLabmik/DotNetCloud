@@ -74,6 +74,15 @@ internal static class ModuleRestMethods
     /// <summary><c>GET /files/{nodeId}/content</c>.</summary>
     public const string DownloadFile = Service + "DownloadFile";
 
+    /// <summary><c>POST /files/{nodeId}/extract-text</c>.</summary>
+    public const string ExtractFileText = Service + "ExtractFileText";
+
+    /// <summary><c>POST /files/{nodeId}/extract-sheet</c>.</summary>
+    public const string ExtractSheet = Service + "ExtractSheet";
+
+    /// <summary><c>GET /files/search-content</c>.</summary>
+    public const string SearchContent = Service + "SearchContent";
+
     /// <summary><c>POST /files</c>.</summary>
     public const string UploadFile = Service + "UploadFile";
 
@@ -131,11 +140,11 @@ internal static class ModuleRestMethods
     /// <summary><c>POST /media-library/prune-not-in-sources</c>.</summary>
     public const string PruneMediaLibraryItemsNotInSources = Service + "PruneMediaLibraryItemsNotInSources";
 
-    /// <summary><c>POST /admin-operations</c>.</summary>
-    public const string ExecuteAdminOperation = Service + "ExecuteAdminOperation";
-
     /// <summary><c>POST /health</c>.</summary>
     public const string ReportHealth = Service + "ReportHealth";
+
+    /// <summary><c>POST /admin/operations</c>.</summary>
+    public const string ExecuteAdminOperation = Service + "ExecuteAdminOperation";
 }
 
 /// <summary>
@@ -326,6 +335,30 @@ internal sealed class ModuleRestApiService
             return Json(new { teams = response.Teams.Select(ToTeam).ToArray() });
         });
 
+    /// <summary>Handles <c>POST /admin/operations</c>.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="request">The allowlisted administration operation.</param>
+    /// <returns>The response.</returns>
+    public Task<IResult> ExecuteAdminOperationAsync(
+        HttpContext http,
+        ModuleRestContracts.AdminOperationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return ExecuteAsync(http, ModuleRestMethods.ExecuteAdminOperation, async context =>
+        {
+            var response = await _api.ExecuteAdminOperation(request.ToProto(), context);
+
+            return Json(new
+            {
+                succeeded = response.Succeeded,
+                status = response.Status.ToString(),
+                output = response.Output,
+                errorMessage = response.ErrorMessage,
+            });
+        });
+    }
+
     /// <summary>Handles <c>POST /notifications</c>.</summary>
     /// <param name="http">The HTTP request.</param>
     /// <param name="request">The notification to send.</param>
@@ -470,14 +503,14 @@ internal sealed class ModuleRestApiService
 
     // --- Files (IFileDirectory / IFileWriter) ----------------------------------------------------
 
-    /// <summary>Handles <c>GET /files?parentId=&amp;scope=</c>: lists one folder of the acting user's files.</summary>
+    /// <summary>Handles <c>GET /files?parentId=</c>: lists one folder of the acting user's files.</summary>
     /// <param name="http">The HTTP request.</param>
-    /// <param name="parentId">Folder to list; empty or absent lists the root selected by scope.</param>
+    /// <param name="parentId">Folder to list; empty or absent lists the user's root.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Requested page size (the core caps it).</param>
-    /// <param name="scope">Which tree to list: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
+    /// <param name="scope">Listing scope: <c>own</c> (default), <c>shared</c> or <c>visible</c>.</param>
     /// <returns>The folder listing.</returns>
-    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize, string? scope) =>
+    public Task<IResult> ListFilesAsync(HttpContext http, string? parentId, int? page, int? pageSize, string? scope = null) =>
         ExecuteAsync(http, ModuleRestMethods.ListFiles, async context =>
         {
             var response = await _api.ListFiles(
@@ -544,6 +577,121 @@ internal sealed class ModuleRestApiService
             return Results.Stream(read.Content!, "application/octet-stream");
         });
 
+    /// <summary>Handles <c>POST /files/{nodeId}/extract-text</c>: extracts bounded text from a document.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The document node.</param>
+    /// <param name="offset">Zero-based character offset.</param>
+    /// <param name="maxChars">Maximum characters to return.</param>
+    /// <returns>The extracted slice and metadata.</returns>
+    public Task<IResult> ExtractFileTextAsync(HttpContext http, string nodeId, int? offset, int? maxChars) =>
+        ExecuteAsync(http, ModuleRestMethods.ExtractFileText, async context =>
+        {
+            var response = await _api.ExtractFileText(
+                new Api.ExtractFileTextRequest
+                {
+                    NodeId = nodeId,
+                    Offset = offset ?? 0,
+                    MaxChars = maxChars ?? 0,
+                },
+                context);
+
+            return Json(new
+            {
+                found = response.Found,
+                success = response.Success,
+                error = response.Error,
+                text = response.Text,
+                totalChars = response.TotalChars,
+                truncated = response.Truncated,
+                mimeType = response.MimeType,
+                metadata = string.IsNullOrWhiteSpace(response.Metadata)
+                    ? new Dictionary<string, string>()
+                    : System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(response.Metadata),
+            });
+        });
+
+    /// <summary>Handles <c>POST /files/{nodeId}/extract-sheet</c>: reads a bounded spreadsheet range.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="nodeId">The spreadsheet node.</param>
+    /// <param name="sheet">Sheet name; empty reads the first sheet.</param>
+    /// <param name="fromRow">1-based first row.</param>
+    /// <param name="maxRows">Maximum rows; 0 lists sheet names only.</param>
+    /// <param name="maxColumns">Maximum columns per row.</param>
+    /// <returns>The sheet names and rows.</returns>
+    public Task<IResult> ExtractSheetAsync(
+        HttpContext http,
+        string nodeId,
+        string? sheet,
+        int? fromRow,
+        int? maxRows,
+        int? maxColumns) =>
+        ExecuteAsync(http, ModuleRestMethods.ExtractSheet, async context =>
+        {
+            var response = await _api.ExtractSheet(
+                new Api.ExtractSheetRequest
+                {
+                    NodeId = nodeId,
+                    Sheet = sheet ?? string.Empty,
+                    FromRow = fromRow ?? 1,
+                    MaxRows = maxRows ?? 50,
+                    MaxColumns = maxColumns ?? 30,
+                },
+                context);
+
+            return Json(new
+            {
+                found = response.Found,
+                success = response.Success,
+                error = response.Error,
+                sheetNames = response.SheetNames.ToArray(),
+                sheetName = response.SheetName,
+                totalRows = response.TotalRows,
+                mimeType = response.MimeType,
+                rows = response.Rows.Select(row => new
+                {
+                    rowNumber = row.RowNumber,
+                    cells = row.Cells.ToArray(),
+                }).ToArray(),
+            });
+        });
+
+    /// <summary>Handles <c>GET /files/search-content</c>: full-text search across visible files.</summary>
+    /// <param name="http">The HTTP request.</param>
+    /// <param name="query">The search text.</param>
+    /// <param name="scope">Reserved for future scope filtering.</param>
+    /// <param name="page">One-based page number.</param>
+    /// <param name="pageSize">Requested page size (capped at 10).</param>
+    /// <returns>The matching files.</returns>
+    public Task<IResult> SearchContentAsync(HttpContext http, string? query, string? scope, int? page, int? pageSize) =>
+        ExecuteAsync(http, ModuleRestMethods.SearchContent, async context =>
+        {
+            var response = await _api.SearchContent(
+                new Api.SearchContentRequest
+                {
+                    Query = query ?? string.Empty,
+                    Scope = scope ?? string.Empty,
+                    Page = page ?? 1,
+                    PageSize = pageSize ?? 10,
+                },
+                context);
+
+            return Json(new
+            {
+                success = response.Success,
+                error = response.Error,
+                totalCount = response.TotalCount,
+                items = response.Items.Select(item => new
+                {
+                    nodeId = item.NodeId,
+                    name = item.Name,
+                    pathHint = item.PathHint,
+                    snippet = item.Snippet,
+                    score = item.Score,
+                    mimeType = item.MimeType,
+                }).ToArray(),
+            });
+        });
+
     /// <summary>Handles <c>POST /files?parentId=&amp;fileName=</c>: stores a file in the user's files.</summary>
     /// <param name="http">The HTTP request; its body is the file content.</param>
     /// <param name="parentId">Target folder; empty stores in the user's root.</param>
@@ -559,10 +707,21 @@ internal sealed class ModuleRestApiService
         {
             var (moduleId, userId) = RequireActingUser(context);
 
+            Guid? folderId = null;
+            if (!string.IsNullOrWhiteSpace(parentId))
+            {
+                if (!Guid.TryParse(parentId, out var parsedParent) || parsedParent == Guid.Empty)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "parentId must be a GUID."));
+                }
+
+                folderId = parsedParent;
+            }
+
             var saved = await _files.SaveAsync(
                 moduleId,
                 userId,
-                Guid.TryParse(parentId, out var folderId) && folderId != Guid.Empty ? folderId : null,
+                folderId,
                 fileName,
                 contentType ?? "application/octet-stream",
                 http.Request.Body,
@@ -934,26 +1093,6 @@ internal sealed class ModuleRestApiService
                 success = response.Success,
                 removed = response.Removed,
                 errorMessage = response.ErrorMessage,
-            });
-        });
-
-    /// <summary>Handles <c>POST /admin-operations</c>: runs one allowlisted administration operation.</summary>
-    /// <param name="http">The HTTP request.</param>
-    /// <param name="request">The requested operation and its arguments.</param>
-    /// <returns>The response.</returns>
-    public Task<IResult> ExecuteAdminOperationAsync(
-        HttpContext http,
-        ModuleRestContracts.AdminOperationRequest request) =>
-        ExecuteAsync(http, ModuleRestMethods.ExecuteAdminOperation, async context =>
-        {
-            var response = await _api.ExecuteAdminOperation(request.ToProto(), context);
-            return Json(new
-            {
-                success = response.Success,
-                output = response.Output,
-                errorCode = response.ErrorCode,
-                errorMessage = response.ErrorMessage,
-                durationMs = response.DurationMs,
             });
         });
 

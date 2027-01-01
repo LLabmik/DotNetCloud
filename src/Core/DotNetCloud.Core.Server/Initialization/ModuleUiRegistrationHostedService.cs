@@ -2,9 +2,11 @@ using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Data.Services;
+using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.UI.Shared.Services;
 using DotNetCloud.UI.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace DotNetCloud.Core.Server.Initialization;
 
@@ -87,6 +89,7 @@ internal sealed class ModuleUiRegistrationHostedService : BackgroundService
     private readonly ModuleUiRegistry _moduleUiRegistry;
     private readonly ModuleSchemaService _moduleSchemaService;
     private readonly ILogger<ModuleUiRegistrationHostedService> _logger;
+    private readonly IReadOnlySet<string>? _enabledModuleSelection;
     private bool _initialSeedDone;
     private IReadOnlyDictionary<string, string> _lastInstalledModuleStatuses =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -95,12 +98,15 @@ internal sealed class ModuleUiRegistrationHostedService : BackgroundService
         IServiceScopeFactory scopeFactory,
         ModuleUiRegistry moduleUiRegistry,
         ModuleSchemaService moduleSchemaService,
-        ILogger<ModuleUiRegistrationHostedService> logger)
+        ILogger<ModuleUiRegistrationHostedService> logger,
+        IConfiguration? configuration = null)
     {
         _scopeFactory = scopeFactory;
         _moduleUiRegistry = moduleUiRegistry;
         _moduleSchemaService = moduleSchemaService;
         _logger = logger;
+        // Optional so hand-built test instances keep working; the host registers IConfiguration.
+        _enabledModuleSelection = ModuleSelectionConfiguration.FromConfiguration(configuration);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -213,7 +219,10 @@ internal sealed class ModuleUiRegistrationHostedService : BackgroundService
                 {
                     ModuleId = descriptor.ModuleId,
                     Version = "1.0.0",
-                    Status = "Enabled",
+                    Status = ModuleSelectionConfiguration.GetInitialStatus(
+                        descriptor.ModuleId,
+                        RequiredModules.IsRequired(descriptor.ModuleId),
+                        _enabledModuleSelection),
                     InstalledAt = DateTime.UtcNow,
                     IsRequired = RequiredModules.IsRequired(descriptor.ModuleId),
                 });

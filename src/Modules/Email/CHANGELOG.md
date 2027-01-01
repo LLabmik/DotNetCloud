@@ -2,6 +2,50 @@
 
 All notable changes to the Email module are documented here.
 
+## 1.2.11
+
+- **Chime plays without a prior click.** The sound element is unlocked (muted) on the first
+  interaction inside the frame, and the core host now delegates `allow="autoplay"` to the module
+  iframe — a message that arrives while nobody has clicked yet now chimes.
+
+## 1.2.10
+
+- **UI refresh every 5 seconds.** The open frame re-reads the local folder every 5 s instead of 30 s
+  (a local database query; IMAP is not polled). A message synced by IDLE now appears in the list
+  within seconds without pressing **Sync now**.
+
+## 1.2.9
+
+- **IMAP IDLE (push) for servers that support it.** The module keeps one IDLE connection open per
+  IMAP account, watches the INBOX message count and pushes a new-mail hint to the core over the
+  `WatchNewMail` gRPC stream; the core still vouches for the owner (signed assertion) and runs the
+  sync itself. IDLE-watched accounts are no longer polled — only a 15-minute safety pass remains —
+  and the UI's poll-driven sync skips them too (`EmailAccount.IsIdleWatched`). Servers that do not
+  advertise IDLE stay on the polling cadence. Reconnects use 5 s → 5 min exponential backoff and
+  IDLE is re-issued every 9 minutes per RFC 2177.
+
+## 1.2.8
+
+- **Automatic new mail while the app is open.** The 30-second poll now starts a background sync
+  when the open account's newest mailbox sync is older than `SyncIfStaleAfter` (default lowered
+  2 min -> 1 min), so a newly arrived message shows up without pressing **Sync now**.
+- **New-mail chime on syncs.** A thread list reload that brings a thread or message that was not
+  there before (manual **Sync now**, the poll-driven sync, reopening a folder) now plays the chime;
+  only the first look at a folder is silent (it sets the baseline).
+- **Help page shows the module version.** `api/info` reports the manifest version instead of a
+  hard-coded `1.1.0`, and the Help page displays it under **About**.
+
+## 1.2.7
+
+- **New-mail chime.** The Email UI plays `sounds/email_received.mp3` when a new message arrives:
+  a new thread or a higher message count in an incoming folder during the 30-second poll, and the
+  inbox is polled while another folder, an open thread or the compose view is on screen. Opening a
+  folder only sets the baseline, and Sent/Drafts/Trash/Spam/Archive never chime.
+- **Sync failures reported.** `SyncAccountAsync` returns `false` when the provider is missing or the
+  sync throws, so the core's scheduler counts the account as failed instead of synced. `TriggerSync`
+  replies with a generic error and `POST /api/v1/email/accounts/{id}/sync` returns `502
+  EMAIL_SYNC_FAILED` for a failed sync (404 stays reserved for a missing account).
+
 ## 1.2.6
 
 - **Manifest.** Removed the unused `mail:read` and `mail:write` consent scopes: no declared core

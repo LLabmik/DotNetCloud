@@ -11,11 +11,14 @@ public interface IFilesApiClient
     /// <summary>
     /// Lists one folder of a user's files.
     /// </summary>
-    /// <param name="ownerId">The acting user; files are listed for this user.</param>
-    /// <param name="parentId">Folder to list; <see langword="null"/> lists the roots selected by <paramref name="scope"/>.</param>
+    /// <param name="ownerId">The acting user (from the verified assertion).</param>
+    /// <param name="parentId">Folder to list; <see langword="null"/> lists the root for the scope.</param>
     /// <param name="page">One-based page number.</param>
     /// <param name="pageSize">Page size (the module caps it).</param>
-    /// <param name="scope">Which tree to list: own, shared-with-me, or both (visible).</param>
+    /// <param name="scope">
+    /// <c>own</c> (default), <c>shared</c> or <c>visible</c>; resolved against the Files module's
+    /// effective permissions.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder's children, or why they could not be read.</returns>
     Task<FileListResult> ListChildrenAsync(
@@ -23,13 +26,13 @@ public interface IFilesApiClient
         Guid? parentId,
         int page = 1,
         int pageSize = 200,
-        FileListScope scope = FileListScope.Own,
+        string? scope = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Resolves metadata for one node in a user's Files tree.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The file or folder node id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The node, or a not-found/failure result.</returns>
@@ -72,7 +75,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Moves a node of a user's Files tree to that user's trash.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The node to remove.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The outcome, or why the node could not be removed.</returns>
@@ -98,7 +101,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Creates (or returns the existing) module-owned Files node referencing a module record.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="parentId">Parent folder; <see langword="null"/> creates at the root.</param>
     /// <param name="fileName">Display name.</param>
     /// <param name="contentType">MIME type.</param>
@@ -118,7 +121,7 @@ public interface IFilesApiClient
     /// <summary>
     /// Updates a module-owned Files node owned by <paramref name="moduleId"/>.
     /// </summary>
-    /// <param name="ownerId">The user who owns the node.</param>
+    /// <param name="ownerId">The acting user; permissions are checked through shared access as well as ownership.</param>
     /// <param name="nodeId">The node id.</param>
     /// <param name="moduleId">The owning module id.</param>
     /// <param name="fileName">New display name, or <see langword="null"/>.</param>

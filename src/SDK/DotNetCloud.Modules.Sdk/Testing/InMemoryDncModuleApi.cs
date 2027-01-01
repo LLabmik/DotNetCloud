@@ -96,6 +96,12 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
     /// <summary>Gets the scan ids the module cancelled.</summary>
     public List<string> CancelledScans { get; } = [];
 
+    /// <summary>Gets the administration operation requests the module sent.</summary>
+    public List<Api.DncAdminOperationRequest> AdminOperationRequests { get; } = [];
+
+    /// <summary>Gets or sets the handler that answers administration operation requests.</summary>
+    public Func<Api.DncAdminOperationRequest, Api.DncAdminOperationResult>? AdminOperationHandler { get; set; }
+
     /// <inheritdoc />
     public Task<Api.DncCurrentUser> GetCurrentUserAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncCurrentUser(
@@ -201,11 +207,9 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         string? parentId = null,
         int page = 1,
         int pageSize = 200,
-        FileListScope scope = FileListScope.Own,
+        string? scope = null,
         CancellationToken cancellationToken = default)
     {
-        // The in-memory harness has no share model: every node it holds is "owned" by the acting
-        // user, so own / shared / visible all list the same nodes.
         var matches = Files.Values
             .Where(node => string.Equals(node.ParentId, parentId ?? string.Empty, StringComparison.Ordinal))
             .OrderBy(node => node.NodeType == "Folder" ? 0 : 1)
@@ -236,6 +240,121 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         }
 
         return Task.FromResult<Stream>(new MemoryStream(content, writable: false));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileExtraction> ExtractFileTextAsync(
+        string nodeId,
+        int offset = 0,
+        int maxChars = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Files.ContainsKey(nodeId))
+        {
+            return Task.FromResult(new Api.DncFileExtraction(
+                false,
+                false,
+                "The file does not exist.",
+                string.Empty,
+                0,
+                false,
+                string.Empty,
+                new Dictionary<string, string>()));
+        }
+
+        if (FileContents.TryGetValue(nodeId, out var content))
+        {
+            var text = System.Text.Encoding.UTF8.GetString(content);
+            var safeOffset = Math.Max(0, offset);
+            var length = maxChars <= 0 ? 8_000 : Math.Min(maxChars, 32_000);
+            var slice = safeOffset >= text.Length
+                ? string.Empty
+                : text.Substring(safeOffset, Math.Min(length, text.Length - safeOffset));
+            return Task.FromResult(new Api.DncFileExtraction(
+                true,
+                true,
+                null,
+                slice,
+                text.Length,
+                safeOffset + slice.Length < text.Length,
+                "text/plain",
+                new Dictionary<string, string>()));
+        }
+
+        return Task.FromResult(new Api.DncFileExtraction(
+            true,
+            false,
+            "No extractor supports this file type or extraction failed.",
+            string.Empty,
+            0,
+            false,
+            string.Empty,
+            new Dictionary<string, string>()));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncFileSheet> ExtractSheetAsync(
+        string nodeId,
+        string? sheetName = null,
+        int fromRow = 1,
+        int maxRows = 50,
+        int maxColumns = 30,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Files.ContainsKey(nodeId))
+        {
+            return Task.FromResult(new Api.DncFileSheet(
+                false,
+                false,
+                "The file does not exist.",
+                [],
+                null,
+                [],
+                0,
+                string.Empty));
+        }
+
+        return Task.FromResult(new Api.DncFileSheet(
+            true,
+            false,
+            "The simulated file is not a supported spreadsheet.",
+            [],
+            null,
+            [],
+            0,
+            Files[nodeId].MimeType ?? string.Empty));
+    }
+
+    /// <inheritdoc />
+    public Task<Api.DncContentSearchResult> SearchContentAsync(
+        string query,
+        string? scope = null,
+        int page = 1,
+        int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return Task.FromResult(new Api.DncContentSearchResult(
+                false,
+                "A non-empty search query is required.",
+                0,
+                []));
+        }
+
+        var matches = Files.Values
+            .Where(node => string.Equals(node.NodeType, "File", StringComparison.OrdinalIgnoreCase)
+                && node.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Select(node => new Api.DncContentSearchHit(
+                node.Id,
+                node.Name,
+                string.Empty,
+                string.Empty,
+                1.0,
+                node.MimeType ?? string.Empty))
+            .ToArray();
+
+        return Task.FromResult(new Api.DncContentSearchResult(true, null, matches.Length, matches));
     }
 
     /// <inheritdoc />
@@ -572,29 +691,19 @@ public sealed class InMemoryDncModuleApi : Api.IDncModuleApi
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new Api.DncMediaLibraryOperationResult(true, MediaItemsPruned, null));
 
-    /// <summary>
-    /// Gets the administration operations the module executed, as (operation, module id, lines) tuples.
-    /// </summary>
-    public List<(string Operation, string? ModuleId, int? Lines)> AdminOperations { get; } = [];
-
-    /// <summary>Gets or sets the handler that answers administration operations.</summary>
-    public Func<string, string?, int?, Api.DncAdminOperationResult>? AdminOperationHandler { get; set; }
-
     /// <inheritdoc />
     public Task<Api.DncAdminOperationResult> ExecuteAdminOperationAsync(
-        string operation,
-        string? moduleId = null,
-        int? lines = null,
+        Api.DncAdminOperationRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        AdminOperationRequests.Add(request);
 
-        AdminOperations.Add((operation, moduleId, lines));
-
-        var result = AdminOperationHandler?.Invoke(operation, moduleId, lines)
-            ?? new Api.DncAdminOperationResult(false, string.Empty, "UNKNOWN_OPERATION", "No admin operation handler is configured.", 0);
-
-        return Task.FromResult(result);
+        return Task.FromResult(AdminOperationHandler?.Invoke(request)
+            ?? new Api.DncAdminOperationResult(
+                false,
+                "Forbidden",
+                null,
+                "Administration operations are not configured."));
     }
 }
 

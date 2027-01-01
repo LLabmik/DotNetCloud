@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DotNetCloud.Core;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Grpc.Capabilities;
@@ -75,7 +76,8 @@ internal sealed class GrpcRealtimeBroadcaster : IRealtimeBroadcaster, IDisposabl
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "BroadcastRealtimeEvent failed: group={Group}, event={Event}", group, eventName);
+            _logger.LogError(ex, "BroadcastRealtimeEvent failed: group={Group}, event={Event}",
+                LogSanitizer.Sanitize(group), LogSanitizer.Sanitize(eventName));
         }
     }
 
@@ -98,7 +100,8 @@ internal sealed class GrpcRealtimeBroadcaster : IRealtimeBroadcaster, IDisposabl
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "BroadcastRealtimeEvent.SendToUser failed: userId={UserId}, event={Event}", userId, eventName);
+            _logger.LogError(ex, "BroadcastRealtimeEvent.SendToUser failed: userId={UserId}, event={Event}",
+                userId, LogSanitizer.Sanitize(eventName));
         }
     }
 
@@ -121,19 +124,22 @@ internal sealed class GrpcRealtimeBroadcaster : IRealtimeBroadcaster, IDisposabl
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "BroadcastRealtimeEvent.SendToRole failed: role={Role}, event={Event}", role, eventName);
+            _logger.LogError(ex, "BroadcastRealtimeEvent.SendToRole failed: role={Role}, event={Event}",
+                LogSanitizer.Sanitize(role), LogSanitizer.Sanitize(eventName));
         }
     }
 
     public Task AddToGroupAsync(Guid userId, string group, CancellationToken cancellationToken = default)
     {
-        _logger.LogDebug("AddToGroupAsync({UserId}, {Group}) — no-op (managed by Core.Server)", userId, group);
+        _logger.LogDebug("AddToGroupAsync({UserId}, {Group}) — no-op (managed by Core.Server)",
+            userId, LogSanitizer.Sanitize(group));
         return Task.CompletedTask;
     }
 
     public Task RemoveFromGroupAsync(Guid userId, string group, CancellationToken cancellationToken = default)
     {
-        _logger.LogDebug("RemoveFromGroupAsync({UserId}, {Group}) — no-op (managed by Core.Server)", userId, group);
+        _logger.LogDebug("RemoveFromGroupAsync({UserId}, {Group}) — no-op (managed by Core.Server)",
+            userId, LogSanitizer.Sanitize(group));
         return Task.CompletedTask;
     }
 

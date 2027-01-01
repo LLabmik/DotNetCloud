@@ -253,17 +253,13 @@ message DeleteModuleFileSharesResponse {
 // --- ListNodes ---
 
 message ListNodesRequest {
-  string parent_id = 1;  // empty string = root (of the tree selected by scope)
+  string parent_id = 1;  // empty string = root
   string user_id = 2;
   int32 page = 3;
   int32 page_size = 4;
   string sort_by = 5;      // name, size, updated_at, created_at
   bool sort_desc = 6;
-  // Which tree to list: "own" (default, nodes owned by user_id), "shared" (nodes shared with
-  // user_id: direct user shares, team/group shares and folder inheritance, excluding expired
-  // shares) or "visible" (own plus shared). A folder is listed for any scope when the caller
-  // holds at least read permission on it (IPermissionService.GetEffectivePermissionAsync).
-  string scope = 7;
+  string scope = 7;        // own (default), shared or visible
 }
 
 message ListNodesResponse {
