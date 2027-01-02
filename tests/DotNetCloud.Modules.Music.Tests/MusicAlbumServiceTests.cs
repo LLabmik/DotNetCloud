@@ -15,6 +15,7 @@ namespace DotNetCloud.Modules.Music.Tests;
 public class MusicAlbumServiceTests
 {
     private MusicDbContext _db;
+    private IDbContextFactory<MusicDbContext> _factory = null!;
     private MusicAlbumService _service;
     private CallerContext _caller;
     private Mock<IDownloadService> _downloadService = null!;
@@ -23,7 +24,7 @@ public class MusicAlbumServiceTests
     [TestInitialize]
     public void Setup()
     {
-        _db = TestHelpers.CreateDb();
+        (_db, _factory) = TestHelpers.CreateDbWithFactory();
         var metadataService = new MusicMetadataService(NullLogger<MusicMetadataService>.Instance);
         _contentStorage = new ContentAddressedStorage(Path.GetTempPath());
         var albumArtService = new AlbumArtService(metadataService, _contentStorage, NullLogger<AlbumArtService>.Instance);
@@ -276,5 +277,33 @@ public class MusicAlbumServiceTests
         var stored = await _db.CanonicalAlbums.AsNoTracking().FirstAsync(a => a.Id == album.Id);
         Assert.IsTrue(stored.HasCoverArt, "A missing cache file must not erase the album's cover-art flag.");
         Assert.AreEqual(hash, stored.CoverArtHash, "A missing cache file must not erase the stored cover hash.");
+    }
+
+    [TestMethod]
+    public async Task AlbumReads_AfterAnotherContextAppliesCoverArt_ReturnFreshCoverArtFlag()
+    {
+        // The circuit-scoped context (A) tracks the album from page load; the enrichment service
+        // writes the cover art with its own context (B). Reads through A must not return the stale row.
+        var artist = await TestHelpers.SeedArtistAsync(_db, "Pink Floyd", ownerId: _caller.UserId);
+        var album = await TestHelpers.SeedAlbumAsync(_db, artist.Id, "The Wall", ownerId: _caller.UserId);
+
+        // Warm the change tracker the way the page-load list read does.
+        var before = await _service.ListAlbumsAsync(_caller, 0, 50);
+        Assert.IsFalse(before.Single().HasCoverArt);
+
+        using (var contextB = _factory.CreateDbContext())
+        {
+            var tracked = await contextB.CanonicalAlbums.FirstAsync(a => a.Id == album.Id);
+            tracked.HasCoverArt = true;
+            tracked.CoverArtHash = new string('b', 64);
+            await contextB.SaveChangesAsync();
+        }
+
+        var fromGet = await _service.GetAlbumAsync(album.Id, _caller);
+        Assert.IsNotNull(fromGet);
+        Assert.IsTrue(fromGet.HasCoverArt, "GetAlbumAsync must not return the stale tracked album row.");
+
+        var fromList = await _service.ListAlbumsAsync(_caller, 0, 50);
+        Assert.IsTrue(fromList.Single().HasCoverArt, "ListAlbumsAsync must not return the stale tracked album row.");
     }
 }

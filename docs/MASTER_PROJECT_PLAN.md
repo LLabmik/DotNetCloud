@@ -12,6 +12,20 @@
 
 ---
 
+> **Recent fix (2027-01-01, branch `fix/music-fetch-art-stale-album`):** **Music "Fetch Art →
+> Use This Art" now shows the selected artwork without a hard refresh.** The apply worked and the
+> row was persisted, but the Blazor circuit's scoped `MusicAlbumService` held a `MusicDbContext`
+> that still tracked the `CanonicalAlbum` with `HasCoverArt = false` from page load; EF Core
+> identity resolution handed that stale instance back to the post-apply re-read, so the DTO kept the
+> placeholder (and the tab-switch list reload would have re-introduced it). Fix: `AsNoTracking()`
+> on the DTO-only album reads — `GetAlbumAsync`, `ListAlbumsAsync`, `GetRecentAlbumsAsync`,
+> `ListAlbumsByArtistAsync`, `GetStarredAlbumsAsync`, plus the `MapToDtoAsync` primary-artist /
+> primary-genre reads; the mutating `DeleteAlbumAsync` /
+> `GetCoverArtPathAsync` stay tracked, `SearchAsync` is host-only. Regression test
+> `AlbumReads_AfterAnotherContextAppliesCoverArt_ReturnFreshCoverArtFlag` (fails without the fix);
+> Music.Tests **472 pass / 0 fail**; `dotnet build DotNetCloud.CI.slnf` clean. ☐ Live verification
+> on the running deployment (awaiting approval).
+
 > **Recent fix (2026-12-27, branch `fix/music-ogg-import`):** **Music library imports from an admin shared
 > folder (shared mount on a mounted drive) no longer crawl per file.** The shared-mount media scan
 > (`FilesGrpcService.ScanMediaFolders` → `WalkFilesystemForMediaAsync`) created candidate ids from
