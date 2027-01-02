@@ -719,6 +719,13 @@ If a host name has already been committed or pushed, do **not** rewrite shared h
 - PRs are created by the moderator/user only.
 - If the handoff says "Create PR" — skip that step and note it in the update as the moderator's responsibility.
 
+### `prdesc` shorthand (MANDATORY)
+
+- When the user types `prdesc`, reply with a pull-request description for the **entire branch** (`main..HEAD`, all commits — not just the last one) in one fenced markdown block the user can paste straight into GitHub.
+- Cover: summary, what's included (UI / API / settings / pipeline / events), security notes, verified build + test results, remaining ☐ live-verification items, follow-ups.
+- Same content rule as commit messages: no private deployment topology (machine names, host paths, IPs).
+- This only produces the description — the PR itself is still created by the user.
+
 ---
 
 ## Domain Information
