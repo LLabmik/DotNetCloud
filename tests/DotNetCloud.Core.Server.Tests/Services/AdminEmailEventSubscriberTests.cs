@@ -53,6 +53,57 @@ public sealed class AdminEmailEventSubscriberTests
     }
 
     [TestMethod]
+    public async Task UserCreatedEvent_ClosedSystem_EmailNamesTheCreatingAdministrator()
+    {
+        var adminId = Guid.CreateVersion7();
+        var evt = new UserCreatedEvent
+        {
+            EventId = Guid.CreateVersion7(),
+            CreatedAt = DateTime.UtcNow,
+            UserId = Guid.CreateVersion7(),
+            UserName = "newbie",
+            DisplayName = "Newbie",
+            CreatedByUserId = adminId,
+            CreatedByUserName = "admin1",
+        };
+
+        await CreateHandler().HandleAsync(evt);
+
+        _dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.UserCreated
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Created by" && r.Value == $"admin1 ({adminId})")),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task UserCreatedEvent_SelfRegistration_ShowsSelfCreated()
+    {
+        var evt = new UserCreatedEvent
+        {
+            EventId = Guid.CreateVersion7(),
+            CreatedAt = DateTime.UtcNow,
+            UserId = Guid.CreateVersion7(),
+            UserName = "newbie",
+            DisplayName = "Newbie",
+        };
+
+        await CreateHandler().HandleAsync(evt);
+
+        _dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.UserCreated
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Created by" && r.Value == "Self Created")),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
     public async Task UserCreatedEvent_DemoUser_IsSkipped()
     {
         var evt = new UserCreatedEvent
@@ -93,6 +144,58 @@ public sealed class AdminEmailEventSubscriberTests
                     && e.Summary.Contains("bob", StringComparison.Ordinal)
                     && e.DetailRows != null
                     && e.DetailRows.Any(r => r.Value == "bob")),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task UserDeletedEvent_EmailNamesTheDeletingAdministrator()
+    {
+        var adminId = Guid.CreateVersion7();
+        var evt = new UserDeletedEvent
+        {
+            EventId = Guid.CreateVersion7(),
+            CreatedAt = DateTime.UtcNow,
+            UserId = Guid.CreateVersion7(),
+            UserName = "bob",
+            DeletedAt = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc),
+            DeletedByUserId = adminId,
+            DeletedByUserName = "alice",
+        };
+
+        await CreateHandler().HandleAsync(evt);
+
+        _dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.UserDeleted
+                    && e.Summary.Contains("alice", StringComparison.Ordinal)
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Deleted by" && r.Value == $"alice ({adminId})")),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task UserDeletedEvent_WithoutActor_ReportsAutomatedDeletion()
+    {
+        var evt = new UserDeletedEvent
+        {
+            EventId = Guid.CreateVersion7(),
+            CreatedAt = DateTime.UtcNow,
+            UserId = Guid.CreateVersion7(),
+            UserName = "bob",
+            DeletedAt = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+
+        await CreateHandler().HandleAsync(evt);
+
+        _dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.UserDeleted
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Deleted by" && r.Value == "System (automated)")),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }

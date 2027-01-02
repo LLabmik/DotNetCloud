@@ -104,6 +104,17 @@ public class AdminEmailTestSenderTests
     }
 
     [TestMethod]
+    public async Task SendTestAsync_WhenTransportTimesOut_ReturnsTimeoutMessageWithoutErrorPrefix()
+    {
+        _transport.Throw = new TimeoutException("The SMTP server did not respond within 10 seconds.");
+
+        var result = await _sender.SendTestAsync(Guid.CreateVersion7(), "admin@example.com");
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual("The SMTP server did not respond within 10 seconds.", result.Message);
+    }
+
+    [TestMethod]
     public async Task SendTestAsync_WhenNotConfigured_DoesNotCallTransport()
     {
         _runtime.Current = new AdminEmailRuntimeSettings(); // IsConfigured = false
@@ -140,6 +151,28 @@ public class AdminEmailTestSenderTests
         Assert.IsFalse(result.Success);
         Assert.AreEqual(1, relays.Reserved);
         Assert.AreEqual(1, relays.Released);
+    }
+
+    [TestMethod]
+    public async Task SendTestAsync_WhenCancelled_ReleasesTheRelayReservation()
+    {
+        var relays = new FakeRelayCounter();
+        var sender = CreateSender(relays);
+        _transport.Throw = new OperationCanceledException();
+
+        try
+        {
+            await sender.SendTestAsync(Guid.CreateVersion7(), "admin@example.com");
+            Assert.Fail("Expected OperationCanceledException");
+        }
+        catch (OperationCanceledException)
+        {
+            // expected
+        }
+
+        Assert.AreEqual(1, relays.Reserved);
+        Assert.AreEqual(1, relays.Released);
+        Assert.AreEqual(0, relays.Committed);
     }
 
     [TestMethod]

@@ -255,7 +255,17 @@ public sealed class AuthService : IAuthService
         // Signal account creation so the core can provision administrator-managed default content.
         // Best-effort: registration must succeed even when the Files module is down; the start-up
         // convergence sweep will catch the account up later.
-        await PublishUserCreatedAsync(user, isDemoUser);
+        // In closed system mode accounts are created by an administrator, so name the creator.
+        Guid? createdByUserId = null;
+        string? createdByUserName = null;
+        if (isAdmin && string.Equals(closedSetting?.Value, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            createdByUserId = caller.UserId;
+            var creator = await _userManager.FindByIdAsync(caller.UserId.ToString());
+            createdByUserName = creator?.UserName;
+        }
+
+        await PublishUserCreatedAsync(user, isDemoUser, createdByUserId, createdByUserName);
 
         var requiresEmailConfirmation = _userManager.Options.SignIn.RequireConfirmedEmail;
         if (requiresEmailConfirmation && user.Email is not null)
@@ -297,7 +307,11 @@ public sealed class AuthService : IAuthService
     /// <summary>
     /// Publishes <see cref="UserCreatedEvent"/> on a best-effort basis.
     /// </summary>
-    private async Task PublishUserCreatedAsync(ApplicationUser user, bool isDemoUser)
+    private async Task PublishUserCreatedAsync(
+        ApplicationUser user,
+        bool isDemoUser,
+        Guid? createdByUserId = null,
+        string? createdByUserName = null)
     {
         try
         {
@@ -311,7 +325,9 @@ public sealed class AuthService : IAuthService
                 UserId = user.Id,
                 UserName = user.UserName ?? string.Empty,
                 DisplayName = user.DisplayName,
-                IsDemoUser = isDemoUser
+                IsDemoUser = isDemoUser,
+                CreatedByUserId = createdByUserId,
+                CreatedByUserName = createdByUserName
             }, CallerContext.CreateSystemContext());
         }
         catch (Exception ex)

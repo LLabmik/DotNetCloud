@@ -155,7 +155,18 @@ public sealed class AdminEmailTestSender : IAdminEmailTestSender
                 Message = "Test email accepted by the SMTP server.",
             };
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            // The send was aborted (request cancelled): free the reserved relay so a relay that
+            // never sent anything does not count against the daily quota.
+            if (reservation is not null)
+            {
+                await reservation.ReleaseAsync().ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        catch (Exception ex)
         {
             if (reservation is not null)
             {
@@ -172,7 +183,9 @@ public sealed class AdminEmailTestSender : IAdminEmailTestSender
             {
                 AttemptedAtUtc = now.UtcDateTime,
                 Success = false,
-                Message = $"SMTP error ({ex.GetType().Name}): {detail}",
+                Message = ex is TimeoutException
+                    ? detail
+                    : $"SMTP error ({ex.GetType().Name}): {detail}",
             };
         }
 

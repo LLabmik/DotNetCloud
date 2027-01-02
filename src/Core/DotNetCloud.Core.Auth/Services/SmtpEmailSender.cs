@@ -1,10 +1,8 @@
 using DotNetCloud.Core.Auth.Configuration;
 using DotNetCloud.Core.Services;
-using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using MimeKit;
 
 namespace DotNetCloud.Core.Auth.Services;
 
@@ -60,23 +58,13 @@ public sealed class SmtpEmailSender : ITransactionalEmailSender
         if (settings is null)
         {
             _logger.LogWarning(
-                "SMTP not configured (Smtp:Host is empty and no AdminEmail:Host is set). Skipping email.");
+                "SMTP not configured (no usable AdminEmail:* SMTP settings and Smtp:Host is empty). Skipping email.");
             return;
         }
 
         IAdminEmailRelayReservation? reservation = null;
         try
         {
-            var message = new MimeMessage();
-            var from = new MailboxAddress(settings.FromName, settings.FromAddress);
-            message.From.Add(from);
-            message.ReplyTo.Add(from);
-            message.To.Add(new MailboxAddress(toName, toEmail));
-            message.Subject = subject;
-
-            var builder = new BodyBuilder { HtmlBody = htmlBody };
-            message.Body = builder.ToMessageBody();
-
             // Transactional mail sent through the administrator email SMTP settings uses the same
             // mailbox and therefore the same daily relay quota (one relay per recipient).
             if (settings.FromAdminSettings && _relays is not null)
@@ -91,23 +79,22 @@ public sealed class SmtpEmailSender : ITransactionalEmailSender
                 }
             }
 
-            using var client = new SmtpClient();
-
             _logger.LogInformation(
                 "SMTP Send: connecting to {Host}:{Port}", settings.Host, settings.Port);
-            await client.ConnectAsync(settings.Host, settings.Port,
-                settings.Security, ct);
 
-            if (!string.IsNullOrEmpty(settings.Username))
-            {
-                _logger.LogDebug("SMTP Send: authenticating");
-                await client.AuthenticateAsync(settings.Username, settings.Password, ct);
-            }
-
-            _logger.LogDebug("SMTP Send: sending");
-            await client.SendAsync(message, ct);
-
-            await client.DisconnectAsync(true, ct);
+            await SmtpAdminEmailTransport.SendMessageAsync(
+                settings.Host,
+                settings.Port,
+                settings.Security,
+                settings.Username,
+                settings.Password,
+                settings.FromName,
+                settings.FromAddress,
+                toEmail,
+                toName,
+                subject,
+                htmlBody,
+                ct);
 
             if (reservation is not null)
             {
@@ -130,8 +117,9 @@ public sealed class SmtpEmailSender : ITransactionalEmailSender
 
     /// <summary>
     /// Resolves the effective SMTP settings: the administrator configured <c>AdminEmail:*</c>
-    /// settings when a host is set there, otherwise the legacy <c>Smtp</c> configuration section.
-    /// Returns <see langword="null"/> when neither has a host.
+    /// settings when they are complete (<see cref="AdminEmailRuntimeSettings.IsConfigured"/>),
+    /// otherwise the legacy <c>Smtp</c> configuration section. Returns <see langword="null"/>
+    /// when neither is usable.
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
     public async Task<SmtpResolvedSettings?> ResolveSmtpSettingsAsync(CancellationToken ct = default)
@@ -141,7 +129,10 @@ public sealed class SmtpEmailSender : ITransactionalEmailSender
             try
             {
                 var runtime = await _adminEmailSettings.GetRuntimeAsync(ct);
-                if (!string.IsNullOrWhiteSpace(runtime.Host))
+                // Only a fully usable administration mailbox takes over transactional mail: a
+                // half-saved host (no From address, or a username without a stored password) must
+                // not break password-reset / confirm-email; fall back to the Smtp section instead.
+                if (runtime.IsConfigured)
                 {
                     var fromAddress = string.IsNullOrWhiteSpace(runtime.FromAddress)
                         ? _options.FromEmail

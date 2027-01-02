@@ -180,7 +180,13 @@ public class UserManagementController : ApiControllerBase
             return BadRequest(new { success = false, error = new { code = "CANNOT_DELETE_SELF", message = "Cannot delete your own account." } });
         }
 
-        var deleted = await _userManagementService.DeleteUserAsync(userId);
+        // Record which administrator performed the deletion so the notification email can name them.
+        Guid? deletedByUserId = TryGetUserId(out var actorId) && actorId != Guid.Empty ? actorId : null;
+        var deletedByUserName = deletedByUserId is { } actor
+            ? await ResolveUserNameAsync(actor)
+            : null;
+
+        var deleted = await _userManagementService.DeleteUserAsync(userId, deletedByUserId, deletedByUserName);
         if (!deleted)
         {
             return NotFound(new { success = false, error = new { code = "USER_NOT_FOUND", message = "User not found." } });

@@ -344,10 +344,10 @@ internal sealed class AdminEmailDispatcherHostedService : BackgroundService
         var now = _timeProvider.GetUtcNow();
 
         var runtime = await _runtimeSettings.GetRuntimeAsync(cancellationToken).ConfigureAwait(false);
-        if (!runtime.Enabled || !runtime.IsConfigured)
+        if (!runtime.Enabled || !runtime.IsConfigured || !runtime.IsGroupEnabled(delivery.Event.Group))
         {
-            // The feature was switched off (or unconfigured) while the delivery was waiting;
-            // drop it silently rather than failing.
+            // The feature (or this event group) was switched off, or SMTP was unconfigured, while
+            // the delivery was waiting; drop it silently rather than failing.
             _deliveries.Remove(delivery);
             return;
         }

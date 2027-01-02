@@ -8699,7 +8699,7 @@ Live verification complete (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-
 
 ## Admin Email Notifications (2027-01-01)
 
-**Status:** ☐ Code + tests complete ✅ — live SMTP verification pending
+**Status:** ☐ Code + tests complete ✅ — live SMTP verification in progress (test mail + deleted-user mail confirmed, 2027-01-01)
 **Plan:** `docs/ADMIN_EMAIL_NOTIFICATIONS_PLAN.md`
 **Branch:** `feat/email-admin-new-user`
 
@@ -8734,7 +8734,21 @@ Live verification complete (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-
 - ✓ **Smaller fixes** — revocation tracker prunes expired signatures; dispatcher cancels its wait timer on a new event; `ReleaseAsync` replaces the blocking `Release()`.
 - ✓ **Tests** — CI build 0 errors; Core.Auth 309/309; Core.Server 2317 passed / 3 skipped.
 
+### Review round 3 (2027-01-01)
+
+- ✓ **Transactional SMTP source** — `SmtpEmailSender` only prefers `AdminEmail:*` when the stored settings are complete (`IsConfigured`); a half-saved host keeps the `Smtp:` fallback working.
+- ✓ **One SMTP send path** — shared `SmtpAdminEmailTransport.SendMessageAsync` with the hard 10 s budget; duplicated MailKit send code removed; QUIT is best-effort so it cannot turn a delivered mail into a retry (duplicate).
+- ✓ **Dispatcher** — event-group toggle re-checked when a queued / retried / deferred delivery is sent.
+- ✓ **Test sender** — releases its relay reservation when the send is cancelled.
+- ✓ **Tests** — Core.Auth 315/315; Core.Server 2323 passed / 3 skipped.
+
+### Live verification (2027-01-01)
+
+- ✓ Real SMTP account configured through the UI — **Send test email** delivered.
+- ✓ Deleting a user (`testdude2`) produced the deleted-user notification mail.
+- ☐ Remaining — test mail while **Enabled** is off; new-user registration mail; deleted-user mail shows the deleting administrator; failing SMTP → retry → audit → `SystemAlert` → `/admin/system`; **Enabled** off silences events; settings + encrypted password survive a server restart.
+
 ### Notes
 
-Not committed — awaiting operator approval. Live verification (real SMTP account through the UI, master switch off/on, new-user + deleted-user mails, failing SMTP retry/audit/`SystemAlert`/`/admin/system`, restart persistence) is still outstanding and must be completed before the feature is marked tested.
+Not committed — awaiting operator approval. Live verification is partly done (test mail + deleted-user mail); the remaining items above must be completed before the feature is marked tested.
 

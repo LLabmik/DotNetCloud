@@ -27,4 +27,15 @@ public sealed record UserCreatedEvent : IEvent
 
     /// <summary>Whether the account was created as a demo account.</summary>
     public bool IsDemoUser { get; init; }
+
+    /// <summary>
+    /// The ID of the administrator who created the account in closed system mode.
+    /// <see langword="null"/> when the account was self-registered.
+    /// </summary>
+    public Guid? CreatedByUserId { get; init; }
+
+    /// <summary>
+    /// The login name of the administrator who created the account in closed system mode, when known.
+    /// </summary>
+    public string? CreatedByUserName { get; init; }
 }

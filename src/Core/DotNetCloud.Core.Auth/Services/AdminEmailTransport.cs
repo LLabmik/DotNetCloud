@@ -34,11 +34,15 @@ public interface IAdminEmailTransport
 /// </summary>
 public sealed class SmtpAdminEmailTransport : IAdminEmailTransport
 {
-    /// <summary>Socket timeout applied to connect/send operations.</summary>
+    /// <summary>Total time budget for one SMTP connection (connect, authenticate, send).</summary>
     public static readonly TimeSpan SocketTimeout = TimeSpan.FromSeconds(10);
 
+    private static readonly TimeSpan QuitTimeout = TimeSpan.FromSeconds(2);
+
+    private const string TimeoutMessage = "The SMTP server did not respond within 10 seconds.";
+
     /// <inheritdoc />
-    public async Task SendAsync(
+    public Task SendAsync(
         AdminEmailRuntimeSettings settings,
         string toEmail,
         string toName,
@@ -49,8 +53,41 @@ public sealed class SmtpAdminEmailTransport : IAdminEmailTransport
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentException.ThrowIfNullOrWhiteSpace(toEmail);
 
+        return SendMessageAsync(
+            settings.Host,
+            settings.Port,
+            MapSecurity(settings.Security),
+            settings.Username,
+            settings.Password,
+            settings.FromName,
+            settings.FromAddress,
+            toEmail,
+            toName,
+            subject,
+            htmlBody,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends one HTML message over SMTP under a single hard time budget. Shared by administrator
+    /// mail and transactional mail so both behave the same way.
+    /// </summary>
+    internal static async Task SendMessageAsync(
+        string host,
+        int port,
+        SecureSocketOptions security,
+        string? username,
+        string? password,
+        string fromName,
+        string fromAddress,
+        string toEmail,
+        string toName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken = default)
+    {
         var message = new MimeMessage();
-        var from = new MailboxAddress(settings.FromName, settings.FromAddress);
+        var from = new MailboxAddress(fromName ?? string.Empty, fromAddress);
         message.From.Add(from);
         message.ReplyTo.Add(from);
         message.To.Add(new MailboxAddress(toName ?? string.Empty, toEmail));
@@ -62,14 +99,54 @@ public sealed class SmtpAdminEmailTransport : IAdminEmailTransport
             Timeout = (int)SocketTimeout.TotalMilliseconds,
         };
 
-        await client.ConnectAsync(settings.Host, settings.Port, MapSecurity(settings.Security), cancellationToken);
-        if (!string.IsNullOrEmpty(settings.Username))
+        // MailKit's Timeout bounds each individual operation, so a slow server can still total
+        // several multiples of it (connect + authenticate + send). Enforce one hard budget.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(SocketTimeout);
+
+        try
         {
-            await client.AuthenticateAsync(settings.Username, settings.Password, cancellationToken);
+            await client.ConnectAsync(host, port, security, deadline.Token);
+            if (!string.IsNullOrEmpty(username))
+            {
+                await client.AuthenticateAsync(username, password ?? string.Empty, deadline.Token);
+            }
+
+            await client.SendAsync(message, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(TimeoutMessage);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException(TimeoutMessage);
         }
 
-        await client.SendAsync(message, cancellationToken);
-        await client.DisconnectAsync(true, cancellationToken);
+        // SendAsync has returned, so the server already accepted the message. A slow or failed
+        // QUIT must not turn that into a failure: the caller retries failures, and a retry would
+        // send a duplicate copy.
+        await DisconnectQuietlyAsync(client);
+    }
+
+    private static async Task DisconnectQuietlyAsync(SmtpClient client)
+    {
+        try
+        {
+            using var quit = new CancellationTokenSource(QuitTimeout);
+            await client.DisconnectAsync(true, quit.Token);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                await client.DisconnectAsync(false, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // Best effort only; disposing the client closes the socket.
+            }
+        }
     }
 
     /// <summary>Maps the stored security mode to MailKit's <see cref="SecureSocketOptions"/>.</summary>

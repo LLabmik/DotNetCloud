@@ -309,6 +309,103 @@ public class AuthServiceTests
     }
 
     [TestMethod]
+    public async Task RegisterAsync_ClosedSystemEnabled_Admin_PublishesCreatorOnUserCreatedEvent()
+    {
+        // Arrange
+        var adminId = Guid.CreateVersion7();
+        var request = new RegisterRequest
+        {
+            Username = "admincreated",
+            Email = "admincreated@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "Admin Created User",
+        };
+
+        _adminSettingsMock
+            .Setup(s => s.GetSettingAsync(SystemSettingKeys.CoreModule, SystemSettingKeys.ClosedSystemEnabled))
+            .ReturnsAsync(new SystemSettingDto
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.ClosedSystemEnabled,
+                Value = "true",
+            });
+
+        _userManagerMock
+            .Setup(m => m.CreateAsync(It.IsAny<ApplicationUser>(), request.Password))
+            .ReturnsAsync(IdentityResult.Success)
+            .Callback<ApplicationUser, string>((u, _) => u.Id = Guid.CreateVersion7());
+        _userManagerMock
+            .Setup(m => m.FindByIdAsync(adminId.ToString()))
+            .ReturnsAsync(new ApplicationUser { Id = adminId, UserName = "admin1", DisplayName = "Admin One" });
+
+        var published = SetupPublishedUserCreatedEvent();
+
+        var adminCaller = new CallerContext(
+            adminId,
+            new[] { "Administrator" },
+            DotNetCloud.Core.Authorization.CallerType.User);
+
+        // Act
+        await _service.RegisterAsync(request, adminCaller);
+
+        // Assert
+        Assert.IsNotNull(published.Event, "UserCreatedEvent should have been published");
+        Assert.AreEqual(adminId, published.Event!.CreatedByUserId);
+        Assert.AreEqual("admin1", published.Event.CreatedByUserName);
+    }
+
+    [TestMethod]
+    public async Task RegisterAsync_SelfRegistration_PublishesNoCreatorOnUserCreatedEvent()
+    {
+        // Arrange
+        var request = new RegisterRequest
+        {
+            Username = "selfreg",
+            Email = "selfreg@example.com",
+            Password = "P@ssw0rd!",
+            DisplayName = "Self Registrant",
+        };
+
+        _userManagerMock
+            .Setup(m => m.CreateAsync(It.IsAny<ApplicationUser>(), request.Password))
+            .ReturnsAsync(IdentityResult.Success)
+            .Callback<ApplicationUser, string>((u, _) => u.Id = Guid.CreateVersion7());
+
+        var published = SetupPublishedUserCreatedEvent();
+
+        // Act
+        await _service.RegisterAsync(request, SystemCaller);
+
+        // Assert
+        Assert.IsNotNull(published.Event, "UserCreatedEvent should have been published");
+        Assert.IsNull(published.Event!.CreatedByUserId);
+        Assert.IsNull(published.Event.CreatedByUserName);
+    }
+
+    private CapturedUserCreatedEvent SetupPublishedUserCreatedEvent()
+    {
+        var captured = new CapturedUserCreatedEvent();
+        var eventBus = new Mock<DotNetCloud.Core.Events.IEventBus>();
+        eventBus
+            .Setup(b => b.PublishAsync(
+                It.IsAny<DotNetCloud.Core.Events.UserCreatedEvent>(),
+                It.IsAny<CallerContext>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<DotNetCloud.Core.Events.UserCreatedEvent, CallerContext, CancellationToken>(
+                (e, _, _) => captured.Event = e)
+            .Returns(Task.CompletedTask);
+        _serviceProviderMock
+            .Setup(sp => sp.GetService(typeof(DotNetCloud.Core.Events.IEventBus)))
+            .Returns(eventBus.Object);
+        return captured;
+    }
+
+    private sealed class CapturedUserCreatedEvent
+    {
+        public DotNetCloud.Core.Events.UserCreatedEvent? Event { get; set; }
+    }
+
+    [TestMethod]
     public async Task RegisterAsync_ClosedSystemDisabled_AllowsSelfRegistration()
     {
         // Arrange
