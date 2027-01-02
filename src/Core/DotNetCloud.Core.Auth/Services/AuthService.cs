@@ -35,6 +35,7 @@ public sealed class AuthService : IAuthService
     private readonly IAdminSettingsService _adminSettingsService;
     private readonly ITransactionalEmailSender _emailSender;
     private readonly SmtpOptions _smtpOptions;
+    private readonly IAdminEmailSettingsProvider? _adminEmailSettings;
     private readonly IServiceProvider _serviceProvider;
     private readonly IOrganizationMembershipProvisioner _organizationMembershipProvisioner;
     private readonly ILogger<AuthService> _logger;
@@ -52,7 +53,8 @@ public sealed class AuthService : IAuthService
         IServiceProvider serviceProvider,
         IAccountCredentialInvalidator credentialInvalidator,
         IOrganizationMembershipProvisioner organizationMembershipProvisioner,
-        ILogger<AuthService> logger)
+        ILogger<AuthService> logger,
+        IAdminEmailSettingsProvider? adminEmailSettings = null)
     {
         _userManager = userManager;
         _signInManager = signInManager;
@@ -60,10 +62,38 @@ public sealed class AuthService : IAuthService
         _adminSettingsService = adminSettingsService;
         _emailSender = emailSender;
         _smtpOptions = smtpOptions.Value;
+        _adminEmailSettings = adminEmailSettings;
         _serviceProvider = serviceProvider;
         _credentialInvalidator = credentialInvalidator;
         _organizationMembershipProvisioner = organizationMembershipProvisioner;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Resolves the public base URL used in emailed links: <c>AdminEmail:BaseUrl</c> when set,
+    /// then <c>SmtpOptions.BaseUrl</c>.
+    /// </summary>
+    private async Task<string> GetBaseUrlAsync()
+    {
+        if (_adminEmailSettings is not null)
+        {
+            try
+            {
+                var configured = await _adminEmailSettings.GetEffectiveBaseUrlAsync();
+                if (!string.IsNullOrWhiteSpace(configured))
+                {
+                    return configured;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Administrator email settings could not be read; falling back to Smtp:BaseUrl for emailed links.");
+            }
+        }
+
+        return _smtpOptions.BaseUrl;
     }
 
     /// <inheritdoc/>
@@ -235,7 +265,8 @@ public sealed class AuthService : IAuthService
                 "Email confirmation token generated for user {UserId}", user.Id);
 
             var encodedToken = HttpUtility.UrlEncode(confirmToken);
-            var confirmUrl = $"{_smtpOptions.BaseUrl.TrimEnd('/')}/auth/confirm-email?userId={user.Id}&token={encodedToken}";
+            var confirmBaseUrl = (await GetBaseUrlAsync()).TrimEnd('/');
+            var confirmUrl = $"{confirmBaseUrl}/auth/confirm-email?userId={user.Id}&token={encodedToken}";
             var htmlBody = $"""
                 <p>Welcome to DotNetCloud!</p>
                 <p>Please confirm your email address by clicking the link below:</p>
@@ -527,7 +558,8 @@ public sealed class AuthService : IAuthService
 
         var encodedToken = HttpUtility.UrlEncode(token);
         var encodedUsername = HttpUtility.UrlEncode(user.UserName!);
-        var resetUrl = $"{_smtpOptions.BaseUrl.TrimEnd('/')}/auth/reset-password?username={encodedUsername}&token={encodedToken}";
+        var resetBaseUrl = (await GetBaseUrlAsync()).TrimEnd('/');
+        var resetUrl = $"{resetBaseUrl}/auth/reset-password?username={encodedUsername}&token={encodedToken}";
         var htmlBody = $"""
             <p>A password reset was requested for your DotNetCloud account.</p>
             <p>Your username is: {user.UserName}</p>

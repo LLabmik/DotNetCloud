@@ -1,5 +1,6 @@
 using DotNetCloud.Core.Auth.Security;
 using DotNetCloud.Core.Constants;
+using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -84,22 +85,29 @@ public sealed class OidcKeyRotationService : BackgroundService
             }
 
             // Check signing key
+            string? rotatedSigningKeyId = null;
             if (OidcKeyManager.ShouldRotate(oidcKeysDir, OidcKeyManager.SigningKeyPrefix, opts.RotationInterval))
             {
                 _logger.LogInformation("Signing key rotation interval reached. Generating new key.");
-                OidcKeyManager.GenerateRotatedKey(oidcKeysDir, OidcKeyManager.SigningKeyPrefix, _logger);
+                rotatedSigningKeyId = OidcKeyManager.GenerateRotatedKey(oidcKeysDir, OidcKeyManager.SigningKeyPrefix, _logger).KeyId;
             }
 
             // Check encryption key
+            string? rotatedEncryptionKeyId = null;
             if (OidcKeyManager.ShouldRotate(oidcKeysDir, OidcKeyManager.EncryptionKeyPrefix, opts.RotationInterval))
             {
                 _logger.LogInformation("Encryption key rotation interval reached. Generating new key.");
-                OidcKeyManager.GenerateRotatedKey(oidcKeysDir, OidcKeyManager.EncryptionKeyPrefix, _logger);
+                rotatedEncryptionKeyId = OidcKeyManager.GenerateRotatedKey(oidcKeysDir, OidcKeyManager.EncryptionKeyPrefix, _logger).KeyId;
             }
 
             // Clean up old keys past retention
             OidcKeyManager.CleanupOldKeys(oidcKeysDir, OidcKeyManager.SigningKeyPrefix, opts.KeyRetentionPeriod, _logger);
             OidcKeyManager.CleanupOldKeys(oidcKeysDir, OidcKeyManager.EncryptionKeyPrefix, opts.KeyRetentionPeriod, _logger);
+
+            if (rotatedSigningKeyId is not null || rotatedEncryptionKeyId is not null)
+            {
+                await NotifyRotatedAsync(rotatedSigningKeyId, rotatedEncryptionKeyId, stoppingToken);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -107,6 +115,47 @@ public sealed class OidcKeyRotationService : BackgroundService
         }
 
         await Task.CompletedTask;
+    }
+
+    private async Task NotifyRotatedAsync(string? signingKeyId, string? encryptionKeyId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var dispatcher = scope.ServiceProvider.GetService<IAdminEmailDispatcher>();
+            if (dispatcher is null)
+            {
+                return;
+            }
+
+            var details = new List<AdminEmailDetailRow> { new("Mode", "Automatic (scheduled rotation)") };
+            if (signingKeyId is not null)
+            {
+                details.Add(new AdminEmailDetailRow("Signing key", signingKeyId));
+            }
+
+            if (encryptionKeyId is not null)
+            {
+                details.Add(new AdminEmailDetailRow("Encryption key", encryptionKeyId));
+            }
+
+            details.Add(new AdminEmailDetailRow("Restart required", "Yes"));
+
+            await dispatcher.EnqueueAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.OidcKeysRotated,
+                Group = AdminEmailGroup.Security,
+                Title = "OpenIddict keys rotated (automatic)",
+                Summary = "OpenIddict reached its scheduled rotation interval and generated new keys. The new keys take effect on the next server restart.",
+                DetailRows = details,
+                ActionUrl = "/admin/system",
+                IsBursty = true,
+            }, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not enqueue the automatic OpenIddict key rotation administrator email.");
+        }
     }
 
     private static string GetOidcKeysDirectory()

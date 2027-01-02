@@ -516,6 +516,120 @@ public class DbInitializer
                 Value = SystemSettingKeys.ModuleStoreIndexUrlDefault,
                 Description = SystemSettingKeys.ModuleStoreIndexUrlDescription
             },
+            // Admin email notifications (configured on /admin/email-notifications; the password row
+            // is written encrypted through the dedicated endpoint and never through the generic API).
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailEnabled,
+                Value = SystemSettingKeys.AdminEmailEnabledDefault,
+                Description = "When true, administrator notification emails are sent for subscribed events"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailHost,
+                Value = SystemSettingKeys.AdminEmailHostDefault,
+                Description = "SMTP hostname used for administrator notification emails"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailPort,
+                Value = SystemSettingKeys.AdminEmailPortDefault,
+                Description = "SMTP port used for administrator notification emails (1-65535)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailSecurity,
+                Value = SystemSettingKeys.AdminEmailSecurityDefault,
+                Description = "SMTP transport security: StartTls, SslOnConnect or None (None requires no username)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailUsername,
+                Value = SystemSettingKeys.AdminEmailUsernameDefault,
+                Description = "SMTP authentication username (empty = no SMTP AUTH)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailPassword,
+                Value = SystemSettingKeys.AdminEmailPasswordDefault,
+                Description = "SMTP authentication password (encrypted at rest; write-only via the admin email notifications API)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailFromAddress,
+                Value = SystemSettingKeys.AdminEmailFromAddressDefault,
+                Description = "From address of administrator notification emails (also Reply-To)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailFromName,
+                Value = SystemSettingKeys.AdminEmailFromNameDefault,
+                Description = "From display name of administrator notification emails"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailBaseUrl,
+                Value = SystemSettingKeys.AdminEmailBaseUrlDefault,
+                Description = "Public base URL used for links in administrator notification emails"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailNotifySecurity,
+                Value = SystemSettingKeys.AdminEmailNotifyDefault,
+                Description = "When true, security and access events are emailed to administrators"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailNotifyUsers,
+                Value = SystemSettingKeys.AdminEmailNotifyDefault,
+                Description = "When true, user lifecycle events (new user, user deleted) are emailed to administrators"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailNotifyModules,
+                Value = SystemSettingKeys.AdminEmailNotifyDefault,
+                Description = "When true, module and store events are emailed to administrators"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailNotifySystem,
+                Value = SystemSettingKeys.AdminEmailNotifyDefault,
+                Description = "When true, system events (backup, database, restart, key rotation) are emailed to administrators"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailExtraRecipients,
+                Value = SystemSettingKeys.AdminEmailExtraRecipientsDefault,
+                Description = "Optional comma-separated extra administrator email recipients"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailDailyRelayLimit,
+                Value = SystemSettingKeys.AdminEmailDailyRelayLimitDefault,
+                Description = "SMTP provider daily relay limit for the rolling 24-hour window (0 = no limit; one relay per recipient)"
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailRelayUsage,
+                Value = SystemSettingKeys.AdminEmailRelayUsageDefault,
+                Description = "Internal rolling 24-hour administrator email relay usage (read-only; written by the relay counter)"
+            },
 
             // Files module settings
             new SystemSetting

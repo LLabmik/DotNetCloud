@@ -242,6 +242,242 @@ public static class SystemSettingKeys
     /// </remarks>
     public const string ModuleStoreIndexUrl = "ModuleStoreIndexUrl";
 
+    // ──────────────────────────────────────────────
+    //  Admin Email Notification Settings
+    // ──────────────────────────────────────────────
+
+    /// <summary>Setting key for the admin email notification master switch.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>bool</c> serialized as <c>"true"</c> or <c>"false"</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailEnabledDefault"/> (off)<br/>
+    /// <b>Effect:</b> When off, every administrator email event is a silent no-op.
+    /// </remarks>
+    public const string AdminEmailEnabled = "AdminEmail:Enabled";
+
+    /// <summary>Default value for <see cref="AdminEmailEnabled"/>.</summary>
+    public const string AdminEmailEnabledDefault = "false";
+
+    /// <summary>Setting key for the SMTP hostname used for administrator notification emails.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> hostname (no scheme)<br/>
+    /// <b>Default:</b> <c>""</c><br/>
+    /// <b>Effect:</b> Required when <see cref="AdminEmailEnabled"/> is on.
+    /// </remarks>
+    public const string AdminEmailHost = "AdminEmail:Host";
+
+    /// <summary>Default value for <see cref="AdminEmailHost"/>.</summary>
+    public const string AdminEmailHostDefault = "";
+
+    /// <summary>Setting key for the SMTP port used for administrator notification emails.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>int</c> serialized as a decimal string, 1–65535<br/>
+    /// <b>Default:</b> <see cref="AdminEmailPortDefault"/><br/>
+    /// <b>Effect:</b> Port passed to the SMTP client.
+    /// </remarks>
+    public const string AdminEmailPort = "AdminEmail:Port";
+
+    /// <summary>Default value for <see cref="AdminEmailPort"/>.</summary>
+    public const string AdminEmailPortDefault = "587";
+
+    /// <summary>Lowest allowed value for <see cref="AdminEmailPort"/>.</summary>
+    public const int AdminEmailPortMin = 1;
+
+    /// <summary>Highest allowed value for <see cref="AdminEmailPort"/>.</summary>
+    public const int AdminEmailPortMax = 65535;
+
+    /// <summary>Setting key for the SMTP transport security mode.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> — <c>StartTls</c>, <c>SslOnConnect</c> or <c>None</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailSecurityDefault"/><br/>
+    /// <b>Effect:</b> Maps to the MailKit <c>SecureSocketOptions</c>. <c>None</c> is rejected
+    /// while a username is configured (no plaintext credentials).
+    /// </remarks>
+    public const string AdminEmailSecurity = "AdminEmail:Security";
+
+    /// <summary>Default value for <see cref="AdminEmailSecurity"/>.</summary>
+    public const string AdminEmailSecurityDefault = "StartTls";
+
+    /// <summary>SMTP security mode value: STARTTLS upgrade after connect (default).</summary>
+    public const string AdminEmailSecurityStartTls = "StartTls";
+
+    /// <summary>SMTP security mode value: implicit TLS on connect.</summary>
+    public const string AdminEmailSecuritySslOnConnect = "SslOnConnect";
+
+    /// <summary>SMTP security mode value: no transport encryption.</summary>
+    public const string AdminEmailSecurityNone = "None";
+
+    /// <summary>Setting key for the SMTP authentication username. Empty means no SMTP AUTH.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c><br/>
+    /// <b>Default:</b> <c>""</c><br/>
+    /// <b>Effect:</b> When non-empty, the SMTP client authenticates with the username and
+    /// the stored password.
+    /// </remarks>
+    public const string AdminEmailUsername = "AdminEmail:Username";
+
+    /// <summary>Default value for <see cref="AdminEmailUsername"/>.</summary>
+    public const string AdminEmailUsernameDefault = "";
+
+    /// <summary>Setting key for the SMTP authentication password (encrypted at rest).</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> — DataProtection ciphertext (<c>IModuleSettingCipher</c>)<br/>
+    /// <b>Default:</b> <c>""</c> (no password)<br/>
+    /// <b>Effect:</b> Write-only: never returned to the browser or logged, and the fixed-row
+    /// guard rejects generic settings <c>PUT</c>/<c>DELETE</c> calls.
+    /// </remarks>
+    public const string AdminEmailPassword = "AdminEmail:Password";
+
+    /// <summary>Default value for <see cref="AdminEmailPassword"/>.</summary>
+    public const string AdminEmailPasswordDefault = "";
+
+    /// <summary>Setting key for the From address of administrator notification emails.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> email address<br/>
+    /// <b>Default:</b> <c>""</c><br/>
+    /// <b>Effect:</b> Required when <see cref="AdminEmailEnabled"/> is on; also used as Reply-To.
+    /// </remarks>
+    public const string AdminEmailFromAddress = "AdminEmail:FromAddress";
+
+    /// <summary>Default value for <see cref="AdminEmailFromAddress"/>.</summary>
+    public const string AdminEmailFromAddressDefault = "";
+
+    /// <summary>Setting key for the From display name of administrator notification emails.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailFromNameDefault"/><br/>
+    /// <b>Effect:</b> Display name on the From header.
+    /// </remarks>
+    public const string AdminEmailFromName = "AdminEmail:FromName";
+
+    /// <summary>Default value for <see cref="AdminEmailFromName"/>.</summary>
+    public const string AdminEmailFromNameDefault = "DotNetCloud";
+
+    /// <summary>Setting key for the public base URL used in links inside administrator emails.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> absolute URL<br/>
+    /// <b>Default:</b> <c>""</c> — falls back to <c>SmtpOptions.BaseUrl</c>, then links are omitted<br/>
+    /// <b>Effect:</b> Prefix for the action links in administrator notification emails.
+    /// </remarks>
+    public const string AdminEmailBaseUrl = "AdminEmail:BaseUrl";
+
+    /// <summary>Default value for <see cref="AdminEmailBaseUrl"/>.</summary>
+    public const string AdminEmailBaseUrlDefault = "";
+
+    /// <summary>Setting key for the security event group toggle.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>bool</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailNotifyDefault"/><br/>
+    /// <b>Effect:</b> Enables security &amp; access administrator emails.
+    /// </remarks>
+    public const string AdminEmailNotifySecurity = "AdminEmail:NotifySecurity";
+
+    /// <summary>Setting key for the user lifecycle event group toggle.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>bool</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailNotifyDefault"/><br/>
+    /// <b>Effect:</b> Enables user lifecycle administrator emails (new user, user deleted).
+    /// </remarks>
+    public const string AdminEmailNotifyUsers = "AdminEmail:NotifyUsers";
+
+    /// <summary>Setting key for the module / store event group toggle.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>bool</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailNotifyDefault"/><br/>
+    /// <b>Effect:</b> Enables module and store administrator emails.
+    /// </remarks>
+    public const string AdminEmailNotifyModules = "AdminEmail:NotifyModules";
+
+    /// <summary>Setting key for the system event group toggle (backup, DB, restart, OIDC).</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>bool</c><br/>
+    /// <b>Default:</b> <see cref="AdminEmailNotifyDefault"/><br/>
+    /// <b>Effect:</b> Enables system administrator emails.
+    /// </remarks>
+    public const string AdminEmailNotifySystem = "AdminEmail:NotifySystem";
+
+    /// <summary>Default value for the <c>AdminEmail:Notify*</c> group toggles.</summary>
+    public const string AdminEmailNotifyDefault = "true";
+
+    /// <summary>Setting key for optional extra administrator email recipients.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> — comma-separated email addresses<br/>
+    /// <b>Default:</b> <c>""</c><br/>
+    /// <b>Effect:</b> Extra mailboxes that receive administrator notifications in addition to the
+    /// Administrator accounts (deduped case-insensitively).
+    /// </remarks>
+    public const string AdminEmailExtraRecipients = "AdminEmail:ExtraRecipients";
+
+    /// <summary>Default value for <see cref="AdminEmailExtraRecipients"/>.</summary>
+    public const string AdminEmailExtraRecipientsDefault = "";
+
+    /// <summary>Setting key for the SMTP provider's daily relay limit (rolling 24 hours, per mailbox).</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>int</c> serialized as a decimal string, 0–100000 (0 = no limit)<br/>
+    /// <b>Default:</b> <see cref="AdminEmailDailyRelayLimitDefault"/> (500)<br/>
+    /// <b>Effect:</b> Caps the number of recipients emailed in any rolling 24-hour window. Every
+    /// recipient counts as one relay; unused relays do not carry over.
+    /// </remarks>
+    public const string AdminEmailDailyRelayLimit = "AdminEmail:DailyRelayLimit";
+
+    /// <summary>Default value for <see cref="AdminEmailDailyRelayLimit"/>.</summary>
+    public const string AdminEmailDailyRelayLimitDefault = "500";
+
+    /// <summary>Lowest allowed value for <see cref="AdminEmailDailyRelayLimit"/> (0 = no limit).</summary>
+    public const int AdminEmailDailyRelayLimitMin = 0;
+
+    /// <summary>Highest allowed value for <see cref="AdminEmailDailyRelayLimit"/>.</summary>
+    public const int AdminEmailDailyRelayLimitMax = 100000;
+
+    /// <summary>Setting key holding the internal rolling 24-hour relay usage timestamps.</summary>
+    /// <remarks>
+    /// <b>Module:</b> <see cref="CoreModule"/><br/>
+    /// <b>Type:</b> <c>string</c> — JSON array of Unix timestamps (seconds, UTC)<br/>
+    /// <b>Default:</b> <c>""</c><br/>
+    /// <b>Effect:</b> Internal state written by the relay counter; never editable through the
+    /// generic settings API and never shown on the settings page.
+    /// </remarks>
+    public const string AdminEmailRelayUsage = "AdminEmail:RelayUsage";
+
+    /// <summary>Default value for <see cref="AdminEmailRelayUsage"/>.</summary>
+    public const string AdminEmailRelayUsageDefault = "";
+
+    /// <summary>
+    /// Whether the setting is write-only and must never be returned by the generic settings API.
+    /// </summary>
+    /// <param name="module">The setting module.</param>
+    /// <param name="key">The setting key.</param>
+    /// <returns><see langword="true"/> when the setting value must be withheld.</returns>
+    public static bool IsSecretSetting(string module, string key) =>
+        string.Equals(module, CoreModule, StringComparison.Ordinal)
+        && string.Equals(key, AdminEmailPassword, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether the setting is internal state that the generic settings API must neither return
+    /// nor let an administrator edit (the SMTP password and the relay-usage counter).
+    /// </summary>
+    /// <param name="module">The setting module.</param>
+    /// <param name="key">The setting key.</param>
+    /// <returns><see langword="true"/> when the setting is hidden from the generic settings API.</returns>
+    public static bool IsHiddenSetting(string module, string key) =>
+        IsSecretSetting(module, key)
+        || (string.Equals(module, CoreModule, StringComparison.Ordinal)
+            && string.Equals(key, AdminEmailRelayUsage, StringComparison.Ordinal));
+
     /// <summary>
     /// Whether the setting is fixed and must not be edited or deleted by administrators.
     /// </summary>
@@ -249,6 +485,7 @@ public static class SystemSettingKeys
     /// <param name="key">The setting key.</param>
     /// <returns><see langword="true"/> when the setting is fixed.</returns>
     public static bool IsFixedSetting(string module, string key) =>
-        string.Equals(module, CoreModule, StringComparison.Ordinal)
-        && string.Equals(key, ModuleStoreIndexUrl, StringComparison.Ordinal);
+        IsHiddenSetting(module, key)
+        || (string.Equals(module, CoreModule, StringComparison.Ordinal)
+            && string.Equals(key, ModuleStoreIndexUrl, StringComparison.Ordinal));
 }

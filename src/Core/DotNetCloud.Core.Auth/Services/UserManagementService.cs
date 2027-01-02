@@ -293,6 +293,7 @@ public sealed class UserManagementService : IUserManagementService
                 EventId = Guid.CreateVersion7(),
                 CreatedAt = DateTime.UtcNow,
                 UserId = userId,
+                UserName = userToDelete.UserName,
                 DeletedAt = DateTime.UtcNow
             }, CallerContext.CreateSystemContext(), CancellationToken.None);
         }

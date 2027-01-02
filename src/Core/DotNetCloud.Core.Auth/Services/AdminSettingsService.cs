@@ -40,7 +40,13 @@ public sealed class AdminSettingsService : IAdminSettingsService
     {
         await using var dbContext = _dbContextFactory.CreateDbContext();
 
-        var query = dbContext.SystemSettings.AsNoTracking();
+        // Write-only / internal rows (the SMTP password, the relay-usage counter) must never
+        // reach the browser, even as ciphertext.
+        var query = dbContext.SystemSettings
+            .AsNoTracking()
+            .Where(s => s.Module != SystemSettingKeys.CoreModule
+                || (s.Key != SystemSettingKeys.AdminEmailPassword
+                    && s.Key != SystemSettingKeys.AdminEmailRelayUsage));
 
         if (!string.IsNullOrWhiteSpace(module))
         {
@@ -64,6 +70,11 @@ public sealed class AdminSettingsService : IAdminSettingsService
 
         await using var dbContext = _dbContextFactory.CreateDbContext();
 
+        if (SystemSettingKeys.IsHiddenSetting(module, key))
+        {
+            return null;
+        }
+
         var setting = await dbContext.SystemSettings
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Module == module && s.Key == key);
@@ -81,7 +92,7 @@ public sealed class AdminSettingsService : IAdminSettingsService
         if (SystemSettingKeys.IsFixedSetting(module, key))
         {
             throw new InvalidOperationException(
-                $"Setting '{SystemSettingKeys.CoreModule}:{SystemSettingKeys.ModuleStoreIndexUrl}' is fixed and cannot be modified.");
+                $"Setting '{module}:{key}' is fixed and cannot be modified.");
         }
 
         await using var dbContext = _dbContextFactory.CreateDbContext();
@@ -186,7 +197,7 @@ public sealed class AdminSettingsService : IAdminSettingsService
         if (SystemSettingKeys.IsFixedSetting(module, key))
         {
             throw new InvalidOperationException(
-                $"Setting '{SystemSettingKeys.CoreModule}:{SystemSettingKeys.ModuleStoreIndexUrl}' is fixed and cannot be deleted.");
+                $"Setting '{module}:{key}' is fixed and cannot be deleted.");
         }
 
         await using var dbContext = _dbContextFactory.CreateDbContext();

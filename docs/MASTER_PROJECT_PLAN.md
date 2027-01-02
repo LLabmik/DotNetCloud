@@ -8694,3 +8694,47 @@ email addresses in logs) were not changed.
 ### Notes
 
 Live verification complete (Windows Cloud Filter 2026-12-28; Linux FUSE 2026-12-29). The Linux FUSE pass added 13 client fixes on top of the branch — in the working tree, uncommitted, awaiting operator approval. Full record: `docs/development/CLIENT_SERVER_MEDIATION_ARCHIVE.md`.
+
+---
+
+## Admin Email Notifications (2027-01-01)
+
+**Status:** ☐ Code + tests complete ✅ — live SMTP verification pending
+**Plan:** `docs/ADMIN_EMAIL_NOTIFICATIONS_PLAN.md`
+**Branch:** `feat/email-admin-new-user`
+
+### Deliverables
+
+- ✓ **Phase A — settings keys & seeding** — `AdminEmail:*` constants + defaults in `SystemSettingKeys`; `AdminEmail:Password` is a fixed/secret row (generic `PUT`/`DELETE` → 400 `SETTING_FIXED`, omitted from the generic settings list); seeded defaults in `DbInitializer.SeedSystemSettingsAsync`.
+- ✓ **Phase B — provider & secret protection** — `AdminEmailSettingsProvider`: 30 s `IMemoryCache`, `IModuleSettingCipher` decrypt (fail-closed), last-good snapshot used when the DB read throws.
+- ✓ **Phase C — transport, queue, dispatcher** — `SmtpAdminEmailTransport`; bounded `Channel` `AdminEmailDispatcher` + `AdminEmailDispatcherHostedService` (due-time retries 5 s / 30 s / 2 min, 15-minute dedupe for bursty events, 10/hour flood cap collapsing extras into one summary mail, `IBackgroundServiceTracker` run records); `AdminEmailRecipientResolver` with cached last-good list; `AdminEmailTemplateRenderer`; final-failure `SystemAlert` + `LastSendError` + `/admin/system` block; unified SMTP source (`AdminEmail:*` first, `Smtp:` config fallback, `UseStartTls` honoured).
+- ✓ **Phase D — admin API & audit** — `GET`/`PUT`/`POST test` under `api/v1/core/admin/email-notifications`; server-side validation; password never returned or logged; audit per changed key; test endpoint needs `IsConfigured` only, 400 without a caller email, 1/min per admin.
+- ✓ **Phase E — admin UI** — `/admin/email-notifications` page (SMTP card, `NotifyUsers`/`NotifySystem` toggles only, extra recipients, status pill, self-only test button); `AdminNavCatalog` entry + `forward_to_inbox` SVG; Blazor standards check passes.
+- ✓ **Phase F — event wiring (v1)** — `AdminEmailEventSubscriber` (`UserCreatedEvent`, `UserDeletedEvent` incl. new `UserName`), demo users skipped, backup success/failure + `catch` wired, `DatabaseConnectivityState.AvailabilityChanged` hooked.
+- ✓ **Phase G — tests** — new tests across `Core.Auth.Tests` and `Core.Server.Tests` (provider, validator, template, resolver, test sender, SMTP precedence, dispatcher/hosted worker, controller, fixed-row, subscriber, backup hook).
+- ✓ **Phase H — docs** — `docs/admin/EMAIL_NOTIFICATIONS.md`, `docs/admin/server/CONFIGURATION.md`, `docs/IMPLEMENTATION_CHECKLIST.md`, `docs/ADMIN_EMAIL_NOTIFICATIONS_PLAN.md`, this section.
+
+### Verification
+
+- `dotnet build DotNetCloud.CI.slnf` — 0 errors.
+- `DotNetCloud.Core.Auth.Tests` 303/303; `DotNetCloud.Core.Server.Tests` 2316 passed / 3 skipped; `DotNetCloud.Core.Data.Tests` 205/205; `DotNetCloud.Core.Tests` 684/684; `DotNetCloud.UI.Shared.Tests` 411/411.
+- `./scripts/check-blazor-standards.sh` — OK (0 new violations).
+
+### Follow-up (Phase I, 2027-01-01)
+
+- ✓ **Relay quota** — `AdminEmail:DailyRelayLimit` setting (default 500, 0 = no limit) with a rolling 24-hour `AdminEmailRelayCounter` (one relay per recipient; reserve/commit/release; persisted in hidden `AdminEmail:RelayUsage`; dispatcher defers, test email reports the limit, transactional mail via the same SMTP settings skips); UI field + usage readout.
+- ✓ **Follow-up event groups** — Security (MFA off, backup codes, repeated failed sign-ins, OIDC rotation manual + auto, policy changes), Modules (install/upgrade, verification failed, uninstall, rollback, crash, store revocation warnings), Users (disable/enable, password reset, role change + new `user-roles-changed` audit), System (server restart, module quota suspension); `NotifySecurity`/`NotifyModules` toggles rendered.
+
+### Review round 2 (2027-01-01)
+
+- ✓ **Relay counter** — a failed load of the persisted window is retried after one minute and merged with in-memory relays; the row is never rewritten before it has been read.
+- ✓ **Settings re-validated on read** — `Security=None` + username fails closed to `StartTls`; invalid From address marks SMTP unconfigured; invalid extra recipients dropped.
+- ✓ **Legacy `Smtp:` TLS mapping** — port 465 → `SslOnConnect`; otherwise `StartTls` (default) or `Auto` when `UseStartTls` is off.
+- ✓ **`ClearPassword` + new password** — stores the new password instead of silently clearing it.
+- ✓ **Smaller fixes** — revocation tracker prunes expired signatures; dispatcher cancels its wait timer on a new event; `ReleaseAsync` replaces the blocking `Release()`.
+- ✓ **Tests** — CI build 0 errors; Core.Auth 309/309; Core.Server 2317 passed / 3 skipped.
+
+### Notes
+
+Not committed — awaiting operator approval. Live verification (real SMTP account through the UI, master switch off/on, new-user + deleted-user mails, failing SMTP retry/audit/`SystemAlert`/`/admin/system`, restart persistence) is still outstanding and must be completed before the feature is marked tested.
+

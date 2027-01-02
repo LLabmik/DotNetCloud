@@ -37,6 +37,7 @@ public static class AdminNavCatalog
         new("Collabora", "/admin/collabora", Icon: "edit_note", Title: "Collabora Settings"),
         new("Data Erasure", "/admin/erasure", Icon: "delete_sweep"),
         new("Command Console", "/admin/cli", Icon: "terminal", Title: "DotNetCloud Command Console"),
+        new("Email Notifications", "/admin/email-notifications", Icon: "forward_to_inbox"),
         new("File Settings", "/admin/files", Icon: "history"),
         new("Groups", "/admin/groups", Emoji: "\U0001F9E9"),
         new("Health", "/admin/health", Emoji: "\U0001F49A"),

@@ -260,6 +260,83 @@ public class AdminSettingsServiceTests
     }
 
     [TestMethod]
+    public async Task ListSettingsAsync_AdminEmailPasswordRow_IsOmitted()
+    {
+        _dbContext.SystemSettings.AddRange(
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailPassword,
+                Value = "ciphertext",
+                Description = "secret",
+            },
+            new SystemSetting
+            {
+                Module = SystemSettingKeys.CoreModule,
+                Key = SystemSettingKeys.AdminEmailHost,
+                Value = "smtp.example.com",
+                Description = "host",
+            });
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.ListSettingsAsync(SystemSettingKeys.CoreModule);
+
+        Assert.AreEqual(1, result.Count);
+        Assert.AreEqual(SystemSettingKeys.AdminEmailHost, result[0].Key);
+        Assert.IsFalse(result.Any(s => s.Key == SystemSettingKeys.AdminEmailPassword));
+    }
+
+    [TestMethod]
+    public async Task GetSettingAsync_AdminEmailPassword_ReturnsNull()
+    {
+        _dbContext.SystemSettings.Add(new SystemSetting
+        {
+            Module = SystemSettingKeys.CoreModule,
+            Key = SystemSettingKeys.AdminEmailPassword,
+            Value = "ciphertext",
+            Description = "secret",
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.GetSettingAsync(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminEmailPassword);
+
+        Assert.IsNull(result);
+    }
+
+    [TestMethod]
+    public async Task UpsertSettingAsync_AdminEmailPassword_ThrowsInvalidOperationException()
+    {
+        var dto = new UpsertSystemSettingDto { Value = "plaintext", IsSensitive = true };
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _service.UpsertSettingAsync(
+            SystemSettingKeys.CoreModule,
+            SystemSettingKeys.AdminEmailPassword,
+            dto));
+    }
+
+    [TestMethod]
+    public async Task DeleteSettingAsync_AdminEmailPassword_ThrowsInvalidOperationException()
+    {
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _service.DeleteSettingAsync(
+            SystemSettingKeys.CoreModule,
+            SystemSettingKeys.AdminEmailPassword));
+    }
+
+    [TestMethod]
+    public void SystemSettingKeys_AdminEmailPassword_IsFixedAndSecret()
+    {
+        Assert.IsTrue(SystemSettingKeys.IsFixedSetting(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminEmailPassword));
+        Assert.IsTrue(SystemSettingKeys.IsSecretSetting(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminEmailPassword));
+        Assert.IsFalse(SystemSettingKeys.IsSecretSetting(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminEmailHost));
+        Assert.IsFalse(SystemSettingKeys.IsFixedSetting(
+            SystemSettingKeys.CoreModule, SystemSettingKeys.AdminEmailHost));
+    }
+
+    [TestMethod]
     public async Task UpsertSettingAsync_CrlfInRouteValues_SanitizesLogEntry()
     {
         // module/key come from the request route (user controlled); a CRLF must not be able to

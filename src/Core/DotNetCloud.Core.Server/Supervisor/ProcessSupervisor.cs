@@ -6,6 +6,7 @@ using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Services;
+using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Grpc;
 using DotNetCloud.Core.Grpc.Lifecycle;
 using DotNetCloud.Core;
@@ -15,6 +16,7 @@ using DotNetCloud.Core.Server.Configuration;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Services;
+using DotNetCloud.Core.Services;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -50,6 +52,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
     private readonly ModuleOutputTail _outputTail;
     private readonly DatabaseConnectivityState? _dbState;
     private readonly IReadOnlySet<string>? _enabledModuleSelection;
+    private readonly IAdminEmailDispatcher? _adminEmail;
     private readonly ConcurrentDictionary<string, ModuleProcessHandle> _modules = new();
     private readonly SemaphoreSlim _startStopLock = new(1, 1);
 
@@ -109,7 +112,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         ModuleEndpointAllocator endpoints,
         ModuleOutputTail? outputTail = null,
         DatabaseConnectivityState? dbState = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IAdminEmailDispatcher? adminEmail = null)
     {
         _logger = logger;
         _options = options.Value;
@@ -133,6 +137,7 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         // Optional so the existing tests that build a supervisor by hand keep working. The host
         // registers IConfiguration, so the setup wizard's enabledModules selection is available.
         _enabledModuleSelection = ModuleSelectionConfiguration.FromConfiguration(configuration);
+        _adminEmail = adminEmail;
     }
 
     // ---- IProcessSupervisor ----
@@ -1595,6 +1600,8 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         var attempts = _restartAttempts.AddOrUpdate(moduleId, 1, static (_, current) => current + 1);
         handle.RecordRestartAttempt(attempts);
 
+        await NotifyModuleCrashedAsync(moduleId, handle, attempts, cancellationToken).ConfigureAwait(false);
+
         // The crashed host may have left its socket behind; a stale file blocks the re-bind.
         if (ModuleEndpoint.TryParse(handle.GrpcEndpoint, out var crashedEndpoint))
         {
@@ -1644,6 +1651,40 @@ internal sealed class ProcessSupervisor : BackgroundService, IProcessSupervisor
         else
         {
             handle.SetStatus(ModuleProcessStatus.Failed, "Module binary no longer found after crash");
+        }
+    }
+
+    private async Task NotifyModuleCrashedAsync(
+        string moduleId, ModuleProcessHandle handle, int attempts, CancellationToken cancellationToken)
+    {
+        if (_adminEmail is null)
+        {
+            return;
+        }
+
+        try
+        {
+            // Bursty: a crash loop must produce one email, not one per restart attempt.
+            await _adminEmail.EnqueueAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.ModuleCrashed,
+                Group = AdminEmailGroup.Modules,
+                Title = "Module process crashed",
+                Summary = $"The module '{moduleId}' process exited unexpectedly (restart attempt {attempts}).",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Module", moduleId),
+                    new AdminEmailDetailRow("Restart attempt", attempts.ToString(CultureInfo.InvariantCulture)),
+                    new AdminEmailDetailRow("Restart policy", handle.RestartPolicy.ToString()),
+                    new AdminEmailDetailRow("Max restart attempts", handle.MaxRestartAttempts.ToString(CultureInfo.InvariantCulture)),
+                ],
+                ActionUrl = "/admin/modules",
+                IsBursty = true,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not enqueue the module crash administrator email for {ModuleId}.", moduleId);
         }
     }
 

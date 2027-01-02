@@ -78,6 +78,7 @@ public class MaterialSvgIconsTests
     [DataRow("edit_note")]
     [DataRow("history")]
     [DataRow("speed")]
+    [DataRow("forward_to_inbox")]
     public void GetPath_IconUsedByAdminNav_ReturnsPathData(string icon)
     {
         Assert.IsTrue(MaterialSvgIcons.HasPath(icon), $"Icon '{icon}' has no SVG path and would render as text.");

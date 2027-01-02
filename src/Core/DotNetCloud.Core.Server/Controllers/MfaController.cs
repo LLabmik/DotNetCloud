@@ -22,6 +22,7 @@ public class MfaController : ApiControllerBase
     private readonly IAuditLogger _auditLogger;
     private readonly IAccountCredentialInvalidator _credentialInvalidator;
     private readonly ILogger<MfaController> _logger;
+    private readonly IAdminEmailDispatcher? _adminEmail;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MfaController"/> class.
@@ -31,13 +32,15 @@ public class MfaController : ApiControllerBase
         IAdminSettingsService adminSettings,
         IAuditLogger auditLogger,
         IAccountCredentialInvalidator credentialInvalidator,
-        ILogger<MfaController> logger)
+        ILogger<MfaController> logger,
+        IAdminEmailDispatcher? adminEmail = null)
     {
         _mfaService = mfaService ?? throw new ArgumentNullException(nameof(mfaService));
         _adminSettings = adminSettings ?? throw new ArgumentNullException(nameof(adminSettings));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _credentialInvalidator = credentialInvalidator ?? throw new ArgumentNullException(nameof(credentialInvalidator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _adminEmail = adminEmail;
     }
 
     // ---------------------------------------------------------------------------
@@ -210,8 +213,32 @@ public class MfaController : ApiControllerBase
             Description = "totp-disabled",
         });
         _logger.LogInformation("TOTP disabled for user {UserId}", userId);
+
+        if (_adminEmail is not null)
+        {
+            var userName = CurrentUserName() ?? $"(user {userId})";
+            await _adminEmail.EnqueueAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.MfaDisabled,
+                Group = AdminEmailGroup.Security,
+                Title = "Two-factor authentication disabled",
+                Summary = $"Two-factor authentication (TOTP) was turned off for the account '{userName}'.",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Account", userName),
+                    new AdminEmailDetailRow("User ID", userId.ToString()),
+                ],
+                ActionUrl = "/admin/users",
+            }, HttpContext.RequestAborted);
+        }
+
         return Ok(new { success = true, message = "TOTP has been disabled." });
     }
+
+    private string? CurrentUserName() =>
+        User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+        ?? User.FindFirst("name")?.Value
+        ?? User.FindFirst("preferred_username")?.Value;
 
 
     // ---------------------------------------------------------------------------
@@ -305,6 +332,25 @@ public class MfaController : ApiControllerBase
             Description = "backup-codes-regenerated",
         });
         _logger.LogInformation("Backup codes generated for user {UserId}", userId);
+
+        if (_adminEmail is not null)
+        {
+            var userName = CurrentUserName() ?? $"(user {userId})";
+            await _adminEmail.EnqueueAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.MfaBackupCodesRegenerated,
+                Group = AdminEmailGroup.Security,
+                Title = "MFA backup codes regenerated",
+                Summary = $"New two-factor authentication backup codes were generated for the account '{userName}'.",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Account", userName),
+                    new AdminEmailDetailRow("User ID", userId.ToString()),
+                ],
+                ActionUrl = "/admin/users",
+            }, HttpContext.RequestAborted);
+        }
+
         return Ok(new { success = true, data = response });
     }
 

@@ -7,6 +7,7 @@ using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Modules;
 using DotNetCloud.Core.Modules.Store;
 using DotNetCloud.Core.Modules.Supervisor;
+using DotNetCloud.Core.Services;
 using DotNetCloud.ModulePackaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -117,7 +118,8 @@ public class ModulePackageInstallerTests
         IModuleStoreService? store = null,
         ModuleStoreOptions? storeOptions = null,
         IAuditLogger? audit = null,
-        IModuleDataStoreProvisioningService? dataStores = null) =>
+        IModuleDataStoreProvisioningService? dataStores = null,
+        IAdminEmailDispatcher? adminEmail = null) =>
         new(
             db,
             runner ?? new FakeRunner(),
@@ -126,7 +128,8 @@ public class ModulePackageInstallerTests
             Options.Create(storeOptions ?? CreateStoreOptions()),
             Options.Create(new ProcessSupervisorOptions { ModulesDirectory = _fixture.ModulesRoot }),
             NullLogger<ModulePackageInstaller>.Instance,
-            audit);
+            audit,
+            adminEmail);
 
     private static ModulePackageInstallRequest Request(
         string packagePath,
@@ -522,6 +525,84 @@ public class ModulePackageInstallerTests
         Assert.AreEqual("test-store-key", row.SignedByKeyId);
         Assert.AreEqual("example-org", row.PublisherId);
         Assert.AreEqual(ModuleInstallStatus.Enabled, row.Status);
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_TrustedSignedPackage_EnqueuesModuleInstalledEmail()
+    {
+        var package = await _fixture.CreatePackageAsync();
+
+        await using var db = CreateContext();
+        var dispatcher = new Mock<IAdminEmailDispatcher>();
+        dispatcher
+            .Setup(d => d.EnqueueAsync(It.IsAny<AdminEmailEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var installer = CreateInstaller(db, adminEmail: dispatcher.Object);
+        var review = await installer.InspectAsync(package);
+
+        var result = await installer.InstallAsync(Request(package, review));
+
+        Assert.IsTrue(result.Success, result.Error);
+        dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.ModuleInstalled
+                    && e.Group == AdminEmailGroup.Modules
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Module" && r.Value == PackageInstallerFixture.ModuleId)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_UntrustedPackageWithoutAllowUnverified_EnqueuesVerificationFailedEmail()
+    {
+        var package = await _fixture.CreatePackageAsync(
+            signWith: Ed25519Signature.GenerateKeyPair("someone-else"));
+
+        await using var db = CreateContext();
+        var dispatcher = new Mock<IAdminEmailDispatcher>();
+        dispatcher
+            .Setup(d => d.EnqueueAsync(It.IsAny<AdminEmailEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var installer = CreateInstaller(db, adminEmail: dispatcher.Object);
+        var review = await installer.InspectAsync(package);
+
+        var result = await installer.InstallAsync(Request(package, review, allowUnverified: false));
+
+        Assert.IsFalse(result.Success);
+        dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.ModuleVerificationFailed
+                    && e.Group == AdminEmailGroup.Modules),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_UntrustedPackageWithAllowUnverified_EnqueuesCredentialWarningEmail()
+    {
+        var package = await _fixture.CreatePackageAsync(sign: false);
+
+        await using var db = CreateContext();
+        var dispatcher = new Mock<IAdminEmailDispatcher>();
+        dispatcher
+            .Setup(d => d.EnqueueAsync(It.IsAny<AdminEmailEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var installer = CreateInstaller(db, adminEmail: dispatcher.Object);
+        var review = await installer.InspectAsync(package);
+
+        var result = await installer.InstallAsync(Request(package, review, allowUnverified: true));
+
+        Assert.IsTrue(result.Success, result.Error);
+        dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.ModuleVerificationFailed
+                    && e.Title.Contains("without a trusted signature", StringComparison.Ordinal)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [TestMethod]

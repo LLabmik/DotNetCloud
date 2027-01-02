@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetCloud.Core.Auth.Extensions;
@@ -300,6 +301,20 @@ public static class AuthServiceExtensions
         // -----------------------------------------------------------------
         services.Configure<SmtpOptions>(config.GetSection(SmtpOptions.SectionName));
         services.AddScoped<ITransactionalEmailSender, SmtpEmailSender>();
+
+        // Administrator notification emails: settings live in SystemSettings (AdminEmail:* in the
+        // dotnetcloud.core module). Single-instance registrations so the 30s cache, the last-known
+        // snapshot and the in-memory test/send status are shared process-wide.
+        services.AddMemoryCache();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<AdminEmailSettingsProvider>();
+        services.AddSingleton<IAdminEmailSettingsProvider>(sp => sp.GetRequiredService<AdminEmailSettingsProvider>());
+        services.AddSingleton<IAdminEmailRuntimeSettingsProvider>(sp => sp.GetRequiredService<AdminEmailSettingsProvider>());
+        services.AddSingleton<IAdminEmailRelayCounter, AdminEmailRelayCounter>();
+        services.AddSingleton<IAdminEmailRecipientResolver, AdminEmailRecipientResolver>();
+        services.AddSingleton<IAdminEmailTransport, SmtpAdminEmailTransport>();
+        services.AddSingleton<AdminEmailTemplateRenderer>();
+        services.AddSingleton<IAdminEmailTestSender, AdminEmailTestSender>();
 
         // -----------------------------------------------------------------
         // Domain services

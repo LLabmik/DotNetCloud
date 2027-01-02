@@ -892,6 +892,17 @@ public class Program
         builder.Services.AddHostedService<ModuleAppRegistrationHostedService>();
         builder.Services.AddHostedService<NotificationEventSubscriber>();
         builder.Services.AddHostedService<SearchEventSubscriber>();
+
+        // Administrator notification emails: bounded in-memory queue, due-time retry worker and
+        // the domain-event subscriber (user created/deleted, database availability).
+        builder.Services.AddSingleton<AdminEmailDispatcher>();
+        builder.Services.AddSingleton<DotNetCloud.Core.Services.IAdminEmailDispatcher>(
+            sp => sp.GetRequiredService<AdminEmailDispatcher>());
+        builder.Services.AddHostedService<AdminEmailDispatcherHostedService>();
+        builder.Services.AddSingleton<AdminEmailUserEventHandler>();
+        builder.Services.AddHostedService<AdminEmailEventSubscriber>();
+        builder.Services.AddSingleton<LoginFailureAlertTracker>();
+        builder.Services.AddSingleton<ModuleRevocationAlertTracker>();
         // Hosted service backed by the concrete singleton registered above (keeps it resolvable).
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SearchReindexHostedService>());
 

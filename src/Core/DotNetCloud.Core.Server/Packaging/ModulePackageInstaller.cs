@@ -13,6 +13,7 @@ using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.ModuleLoading;
 using DotNetCloud.Core.Server.Sandbox;
 using DotNetCloud.Core.Server.Supervisor;
+using DotNetCloud.Core.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -56,6 +57,7 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
     private readonly IOptions<ModuleStoreOptions> _storeOptions;
     private readonly IOptions<ProcessSupervisorOptions> _supervisorOptions;
     private readonly IAuditLogger? _auditLogger;
+    private readonly IAdminEmailDispatcher? _adminEmail;
     private readonly ILogger<ModulePackageInstaller> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ModulePackageInstaller"/> class.</summary>
@@ -67,6 +69,7 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
     /// <param name="supervisorOptions">Supervisor options, used to resolve the modules directory.</param>
     /// <param name="logger">Logger.</param>
     /// <param name="auditLogger">Optional audit logger (absent in CLI-only process).</param>
+    /// <param name="adminEmail">Optional administrator email dispatcher (absent in CLI-only process).</param>
     public ModulePackageInstaller(
         CoreDbContext dbContext,
         IModuleInstallRunner runner,
@@ -75,7 +78,8 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         IOptions<ModuleStoreOptions> storeOptions,
         IOptions<ProcessSupervisorOptions> supervisorOptions,
         ILogger<ModulePackageInstaller> logger,
-        IAuditLogger? auditLogger = null)
+        IAuditLogger? auditLogger = null,
+        IAdminEmailDispatcher? adminEmail = null)
     {
         ArgumentNullException.ThrowIfNull(dbContext);
         ArgumentNullException.ThrowIfNull(runner);
@@ -92,8 +96,12 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         _storeOptions = storeOptions;
         _supervisorOptions = supervisorOptions;
         _auditLogger = auditLogger;
+        _adminEmail = adminEmail;
         _logger = logger;
     }
+
+    private Task NotifyAdminEmailAsync(AdminEmailEvent adminEvent) =>
+        _adminEmail is null ? Task.CompletedTask : _adminEmail.EnqueueAsync(adminEvent);
 
     /// <inheritdoc/>
     public async Task<ModulePackageReviewDto> InspectAsync(
@@ -385,6 +393,21 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
                 LogSanitizer.Sanitize(review.Sha256),
                 blocking.Count);
 
+            await NotifyAdminEmailAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
+                Group = AdminEmailGroup.Modules,
+                Title = "Module package rejected",
+                Summary = "A module package failed verification and was not installed.",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
+                    new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
+                    new AdminEmailDetailRow("Blocking issues", blocking.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                ],
+                ActionUrl = "/admin/modules",
+            });
+
             return Failure(review, "PACKAGE_INVALID", "The package failed verification.", blocking);
         }
 
@@ -392,6 +415,20 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         {
             if (!request.AllowUnverified)
             {
+                await NotifyAdminEmailAsync(new AdminEmailEvent
+                {
+                    EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
+                    Group = AdminEmailGroup.Modules,
+                    Title = "Untrusted module package refused",
+                    Summary = "A module package was not signed by a trusted key and the unverified install was not acknowledged.",
+                    DetailRows =
+                    [
+                        new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
+                        new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
+                    ],
+                    ActionUrl = "/admin/modules",
+                });
+
                 return Failure(
                     review,
                     "PACKAGE_UNTRUSTED",
@@ -402,6 +439,20 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
             if (!_storeOptions.Value.AllowUnverified)
             {
+                await NotifyAdminEmailAsync(new AdminEmailEvent
+                {
+                    EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
+                    Group = AdminEmailGroup.Modules,
+                    Title = "Untrusted module package refused",
+                    Summary = "A module package was not signed by a trusted key and this server does not permit unverified installs.",
+                    DetailRows =
+                    [
+                        new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
+                        new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
+                    ],
+                    ActionUrl = "/admin/modules",
+                });
+
                 return Failure(
                     review,
                     "UNVERIFIED_DISABLED",
@@ -575,6 +626,21 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
                 request.InstalledByUserId,
                 $"unverified-install:{review.Sha256}",
                 cancellationToken);
+
+            await NotifyAdminEmailAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
+                Group = AdminEmailGroup.Modules,
+                Title = "Module installed without a trusted signature",
+                Summary = $"The module '{moduleId}' {version} was installed unverified (--allow-unverified).",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Module", moduleId),
+                    new AdminEmailDetailRow("Version", version),
+                    new AdminEmailDetailRow("SHA-256", review.Sha256 ?? "(unknown)"),
+                ],
+                ActionUrl = "/admin/modules",
+            });
         }
 
         _logger.LogInformation(
@@ -728,6 +794,24 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             };
         }
 
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = isUpgrade ? AdminEmailEventKeys.ModuleUpgraded : AdminEmailEventKeys.ModuleInstalled,
+            Group = AdminEmailGroup.Modules,
+            Title = isUpgrade ? "Module upgraded" : "Module installed",
+            Summary = isUpgrade
+                ? $"The module '{moduleId}' was upgraded from {previousVersion} to {version}."
+                : $"The module '{moduleId}' {version} was installed.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Module", moduleId),
+                new AdminEmailDetailRow("Version", version),
+                new AdminEmailDetailRow("Previous version", previousVersion ?? "(none)"),
+                new AdminEmailDetailRow("Signature", review.IsSignedByTrustedKey ? review.KeyId ?? "(trusted key)" : "Untrusted signature"),
+            ],
+            ActionUrl = "/admin/modules",
+        });
+
         return new ModuleInstallResultDto
         {
             Success = true,
@@ -863,6 +947,21 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
             LogSanitizer.Sanitize(moduleId),
             LogSanitizer.Sanitize(currentVersion),
             LogSanitizer.Sanitize(retained.Value.Version));
+
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.ModuleRolledBack,
+            Group = AdminEmailGroup.Modules,
+            Title = "Module rolled back",
+            Summary = $"The module '{moduleId}' was rolled back from {currentVersion} to {retained.Value.Version}.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Module", moduleId),
+                new AdminEmailDetailRow("Previous version", currentVersion),
+                new AdminEmailDetailRow("Restored version", retained.Value.Version),
+            ],
+            ActionUrl = "/admin/modules",
+        });
 
         var started = false;
         if (_runner.CanStartModules)

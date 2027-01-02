@@ -18,6 +18,8 @@ public sealed class BackupHostedService : BackgroundService
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IBackgroundServiceTracker _tracker;
+    private readonly IAdminEmailDispatcher? _adminEmailDispatcher;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<BackupHostedService> _logger;
 
     // "Last successful scheduled backup" is persisted in system settings, not held in memory:
@@ -31,11 +33,15 @@ public sealed class BackupHostedService : BackgroundService
     public BackupHostedService(
         IServiceScopeFactory scopeFactory,
         IBackgroundServiceTracker tracker,
-        ILogger<BackupHostedService> logger)
+        ILogger<BackupHostedService> logger,
+        IAdminEmailDispatcher? adminEmailDispatcher = null,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _adminEmailDispatcher = adminEmailDispatcher;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
@@ -148,12 +154,27 @@ public sealed class BackupHostedService : BackgroundService
                 _logger.LogInformation("Scheduled backup completed: {Path} ({Count} files, {Size:N0} bytes, {Duration}s)",
                     result.FilePath, result.FileCount, result.SizeBytes, sw.Elapsed.TotalSeconds);
 
-                // Notification sending would go here (via IEventBus) when the
-                // notification subscriber is extended to handle backup events.
                 if (GetBoolSetting(settings, "Backup:NotifyOnSuccess"))
                 {
                     _logger.LogInformation("Backup notification: success - {Path} ({Count} files, {Size})",
                         result.FilePath, result.FileCount, FormatSize(result.SizeBytes));
+
+                    await NotifyAdminEmailAsync(new AdminEmailEvent
+                    {
+                        EventKey = AdminEmailEventKeys.BackupSucceeded,
+                        Group = AdminEmailGroup.System,
+                        Title = "Scheduled backup succeeded",
+                        Summary = $"The scheduled backup completed with {result.FileCount} file(s) ({FormatSize(result.SizeBytes)}).",
+                        DetailRows =
+                        [
+                            new AdminEmailDetailRow("File", result.FilePath ?? string.Empty),
+                            new AdminEmailDetailRow("Files", result.FileCount.ToString(CultureInfo.InvariantCulture)),
+                            new AdminEmailDetailRow("Size", FormatSize(result.SizeBytes)),
+                            new AdminEmailDetailRow("Duration", $"{sw.Elapsed.TotalSeconds:F1} s"),
+                        ],
+                        ActionUrl = "/admin/backup",
+                        OccurredAtUtc = _timeProvider.GetUtcNow().UtcDateTime,
+                    });
                 }
             }
             else
@@ -164,6 +185,17 @@ public sealed class BackupHostedService : BackgroundService
                 if (GetBoolSetting(settings, "Backup:NotifyOnFailure", defaultValue: true))
                 {
                     _logger.LogWarning("Backup notification: failure - {Error}", result.ErrorMessage);
+
+                    await NotifyAdminEmailAsync(new AdminEmailEvent
+                    {
+                        EventKey = AdminEmailEventKeys.BackupFailed,
+                        Group = AdminEmailGroup.System,
+                        Title = "Scheduled backup failed",
+                        Summary = Truncate(result.ErrorMessage) ?? "The scheduled backup reported a failure.",
+                        DetailRows = [new AdminEmailDetailRow("Schedule", scheduleStr)],
+                        ActionUrl = "/admin/backup",
+                        OccurredAtUtc = _timeProvider.GetUtcNow().UtcDateTime,
+                    });
                 }
             }
         }
@@ -172,6 +204,24 @@ public sealed class BackupHostedService : BackgroundService
             sw.Stop();
             _tracker.RecordRun(ServiceName, DateTimeOffset.UtcNow, sw.Elapsed, false, ex.Message);
             _logger.LogError(ex, "Scheduled backup threw an exception.");
+
+            if (GetBoolSetting(settings, "Backup:NotifyOnFailure", defaultValue: true))
+            {
+                await NotifyAdminEmailAsync(new AdminEmailEvent
+                {
+                    EventKey = AdminEmailEventKeys.BackupFailed,
+                    Group = AdminEmailGroup.System,
+                    Title = "Scheduled backup failed",
+                    Summary = Truncate(ex.Message) ?? "The scheduled backup threw an exception.",
+                    DetailRows =
+                    [
+                        new AdminEmailDetailRow("Exception", ex.GetType().Name),
+                        new AdminEmailDetailRow("Schedule", scheduleStr),
+                    ],
+                    ActionUrl = "/admin/backup",
+                    OccurredAtUtc = _timeProvider.GetUtcNow().UtcDateTime,
+                });
+            }
         }
     }
 
@@ -211,6 +261,35 @@ public sealed class BackupHostedService : BackgroundService
     {
         var val = GetStringSetting(settings, key);
         return string.IsNullOrEmpty(val) ? defaultValue : bool.TryParse(val, out var b) ? b : defaultValue;
+    }
+
+    private Task NotifyAdminEmailAsync(AdminEmailEvent adminEvent)
+    {
+        if (_adminEmailDispatcher is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        try
+        {
+            return _adminEmailDispatcher.EnqueueAsync(adminEvent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to enqueue the backup administrator email.");
+            return Task.CompletedTask;
+        }
+    }
+
+    private static string? Truncate(string? value, int maxLength = 300)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     private static string FormatSize(long bytes) => bytes switch

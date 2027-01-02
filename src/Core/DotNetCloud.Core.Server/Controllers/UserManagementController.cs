@@ -30,6 +30,7 @@ public class UserManagementController : ApiControllerBase
     private readonly ILogger<UserManagementController> _logger;
     private readonly IMemoryCache? _cache;
     private readonly IAccountCredentialInvalidator? _credentialInvalidator;
+    private readonly IAdminEmailDispatcher? _adminEmail;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UserManagementController"/> class.
@@ -41,7 +42,8 @@ public class UserManagementController : ApiControllerBase
         IAuditLogger auditLogger,
         ILogger<UserManagementController> logger,
         IMemoryCache? cache = null,
-        IAccountCredentialInvalidator? credentialInvalidator = null)
+        IAccountCredentialInvalidator? credentialInvalidator = null,
+        IAdminEmailDispatcher? adminEmail = null)
     {
         _userManagementService = userManagementService ?? throw new ArgumentNullException(nameof(userManagementService));
         _fileValidation = fileValidation ?? throw new ArgumentNullException(nameof(fileValidation));
@@ -50,6 +52,16 @@ public class UserManagementController : ApiControllerBase
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _cache = cache;
         _credentialInvalidator = credentialInvalidator;
+        _adminEmail = adminEmail;
+    }
+
+    private Task NotifyAdminEmailAsync(AdminEmailEvent adminEvent) =>
+        _adminEmail is null ? Task.CompletedTask : _adminEmail.EnqueueAsync(adminEvent);
+
+    private async Task<string> ResolveUserNameAsync(Guid userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        return string.IsNullOrWhiteSpace(user?.UserName) ? "(unknown)" : user!.UserName!;
     }
 
     /// <summary>
@@ -218,6 +230,8 @@ public class UserManagementController : ApiControllerBase
             Description = "user-disabled-by-admin",
         });
         _logger.LogInformation("User {UserId} disabled by admin", userId);
+        await NotifyAdminEmailAsync(await BuildUserLifecycleEventAsync(
+            userId, AdminEmailEventKeys.UserDisabled, "User account disabled", "was disabled by an administrator"));
         return Ok(new { success = true, message = "User disabled successfully." });
     }
 
@@ -246,6 +260,8 @@ public class UserManagementController : ApiControllerBase
             Description = "user-enabled-by-admin",
         });
         _logger.LogInformation("User {UserId} enabled by admin", userId);
+        await NotifyAdminEmailAsync(await BuildUserLifecycleEventAsync(
+            userId, AdminEmailEventKeys.UserEnabled, "User account enabled", "was re-enabled by an administrator"));
         return Ok(new { success = true, message = "User enabled successfully." });
     }
 
@@ -275,6 +291,8 @@ public class UserManagementController : ApiControllerBase
             Description = "admin-password-reset",
         });
         _logger.LogInformation("Admin reset password for user {UserId}", userId);
+        await NotifyAdminEmailAsync(await BuildUserLifecycleEventAsync(
+            userId, AdminEmailEventKeys.UserPasswordReset, "User password reset", "had its password reset by an administrator"));
         return Ok(new { success = true, message = "Password reset successfully." });
     }
 
@@ -317,6 +335,12 @@ public class UserManagementController : ApiControllerBase
             LogSanitizer.Sanitize(string.Join(", ", toAdd)),
             LogSanitizer.Sanitize(string.Join(", ", toRemove)));
 
+        if (toAdd.Count > 0 || toRemove.Count > 0)
+        {
+            await AuditRoleChangeAsync(userId, toAdd, toRemove);
+            await NotifyAdminEmailAsync(await BuildRoleChangeEventAsync(userId, toAdd, toRemove));
+        }
+
         await InvalidateAuthorizationCacheAsync(userId);
 
         return Ok(new
@@ -324,6 +348,74 @@ public class UserManagementController : ApiControllerBase
             success = true,
             data = new { roles = await _userManager.GetRolesAsync(user) }
         });
+    }
+
+    /// <summary>
+    /// Builds the administrator email event for a user lifecycle action (disabled, enabled, password reset).
+    /// </summary>
+    private async Task<AdminEmailEvent> BuildUserLifecycleEventAsync(
+        Guid userId, string eventKey, string title, string predicate)
+    {
+        var userName = await ResolveUserNameAsync(userId);
+        return new AdminEmailEvent
+        {
+            EventKey = eventKey,
+            Group = AdminEmailGroup.Users,
+            Title = title,
+            Summary = $"The user account '{userName}' {predicate}.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Username", userName),
+                new AdminEmailDetailRow("User ID", userId.ToString()),
+            ],
+            ActionUrl = $"/admin/users/{userId}",
+        };
+    }
+
+    /// <summary>Audits a system-role change (the administrator role grant/revoke gap).</summary>
+    private async Task AuditRoleChangeAsync(Guid userId, IReadOnlyList<string> added, IReadOnlyList<string> removed)
+    {
+        await _auditLogger.LogAsync(new AuditEntry
+        {
+            Caller = BuildCaller(),
+            ModuleId = "dotnetcloud.core",
+            Action = AuditAction.Update,
+            EntityType = "User",
+            EntityId = userId,
+            Description = $"user-roles-changed:added=[{LogSanitizer.Sanitize(string.Join(",", added))}]:removed=[{LogSanitizer.Sanitize(string.Join(",", removed))}]",
+        });
+    }
+
+    /// <summary>Builds the administrator email event for a system-role change.</summary>
+    private async Task<AdminEmailEvent> BuildRoleChangeEventAsync(
+        Guid userId, IReadOnlyList<string> added, IReadOnlyList<string> removed)
+    {
+        var userName = await ResolveUserNameAsync(userId);
+        var changes = new List<string>();
+        if (added.Count > 0)
+        {
+            changes.Add($"granted: {string.Join(", ", added)}");
+        }
+
+        if (removed.Count > 0)
+        {
+            changes.Add($"revoked: {string.Join(", ", removed)}");
+        }
+
+        return new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.UserRolesChanged,
+            Group = AdminEmailGroup.Users,
+            Title = "Administrator role changed",
+            Summary = $"System roles for the account '{userName}' changed ({string.Join("; ", changes)}).",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Username", userName),
+                new AdminEmailDetailRow("Roles granted", added.Count > 0 ? string.Join(", ", added) : "(none)"),
+                new AdminEmailDetailRow("Roles revoked", removed.Count > 0 ? string.Join(", ", removed) : "(none)"),
+            ],
+            ActionUrl = $"/admin/users/{userId}",
+        };
     }
 
     /// <summary>
@@ -364,6 +456,9 @@ public class UserManagementController : ApiControllerBase
         }
 
         _logger.LogInformation("Role '{Role}' removed from user {UserId}", LogSanitizer.Sanitize(roleName), userId);
+
+        await AuditRoleChangeAsync(userId, [], [roleName]);
+        await NotifyAdminEmailAsync(await BuildRoleChangeEventAsync(userId, [], [roleName]));
 
         await InvalidateAuthorizationCacheAsync(userId);
 

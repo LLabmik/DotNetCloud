@@ -2,9 +2,11 @@ using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
 using DotNetCloud.Core.Data.Naming;
+using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Modules.Supervisor;
 using DotNetCloud.Core.Server.Quotas;
 using DotNetCloud.Core.Server.Sandbox;
+using DotNetCloud.Core.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -48,7 +50,7 @@ public class ModuleUsageMonitorTests
         public Task LogAsync(AuditEntry entry, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private ServiceProvider CreateProvider()
+    private ServiceProvider CreateProvider(IAdminEmailDispatcher? dispatcher = null)
     {
         var services = new ServiceCollection();
         services.AddDbContext<CoreDbContext>(options =>
@@ -56,6 +58,11 @@ public class ModuleUsageMonitorTests
                 .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking));
         services.AddSingleton<ITableNamingStrategy>(new PostgreSqlNamingStrategy());
         services.AddSingleton<IAuditLogger>(new NoopAuditLogger());
+        if (dispatcher is not null)
+        {
+            services.AddSingleton(dispatcher);
+        }
+
         return services.BuildServiceProvider();
     }
 
@@ -164,6 +171,32 @@ public class ModuleUsageMonitorTests
 
         supervisor.Verify(s => s.StopModuleAsync(ModuleId, It.IsAny<CancellationToken>()), Times.Once);
         Assert.AreEqual(ModuleSandboxStatus.QuotaExceeded, ReadStatus());
+    }
+
+    [TestMethod]
+    public async Task RunOnceAsync_WhenDataDirectoryOverQuota_EnqueuesQuotaExceededSystemEmail()
+    {
+        SeedModule(ModuleSandboxStatus.Active, dataDirMb: 1);
+        WriteDataFile(megabytes: 2);
+
+        var dispatcher = new Mock<IAdminEmailDispatcher>();
+        dispatcher
+            .Setup(d => d.EnqueueAsync(It.IsAny<AdminEmailEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        using var provider = CreateProvider(dispatcher.Object);
+        var monitor = CreateMonitor(provider, new Mock<IProcessSupervisor>().Object);
+
+        await monitor.RunOnceAsync(CancellationToken.None);
+
+        dispatcher.Verify(
+            d => d.EnqueueAsync(
+                It.Is<AdminEmailEvent>(e =>
+                    e.EventKey == AdminEmailEventKeys.ModuleQuotaExceeded
+                    && e.Group == AdminEmailGroup.System
+                    && e.DetailRows != null
+                    && e.DetailRows.Any(r => r.Label == "Module" && r.Value == ModuleId)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [TestMethod]

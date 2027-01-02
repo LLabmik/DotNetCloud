@@ -728,6 +728,32 @@ Look for `"Demo Account Cleanup"` in the background services status.
 
 ---
 
+### Administrator Email Notifications
+
+**Module:** `dotnetcloud.core`  
+**Keys:** `AdminEmail:*` (see [Administrator Email Notifications](../EMAIL_NOTIFICATIONS.md))
+
+Administrator notification emails (new user, user deleted, backup result, database availability)
+are configured **in the admin UI at `/admin/email-notifications`**, not in `appsettings.json`. The
+SMTP host, port, security, username, password, From address/name and base URL are stored in
+`SystemSettings` (module `dotnetcloud.core`) and are the source of truth once saved.
+
+- **No `Smtp:` section is required.** The legacy `Smtp` configuration section is only a fallback
+  when no `AdminEmail:Host` is stored.
+- `AdminEmail:Password` is stored encrypted and is write-only: the generic settings API rejects
+  `PUT`/`DELETE` on it (`400 SETTING_FIXED`) and the generic settings list omits the row. Use the
+  dedicated `GET`/`PUT /api/v1/core/admin/email-notifications` endpoints instead.
+- The master switch `AdminEmail:Enabled` defaults to `false`; while off, every event is a silent
+  no-op. The **Send test email** button still works while the switch is off, as long as SMTP is
+  configured.
+- `AdminEmail:DailyRelayLimit` (default `500`, `0` = no limit) caps recipients per **rolling
+  24-hour** window to match your SMTP provider's daily relay quota (one recipient = one relay).
+  The internal `AdminEmail:RelayUsage` counter row is hidden from the generic settings API.
+
+Full operator guide: [Administrator Email Notifications](../EMAIL_NOTIFICATIONS.md).
+
+---
+
 ## Files Module
 
 See [Files Module Configuration](../CONFIGURATION.md) for the complete reference. Key settings:
