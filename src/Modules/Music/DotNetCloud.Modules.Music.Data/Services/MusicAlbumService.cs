@@ -41,6 +41,7 @@ public sealed class MusicAlbumService : IMusicAlbumService
     public async Task<MusicAlbumDto?> GetAlbumAsync(Guid albumId, CallerContext caller, CancellationToken cancellationToken = default)
     {
         var userAlbum = await _db.UserAlbums
+            .AsNoTracking()
             .Include(ua => ua.CanonicalAlbum)
             .FirstOrDefaultAsync(ua => ua.CanonicalAlbumId == albumId && ua.OwnerId == caller.UserId, cancellationToken);
         return userAlbum is null ? null : await MapToDtoAsync(userAlbum, caller.UserId, cancellationToken);
@@ -54,6 +55,7 @@ public sealed class MusicAlbumService : IMusicAlbumService
     public async Task<IReadOnlyList<MusicAlbumDto>> ListAlbumsAsync(CallerContext caller, int skip = 0, int take = 50, CancellationToken cancellationToken = default)
     {
         var userAlbums = await _db.UserAlbums
+            .AsNoTracking()
             .Include(ua => ua.CanonicalAlbum)
             .Where(ua => ua.OwnerId == caller.UserId)
             .OrderBy(ua => ua.CanonicalAlbum!.Title)
@@ -69,6 +71,7 @@ public sealed class MusicAlbumService : IMusicAlbumService
     public async Task<IReadOnlyList<MusicAlbumDto>> ListAlbumsByArtistAsync(Guid artistId, CallerContext caller, CancellationToken cancellationToken = default)
     {
         var userAlbums = await _db.UserAlbums
+            .AsNoTracking()
             .Include(ua => ua.CanonicalAlbum)
             .Where(ua => ua.OwnerId == caller.UserId &&
                 _db.CanonicalAlbumArtists.Any(caa => caa.AlbumId == ua.CanonicalAlbumId && caa.ArtistId == artistId))
@@ -99,6 +102,7 @@ public sealed class MusicAlbumService : IMusicAlbumService
     public async Task<IReadOnlyList<MusicAlbumDto>> GetRecentAlbumsAsync(CallerContext caller, int count = 20, CancellationToken cancellationToken = default)
     {
         var userAlbums = await _db.UserAlbums
+            .AsNoTracking()
             .Include(ua => ua.CanonicalAlbum)
             .Where(ua => ua.OwnerId == caller.UserId)
             .OrderByDescending(ua => ua.CreatedAt)
@@ -183,6 +187,7 @@ public sealed class MusicAlbumService : IMusicAlbumService
         if (starredAlbumIds.Count == 0)
             return [];
         var userAlbums = await _db.UserAlbums
+            .AsNoTracking()
             .Include(ua => ua.CanonicalAlbum)
             .Where(ua => starredAlbumIds.Contains(ua.CanonicalAlbumId) && ua.OwnerId == caller.UserId)
             .ToListAsync(cancellationToken);
@@ -200,11 +205,13 @@ public sealed class MusicAlbumService : IMusicAlbumService
     {
         var ca = userAlbum.CanonicalAlbum!;
         var primaryArtist = await _db.CanonicalAlbumArtists
+            .AsNoTracking()
             .Include(caa => caa.Artist)
             .Where(caa => caa.AlbumId == ca.Id && caa.IsPrimary)
             .Select(caa => caa.Artist)
             .FirstOrDefaultAsync(cancellationToken);
         var primaryGenre = await _db.CanonicalTrackGenres
+            .AsNoTracking()
             .Include(ctg => ctg.Genre)
             .Where(ctg => ctg.Track!.UserTracks.Any(ut => ut.CanonicalAlbumId == ca.Id))
             .GroupBy(ctg => ctg.Genre!.Name)

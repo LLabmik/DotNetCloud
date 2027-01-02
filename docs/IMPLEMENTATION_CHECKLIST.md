@@ -8,6 +8,22 @@
 
 ---
 
+## Recent Fix — Music "Fetch Art → Use This Art" did not show the selected art (2027-01-01, `fix/music-fetch-art-stale-album`)
+
+- ✓ **Root cause** — the album was already tracked in the circuit-scoped `MusicDbContext` (page-load
+  list read), and EF Core identity resolution returned that stale `CanonicalAlbum` instance to the
+  post-apply re-read, so `HasCoverArt` stayed `false` in the DTO until a hard refresh.
+- ✓ **Fix** — `AsNoTracking()` on the DTO-only album reads in `MusicAlbumService`: `GetAlbumAsync`,
+  `ListAlbumsAsync`, `GetRecentAlbumsAsync`, `ListAlbumsByArtistAsync`, `GetStarredAlbumsAsync`,
+  plus the `MapToDtoAsync` primary-artist / primary-genre reads.
+  `DeleteAlbumAsync` / `GetCoverArtPathAsync` (mutating) stay tracked; `SearchAsync` is host-only.
+- ✓ **Tests** — `MusicAlbumServiceTests.AlbumReads_AfterAnotherContextAppliesCoverArt_ReturnFreshCoverArtFlag`
+  (second context writes the cover art; reads through the tracking context must see it; fails without
+  `AsNoTracking()`). `Music.Tests` **472 pass / 0 fail**; `dotnet build DotNetCloud.CI.slnf` clean.
+- ☐ Live verification on the running deployment (Fetch Art → Use This Art, then a tab switch).
+
+---
+
 ## Recent Feature — Built-in plain-text editor for when Collabora is not installed (2026-12-30, `feat/simple-text-editor`)
 
 - ✓ **Shared `TextEditor` component** (`DotNetCloud.UI.Shared/Components/Editors`) — text-only editor
