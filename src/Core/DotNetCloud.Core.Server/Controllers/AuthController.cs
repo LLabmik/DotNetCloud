@@ -19,15 +19,21 @@ public class AuthController : ApiControllerBase
     private readonly IAuthService _authService;
     private readonly IAuditLogger _auditLogger;
     private readonly ILogger<AuthController> _logger;
+    private readonly DotNetCloud.Core.Server.Services.LoginFailureAlertTracker? _loginFailures;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AuthController"/> class.
     /// </summary>
-    public AuthController(IAuthService authService, IAuditLogger auditLogger, ILogger<AuthController> logger)
+    public AuthController(
+        IAuthService authService,
+        IAuditLogger auditLogger,
+        ILogger<AuthController> logger,
+        DotNetCloud.Core.Server.Services.LoginFailureAlertTracker? loginFailures = null)
     {
         _authService = authService ?? throw new ArgumentNullException(nameof(authService));
         _auditLogger = auditLogger ?? throw new ArgumentNullException(nameof(auditLogger));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _loginFailures = loginFailures;
     }
 
     // ---------------------------------------------------------------------------
@@ -107,6 +113,7 @@ public class AuthController : ApiControllerBase
         }
         catch (UnauthorizedAccessException)
         {
+            _loginFailures?.RecordFailure(request.Username);
             await _auditLogger.LogAsync(new AuditEntry
             {
                 Caller = CallerContext.CreateSystemContext(),

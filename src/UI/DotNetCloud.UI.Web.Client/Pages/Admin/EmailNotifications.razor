@@ -1,0 +1,269 @@
+@page "/admin/email-notifications"
+@rendermode @(new Microsoft.AspNetCore.Components.Web.InteractiveAutoRenderMode(prerender: false))
+@attribute [Authorize(Policy = "RequireAdmin")]
+
+<PageTitle>Email Notifications - DotNetCloud</PageTitle>
+
+<div class="admin-settings-page">
+
+    <div class="page-header">
+        <h1>Admin Email Notifications</h1>
+        <div class="page-header-actions">
+            <a href="/admin/settings?module=dotnetcloud.core" class="btn btn-outline btn-sm">All Core Settings</a>
+        </div>
+    </div>
+
+    <p class="page-intro">
+        Email administrator accounts when notable things happen on this server. Nothing is sent
+        until <strong>Send administrator emails</strong> is switched on and the SMTP server is configured.
+    </p>
+
+    @if (_loading)
+    {
+        <LoadingIndicator Message="Loading email notification settings..." />
+    }
+    else
+    {
+        @if (!string.IsNullOrEmpty(_errorMessage))
+        {
+            <div class="alert alert-danger" role="alert">@_errorMessage</div>
+        }
+
+        @if (!string.IsNullOrEmpty(_successMessage))
+        {
+            <div class="alert alert-success" role="alert">@_successMessage</div>
+        }
+
+        <div class="settings-grid">
+            <!-- Enable & SMTP server -->
+            <section class="settings-section">
+                <h2>
+                    <span class="section-icon">
+                        <MaterialIcon Icon="mail" Size="MaterialIconSize.Sm" />
+                    </span>
+                    Enable &amp; SMTP Server
+                </h2>
+
+                <div class="health-row">
+                    <span class="label">SMTP status</span>
+                    <span class="badge badge-@(_isConfigured ? "success" : "muted")">
+                        @(_isConfigured ? "Configured" : "Not configured")
+                    </span>
+                    <span class="badge badge-@(_enabled ? "success" : "muted")">
+                        @(_enabled ? "Enabled" : "Disabled")
+                    </span>
+                </div>
+
+                @if (_lastTest is not null)
+                {
+                    <p class="hint">
+                        Last test: @(_lastTest.Success ? "succeeded" : "failed") — @_lastTest.Message
+                        (@_lastTest.AttemptedAtUtc.ToString("yyyy-MM-dd HH:mm") UTC)
+                    </p>
+                }
+
+                @if (_lastSendError is not null)
+                {
+                    <p class="hint">
+                        Last send error: @_lastSendError.ErrorType on <code>@_lastSendError.EventKey</code>
+                        (@_lastSendError.AtUtc.ToString("yyyy-MM-dd HH:mm") UTC)
+                    </p>
+                }
+
+                <p class="hint">
+                    The last test result and last send error are kept in memory and clear when the server restarts.
+                </p>
+
+                <p class="hint">
+                    Relays used in the last 24 hours: <strong>@_relaysUsedLast24Hours</strong>@(_dailyRelayLimit > 0 ? $" of {_dailyRelayLimit}" : " (no limit configured)").
+                    @if (_nextRelayFreeAtUtc is not null)
+                    {
+                        <text>Next relay is available at @_nextRelayFreeAtUtc.Value.ToString("yyyy-MM-dd HH:mm") UTC.</text>
+                    }
+                </p>
+
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="toggle-title">Send administrator emails</span>
+                        <span class="hint">
+                            Master switch. When off, every event is silently skipped (the test email below still works).
+                        </span>
+                    </span>
+                    <input type="checkbox" class="toggle-input" @bind="_enabled" />
+                </label>
+
+                <div class="form-group">
+                    <label for="admin-email-host">SMTP host</label>
+                    <input id="admin-email-host" type="text" class="input" placeholder="smtp.example.com" @bind="_host" />
+                    <span class="hint">Hostname only (no <code>smtp://</code> or <code>https://</code>).</span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-port">SMTP port</label>
+                    <input id="admin-email-port" type="number" class="input" min="1" max="65535" @bind="_port" />
+                    <span class="hint">Usually 587 (STARTTLS) or 465 (implicit TLS).</span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-security">Security</label>
+                    <select id="admin-email-security" class="input" @bind="_security">
+                        <option value="StartTls">StartTls — upgrade the connection with STARTTLS</option>
+                        <option value="SslOnConnect">SslOnConnect — implicit TLS (SMTPS)</option>
+                        <option value="None">None — no encryption (only when no username is set)</option>
+                    </select>
+                    <span class="hint">
+                        <strong>None</strong> is rejected while an SMTP username is configured, so credentials are never sent in plaintext.
+                    </span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-username">SMTP username</label>
+                    <input id="admin-email-username" type="text" class="input" autocomplete="off" @bind="_username" />
+                    <span class="hint">Leave blank for an unauthenticated relay.</span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-password">SMTP password</label>
+                    <input id="admin-email-password" type="password" class="input" autocomplete="new-password"
+                           placeholder="@(_hasPassword ? "(stored — leave blank to keep)" : "(no password stored)")"
+                           @bind="_password" />
+                    <span class="hint">
+                        The password is encrypted at rest and is never shown again.
+                        @(_hasPassword ? "Leave the box blank to keep the stored password." : string.Empty)
+                    </span>
+                    @if (_hasPassword)
+                    {
+                        <label class="toggle-row">
+                            <span class="toggle-text">
+                                <span class="toggle-title">Clear stored password</span>
+                                <span class="hint">Removes the saved SMTP password when you save.</span>
+                            </span>
+                            <input type="checkbox" class="toggle-input" @bind="_clearPassword" />
+                        </label>
+                    }
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-from-address">From address</label>
+                    <input id="admin-email-from-address" type="email" class="input"
+                           placeholder="dotnetcloud@example.com" @bind="_fromAddress" />
+                    <span class="hint">Required when emails are enabled. Also used as the <code>Reply-To</code> address.</span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-from-name">From name</label>
+                    <input id="admin-email-from-name" type="text" class="input" @bind="_fromName" />
+                    <span class="hint">Display name shown next to the From address.</span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-base-url">Base URL</label>
+                    <input id="admin-email-base-url" type="url" class="input"
+                           placeholder="https://cloud.example.com" @bind="_baseUrl" />
+                    <span class="hint">
+                        Public URL of this server, used to build the "Open in DotNetCloud" links in emails.
+                        Leave blank to omit the link buttons.
+                    </span>
+                </div>
+
+                <div class="form-group">
+                    <label for="admin-email-relay-limit">Daily relay limit</label>
+                    <input id="admin-email-relay-limit" type="number" class="input" min="0" max="100000"
+                           @bind="_dailyRelayLimit" />
+                    <span class="hint">
+                        Your SMTP provider's daily limit for the rolling 24-hour period (default 500, 0 = no limit).
+                        Each recipient counts as one relay; unused relays do not carry over. Sends pause until a relay frees up.
+                    </span>
+                </div>
+            </section>
+
+            <!-- What to notify -->
+            <section class="settings-section">
+                <h2>
+                    <span class="section-icon">
+                        <MaterialIcon Icon="notifications" Size="MaterialIconSize.Sm" />
+                    </span>
+                    What to Notify
+                </h2>
+
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="toggle-title">User events</span>
+                        <span class="hint">
+                            A new user registered (demo accounts are skipped) or a user account was deleted.
+                        </span>
+                    </span>
+                    <input type="checkbox" class="toggle-input" @bind="_notifyUsers" />
+                </label>
+
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="toggle-title">Security events</span>
+                        <span class="hint">
+                            MFA disabled, backup codes regenerated, repeated failed sign-ins, OIDC key rotation and
+                            changes to the MFA / closed-system / demo-mode policies.
+                        </span>
+                    </span>
+                    <input type="checkbox" class="toggle-input" @bind="_notifySecurity" />
+                </label>
+
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="toggle-title">Module events</span>
+                        <span class="hint">
+                            Module install, upgrade, rollback, uninstall, failed verification, crashes and store
+                            revocation warnings.
+                        </span>
+                    </span>
+                    <input type="checkbox" class="toggle-input" @bind="_notifyModules" />
+                </label>
+
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="toggle-title">System events</span>
+                        <span class="hint">
+                            Scheduled backup results, database availability, quotas and server restarts.
+                        </span>
+                    </span>
+                    <input type="checkbox" class="toggle-input" @bind="_notifySystem" />
+                </label>
+            </section>
+
+            <!-- Recipients -->
+            <section class="settings-section">
+                <h2>
+                    <span class="section-icon">
+                        <MaterialIcon Icon="group" Size="MaterialIconSize.Sm" />
+                    </span>
+                    Recipients
+                </h2>
+
+                <div class="form-group">
+                    <label for="admin-email-extra">Extra recipients</label>
+                    <input id="admin-email-extra" type="text" class="input"
+                           placeholder="helpdesk@example.com, oncall@example.com" @bind="_extraRecipients" />
+                    <span class="hint">
+                        Comma-separated extra mailboxes that receive administrator emails. Every active
+                        <strong>Administrator</strong> account with an email address is always included.
+                    </span>
+                </div>
+            </section>
+        </div>
+
+        @if (!string.IsNullOrEmpty(_validationMessage))
+        {
+            <div class="alert alert-warning" role="alert">@_validationMessage</div>
+        }
+
+        <div class="form-actions">
+            <button class="btn btn-primary" @onclick="SaveAsync" disabled="@_saving">
+                <MaterialIcon Icon="save" Size="MaterialIconSize.Sm" />
+                @(_saving ? "Saving..." : "Save Settings")
+            </button>
+            <button class="btn btn-outline" @onclick="SendTestAsync" disabled="@(!_isConfigured || _testing)">
+                <MaterialIcon Icon="send" Size="MaterialIconSize.Sm" />
+                @(_testing ? "Sending..." : "Send Test Email")
+            </button>
+        </div>
+    }
+</div>

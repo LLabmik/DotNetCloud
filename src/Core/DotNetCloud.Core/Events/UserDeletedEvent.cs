@@ -22,6 +22,11 @@ public sealed record UserDeletedEvent : IEvent
     public required Guid UserId { get; init; }
 
     /// <summary>
+    /// The login name of the deleted user, when known (captured before the identity row is removed).
+    /// </summary>
+    public string? UserName { get; init; }
+
+    /// <summary>
     /// When the user was deleted (UTC).
     /// </summary>
     public required DateTime DeletedAt { get; init; }

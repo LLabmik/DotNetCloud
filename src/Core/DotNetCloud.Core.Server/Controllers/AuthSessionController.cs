@@ -31,6 +31,7 @@ public sealed class AuthSessionController : ControllerBase
     private readonly IAuditLogger _auditLogger;
     private readonly IMfaService _mfaService;
     private readonly ILogger<AuthSessionController> _logger;
+    private readonly DotNetCloud.Core.Server.Services.LoginFailureAlertTracker? _loginFailures;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AuthSessionController"/> class.
@@ -42,7 +43,8 @@ public sealed class AuthSessionController : ControllerBase
         IAccountCredentialInvalidator credentialInvalidator,
         IAuditLogger auditLogger,
         IMfaService mfaService,
-        ILogger<AuthSessionController> logger)
+        ILogger<AuthSessionController> logger,
+        DotNetCloud.Core.Server.Services.LoginFailureAlertTracker? loginFailures = null)
     {
         _signInManager = signInManager;
         _userManager = userManager;
@@ -51,6 +53,7 @@ public sealed class AuthSessionController : ControllerBase
         _auditLogger = auditLogger;
         _mfaService = mfaService;
         _logger = logger;
+        _loginFailures = loginFailures;
     }
 
     /// <summary>
@@ -78,6 +81,7 @@ public sealed class AuthSessionController : ControllerBase
             var account = await _userManager.FindByNameAsync(username);
             if (account is null || !account.IsActive)
             {
+                _loginFailures?.RecordFailure(username);
                 _logger.LogWarning("Form login rejected: unknown or inactive account");
                 return RedirectToLogin("Invalid username or password.", returnUrl, username);
             }
@@ -453,6 +457,7 @@ public sealed class AuthSessionController : ControllerBase
     private async Task LogLoginFailureAsync(string username, string reason)
     {
         var sanitizedUsername = LogSanitizer.Sanitize(username);
+        _loginFailures?.RecordFailure(username);
         _logger.LogWarning("Form login failed for {Username}: {Reason}", sanitizedUsername, reason);
 
         // Resolve the user so the audit entry can carry their ID when the account exists.

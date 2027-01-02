@@ -296,6 +296,57 @@ public class DbInitializerTests
     }
 
     [TestMethod]
+    public async Task InitializeAsync_SeedsAdminEmailSettings_Idempotently()
+    {
+        // Act
+        await _initializer.InitializeAsync();
+        await _initializer.InitializeAsync();
+
+        // Assert
+        var enabled = await _context.SystemSettings
+            .SingleAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.AdminEmailEnabled);
+        Assert.AreEqual("false", enabled.Value);
+
+        var port = await _context.SystemSettings
+            .SingleAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.AdminEmailPort);
+        Assert.AreEqual(SystemSettingKeys.AdminEmailPortDefault, port.Value);
+
+        var security = await _context.SystemSettings
+            .SingleAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.AdminEmailSecurity);
+        Assert.AreEqual(SystemSettingKeys.AdminEmailSecurityDefault, security.Value);
+
+        var password = await _context.SystemSettings
+            .SingleAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.AdminEmailPassword);
+        Assert.AreEqual(string.Empty, password.Value);
+
+        foreach (var key in new[]
+                 {
+                     SystemSettingKeys.AdminEmailHost,
+                     SystemSettingKeys.AdminEmailUsername,
+                     SystemSettingKeys.AdminEmailFromAddress,
+                     SystemSettingKeys.AdminEmailBaseUrl,
+                     SystemSettingKeys.AdminEmailExtraRecipients,
+                     SystemSettingKeys.AdminEmailNotifySecurity,
+                     SystemSettingKeys.AdminEmailNotifyModules,
+                     SystemSettingKeys.AdminEmailNotifySystem,
+                 })
+        {
+            Assert.IsTrue(
+                await _context.SystemSettings.AnyAsync(s => s.Module == SystemSettingKeys.CoreModule && s.Key == key),
+                $"Expected the {key} setting to be seeded");
+        }
+
+        var notifyUsers = await _context.SystemSettings
+            .SingleAsync(s => s.Module == SystemSettingKeys.CoreModule
+                && s.Key == SystemSettingKeys.AdminEmailNotifyUsers);
+        Assert.AreEqual(SystemSettingKeys.AdminEmailNotifyDefault, notifyUsers.Value);
+    }
+
+    [TestMethod]
     public async Task InitializeAsync_ExistingIncorrectModuleStoreIndexUrl_IsMigratedToOfficialUrl()
     {
         // Arrange

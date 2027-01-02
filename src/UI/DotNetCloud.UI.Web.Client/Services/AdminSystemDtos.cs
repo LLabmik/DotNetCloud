@@ -46,6 +46,35 @@ public sealed class AdminSystemStatusDto
 
     /// <summary>Modules whose background-service query timed out or failed.</summary>
     public List<string> UnavailableModules { get; set; } = [];
+
+    /// <summary>Administrator email notification status (in-memory snapshot; no database read).</summary>
+    public AdminSystemEmailDto AdminEmail { get; set; } = new();
+}
+
+/// <summary>Administrator email notification status shown on the System page.</summary>
+public sealed class AdminSystemEmailDto
+{
+    /// <summary>Whether the administrator email master switch is on.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>Whether SMTP is configured.</summary>
+    public bool IsConfigured { get; set; }
+
+    /// <summary>The last delivery failure, or null when none happened since the server started.</summary>
+    public AdminSystemEmailErrorDto? LastSendError { get; set; }
+}
+
+/// <summary>Last administrator email delivery failure.</summary>
+public sealed class AdminSystemEmailErrorDto
+{
+    /// <summary>When the failure happened (UTC).</summary>
+    public DateTime AtUtc { get; set; }
+
+    /// <summary>The event key that failed.</summary>
+    public string EventKey { get; set; } = string.Empty;
+
+    /// <summary>The exception type name of the failure.</summary>
+    public string ErrorType { get; set; } = string.Empty;
 }
 
 /// <summary>Metrics for one DotNetCloud process.</summary>

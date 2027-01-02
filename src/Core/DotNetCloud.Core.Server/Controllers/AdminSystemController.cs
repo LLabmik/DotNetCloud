@@ -37,6 +37,7 @@ public class AdminSystemController : ControllerBase
     private readonly IPresenceTracker _presence;
     private readonly IUserDirectory _userDirectory;
     private readonly IBackgroundServiceTracker _backgroundServiceTracker;
+    private readonly IAdminEmailSettingsProvider _adminEmailSettings;
     private readonly IProcessSupervisor _supervisor;
     private readonly Supervisor.IModuleGrpcChannelProvider _channelProvider;
     private readonly ILogger<AdminSystemController> _logger;
@@ -50,6 +51,7 @@ public class AdminSystemController : ControllerBase
         IPresenceTracker presence,
         IUserDirectory userDirectory,
         IBackgroundServiceTracker backgroundServiceTracker,
+        IAdminEmailSettingsProvider adminEmailSettings,
         IProcessSupervisor supervisor,
         Supervisor.IModuleGrpcChannelProvider channelProvider,
         ILogger<AdminSystemController> logger)
@@ -59,6 +61,7 @@ public class AdminSystemController : ControllerBase
         _presence = presence ?? throw new ArgumentNullException(nameof(presence));
         _userDirectory = userDirectory ?? throw new ArgumentNullException(nameof(userDirectory));
         _backgroundServiceTracker = backgroundServiceTracker ?? throw new ArgumentNullException(nameof(backgroundServiceTracker));
+        _adminEmailSettings = adminEmailSettings ?? throw new ArgumentNullException(nameof(adminEmailSettings));
         _supervisor = supervisor ?? throw new ArgumentNullException(nameof(supervisor));
         _channelProvider = channelProvider ?? throw new ArgumentNullException(nameof(channelProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -114,6 +117,10 @@ public class AdminSystemController : ControllerBase
 
         var usersTraffic = await BuildUsersTrafficAsync().ConfigureAwait(false);
 
+        // In-memory snapshot only: no database read on this polling path.
+        var adminEmail = _adminEmailSettings.LastKnown;
+        var lastSendError = _adminEmailSettings.LastSendError;
+
         var payload = new
         {
             sampledAtUtc = snapshot?.SampledAtUtc ?? now,
@@ -150,6 +157,17 @@ public class AdminSystemController : ControllerBase
             tasks = orderedTasks,
             usersTraffic,
             unavailableModules,
+            adminEmail = new
+            {
+                enabled = adminEmail?.Enabled ?? false,
+                isConfigured = adminEmail?.IsConfigured ?? false,
+                lastSendError = lastSendError is null ? null : new
+                {
+                    atUtc = lastSendError.AtUtc,
+                    eventKey = lastSendError.EventKey,
+                    errorType = lastSendError.ErrorType,
+                },
+            },
         };
 
         return Ok(new { success = true, data = payload });

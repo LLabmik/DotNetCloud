@@ -3,7 +3,9 @@ using DotNetCloud.Core.Authorization;
 using DotNetCloud.Core.Capabilities;
 using DotNetCloud.Core.Data.Context;
 using DotNetCloud.Core.Data.Entities.Modules;
+using DotNetCloud.Core.DTOs;
 using DotNetCloud.Core.Modules.Supervisor;
+using DotNetCloud.Core.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -231,6 +233,39 @@ internal sealed class ModuleUsageMonitor : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Could not audit the quota suspension of module {ModuleId}", LogSanitizer.Sanitize(moduleId));
+        }
+
+        try
+        {
+            var dispatcher = scope.ServiceProvider.GetService<IAdminEmailDispatcher>();
+            if (dispatcher is not null)
+            {
+                var databaseText = databaseBytes is long db
+                    ? $"{db / BytesPerMegabyte:F1} MB of {(quota.DatabaseMb is int dbLimit ? $"{dbLimit} MB" : "unlimited")}"
+                    : "not measured";
+                var dataDirectoryText = dataDirectoryBytes is long dir
+                    ? $"{dir / BytesPerMegabyte:F1} MB of {(quota.DataDirMb is int dirLimit ? $"{dirLimit} MB" : "unlimited")}"
+                    : "not measured";
+
+                await dispatcher.EnqueueAsync(new AdminEmailEvent
+                {
+                    EventKey = AdminEmailEventKeys.ModuleQuotaExceeded,
+                    Group = AdminEmailGroup.System,
+                    Title = "Module suspended for exceeding its quota",
+                    Summary = $"The module '{moduleId}' exceeded its measured resource quota and was stopped.",
+                    DetailRows =
+                    [
+                        new AdminEmailDetailRow("Module", moduleId),
+                        new AdminEmailDetailRow("Database", databaseText),
+                        new AdminEmailDetailRow("Data directory", dataDirectoryText),
+                    ],
+                    ActionUrl = "/admin/modules",
+                }, cancellationToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not enqueue the quota suspension administrator email for module {ModuleId}", LogSanitizer.Sanitize(moduleId));
         }
     }
 

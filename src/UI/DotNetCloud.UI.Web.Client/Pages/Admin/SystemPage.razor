@@ -99,6 +99,16 @@ else
         }
     </div>
 
+    @if (_status.AdminEmail.LastSendError is not null)
+    {
+        <div class="alert alert-warning" role="alert">
+            <MaterialIcon Icon="mail" Size="MaterialIconSize.Sm" />
+            Administrator email delivery failed (@_status.AdminEmail.LastSendError.ErrorType on
+            @_status.AdminEmail.LastSendError.EventKey, @_status.AdminEmail.LastSendError.AtUtc.ToString("yyyy-MM-dd HH:mm") UTC).
+            <a href="/admin/email-notifications">Open email notification settings</a>
+        </div>
+    }
+
     @* ── Processes ─────────────────────────────────────────────── *@
     <div class="dash-section">
         <div class="dash-section-header">

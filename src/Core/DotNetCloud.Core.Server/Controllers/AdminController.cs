@@ -39,6 +39,7 @@ public class AdminController : ApiControllerBase
     private readonly IAuditLogger _auditLogger;
     private readonly IHostApplicationLifetime _hostLifetime;
     private readonly ILogger<AdminController> _logger;
+    private readonly IAdminEmailDispatcher? _adminEmail;
     private readonly TimeSpan _moduleStartupTimeout;
 
     /// <summary>
@@ -56,7 +57,8 @@ public class AdminController : ApiControllerBase
         IHostApplicationLifetime hostLifetime,
         Supervisor.IModuleGrpcChannelProvider channelProvider,
         IOptions<ProcessSupervisorOptions> supervisorOptions,
-        ILogger<AdminController> logger)
+        ILogger<AdminController> logger,
+        IAdminEmailDispatcher? adminEmail = null)
     {
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
         _moduleService = moduleService ?? throw new ArgumentNullException(nameof(moduleService));
@@ -71,7 +73,40 @@ public class AdminController : ApiControllerBase
         _moduleStartupTimeout = (supervisorOptions ?? throw new ArgumentNullException(nameof(supervisorOptions)))
             .Value.StartupTimeout;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _adminEmail = adminEmail;
     }
+
+    private Task NotifyAdminEmailAsync(AdminEmailEvent adminEvent) =>
+        _adminEmail is null ? Task.CompletedTask : _adminEmail.EnqueueAsync(adminEvent);
+
+    private async Task NotifySettingChangeAsync(string module, string key, string? value)
+    {
+        if (_adminEmail is null || !IsSecurityPolicySetting(module, key))
+        {
+            return;
+        }
+
+        var shownValue = string.IsNullOrEmpty(value) ? "(empty)" : value.Length > 80 ? value[..80] + "…" : value;
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.SecurityPolicyChanged,
+            Group = AdminEmailGroup.Security,
+            Title = $"Security policy changed: {key}",
+            Summary = $"The core system setting '{key}' was changed to '{shownValue}'.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Setting", key),
+                new AdminEmailDetailRow("New value", shownValue),
+            ],
+            ActionUrl = "/admin/settings?module=dotnetcloud.core",
+        });
+    }
+
+    private static bool IsSecurityPolicySetting(string module, string key) =>
+        string.Equals(module, SystemSettingKeys.CoreModule, StringComparison.Ordinal)
+        && (string.Equals(key, SystemSettingKeys.MfaRequiredForAllUsers, StringComparison.Ordinal)
+            || string.Equals(key, SystemSettingKeys.ClosedSystemEnabled, StringComparison.Ordinal)
+            || string.Equals(key, SystemSettingKeys.DemoModeEnabled, StringComparison.Ordinal));
 
     // ---------------------------------------------------------------------------
     // Settings Management
@@ -142,6 +177,7 @@ public class AdminController : ApiControllerBase
             Description = $"setting-upsert:{SanitizeForLog(module)}:{SanitizeForLog(key)}",
         });
         _logger.LogInformation("Setting {Module}:{Key} updated by admin", SanitizeForLog(module), SanitizeForLog(key));
+        await NotifySettingChangeAsync(module, key, setting.Value);
         return Ok(new { success = true, data = setting });
     }
 
@@ -766,6 +802,21 @@ public class AdminController : ApiControllerBase
         _logger.LogInformation(
             "Module {ModuleId} uninstalled by admin (dataDestroyed={DataDestroyed})",
             SanitizeForLog(moduleId), result.DataStoreDestroyed);
+
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.ModuleUninstalled,
+            Group = AdminEmailGroup.Modules,
+            Title = "Module uninstalled",
+            Summary = $"The module '{moduleId}' was uninstalled by an administrator.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Module", moduleId),
+                new AdminEmailDetailRow("Data store", result.DataStoreDestroyed ? "Destroyed" : "Kept"),
+            ],
+            ActionUrl = "/admin/modules",
+        });
+
         return Ok(new { success = true, data = result });
     }
 
@@ -1155,6 +1206,20 @@ public class AdminController : ApiControllerBase
             "Module {ModuleId} rolled back to {Version} by admin {AdminUserId}",
             SanitizeForLog(moduleId), SanitizeForLog(result.Version), adminUserId);
 
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.ModuleRolledBack,
+            Group = AdminEmailGroup.Modules,
+            Title = "Module rolled back",
+            Summary = $"The module '{moduleId}' was rolled back to version {result.Version}.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Module", moduleId),
+                new AdminEmailDetailRow("Version", result.Version ?? "(unknown)"),
+            ],
+            ActionUrl = "/admin/modules",
+        });
+
         return Ok(new { success = true, data = result });
     }
 
@@ -1338,6 +1403,22 @@ public class AdminController : ApiControllerBase
                 "OpenIddict keys rotated by admin: signing={SigningKeyId} backup={BackupPath}",
                 signingKey.KeyId, string.IsNullOrEmpty(backupPath) ? "(none)" : backupPath);
 
+            await NotifyAdminEmailAsync(new AdminEmailEvent
+            {
+                EventKey = AdminEmailEventKeys.OidcKeysRotated,
+                Group = AdminEmailGroup.Security,
+                Title = "OpenIddict keys rotated (manual)",
+                Summary = "An administrator rotated the OpenIddict signing and encryption keys. The new keys take effect on the next server restart.",
+                DetailRows =
+                [
+                    new AdminEmailDetailRow("Mode", "Manual"),
+                    new AdminEmailDetailRow("Signing key", signingKey.KeyId),
+                    new AdminEmailDetailRow("Encryption key", encryptionKey.KeyId),
+                    new AdminEmailDetailRow("Restart required", "Yes"),
+                ],
+                ActionUrl = "/admin/system",
+            });
+
             return Ok(new { success = true, data = result });
         }
         catch (Exception ex)
@@ -1416,6 +1497,19 @@ public class AdminController : ApiControllerBase
             EntityId = Guid.CreateVersion7(),
             Description = "server-restart-requested",
         }, cancellationToken);
+
+        await NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.ServerRestartRequested,
+            Group = AdminEmailGroup.System,
+            Title = "Server restart requested",
+            Summary = "An administrator requested a graceful DotNetCloud server restart.",
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Requested at (UTC)",
+                    DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
+            ],
+        });
 
         // Fire-and-forget delayed graceful shutdown so the 202 response is flushed first.
         // The request token must not control a process-level action: it is bound to

@@ -939,6 +939,61 @@ public sealed class DotNetCloudApiClient
     }
 
     // -----------------------------------------------------------------------
+    // Admin email notifications
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Gets the effective administrator email notification settings (never includes the SMTP password).
+    /// </summary>
+    public async Task<AdminEmailSettingsDto?> GetAdminEmailSettingsAsync(CancellationToken ct = default)
+    {
+        var envelope = await _http.GetFromJsonAsync<ApiEnvelope<AdminEmailSettingsDto>>(
+            "api/v1/core/admin/email-notifications", JsonOptions, ct);
+        return envelope?.Data;
+    }
+
+    /// <summary>
+    /// Saves the administrator email notification settings. Returns the saved settings on success,
+    /// or the server error message on failure.
+    /// </summary>
+    public async Task<(AdminEmailSettingsDto? Data, string? Error)> UpdateAdminEmailSettingsAsync(
+        AdminEmailSettingsUpdateDto dto,
+        CancellationToken ct = default)
+    {
+        var response = await _http.PutAsJsonAsync(
+            "api/v1/core/admin/email-notifications", dto, JsonOptions, ct);
+        var envelope = await ReadApiEnvelopeAsync<AdminEmailSettingsDto>(response, ct);
+        return envelope is { Success: true, Data: not null }
+            ? (envelope.Data, null)
+            : (null, envelope?.Error?.Message ?? "Failed to save the email notification settings.");
+    }
+
+    /// <summary>
+    /// Sends a test email to the calling administrator. Returns the test result, or the server
+    /// error message (for example when SMTP is not configured or the rate limit applies).
+    /// </summary>
+    public async Task<(AdminEmailTestResultDto? Data, string? Error)> SendAdminEmailTestAsync(CancellationToken ct = default)
+    {
+        var response = await _http.PostAsync("api/v1/core/admin/email-notifications/test", null, ct);
+        var envelope = await ReadApiEnvelopeAsync<AdminEmailTestResultDto>(response, ct);
+        return envelope is { Success: true, Data: not null }
+            ? (envelope.Data, null)
+            : (null, envelope?.Error?.Message ?? "The test email could not be sent.");
+    }
+
+    private static async Task<ApiEnvelope<T>?> ReadApiEnvelopeAsync<T>(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<ApiEnvelope<T>>(JsonOptions, ct);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Chat module admin (limits & retention)
     // -----------------------------------------------------------------------
 

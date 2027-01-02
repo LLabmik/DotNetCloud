@@ -37,6 +37,7 @@ internal sealed class AdminModuleService : IAdminModuleService
     private readonly IModuleSettingsStore _settings;
     private readonly DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore? _moduleOwnedFiles;
     private readonly DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? _shareLinks;
+    private readonly ModuleRevocationAlertTracker? _revocationAlerts;
     private readonly ILogger<AdminModuleService> _logger;
 
     /// <summary>
@@ -56,7 +57,8 @@ internal sealed class AdminModuleService : IAdminModuleService
         IModuleSettingsStore settings,
         ILogger<AdminModuleService> logger,
         DotNetCloud.Core.Modules.FileHandlers.IModuleOwnedFileStore? moduleOwnedFiles = null,
-        DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? shareLinks = null)
+        DotNetCloud.Core.Modules.ShareLinks.IModuleShareLinkService? shareLinks = null,
+        ModuleRevocationAlertTracker? revocationAlerts = null)
     {
         _dbContext = dbContext;
         _processSupervisor = processSupervisor;
@@ -71,6 +73,7 @@ internal sealed class AdminModuleService : IAdminModuleService
         _settings = settings;
         _moduleOwnedFiles = moduleOwnedFiles;
         _shareLinks = shareLinks;
+        _revocationAlerts = revocationAlerts;
         _logger = logger;
     }
 
@@ -1110,7 +1113,7 @@ internal sealed class AdminModuleService : IAdminModuleService
             }
         }
 
-        return warnings
+        var ordered = warnings
             .OrderBy(warning => warning.Severity switch
             {
                 "security" => 0,
@@ -1120,6 +1123,9 @@ internal sealed class AdminModuleService : IAdminModuleService
             .ThenBy(warning => warning.ModuleId, StringComparer.Ordinal)
             .ToList()
             .AsReadOnly();
+
+        _revocationAlerts?.Observe(ordered);
+        return ordered;
     }
 
     /// <inheritdoc/>

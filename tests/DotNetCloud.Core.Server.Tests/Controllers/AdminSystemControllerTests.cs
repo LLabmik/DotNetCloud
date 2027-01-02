@@ -268,6 +268,7 @@ public sealed class AdminSystemControllerTests
             presence,
             userDirectory,
             tracker,
+            new Mock<IAdminEmailSettingsProvider>().Object,
             supervisor.Object,
             Mock.Of<DotNetCloud.Core.Server.Supervisor.IModuleGrpcChannelProvider>(),
             NullLogger<AdminSystemController>.Instance);
