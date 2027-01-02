@@ -1,6 +1,6 @@
 # Admin Email Notifications — Plan
 
-**Status:** ✓ Implemented (Phases A–I code + tests) — live SMTP verification pending (see [Decisions log](#decisions-log))
+**Status:** ✓ Implemented (Phases A–I code + tests) — live SMTP verification partially done (test email + deleted-user mail confirmed live, 2027-01-01; remaining items in Phase H)
 **Date:** 2027-01-01
 **Branch:** `feat/email-admin-new-user` — Phases A–F of this plan
 **Author:** planning session (no code written yet)
@@ -396,12 +396,13 @@ admin; disabling the master toggle silences everything.
   `SystemSettings`, not appsettings.
 - ✓ Targeted edits to `docs/IMPLEMENTATION_CHECKLIST.md` and `docs/MASTER_PROJECT_PLAN.md`
   (`✓` / `☐` visual checkboxes only).
-- ☐ Live verification before "tested": configure a real SMTP account through the UI, click
-  **Send test email** while **Enabled** is still off and confirm receipt; enable, register a new
-  user and confirm the admin receives the mail; delete a user and confirm the mail names them;
-  break the SMTP config and confirm the retry → audit entry → bell `SystemAlert` →
-  `/admin/system` block; toggle **Enabled** off and confirm the next registration sends nothing;
-  restart the server and confirm the settings (and encrypted password) survive.
+- ✓ Live verification (2027-01-01): real SMTP account configured through the UI — **Send test
+  email** delivered; a user was deleted (`testdude2`) and the deleted-user mail arrived.
+- ☐ Live verification — remaining: test mail while **Enabled** is still off; register a new user
+  and confirm the admin receives the mail; break the SMTP config and confirm the retry → audit
+  entry → bell `SystemAlert` → `/admin/system` block; toggle **Enabled** off and confirm the
+  next registration sends nothing; restart the server and confirm the settings (and encrypted
+  password) survive.
 
 ### Phase I — Relay quota & follow-up event groups (2027-01-01)
 
@@ -507,6 +508,26 @@ Each question was presented one at a time with clickable options; answers record
   deferred delivery).
 - ✓ `IAdminEmailRelayReservation.ReleaseAsync` replaces the blocking `Release()` (no synchronous
   semaphore wait on the gate held across database calls).
+
+## Review fixes applied (ponytail review round 3, 2027-01-01)
+
+- ✓ `SmtpEmailSender` takes over transactional mail only when the stored `AdminEmail:*` settings
+  are complete (`IsConfigured`) — a half-saved host (no From address, or a username without a
+  stored password) no longer breaks confirm-email / password-reset; the `Smtp` section keeps
+  working until the setup is finished.
+- ✓ One shared SMTP send path (`SmtpAdminEmailTransport.SendMessageAsync`) used by both
+  administrator and transactional mail — one hard 10 s connection budget instead of MailKit's
+  per-operation default; the duplicated MailKit send code is gone.
+- ✓ The SMTP QUIT (disconnect) is best-effort and outside the 10 s failure budget: a slow QUIT
+  after `SendAsync` returned no longer fails a delivered mail (which the dispatcher would retry
+  and send duplicates for).
+- ✓ The dispatcher re-checks the event-group toggle when a queued/retried/deferred delivery is
+  actually sent, so turning a group off stops mail that is already waiting.
+- ✓ `AdminEmailTestSender` releases its relay reservation when the send is cancelled
+  (browser abort) instead of leaking a relay for 24 hours.
+- ✓ `AuthService` creator attribution has tests (closed-system admin → `CreatedByUserId` /
+  `CreatedByUserName` set; self-registration → both null).
+- ✓ Two identical "untrusted module package refused" event blocks merged into one helper.
 
 ## References
 

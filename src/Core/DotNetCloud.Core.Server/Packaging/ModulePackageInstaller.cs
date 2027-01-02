@@ -103,6 +103,21 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
     private Task NotifyAdminEmailAsync(AdminEmailEvent adminEvent) =>
         _adminEmail is null ? Task.CompletedTask : _adminEmail.EnqueueAsync(adminEvent);
 
+    private Task NotifyUntrustedPackageRefusedAsync(ModulePackageReviewDto review, string summary) =>
+        NotifyAdminEmailAsync(new AdminEmailEvent
+        {
+            EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
+            Group = AdminEmailGroup.Modules,
+            Title = "Untrusted module package refused",
+            Summary = summary,
+            DetailRows =
+            [
+                new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
+                new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
+            ],
+            ActionUrl = "/admin/modules",
+        });
+
     /// <inheritdoc/>
     public async Task<ModulePackageReviewDto> InspectAsync(
         string packagePath,
@@ -415,19 +430,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
         {
             if (!request.AllowUnverified)
             {
-                await NotifyAdminEmailAsync(new AdminEmailEvent
-                {
-                    EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
-                    Group = AdminEmailGroup.Modules,
-                    Title = "Untrusted module package refused",
-                    Summary = "A module package was not signed by a trusted key and the unverified install was not acknowledged.",
-                    DetailRows =
-                    [
-                        new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
-                        new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
-                    ],
-                    ActionUrl = "/admin/modules",
-                });
+                await NotifyUntrustedPackageRefusedAsync(
+                    review,
+                    "A module package was not signed by a trusted key and the unverified install was not acknowledged.");
 
                 return Failure(
                     review,
@@ -439,19 +444,9 @@ public sealed class ModulePackageInstaller : IModulePackageInstaller
 
             if (!_storeOptions.Value.AllowUnverified)
             {
-                await NotifyAdminEmailAsync(new AdminEmailEvent
-                {
-                    EventKey = AdminEmailEventKeys.ModuleVerificationFailed,
-                    Group = AdminEmailGroup.Modules,
-                    Title = "Untrusted module package refused",
-                    Summary = "A module package was not signed by a trusted key and this server does not permit unverified installs.",
-                    DetailRows =
-                    [
-                        new AdminEmailDetailRow("Module", string.IsNullOrWhiteSpace(review.ModuleId) ? "(unknown)" : review.ModuleId),
-                        new AdminEmailDetailRow("Version", string.IsNullOrWhiteSpace(review.Version) ? "(unknown)" : review.Version),
-                    ],
-                    ActionUrl = "/admin/modules",
-                });
+                await NotifyUntrustedPackageRefusedAsync(
+                    review,
+                    "A module package was not signed by a trusted key and this server does not permit unverified installs.");
 
                 return Failure(
                     review,

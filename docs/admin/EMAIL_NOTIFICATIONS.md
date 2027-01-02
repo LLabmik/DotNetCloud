@@ -221,10 +221,13 @@ Errors use the standard envelope: `{ "success": false, "error": { "code", "messa
 ## Legacy `Smtp` configuration section
 
 The `Smtp` section in `appsettings.json` (used by transactional auth mail — confirm-email,
-password reset) is still read as a **fallback** when no `AdminEmail:Host` is stored. Once an
-administrator saves an SMTP host in `/admin/email-notifications`, the stored settings take
-precedence for both administrator notifications and transactional email. `Smtp:BaseUrl` remains
-the fallback when `AdminEmail:BaseUrl` is blank.
+password reset) is still read as a **fallback** when the stored `AdminEmail:*` settings are not
+complete. Once an administrator saves a usable SMTP configuration in `/admin/email-notifications`
+(a host, a valid From address, and a password whenever a username is set), the stored settings
+take precedence for both administrator notifications and transactional email. A half-saved host
+(no From address, or a username without a stored password) does **not** take over transactional
+mail — the legacy section keeps working until the setup is finished. `Smtp:BaseUrl` remains the
+fallback when `AdminEmail:BaseUrl` is blank.
 
 Transport security for the legacy section: port `465` always uses implicit TLS (SMTPS); any other
 port uses STARTTLS when `Smtp:UseStartTls` is `true` (the default) and opportunistic TLS (`Auto`)

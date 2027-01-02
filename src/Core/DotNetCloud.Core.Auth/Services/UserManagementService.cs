@@ -230,7 +230,10 @@ public sealed class UserManagementService : IUserManagementService
     }
 
     /// <inheritdoc/>
-    public async Task<bool> DeleteUserAsync(Guid userId)
+    public async Task<bool> DeleteUserAsync(
+        Guid userId,
+        Guid? deletedByUserId = null,
+        string? deletedByUserName = null)
     {
         var user = await _userManager.FindByIdAsync(userId.ToString());
         if (user is null)
@@ -294,7 +297,9 @@ public sealed class UserManagementService : IUserManagementService
                 CreatedAt = DateTime.UtcNow,
                 UserId = userId,
                 UserName = userToDelete.UserName,
-                DeletedAt = DateTime.UtcNow
+                DeletedAt = DateTime.UtcNow,
+                DeletedByUserId = deletedByUserId,
+                DeletedByUserName = deletedByUserName
             }, CallerContext.CreateSystemContext(), CancellationToken.None);
         }
         catch (Exception ex)

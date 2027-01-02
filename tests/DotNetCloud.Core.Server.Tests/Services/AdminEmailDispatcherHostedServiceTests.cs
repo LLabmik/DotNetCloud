@@ -287,6 +287,27 @@ public sealed class AdminEmailDispatcherHostedServiceTests
             "the deferred event must be delivered once a relay frees up");
     }
 
+    [TestMethod]
+    public async Task GroupToggleTurnedOffWhileQueued_DropsThePendingDelivery()
+    {
+        _transport.FailingSubjects.Add("GroupOff");
+
+        await _dispatcher.EnqueueAsync(NewEvent(title: "GroupOff"));
+        await WaitUntilAsync(() => _transport.Attempts.Count == 2);
+        await Task.Delay(100);
+
+        // The administrator switches the Users group off while the delivery waits for its retry.
+        _settings.Runtime = EnabledRuntime(notifyUsers: false);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await Task.Delay(200);
+
+        Assert.AreEqual(
+            2,
+            _transport.Attempts.Count,
+            "a queued delivery must be dropped when its group toggle is turned off");
+        Assert.IsNull(_settings.LastSendError, "dropping a queued delivery because the group was turned off is not a failure");
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 3000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);

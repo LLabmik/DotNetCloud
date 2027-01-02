@@ -30,4 +30,15 @@ public sealed record UserDeletedEvent : IEvent
     /// When the user was deleted (UTC).
     /// </summary>
     public required DateTime DeletedAt { get; init; }
+
+    /// <summary>
+    /// The ID of the administrator who deleted the account, when the deletion was user-initiated.
+    /// <see langword="null"/> for automated cleanup (e.g. expired demo accounts).
+    /// </summary>
+    public Guid? DeletedByUserId { get; init; }
+
+    /// <summary>
+    /// The login name of the administrator who deleted the account, when known.
+    /// </summary>
+    public string? DeletedByUserName { get; init; }
 }

@@ -98,6 +98,44 @@ public class SmtpEmailSenderTests
     }
 
     [TestMethod]
+    public async Task ResolveSmtpSettingsAsync_AdminSettingsIncomplete_FallsBackToSmtpOptions()
+    {
+        // Host saved without a usable From address / password: IsConfigured is false, so the
+        // half-finished administration mailbox must not take over transactional mail.
+        var runtime = new AdminEmailRuntimeSettings
+        {
+            Host = "admin.example.com",
+            Port = 587,
+            Username = "admin-user",
+            FromAddress = string.Empty,
+            IsConfigured = false,
+        };
+        var sender = CreateSender(ConfiguredOptions, runtime);
+
+        var resolved = await sender.ResolveSmtpSettingsAsync();
+
+        Assert.IsNotNull(resolved);
+        Assert.AreEqual("config.example.com", resolved!.Host);
+        Assert.IsFalse(resolved.FromAdminSettings);
+    }
+
+    [TestMethod]
+    public async Task ResolveSmtpSettingsAsync_AdminSettingsIncompleteAndNoSmtpSection_ReturnsNull()
+    {
+        var runtime = new AdminEmailRuntimeSettings
+        {
+            Host = "admin.example.com",
+            Port = 587,
+            IsConfigured = false,
+        };
+        var sender = CreateSender(new SmtpOptions(), runtime);
+
+        var resolved = await sender.ResolveSmtpSettingsAsync();
+
+        Assert.IsNull(resolved);
+    }
+
+    [TestMethod]
     public async Task ResolveSmtpSettingsAsync_NeitherConfigured_ReturnsNull()
     {
         var sender = CreateSender(new SmtpOptions(), new AdminEmailRuntimeSettings());

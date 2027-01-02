@@ -33,8 +33,10 @@ public interface IUserManagementService
     /// Permanently deletes a user account.
     /// </summary>
     /// <param name="userId">The user's unique identifier.</param>
+    /// <param name="deletedByUserId">The administrator performing the deletion, when user-initiated.</param>
+    /// <param name="deletedByUserName">The acting administrator's login name, when known.</param>
     /// <returns><see langword="true"/> if the user was found and deleted; otherwise <see langword="false"/>.</returns>
-    Task<bool> DeleteUserAsync(Guid userId);
+    Task<bool> DeleteUserAsync(Guid userId, Guid? deletedByUserId = null, string? deletedByUserName = null);
 
     /// <summary>
     /// Disables a user account, preventing login.

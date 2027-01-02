@@ -106,6 +106,11 @@ internal sealed class AdminEmailUserEventHandler :
         }
 
         var displayName = string.IsNullOrWhiteSpace(@event.DisplayName) ? "(not set)" : @event.DisplayName!;
+        var createdBy = !string.IsNullOrWhiteSpace(@event.CreatedByUserName)
+            ? @event.CreatedByUserId is { } creatorId
+                ? $"{@event.CreatedByUserName} ({creatorId})"
+                : @event.CreatedByUserName!
+            : @event.CreatedByUserId is { } creatorOnly ? creatorOnly.ToString() : "Self Created";
 
         await _dispatcher.EnqueueAsync(new AdminEmailEvent
         {
@@ -118,6 +123,7 @@ internal sealed class AdminEmailUserEventHandler :
                 new AdminEmailDetailRow("Username", @event.UserName),
                 new AdminEmailDetailRow("Display name", displayName),
                 new AdminEmailDetailRow("User ID", @event.UserId.ToString()),
+                new AdminEmailDetailRow("Created by", createdBy),
                 new AdminEmailDetailRow("Registered at (UTC)", FormatUtc(@event.CreatedAt)),
             ],
             ActionUrl = "/admin/users",
@@ -129,17 +135,25 @@ internal sealed class AdminEmailUserEventHandler :
     public async Task HandleAsync(UserDeletedEvent @event, CancellationToken cancellationToken = default)
     {
         var userName = string.IsNullOrWhiteSpace(@event.UserName) ? "(unknown)" : @event.UserName!;
+        var deletedBy = string.IsNullOrWhiteSpace(@event.DeletedByUserName)
+            ? @event.DeletedByUserId is { } actorId ? actorId.ToString() : "System (automated)"
+            : @event.DeletedByUserName!;
+        var deletedByText = @event.DeletedByUserId is { } deletedByActor
+            && !string.IsNullOrWhiteSpace(@event.DeletedByUserName)
+            ? $"{deletedBy} ({deletedByActor})"
+            : deletedBy;
 
         await _dispatcher.EnqueueAsync(new AdminEmailEvent
         {
             EventKey = AdminEmailEventKeys.UserDeleted,
             Group = AdminEmailGroup.Users,
             Title = "User deleted",
-            Summary = $"The user account '{userName}' was permanently deleted.",
+            Summary = $"The user account '{userName}' was permanently deleted by {deletedBy}.",
             DetailRows =
             [
                 new AdminEmailDetailRow("Username", userName),
                 new AdminEmailDetailRow("User ID", @event.UserId.ToString()),
+                new AdminEmailDetailRow("Deleted by", deletedByText),
                 new AdminEmailDetailRow("Deleted at (UTC)", FormatUtc(@event.DeletedAt)),
             ],
             ActionUrl = "/admin/users",

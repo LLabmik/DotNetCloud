@@ -236,7 +236,9 @@ public sealed class UserManagementControllerTests : IDisposable
         var adminId = Guid.CreateVersion7();
         var targetId = Guid.CreateVersion7();
         SetAdmin(adminId);
-        _serviceMock.Setup(s => s.DeleteUserAsync(targetId)).ReturnsAsync(false);
+        _serviceMock
+            .Setup(s => s.DeleteUserAsync(targetId, It.IsAny<Guid?>(), It.IsAny<string?>()))
+            .ReturnsAsync(false);
 
         var result = await _controller.DeleteUserAsync(targetId);
 
@@ -249,11 +251,33 @@ public sealed class UserManagementControllerTests : IDisposable
         var adminId = Guid.CreateVersion7();
         var targetId = Guid.CreateVersion7();
         SetAdmin(adminId);
-        _serviceMock.Setup(s => s.DeleteUserAsync(targetId)).ReturnsAsync(true);
+        _serviceMock
+            .Setup(s => s.DeleteUserAsync(targetId, It.IsAny<Guid?>(), It.IsAny<string?>()))
+            .ReturnsAsync(true);
 
         var result = await _controller.DeleteUserAsync(targetId);
 
         Assert.IsInstanceOfType<OkObjectResult>(result);
+    }
+
+    [TestMethod]
+    public async Task DeleteUserAsync_Success_ForwardsActingAdministratorToService()
+    {
+        var adminId = Guid.CreateVersion7();
+        var targetId = Guid.CreateVersion7();
+        SetAdmin(adminId);
+        _userManagerMock
+            .Setup(u => u.FindByIdAsync(adminId.ToString()))
+            .ReturnsAsync(new ApplicationUser { Id = adminId, UserName = "admin1", DisplayName = "Admin One" });
+        _serviceMock
+            .Setup(s => s.DeleteUserAsync(targetId, It.IsAny<Guid?>(), It.IsAny<string?>()))
+            .ReturnsAsync(true);
+
+        await _controller.DeleteUserAsync(targetId);
+
+        _serviceMock.Verify(
+            s => s.DeleteUserAsync(targetId, adminId, "admin1"),
+            Times.Once);
     }
 
     // ═══════════════════════════════════════════════════════════════════════
